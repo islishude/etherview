@@ -28,6 +28,10 @@ dependencies. This catalog groups the child plans by responsibility.
 
 - [P70 — Release](P70-release.md)
 
+## Engineering
+
+- [P80 — Architecture consolidation](P80-architecture.md)
+
 ## Consolidated capability ownership
 
 ENS discovery, resolution, registration profiles and history belong to P20-T27;
@@ -80,5 +84,6 @@ change. New plan IDs start at P80; all lower gaps and retired prefixes stay rese
 | P50           | 90                            |
 | P60           | 32                            |
 | P70           | 52                            |
+| P80           | 2                             |
 | P55 (retired) | 4                             |
 | P66 (retired) | 8                             |
