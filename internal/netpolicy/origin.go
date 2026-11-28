@@ -68,3 +68,12 @@ func HTTPSOrigin(u *url.URL) (string, error) {
 	}
 	return "https://" + net.JoinHostPort(host, strconv.FormatUint(number, 10)), nil
 }
+
+// IsLoopbackHostname recognizes literal loopback addresses and localhost without DNS.
+func IsLoopbackHostname(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	address, err := netip.ParseAddr(host)
+	return err == nil && address.IsLoopback()
+}

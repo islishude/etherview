@@ -4,11 +4,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
-	"net/netip"
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/islishude/etherview/internal/netpolicy"
 	x402 "github.com/x402-foundation/x402/go/v2"
 )
 
@@ -378,21 +378,13 @@ func canonicalPublicURL(value string, maxLength int) bool {
 	switch parsed.Scheme {
 	case "https":
 	case "http":
-		if !loopbackHostname(parsed.Hostname()) {
+		if !netpolicy.IsLoopbackHostname(parsed.Hostname()) {
 			return false
 		}
 	default:
 		return false
 	}
 	return parsed.String() == value
-}
-
-func loopbackHostname(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	address, err := netip.ParseAddr(host)
-	return err == nil && address.IsLoopback()
 }
 
 func boundedText(value string, minLength, maxLength int) bool {

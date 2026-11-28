@@ -16,6 +16,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
+	"github.com/islishude/etherview/internal/netpolicy"
 	"github.com/signinwithethereum/siwe-go"
 )
 
@@ -387,11 +388,8 @@ func normalizePublicOrigin(raw string) (string, string, string, error) {
 			return "", "", "", errors.New("user authentication public URL host must be ASCII")
 		}
 	}
-	if scheme == "http" {
-		address := net.ParseIP(host)
-		if host != "localhost" && (address == nil || !address.IsLoopback()) {
-			return "", "", "", errors.New("user authentication public URL may use HTTP only for loopback development")
-		}
+	if scheme == "http" && !netpolicy.IsLoopbackHostname(host) {
+		return "", "", "", errors.New("user authentication public URL may use HTTP only for loopback development")
 	}
 	port := parsed.Port()
 	if port != "" {

@@ -333,7 +333,7 @@ func validatePublicOrigin(raw string) error {
 	switch parsed.Scheme {
 	case "https":
 	case "http":
-		if !isLoopbackHostname(host) {
+		if !netpolicy.IsLoopbackHostname(host) {
 			return errors.New("server.public_url may use HTTP only for a loopback development origin")
 		}
 	default:
@@ -371,14 +371,6 @@ func validateWalletURL(raw string, allowLocalHTTP bool) error {
 		}
 	}
 	return nil
-}
-
-func isLoopbackHostname(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	address, err := netip.ParseAddr(host)
-	return err == nil && address.IsLoopback()
 }
 
 func validateUserAuthConfig(cfg Config) error {
