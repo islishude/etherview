@@ -8,7 +8,7 @@
     "SimpleAccountFactory.json": "b3df89bf47ba70ef6378d091dece8e3a044fe576e91f8f50d80b206e294be2b9",
     "local.json": "401a9305dcf5daf4e720c2357aa03687bd2569f8e6026f9ee313a5295d210baf",
     "sys-asm.json": "f61078f4bd7bebfee6b70db5bf56399caaedf692bda25ce1cd8442383dcc532e",
-    "x402ExactPermit2Proxy.json": "7be72d61a0e16623836587048cbe43f5343310f6040154dfdb2e2f9e7efecf8b"
+    "x402ExactPermit2Proxy.json": "d2aa7be1f259c8ab453a814ccaa0f8ac1704bd69fa3a8e291297bae9395908cc"
   },
   "contracts": [
     {

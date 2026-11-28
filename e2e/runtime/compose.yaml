@@ -69,7 +69,7 @@ services:
         protocol: tcp
 
   runtime-fixture:
-    image: ${ETHERVIEW_RUNTIME_FIXTURE_IMAGE:-ghcr.io/foundry-rs/foundry:v1.9.0}
+    image: ${ETHERVIEW_RUNTIME_FIXTURE_IMAGE:-ghcr.io/foundry-rs/foundry:v1.10.0}
     environment:
       ANVIL_ARGS: ${ANVIL_ARGS:-}
     read_only: true
@@ -78,8 +78,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    volumes:
+      - ./e2e/foundry/anvil-healthcheck.sh:/anvil-healthcheck.sh:ro
     healthcheck:
-      test: ["CMD", "cast", "block-number"]
+      test: [CMD, bash, /anvil-healthcheck.sh]
       interval: 1s
       timeout: 2s
       retries: 30

@@ -89,7 +89,7 @@
   the embedded browser gate retains native EventSource recovery acceptance.
 - `make solidity-format` / `make solidity-format-check`: format / check every
   Git-tracked `.sol` file with Forge's default style, including Hardhat, runtime
-  and Preview fixtures outside Foundry projects. Install Foundry 1.9.0 first;
+  and Preview fixtures outside Foundry projects. Install Foundry 1.10.0 first;
   `FORGE` can select its executable. Missing or mismatched versions fail clearly.
   Checks never rewrite sources. `make format`, `make format-check`, and
   `make lint` include the corresponding Solidity target, so `make check` also

@@ -16,17 +16,19 @@ services:
     stop_signal: SIGINT
 
   anvil-two:
-    image: ghcr.io/foundry-rs/foundry:v1.9.0
+    image: ghcr.io/foundry-rs/foundry:v1.10.0
     entrypoint: [sh, -ec]
     command:
       [
         "exec anvil --host 0.0.0.0 --port 8545 --chain-id 31338 --state /home/foundry/chain.json --state-interval 1 --preserve-historical-states",
       ]
-    volumes: [anvil-two:/home/foundry]
+    volumes:
+      - anvil-two:/home/foundry
+      - ../foundry/anvil-healthcheck.sh:/anvil-healthcheck.sh:ro
     stop_signal: SIGINT
     ports: ["127.0.0.1:${T27_ANVIL_TWO_PORT:-0}:8545"]
     healthcheck:
-      test: [CMD, cast, block-number, --rpc-url, http://127.0.0.1:8545]
+      test: [CMD, bash, /anvil-healthcheck.sh]
       interval: 1s
       timeout: 2s
       retries: 30

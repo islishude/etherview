@@ -130,7 +130,7 @@ Run the metadata, consensus, contracts and x402 Preview gates, `make check`, `ma
 
 ## Preview application contracts acceptance
 
-`make preview-contracts-check` uses pinned Anvil 1.9.0 to reproduce the genesis
+`make preview-contracts-check` uses pinned Anvil 1.10.0 to reproduce the genesis
 allocations and exercise registration, commitment age/expiry, pricing, renewal,
 transfer/reclaim, permissions and reverse/forward mismatch. Time advancement is
 confined to this contract test; it does not establish PoS or Bundler acceptance.
@@ -274,7 +274,7 @@ request limits, scrubbed upstream failures and absence of write retries.
 
 Standard payment artifacts are rebuilt explicitly with
 `node preview/contracts/regenerate-x402.mjs`, using the pinned upstream commits,
-Forge 1.9.0 and upstream compiler settings. It also exports complete inline
+Forge 1.10.0 and upstream compiler settings. It also exports complete inline
 verification sources. Then run the contracts, Reth and verification generators,
 and `node preview/contracts/x402-standard.mjs --write-fixture`. Constructor
 immutables are initialized to each chain ID and canonical address. Both standard

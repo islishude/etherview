@@ -4,7 +4,7 @@
   "coinType": "2147532463",
   "tld": "test",
   "compiler": "0.8.30+commit.73712a01.Emscripten.clang",
-  "anvil": "1.9.0",
+  "anvil": "1.10.0",
   "customCompilation": {
     "settings": {
       "optimizer": {
@@ -28,7 +28,7 @@
     "defiSourceSha256": "158a334280b85732548492e424bc4bfc40c966b9344cfcc12cd40524c63b6dc9",
     "depositSourceSha256": "bd4cb8d66fc835e5648f03c40f83cb1eccba959a5a08c7055b28901aea777e0f"
   },
-  "allocationSha256": "961dc2051dc36aadb2474a3718017cea81a58da83265fea4f4a1552f534ffac5",
+  "allocationSha256": "7506875002f39f82d8454c55c362c9dc83dd0c3e2e077220275c1db6d91d13ad",
   "sources": {
     "accountAbstraction": "b36a1ed52ae00da6f8a4c8d50181e2877e4fa410",
     "ens": "9b034936a42f462fc04bc0a929a419ede5e18d59"

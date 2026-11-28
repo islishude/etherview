@@ -165,10 +165,10 @@ fs.writeFileSync(
   path.join(temp, "genesis.json"),
   JSON.stringify({ ...base, timestamp: "0x6553f100" }),
 );
-if (
-  !execFileSync(process.env.ANVIL || "anvil", ["--version"], { encoding: "utf8" }).includes("1.9.0")
-)
-  throw new Error("Artifact generation requires Anvil 1.9.0");
+const anvilVersion = "1.10.0";
+const anvilBuild = execFileSync(process.env.ANVIL || "anvil", ["--version"], { encoding: "utf8" });
+if (anvilBuild.split(/\r?\n/)[0] !== `anvil Version: ${anvilVersion}`)
+  throw new Error(`Artifact generation requires Anvil ${anvilVersion}`);
 const child = spawn(
   process.env.ANVIL || "anvil",
   [
@@ -435,7 +435,7 @@ try {
     coinType: "2147532463",
     tld: "test",
     compiler: solc.version(),
-    anvil: "1.9.0",
+    anvil: anvilVersion,
     customCompilation: {
       settings: input.settings,
       controllerSourceSha256: sha(controllerSource),

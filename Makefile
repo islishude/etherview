@@ -35,7 +35,7 @@ GO_LICENSES_VERSION ?= v2.0.1
 GOLANGCI_LINT_VERSION ?= v2.15.0
 WEB_LICENSE_CHECKER_VERSION ?= 0.0.2
 MKCERT_VERSION ?= v1.4.4
-FOUNDRY_VERSION ?= 1.9.0
+FOUNDRY_VERSION ?= 1.10.0
 
 GENERATED_PATHS := internal/facilitator/contract.gen.go \
 	internal/verify/vyper_runtime_policy_generated.go \

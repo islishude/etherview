@@ -290,12 +290,12 @@
         },
         {
           "path": "e2e/foundry/Dockerfile",
-          "template": "RUN forge --version | grep -F \"forge Version: {{version}}\" \\",
+          "template": "ARG FOUNDRY_VERSION={{version}}",
           "count": 1
         },
         {
-          "path": "e2e/x402local/fixture.Dockerfile",
-          "template": "FROM ghcr.io/foundry-rs/foundry:v{{version}}",
+          "path": "e2e/foundry/Dockerfile",
+          "template": "RUN forge --version | grep -F \"forge Version: {{version}}\" \\",
           "count": 1
         },
         {
@@ -340,7 +340,7 @@
         },
         {
           "path": ".github/workflows/ci-runtime.yml",
-          "template": "          container=$(docker create ghcr.io/foundry-rs/foundry:v{{version}})",
+          "template": "          version: v{{version}}",
           "count": 1
         },
         {
@@ -350,17 +350,7 @@
         },
         {
           "path": "preview/contracts/generate.mjs",
-          "template": "  !execFileSync(process.env.ANVIL || \"anvil\", [\"--version\"], { encoding: \"utf8\" }).includes(\"{{version}}\")",
-          "count": 1
-        },
-        {
-          "path": "preview/contracts/generate.mjs",
-          "template": "  throw new Error(\"Artifact generation requires Anvil {{version}}\");",
-          "count": 1
-        },
-        {
-          "path": "preview/contracts/generate.mjs",
-          "template": "    anvil: \"{{version}}\",",
+          "template": "const anvilVersion = \"{{version}}\";",
           "count": 1
         },
         {
@@ -433,6 +423,7 @@
         "preview/genesis.json",
         "preview/reth/genesis.json",
         "preview/contracts/upstream/x402-standard.json",
+        "preview/verification/inventory.json",
         "preview/verification/Permit2.json",
         "preview/verification/x402ExactPermit2Proxy.json",
         "e2e/x402local/contracts/Permit2.hex",

@@ -36,8 +36,8 @@ const (
 	foundryCompilerDigest         = "81475c98b6d2094a821fd9d7b6278556d8095ccc23e0b8a1029b1c08a89cd4b2"
 	foundryConstructorWord        = "000000000000000000000000000000000000000000000000000000000000002a"
 	foundryDerivedConstructorWord = "000000000000000000000000000000000000000000000000000000000000002b"
-	foundryVersion                = "1.9.0"
-	foundryRevision               = "6056c5845d34205a83cf7108042adb137325c9df"
+	foundryVersion                = "1.10.0"
+	foundryRevision               = "083e22994195d6a7e3ad3104d0b57f478c9b9062"
 )
 
 type foundryRuntime struct {
