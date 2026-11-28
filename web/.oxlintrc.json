@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "react"],
+  "plugins": ["typescript", "react", "import"],
   "options": {
     "typeAware": true
   },
@@ -9,6 +9,7 @@
   },
   "ignorePatterns": ["src/api/heyapi/**"],
   "rules": {
+    "import/no-cycle": "error",
     "typescript/no-deprecated": "error",
     "no-unused-vars": "error",
     "react/rules-of-hooks": "error",
