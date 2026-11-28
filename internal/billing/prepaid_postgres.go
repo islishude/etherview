@@ -587,7 +587,7 @@ func (ledger *PrepaidLedger) ReserveUsage(
 	if err != nil {
 		return UsageReservation{}, fmt.Errorf("reserve billing usage: %w", err)
 	}
-	charge, err := usageFromReserveRow(row)
+	charge, err := usageFromModel(dbgen.BillingUsageCharge(row))
 	if err != nil {
 		return UsageReservation{}, err
 	}
@@ -623,7 +623,7 @@ func (ledger *PrepaidLedger) CommitUsage(
 	if err != nil {
 		return UsageCharge{}, fmt.Errorf("commit billing usage: %w", err)
 	}
-	return usageFromCommitRow(row)
+	return usageFromModel(dbgen.BillingUsageCharge(row))
 }
 
 func (ledger *PrepaidLedger) ReleaseUsage(
@@ -650,7 +650,7 @@ func (ledger *PrepaidLedger) ReleaseUsage(
 	if err != nil {
 		return UsageCharge{}, fmt.Errorf("release billing usage: %w", err)
 	}
-	return usageFromReleaseRow(row)
+	return usageFromModel(dbgen.BillingUsageCharge(row))
 }
 
 func (ledger *PrepaidLedger) ListUsage(
@@ -1020,124 +1020,71 @@ func topupIntentsFromRows(rows []dbgen.BillingTopupIntent) ([]TopupIntent, error
 	return result, nil
 }
 
-func usageFromReserveRow(row dbgen.ReserveBillingUsageRow) (UsageCharge, error) {
-	return usageFromValues(
-		row.ID, row.ReservationOwner, row.UserID, row.ApiKeyPrefix,
-		row.ChainID, row.Method, row.Operation,
-		row.ResourceDigest, row.AmountAtomic, row.State, row.FailureCode,
-		row.ResponseDigest, row.ResponseBytes, row.ReservationExpiresAt,
-		row.CommittedAt, row.ReleasedAt, row.ExpiredAt, row.CreatedAt, row.UpdatedAt,
-	)
-}
-
-func usageFromCommitRow(row dbgen.CommitBillingUsageRow) (UsageCharge, error) {
-	return usageFromValues(
-		row.ID, row.ReservationOwner, row.UserID, row.ApiKeyPrefix,
-		row.ChainID, row.Method, row.Operation,
-		row.ResourceDigest, row.AmountAtomic, row.State, row.FailureCode,
-		row.ResponseDigest, row.ResponseBytes, row.ReservationExpiresAt,
-		row.CommittedAt, row.ReleasedAt, row.ExpiredAt, row.CreatedAt, row.UpdatedAt,
-	)
-}
-
-func usageFromReleaseRow(row dbgen.ReleaseBillingUsageRow) (UsageCharge, error) {
-	return usageFromValues(
-		row.ID, row.ReservationOwner, row.UserID, row.ApiKeyPrefix,
-		row.ChainID, row.Method, row.Operation,
-		row.ResourceDigest, row.AmountAtomic, row.State, row.FailureCode,
-		row.ResponseDigest, row.ResponseBytes, row.ReservationExpiresAt,
-		row.CommittedAt, row.ReleasedAt, row.ExpiredAt, row.CreatedAt, row.UpdatedAt,
-	)
-}
-
 func usageFromModel(row dbgen.BillingUsageCharge) (UsageCharge, error) {
-	return usageFromValues(
-		row.ID, row.ReservationOwner, row.UserID, row.ApiKeyPrefix,
-		row.ChainID, row.Method, row.Operation,
-		row.ResourceDigest, row.AmountAtomic, row.State, row.FailureCode,
-		row.ResponseDigest, row.ResponseBytes, row.ReservationExpiresAt,
-		row.CommittedAt, row.ReleasedAt, row.ExpiredAt, row.CreatedAt, row.UpdatedAt,
-	)
-}
-
-func usageFromValues(
-	idValue, ownerValue, userValue pgtype.UUID,
-	apiKey string,
-	chainValue pgtype.Numeric,
-	method, operation string,
-	resourceBytes []byte,
-	amountValue pgtype.Numeric,
-	stateValue string,
-	failure *string,
-	responseBytes []byte,
-	responseLength *int64,
-	expiresValue, committedValue, releasedValue, expiredValue,
-	createdValue, updatedValue pgtype.Timestamptz,
-) (UsageCharge, error) {
-	id, err := uuidString(idValue)
+	id, err := uuidString(row.ID)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	owner, err := uuidString(ownerValue)
+	owner, err := uuidString(row.ReservationOwner)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	userID, err := uuidString(userValue)
+	userID, err := uuidString(row.UserID)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	chainID, err := uint64Numeric(chainValue)
-	if err != nil || !validAPIKeyPrefix(apiKey) ||
-		(method != http.MethodGet && method != http.MethodPost) || !validUsageOperation(operation) {
+	chainID, err := uint64Numeric(row.ChainID)
+	if err != nil || !validAPIKeyPrefix(row.ApiKeyPrefix) ||
+		(row.Method != http.MethodGet && row.Method != http.MethodPost) || !validUsageOperation(row.Operation) {
 		return UsageCharge{}, ErrIntegrity
 	}
-	resource, err := digestFromBytes(resourceBytes)
+	resource, err := digestFromBytes(row.ResourceDigest)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	amount, err := integerNumericString(amountValue)
+	amount, err := integerNumericString(row.AmountAtomic)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	state := UsageState(stateValue)
+	state := UsageState(row.State)
 	if !state.valid() {
 		return UsageCharge{}, ErrIntegrity
 	}
-	expiresAt, err := requiredTime(expiresValue)
+	expiresAt, err := requiredTime(row.ReservationExpiresAt)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	createdAt, err := requiredTime(createdValue)
+	createdAt, err := requiredTime(row.CreatedAt)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	updatedAt, err := requiredTime(updatedValue)
+	updatedAt, err := requiredTime(row.UpdatedAt)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
 	result := UsageCharge{
-		ID: id, Owner: owner, UserID: userID, APIKeyPrefix: apiKey,
-		ChainID: chainID, Method: method,
-		Operation: operation, ResourceDigest: resource, AmountAtomic: amount,
-		State: state, FailureCode: cloneString(failure), ResponseBytes: responseLength,
+		ID: id, Owner: owner, UserID: userID, APIKeyPrefix: row.ApiKeyPrefix,
+		ChainID: chainID, Method: row.Method,
+		Operation: row.Operation, ResourceDigest: resource, AmountAtomic: amount,
+		State: state, FailureCode: cloneString(row.FailureCode), ResponseBytes: row.ResponseBytes,
 		ReservationExpiresAt: expiresAt, CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}
-	if len(responseBytes) > 0 {
-		value, valueErr := digestFromBytes(responseBytes)
+	if len(row.ResponseDigest) > 0 {
+		value, valueErr := digestFromBytes(row.ResponseDigest)
 		if valueErr != nil {
 			return UsageCharge{}, ErrIntegrity
 		}
 		result.ResponseDigest = &value
 	}
-	result.CommittedAt, err = strictOptionalTime(committedValue)
+	result.CommittedAt, err = strictOptionalTime(row.CommittedAt)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	result.ReleasedAt, err = strictOptionalTime(releasedValue)
+	result.ReleasedAt, err = strictOptionalTime(row.ReleasedAt)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	result.ExpiredAt, err = strictOptionalTime(expiredValue)
+	result.ExpiredAt, err = strictOptionalTime(row.ExpiredAt)
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
