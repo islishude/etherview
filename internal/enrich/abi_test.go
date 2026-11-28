@@ -462,6 +462,20 @@ func TestABIDecodeBudgetIsSharedAcrossSelectorCandidates(t *testing.T) {
 	if result.Status != DecodeMalformed || !strings.Contains(result.Warning, ErrABIDecodeLimit.Error()) {
 		t.Fatalf("result=%+v", result)
 	}
+	// Two scalar candidates fit exactly when both receive one node.
+	limits.MaxDecodeNodes = 2
+	registry, err = NewABIRegistryWithLimits(limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceSignatureDatabase), []byte(collisionABI)); err != nil {
+		t.Fatal(err)
+	}
+	result = registry.DecodeCalldata(identity, append(selectorBytes("burn(uint256)"), make([]byte, 32)...))
+	if result.Status != DecodeAmbiguous || len(result.Candidates) != 2 {
+		t.Fatalf("at the two-node boundary: %+v", result)
+	}
+
 }
 
 func TestBuiltinErrorsRemainDecoderLocal(t *testing.T) {
