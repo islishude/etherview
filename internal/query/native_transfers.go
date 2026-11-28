@@ -61,10 +61,7 @@ func (r *PostgresReader) NativeTransfers(ctx context.Context, request publicquer
 		return page, err
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return page, err
-	}
+	chain := r.chainNumeric
 	q := dbgen.New(tx)
 	cursor := nativeTransferCursor{Version: 1, ChainID: r.chainID, IndexStart: r.startBlock, Address: request.Address, TransactionHash: request.TransactionHash}
 	if request.Cursor == "" {

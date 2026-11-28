@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	dbaccess "github.com/islishude/etherview/internal/db"
 	pgx "github.com/jackc/pgx/v5"
 
@@ -65,15 +63,11 @@ func (r *PostgresReader) BlockTransactions(
 	}
 
 	rows, err := func() ([]dbgen.ListBlockTransactionsRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return nil, err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
 		if limit+1 < -2147483648 || limit+1 > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).ListBlockTransactions(ctx, dbgen.ListBlockTransactionsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: blockHash.Bytes(), TxIndex: cursor.AfterIndex, Limit: int32(limit + 1)})
+		return dbgen.New(tx).ListBlockTransactions(ctx, dbgen.ListBlockTransactionsParams{ChainID: r.chainNumeric, BlockNumber: queryValue1, BlockHash: blockHash.Bytes(), TxIndex: cursor.AfterIndex, Limit: int32(limit + 1)})
 	}()
 	if err != nil {
 		return nil, "", fmt.Errorf("query block transaction page: %w", err)
@@ -125,11 +119,7 @@ func (r *PostgresReader) resolveBlockTransactionTarget(
 		var numberText string
 		var hashBytes []byte
 		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(r.chainID); err != nil {
-				return err
-			}
-			queryRow, err := dbgen.New(tx).GetBlockTransactionTargetByHash(ctx, queryValue0, hash.Bytes())
+			queryRow, err := dbgen.New(tx).GetBlockTransactionTargetByHash(ctx, r.chainNumeric, hash.Bytes())
 			if err != nil {
 				return err
 			}
@@ -163,12 +153,8 @@ func (r *PostgresReader) resolveBlockTransactionTarget(
 	var numberText string
 	var hashBytes []byte
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(number)
-		queryRow, err := dbgen.New(tx).GetBlockTransactionTargetByNumber(ctx, queryValue0, queryValue1)
+		queryRow, err := dbgen.New(tx).GetBlockTransactionTargetByNumber(ctx, r.chainNumeric, queryValue1)
 		if err != nil {
 			return err
 		}
@@ -211,12 +197,8 @@ func (r *PostgresReader) validateBlockTransactionCursor(
 	}
 	var exists bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
-		queryRow, err := dbgen.New(tx).ValidateBlockTransactionCursor(ctx, queryValue0, queryValue1, blockHash.Bytes())
+		queryRow, err := dbgen.New(tx).ValidateBlockTransactionCursor(ctx, r.chainNumeric, queryValue1, blockHash.Bytes())
 		if err != nil {
 			return err
 		}

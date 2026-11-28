@@ -74,10 +74,7 @@ func (r *PostgresReader) AddressTransactions(
 		}
 	}
 
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return nil, "", err
-	}
+	chain := r.chainNumeric
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.QueryListTransactionsWithMethodFirstRow
 	if encodedCursor == "" {

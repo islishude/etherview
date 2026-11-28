@@ -14,7 +14,6 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type genesisCursor struct {
@@ -33,17 +32,13 @@ func (r *PostgresReader) GenesisAccounts(
 	if limit <= 0 || limit > 100 {
 		return nil, "", fmt.Errorf("genesis account limit %d is outside 1..100", limit)
 	}
-	chainInteger, ok := new(big.Int).SetString(r.chainID, 10)
-	if !ok || chainInteger.Sign() <= 0 {
-		return nil, "", errors.New("query reader chain ID is invalid")
-	}
 	var (
 		imported dbgen.GetGenesisImportRow
 		rows     []dbgen.ListGenesisAccountsRow
 	)
 	err := dbaccess.WithQueries(ctx, r.db, func(queries *dbgen.Queries) error {
 		var err error
-		imported, err = queries.GetGenesisImport(ctx, pgtype.Numeric{Int: chainInteger, Valid: true})
+		imported, err = queries.GetGenesisImport(ctx, r.chainNumeric)
 		if err != nil {
 			return err
 		}
@@ -58,7 +53,7 @@ func (r *PostgresReader) GenesisAccounts(
 			return err
 		}
 		rows, err = queries.ListGenesisAccounts(ctx, dbgen.ListGenesisAccountsParams{
-			ChainID:   pgtype.Numeric{Int: chainInteger, Valid: true},
+			ChainID:   r.chainNumeric,
 			BlockHash: imported.BlockHash, AfterAddress: after,
 			PageLimit: int32(limit + 1),
 		})

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -189,10 +188,7 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 	if err != nil {
 		return ProxyDetail{}, fmt.Errorf("invalid proxy address: %w", err)
 	}
-	chainID, err := r.chainNumeric()
-	if err != nil {
-		return ProxyDetail{}, err
-	}
+	chainID := r.chainNumeric
 	result := ProxyDetail{Address: address.Hex(), Evidence: []ProxyEvidence{}}
 	cwiaAnalysis := cwiaargs.UnavailableAnalysis()
 	cwiaResolution := ""
@@ -333,10 +329,7 @@ func (r *PostgresReader) ProxyUpgrades(
 	if err != nil {
 		return ProxyUpgradePage{}, err
 	}
-	chainID, err := r.chainNumeric()
-	if err != nil {
-		return ProxyUpgradePage{}, err
-	}
+	chainID := r.chainNumeric
 	result := ProxyUpgradePage{ProxyAddress: address.Hex(), Items: []ProxyUpgrade{}}
 	err = r.withProxyReadTransaction(ctx, func(queries *dbgen.Queries) error {
 		if err := r.prepareProxyHistorySnapshot(ctx, queries, chainID, address, encodedCursor, &cursor); err != nil {
@@ -409,10 +402,7 @@ func (r *PostgresReader) ProxyInitializations(
 	if err != nil {
 		return ProxyInitializationPage{}, err
 	}
-	chainID, err := r.chainNumeric()
-	if err != nil {
-		return ProxyInitializationPage{}, err
-	}
+	chainID := r.chainNumeric
 	result := ProxyInitializationPage{ContractAddress: address.Hex(), Items: []ProxyInitialization{}}
 	err = r.withProxyReadTransaction(ctx, func(queries *dbgen.Queries) error {
 		if err := r.prepareProxyHistorySnapshot(ctx, queries, chainID, address, encodedCursor, &cursor); err != nil {
@@ -487,10 +477,7 @@ func (r *PostgresReader) DiamondCuts(
 	if err != nil {
 		return DiamondCutPage{}, err
 	}
-	chainID, err := r.chainNumeric()
-	if err != nil {
-		return DiamondCutPage{}, err
-	}
+	chainID := r.chainNumeric
 	result := DiamondCutPage{DiamondAddress: address.Hex(), Items: []DiamondCut{}}
 	err = r.withProxyReadTransaction(ctx, func(queries *dbgen.Queries) error {
 		if err := r.prepareProxyHistorySnapshot(ctx, queries, chainID, address, encodedCursor, &cursor); err != nil {
@@ -571,14 +558,6 @@ func (r *PostgresReader) DiamondCuts(
 		return DiamondCutPage{}, fmt.Errorf("query DiamondCut history: %w", err)
 	}
 	return result, nil
-}
-
-func (r *PostgresReader) chainNumeric() (pgtype.Numeric, error) {
-	value, ok := new(big.Int).SetString(r.chainID, 10)
-	if !ok || value.Sign() <= 0 {
-		return pgtype.Numeric{}, errors.New("query reader chain ID is invalid")
-	}
-	return pgtype.Numeric{Int: value, Valid: true}, nil
 }
 
 func (r *PostgresReader) withProxyReadTransaction(

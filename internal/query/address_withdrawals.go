@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	dbaccess "github.com/islishude/etherview/internal/db"
 	pgx "github.com/jackc/pgx/v5"
 
@@ -71,10 +69,7 @@ func (r *PostgresReader) AddressWithdrawals(
 		}
 	}
 
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return nil, "", err
-	}
+	chain := r.chainNumeric
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.ListAddressWithdrawalsFirstRow
 	if encodedCursor == "" {
@@ -192,14 +187,10 @@ func (r *PostgresReader) validateAddressWithdrawalCursor(
 	}
 	var valid bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
 		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeIndex)
 		queryValue3 := dbaccess.NumericFromUint64(cursor.BeforeBlockNumber)
-		queryRow, err := dbgen.New(tx).ValidateAddressWithdrawalCursor(ctx, dbgen.ValidateAddressWithdrawalCursorParams{ChainID: queryValue0, SnapshotNumber: queryValue1, SnapshotHash: snapshotHash.Bytes(), Address: address.Bytes(), BeforeIndex: queryValue2, BeforeNumber: queryValue3, BeforeHash: beforeHash.Bytes()})
+		queryRow, err := dbgen.New(tx).ValidateAddressWithdrawalCursor(ctx, dbgen.ValidateAddressWithdrawalCursorParams{ChainID: r.chainNumeric, SnapshotNumber: queryValue1, SnapshotHash: snapshotHash.Bytes(), Address: address.Bytes(), BeforeIndex: queryValue2, BeforeNumber: queryValue3, BeforeHash: beforeHash.Bytes()})
 		if err != nil {
 			return err
 		}

@@ -61,10 +61,7 @@ func (r *PostgresReader) BlockRequests(ctx context.Context, id, filter, encoded 
 	if !r.consensus.Enabled {
 		return result, "", nil
 	}
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return result, "", err
-	}
+	chain := r.chainNumeric
 	q := dbgen.New(tx)
 	row, err := q.RequestsReadSet(ctx, chain, hash.Bytes())
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -52,11 +52,7 @@ func (r *PostgresReader) currentBlockCursor(ctx context.Context, tx pgx.Tx) (blo
 	var numberText string
 	var hashBytes []byte
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, queryValue0)
+		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, r.chainNumeric)
 		if err != nil {
 			return err
 		}
@@ -97,13 +93,9 @@ func (r *PostgresReader) validateBlockCursor(ctx context.Context, tx pgx.Tx, cur
 	}
 	var valid bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
 		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeNumber)
-		queryRow, err := dbgen.New(tx).ValidateBlockCursor(ctx, dbgen.ValidateBlockCursorParams{ChainID: queryValue0, SnapshotNumber: queryValue1, SnapshotHash: snapshotHash.Bytes(), BoundaryNumber: queryValue2, BoundaryHash: beforeHash.Bytes()})
+		queryRow, err := dbgen.New(tx).ValidateBlockCursor(ctx, dbgen.ValidateBlockCursorParams{ChainID: r.chainNumeric, SnapshotNumber: queryValue1, SnapshotHash: snapshotHash.Bytes(), BoundaryNumber: queryValue2, BoundaryHash: beforeHash.Bytes()})
 		if err != nil {
 			return err
 		}
@@ -130,14 +122,10 @@ func (r *PostgresReader) searchHash(
 	userOperations userOperationSearchSnapshot,
 ) ([]gen.SearchResult, error) {
 	rows, err := func() ([]dbgen.QuerySearchHashRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return nil, err
-		}
 		if limit < -2147483648 || limit > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(queryer).QuerySearchHash(ctx, dbgen.QuerySearchHashParams{ChainID: queryValue0, Hash: hash.Bytes(), ValidFromGeneration: generation, Limit: int32(limit)})
+		return dbgen.New(queryer).QuerySearchHash(ctx, dbgen.QuerySearchHashParams{ChainID: r.chainNumeric, Hash: hash.Bytes(), ValidFromGeneration: generation, Limit: int32(limit)})
 	}()
 	if err != nil {
 		return nil, fmt.Errorf("search hash: %w", err)
@@ -179,12 +167,8 @@ func (r *PostgresReader) searchHash(
 	if r.userOperations && userOperations.available {
 		var userOpHash, sender []byte
 		err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(r.chainID); err != nil {
-				return err
-			}
 			queryValue1 := dbaccess.NumericFromUint64(userOperations.end)
-			queryRow, err := dbgen.New(queryer).ERC4337SearchUserOperation(ctx, dbgen.ERC4337SearchUserOperationParams{ChainID: queryValue0, ConfigurationDigest: r.userOperationDigest, UserOpHash: hash[:], SnapshotNumber: queryValue1})
+			queryRow, err := dbgen.New(queryer).ERC4337SearchUserOperation(ctx, dbgen.ERC4337SearchUserOperationParams{ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest, UserOpHash: hash[:], SnapshotNumber: queryValue1})
 			if err != nil {
 				return err
 			}
@@ -222,12 +206,8 @@ func (r *PostgresReader) searchBlockNumber(
 	var label string
 	var rank int64
 	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(height)
-		queryRow, err := dbgen.New(queryer).QuerySearchBlockNumber(ctx, queryValue0, queryValue1, generation)
+		queryRow, err := dbgen.New(queryer).QuerySearchBlockNumber(ctx, r.chainNumeric, queryValue1, generation)
 		if err != nil {
 			return err
 		}
@@ -283,15 +263,11 @@ func (r *PostgresReader) searchText(
 			canonicalSearchBoundaryKey(boundary.AfterKey)
 	}
 	rows, err := func() ([]dbgen.QuerySearchTextRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return nil, err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(snapshotNumber)
 		if limit < -2147483648 || limit > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(queryer).QuerySearchText(ctx, dbgen.QuerySearchTextParams{ChainID: queryValue0, SearchTerm: strings.ToLower(value), MaxBlockNumber: queryValue1, ValidFromGeneration: generation, HasCursor: hasBoundary, MaxRank: int64(afterRank), MinKind: afterKind, MinKey: afterKey, Limit: int32(limit), NamePolicy: r.namePolicy.Bytes()})
+		return dbgen.New(queryer).QuerySearchText(ctx, dbgen.QuerySearchTextParams{ChainID: r.chainNumeric, SearchTerm: strings.ToLower(value), MaxBlockNumber: queryValue1, ValidFromGeneration: generation, HasCursor: hasBoundary, MaxRank: int64(afterRank), MinKind: afterKind, MinKey: afterKey, Limit: int32(limit), NamePolicy: r.namePolicy.Bytes()})
 	}()
 	if err != nil {
 		return nil, fmt.Errorf("search indexed names and labels: %w", err)
@@ -359,12 +335,8 @@ func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cu
 	}
 	var valid bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
-		queryRow, err := dbgen.New(tx).ValidateSearchCursor(ctx, dbgen.ValidateSearchCursorParams{ChainID: queryValue0, Number: queryValue1, BlockHash: hash.Bytes(), MinGeneration: cursor.Generation})
+		queryRow, err := dbgen.New(tx).ValidateSearchCursor(ctx, dbgen.ValidateSearchCursorParams{ChainID: r.chainNumeric, Number: queryValue1, BlockHash: hash.Bytes(), MinGeneration: cursor.Generation})
 		if err != nil {
 			return err
 		}
@@ -390,11 +362,7 @@ func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cu
 		if err := func() error {
 			queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
 			queryValue1 := dbaccess.NumericFromUint64(cursor.UserOperationSnapshotEnd)
-			var queryValue2 pgtype.Numeric
-			if err := queryValue2.Scan(r.chainID); err != nil {
-				return err
-			}
-			queryRow, err := dbgen.New(tx).ERC4337ValidateSnapshot(ctx, dbgen.ERC4337ValidateSnapshotParams{IndexStart: queryValue0, SnapshotNumber: queryValue1, SnapshotHash: userOperationHash[:], ChainID: queryValue2, ConfigurationDigest: r.userOperationDigest})
+			queryRow, err := dbgen.New(tx).ERC4337ValidateSnapshot(ctx, dbgen.ERC4337ValidateSnapshotParams{IndexStart: queryValue0, SnapshotNumber: queryValue1, SnapshotHash: userOperationHash[:], ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest})
 			if err != nil {
 				return err
 			}

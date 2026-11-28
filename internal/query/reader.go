@@ -60,6 +60,7 @@ type PostgresReader struct {
 	blobArchive         consensus.Archive
 	db                  dbaccess.Database
 	chainID             string
+	chainNumeric        pgtype.Numeric
 	startBlock          uint64
 	latestBlock         LatestBlockFunc
 	runtimeStatus       RuntimeStatusFunc
@@ -98,6 +99,7 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 		consensus: options.Consensus, blobArchive: options.BlobArchive,
 		db:            db,
 		chainID:       strconv.FormatUint(options.ChainID, 10),
+		chainNumeric:  dbaccess.NumericFromUint64(options.ChainID),
 		startBlock:    options.StartBlock,
 		latestBlock:   options.LatestBlock,
 		runtimeStatus: options.RuntimeStatus,
@@ -135,11 +137,7 @@ func (r *PostgresReader) status(
 	var contiguousHash, checkpointHash, highestHash []byte
 	var safeHeight, finalizedHeight, traceState pgtype.Text
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(queryer).QueryStatusState(ctx, queryValue0)
+		queryRow, err := dbgen.New(queryer).QueryStatusState(ctx, r.chainNumeric)
 		if err != nil {
 			return err
 		}
@@ -256,11 +254,7 @@ func (r *PostgresReader) status(
 		var coveredHash []byte
 		err = func() error {
 			queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(r.chainID); err != nil {
-				return err
-			}
-			queryRow, err := dbgen.New(queryer).ERC4337CurrentSnapshot(ctx, queryValue0, queryValue1, r.userOperationDigest)
+			queryRow, err := dbgen.New(queryer).ERC4337CurrentSnapshot(ctx, queryValue0, r.chainNumeric, r.userOperationDigest)
 			if err != nil {
 				return err
 			}
@@ -346,10 +340,7 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 		}
 	}
 
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return nil, "", err
-	}
+	chain := r.chainNumeric
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.QueryListBlocksFirstRow
 	if encodedCursor == "" {
@@ -414,10 +405,7 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 }
 
 func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Block, error) {
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return gen.Block{}, err
-	}
+	chain := r.chainNumeric
 	queries := dbgen.New(r.db)
 	var stored dbgen.QueryListBlocksFirstRow
 	forceCanonical := true
@@ -472,10 +460,7 @@ func (r *PostgresReader) Transaction(ctx context.Context, value string) (gen.Tra
 	if err != nil {
 		return gen.Transaction{}, err
 	}
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return gen.Transaction{}, err
-	}
+	chain := r.chainNumeric
 	row, err := dbgen.New(r.db).WithTx(tx).QueryTransactionByHash(ctx, chain, hash.Bytes())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gen.Transaction{}, publicquery.ErrNotFound
@@ -544,11 +529,7 @@ func (r *PostgresReader) search(
 	}
 	var generation, minGeneration int64
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).GetCurrentSearchGeneration(ctx, queryValue0)
+		queryRow, err := dbgen.New(tx).GetCurrentSearchGeneration(ctx, r.chainNumeric)
 		if err != nil {
 			return err
 		}
@@ -572,11 +553,7 @@ func (r *PostgresReader) search(
 	var namesValidUntil int64
 	if r.namePolicy != (common.Hash{}) {
 		namePolicy = r.namePolicy.Hex()
-		var chain pgtype.Numeric
-		if err = chain.Scan(r.chainID); err != nil {
-			return nil, "", err
-		}
-		fence, e := dbgen.New(tx).ReadENSDirectoryFence(ctx, chain, r.namePolicy.Bytes())
+		fence, e := dbgen.New(tx).ReadENSDirectoryFence(ctx, r.chainNumeric, r.namePolicy.Bytes())
 		if e != nil {
 			return nil, "", e
 		}

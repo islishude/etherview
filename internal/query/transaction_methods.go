@@ -98,13 +98,7 @@ func (r *PostgresReader) projectTransactionMethods(
 	if err != nil {
 		return fmt.Errorf("encode transaction selector requests: %w", err)
 	}
-	rows, err := func() ([]dbgen.QueryTransactionSelectorCandidatesRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return nil, err
-		}
-		return dbgen.New(tx).QueryTransactionSelectorCandidates(ctx, int64(maxSelectorCandidatesPerTransaction+1), encoded, queryValue0)
-	}()
+	rows, err := dbgen.New(tx).QueryTransactionSelectorCandidates(ctx, int64(maxSelectorCandidatesPerTransaction+1), encoded, r.chainNumeric)
 	if err != nil {
 		return fmt.Errorf("query verified transaction selector candidates: %w", err)
 	}

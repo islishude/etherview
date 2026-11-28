@@ -72,10 +72,7 @@ func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string,
 		}
 	}
 
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return nil, "", err
-	}
+	chain := r.chainNumeric
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.QueryListTransactionsWithMethodFirstRow
 	if encodedCursor == "" {
@@ -191,11 +188,7 @@ func (r *PostgresReader) currentTransactionCursor(ctx context.Context, tx pgx.Tx
 	var numberText string
 	var hashBytes []byte
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, queryValue0)
+		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, r.chainNumeric)
 		if err != nil {
 			return err
 		}
@@ -240,16 +233,12 @@ func (r *PostgresReader) validateTransactionCursor(ctx context.Context, tx pgx.T
 	}
 	var valid bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
 		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeBlockNumber)
 		if cursor.BeforeTxIndex > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}
-		queryRow, err := dbgen.New(tx).QueryValidateTransactionCursor(ctx, dbgen.QueryValidateTransactionCursorParams{ChainID: queryValue0, Number: queryValue1, BlockHash: snapshotHash.Bytes(), BlockNumber: queryValue2, BlockHash2: beforeBlockHash.Bytes(), TxIndex: int64(cursor.BeforeTxIndex), TxHash: beforeTxHash.Bytes()})
+		queryRow, err := dbgen.New(tx).QueryValidateTransactionCursor(ctx, dbgen.QueryValidateTransactionCursorParams{ChainID: r.chainNumeric, Number: queryValue1, BlockHash: snapshotHash.Bytes(), BlockNumber: queryValue2, BlockHash2: beforeBlockHash.Bytes(), TxIndex: int64(cursor.BeforeTxIndex), TxHash: beforeTxHash.Bytes()})
 		if err != nil {
 			return err
 		}

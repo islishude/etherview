@@ -37,15 +37,11 @@ func (r *PostgresReader) HasAddressDelegationHistory(
 
 	var referenceCanonical, hasHistory bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(fmt.Sprint(referenceNumber)); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).GetAddressDelegationHistory(ctx, dbgen.GetAddressDelegationHistoryParams{ChainID: queryValue0, ReferenceNumber: queryValue1, ReferenceHash: referenceHash.Bytes(), Authority: address.Bytes()})
+		queryRow, err := dbgen.New(tx).GetAddressDelegationHistory(ctx, dbgen.GetAddressDelegationHistoryParams{ChainID: r.chainNumeric, ReferenceNumber: queryValue1, ReferenceHash: referenceHash.Bytes(), Authority: address.Bytes()})
 		if err != nil {
 			return err
 		}

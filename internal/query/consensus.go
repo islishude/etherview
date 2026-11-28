@@ -24,10 +24,7 @@ func (r *PostgresReader) consensusSlots(ctx context.Context, q dbgen.DBTX, block
 	for i, b := range blocks {
 		hashes[i] = common.FromHex(b.Hash)
 	}
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return err
-	}
+	chain := r.chainNumeric
 	rows, err := dbgen.New(q).ConsensusSlots(ctx, chain, hashes)
 	if err != nil {
 		return err
@@ -54,10 +51,7 @@ func (r *PostgresReader) consensusOverview(ctx context.Context, q dbgen.DBTX) *g
 	}
 	result := gen.ConsensusOverview{State: gen.ConsensusStatePending, Stale: true, BlobsEnabled: r.consensus.Blobs.Enabled}
 	defer func() { r.consensusBlobHealth(ctx, q, &result) }()
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return &result
-	}
+	chain := r.chainNumeric
 	row, err := dbgen.New(q).ConsensusReadOverview(ctx, chain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &result
@@ -84,10 +78,7 @@ func (r *PostgresReader) consensusOverview(ctx context.Context, q dbgen.DBTX) *g
 	return &result
 }
 func (r *PostgresReader) consensusState(ctx context.Context, hash, stage string) (gen.ConsensusState, *string, error) {
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return "", nil, err
-	}
+	chain := r.chainNumeric
 	row, err := dbgen.New(r.db).ConsensusStageState(ctx, chain, common.FromHex(hash), stage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gen.ConsensusStatePending, nil, nil
@@ -110,10 +101,7 @@ func (r *PostgresReader) BlockConsensus(ctx context.Context, id string) (gen.Con
 	if !r.consensus.Enabled {
 		return result, nil
 	}
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return result, err
-	}
+	chain := r.chainNumeric
 	row, err := dbgen.New(r.db).ConsensusReadObservation(ctx, chain, common.FromHex(block.Hash))
 	if errors.Is(err, pgx.ErrNoRows) {
 		result.State, result.Code, err = r.consensusState(ctx, block.Hash, "consensus")
@@ -149,10 +137,7 @@ func (r *PostgresReader) BlockBlobs(ctx context.Context, id string) (gen.BlockBl
 	if !r.consensus.Blobs.Enabled {
 		return result, nil
 	}
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return result, err
-	}
+	chain := r.chainNumeric
 	row, err := dbgen.New(r.db).ConsensusReadManifest(ctx, chain, common.FromHex(block.Hash))
 	if errors.Is(err, pgx.ErrNoRows) {
 		result.State, result.Code, err = r.consensusState(ctx, block.Hash, "blob")
@@ -189,10 +174,7 @@ func (r *PostgresReader) BlobContent(ctx context.Context, hash string, index uin
 	if err != nil || !isHash {
 		return nil, publicquery.ErrInvalidInput
 	}
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return nil, err
-	}
+	chain := r.chainNumeric
 	row, err := dbgen.New(r.db).ConsensusReadManifest(ctx, chain, parsed[:])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, publicquery.ErrUnavailable
@@ -233,10 +215,7 @@ func (r *PostgresReader) consensusBlobHealth(ctx context.Context, q dbgen.DBTX, 
 		return
 	}
 	result.BlobState = gen.ConsensusStatePending
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return
-	}
+	chain := r.chainNumeric
 	row, err := dbgen.New(q).ConsensusBlobHealth(ctx, chain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return

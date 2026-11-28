@@ -52,11 +52,7 @@ func (r *PostgresReader) HomeSnapshot(ctx context.Context) (publicquery.HomeSnap
 func (r *PostgresReader) homeEventID(ctx context.Context, tx pgx.Tx) (uint64, error) {
 	var id pgtype.Int8
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).GetHomeRuntimeEventID(ctx, queryValue0)
+		queryRow, err := dbgen.New(tx).GetHomeRuntimeEventID(ctx, r.chainNumeric)
 		if err != nil {
 			return err
 		}
@@ -79,11 +75,7 @@ func (r *PostgresReader) transactionRuntimeStatus(tx pgx.Tx) RuntimeStatusFunc {
 		var latest, indexed, highest pgtype.Text
 		var status RuntimeStatus
 		err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(r.chainID); err != nil {
-				return err
-			}
-			queryRow, err := dbgen.New(tx).GetHomeRuntimeStatus(ctx, queryValue0)
+			queryRow, err := dbgen.New(tx).GetHomeRuntimeStatus(ctx, r.chainNumeric)
 			if err != nil {
 				return err
 			}
@@ -147,11 +139,7 @@ func (r *PostgresReader) homeActivity(
 	var tipNumberText string
 	var tipHash []byte
 	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, queryValue0)
+		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, r.chainNumeric)
 		if err != nil {
 			return err
 		}
@@ -174,10 +162,6 @@ func (r *PostgresReader) homeActivity(
 	}
 
 	blockRows, err := func() ([]dbgen.QueryListBlocksFirstRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return nil, err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(tipNumberText); err != nil {
 			return nil, err
@@ -185,7 +169,7 @@ func (r *PostgresReader) homeActivity(
 		if homeSnapshotLimit < -2147483648 || homeSnapshotLimit > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).QueryListBlocksFirst(ctx, queryValue0, queryValue1, int32(homeSnapshotLimit))
+		return dbgen.New(tx).QueryListBlocksFirst(ctx, r.chainNumeric, queryValue1, int32(homeSnapshotLimit))
 	}()
 	if err != nil {
 		return nil, nil, fmt.Errorf("query home blocks: %w", err)
@@ -201,10 +185,6 @@ func (r *PostgresReader) homeActivity(
 	}
 
 	transactionRows, err := func() ([]dbgen.QueryListTransactionsFirstRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return nil, err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(tipNumberText); err != nil {
 			return nil, err
@@ -212,7 +192,7 @@ func (r *PostgresReader) homeActivity(
 		if homeSnapshotLimit < -2147483648 || homeSnapshotLimit > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).QueryListTransactionsFirst(ctx, queryValue0, queryValue1, int32(homeSnapshotLimit))
+		return dbgen.New(tx).QueryListTransactionsFirst(ctx, r.chainNumeric, queryValue1, int32(homeSnapshotLimit))
 	}()
 	if err != nil {
 		return nil, nil, fmt.Errorf("query home transactions: %w", err)

@@ -55,15 +55,11 @@ func (r *PostgresReader) AddressOrigin(
 
 	var canonical bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(fmt.Sprint(referenceNumber)); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).QueryAddressOriginReference(ctx, queryValue0, queryValue1, referenceHash.Bytes())
+		queryRow, err := dbgen.New(tx).QueryAddressOriginReference(ctx, r.chainNumeric, queryValue1, referenceHash.Bytes())
 		if err != nil {
 			return err
 		}
@@ -78,11 +74,7 @@ func (r *PostgresReader) AddressOrigin(
 
 	var genesis bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).QueryGenesisAddressOrigin(ctx, queryValue0, address.Bytes())
+		queryRow, err := dbgen.New(tx).QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes())
 		if err != nil {
 			return err
 		}
@@ -104,10 +96,7 @@ func (r *PostgresReader) AddressOrigin(
 	var sourceBytes, transactionHashBytes, blockHashBytes []byte
 	var originKind string
 	var withdrawalIndex pgtype.Text
-	chain, err := r.chainNumeric()
-	if err != nil {
-		return gen.AddressOrigin{}, err
-	}
+	chain := r.chainNumeric
 	queries := dbgen.New(r.db).WithTx(tx)
 	if accountType == gen.AddressSummaryTypeContract {
 		row, queryErr := queries.QueryFirstContractOrigin(ctx, chain, dbaccess.NumericFromUint64(referenceNumber), address.Bytes())
@@ -137,15 +126,11 @@ func (r *PostgresReader) AddressOrigin(
 
 	var complete bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(r.chainID); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(fmt.Sprint(coverageEnd)); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).QueryAddressOriginCoverage(ctx, queryValue1, queryValue0)
+		queryRow, err := dbgen.New(tx).QueryAddressOriginCoverage(ctx, queryValue1, r.chainNumeric)
 		if err != nil {
 			return err
 		}
