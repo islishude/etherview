@@ -1,8 +1,24 @@
 import { getAuthSession } from "./auth";
 import { listPushSubscriptions } from "./watchlist";
-import { endpointHash, withPushLock } from "./browserPush";
 
 import pushWorkerURL from "@/workers/push-sw.ts?worker&url";
+
+export function browserPushSupported() {
+  return (
+    window.isSecureContext &&
+    "serviceWorker" in navigator &&
+    "PushManager" in window &&
+    "Notification" in window
+  );
+}
+export async function withPushLock<T>(operation: () => Promise<T>): Promise<T> {
+  if ("locks" in navigator) return navigator.locks.request("etherview-browser-push", operation);
+  return operation();
+}
+export async function endpointHash(endpoint: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export async function clearBrowserPush(expectedCSRF: string) {
   if (!("serviceWorker" in navigator)) return;

@@ -19,8 +19,8 @@ import {
   clearBrowserPush,
   endpointHash,
   withPushLock,
-  usePushSessionExpired,
-} from "@/api/browserPush";
+} from "@/api/browserPushOperations";
+import { usePushSessionExpired } from "@/api/browserPush";
 
 import pushWorkerURL from "@/workers/push-sw.ts?worker&url";
 

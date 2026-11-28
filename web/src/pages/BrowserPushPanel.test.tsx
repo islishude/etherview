@@ -8,7 +8,7 @@ import {
   savePushSubscription,
   deletePushSubscription,
 } from "@/api/watchlist";
-import { endpointHash } from "@/api/browserPush";
+import { endpointHash } from "@/api/browserPushOperations";
 
 vi.mock("@/auth/AuthProvider", () => ({
   useAuth: () => ({

@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "@/auth/AuthProvider";
 import { getAuthSession, type AuthSession } from "./auth";
 import { listPushSubscriptions } from "./watchlist";
-import { BrowserPushLifetime, endpointHash } from "./browserPush";
+import { BrowserPushLifetime } from "./browserPush";
+import { endpointHash } from "./browserPushOperations";
 
 vi.mock("@/auth/AuthProvider", () => ({ useAuth: vi.fn() }));
 vi.mock("./auth", () => ({ getAuthSession: vi.fn() }));
