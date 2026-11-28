@@ -3,16 +3,53 @@ import { relative } from "node:path";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { brandingPlugin } from "./scripts/branding.ts";
 
 const KiB = 1024;
+
+function applicationDependencyCycles(): Plugin {
+  return {
+    name: "application-dependency-cycles",
+    apply: "build",
+    generateBundle() {
+      const root = this.environment.config.root;
+      const modules = new Set(
+        [...this.getModuleIds()].filter((id) => {
+          const path = relative(root, id).replaceAll("\\", "/");
+          return path.startsWith("src/") && /\.[cm]?[jt]sx?$/u.test(path);
+        }),
+      );
+      const visited = new Set<string>();
+      const active = new Set<string>();
+      const visit = (id: string) => {
+        if (active.has(id)) {
+          const chain = [...active, id].map((module) => relative(root, module));
+          this.error(`application dependency cycle: ${chain.join(" -> ")}`);
+        }
+        if (visited.has(id)) return;
+        visited.add(id);
+        active.add(id);
+        const info = this.getModuleInfo(id);
+        if (info) {
+          for (const dependency of [...info.importedIds, ...info.dynamicallyImportedIds]) {
+            if (modules.has(dependency)) visit(dependency);
+          }
+        }
+        active.delete(id);
+      };
+      for (const id of modules) visit(id);
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
     brandingPlugin(),
     tailwindcss(),
     react(),
+    applicationDependencyCycles(),
     {
       name: "detail-route-module-evidence",
       generateBundle(_options, bundle) {
@@ -43,6 +80,7 @@ export default defineConfig({
     },
   },
   worker: {
+    plugins: () => [applicationDependencyCycles()],
     format: "es",
     // Root-level entries give service workers root scope without production header overrides.
     rolldownOptions: { output: { entryFileNames: "[name].js" } },
