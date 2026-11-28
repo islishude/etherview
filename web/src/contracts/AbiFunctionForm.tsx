@@ -1,3 +1,4 @@
+import type { Translate } from "@/i18n/labels";
 import { Badge } from "@/components/ui/badge";
 import { Alert } from "@/components/ui/alert";
 import { Label } from "@/components/ui/label";
@@ -689,8 +690,6 @@ function bindingChanged(error: unknown): boolean {
     ["BINDING_CHANGED", "TARGET_CHANGED", "FRESH_PROXY_REQUIRED"].includes(error.code)
   );
 }
-
-type Translate = ReturnType<typeof useTranslation>["t"];
 
 function interactionErrorMessage(error: unknown, t: Translate): string {
   if (error instanceof WalletBoundaryError) {

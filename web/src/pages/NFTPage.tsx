@@ -20,15 +20,8 @@ import { formatInteger } from "@/components/format";
 import { CopyButton } from "@/components/CopyButton";
 import { AddressIdentity } from "@/ens/AddressIdentity";
 import { QueryNotice } from "@/components/QueryNotice";
-import {
-  Detail,
-  DetailList,
-  Page,
-  confidenceLabel,
-  isNFTStandard,
-  tokenStandardLabel,
-  type Translate,
-} from "./pages";
+import { Detail, DetailList, Page, isNFTStandard } from "./pages";
+import { confidenceLabel, tokenStandardLabel, type Translate } from "@/i18n/labels";
 
 export function NFTDetailPage({ address, tokenID }: { address: string; tokenID: string }) {
   const { i18n, t } = useTranslation();

@@ -1,3 +1,4 @@
+import type { Translate } from "@/i18n/labels";
 import { Pagination } from "@/components/ui/pagination";
 import "@/styles/verification.css";
 import { NavigationTabs, NavigationTab } from "@/components/ui/tabs";
@@ -46,7 +47,6 @@ import {
   type PublicProxyTarget,
   ProxySummary,
   hasProxyDetails,
-  type Translate,
   diamondCutActionLabel,
   proxyVerificationLabel,
   proxyManagementLabel,

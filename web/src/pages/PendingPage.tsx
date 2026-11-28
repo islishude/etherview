@@ -1,3 +1,4 @@
+import type { Translate } from "@/i18n/labels";
 import { Pagination } from "@/components/ui/pagination";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -361,8 +362,6 @@ function PendingUnavailablePanel({
     </section>
   );
 }
-
-type Translate = ReturnType<typeof useTranslation>["t"];
 
 function pendingStateLabel(value: string, t: Translate): string {
   switch (value) {

@@ -7,7 +7,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { BrowserVerificationJob, VerificationMatchDetails } from "@/api/types";
 import { QueryNotice } from "@/components/QueryNotice";
-import { verificationJobStatusLabel, verificationMatchLabel } from "./pages";
+import { verificationJobStatusLabel, verificationMatchLabel } from "@/i18n/labels";
 
 export function VerificationJobPanel({
   emptyMessage,

@@ -7,7 +7,7 @@ import { usePublicConfig } from "@/api/publicConfig";
 import { QueryNotice } from "@/components/QueryNotice";
 import { formatInteger } from "@/components/format";
 import NameCoverageNotice from "@/ens/NameCoverageNotice";
-import { stageLabel, stageStateLabel, featureLabel } from "./pages";
+import { stageLabel, stageStateLabel, featureLabel } from "@/i18n/labels";
 
 export function StatusPage() {
   return (

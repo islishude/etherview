@@ -4,13 +4,9 @@ import { UIIcon } from "@/components/UIIcon";
 import { useTransactionTrace } from "@/api/hooks";
 import { formatNativeAmount, shorten } from "@/components/format";
 import { QueryNotice } from "@/components/QueryNotice";
-import {
-  CapabilityDegraded,
-  formatLogArgument,
-  traceDecodingKey,
-  traceOutputStatusKey,
-  type Translate,
-} from "./pages";
+import { CapabilityDegraded, traceDecodingKey, traceOutputStatusKey } from "./pages";
+import { formatLogArgument } from "@/components/logFormat";
+import { type Translate } from "@/i18n/labels";
 
 function TraceABIValues({
   title,

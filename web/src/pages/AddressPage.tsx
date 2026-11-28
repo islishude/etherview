@@ -71,8 +71,8 @@ import {
   Page,
   formatTokenEventAmount,
   isNFTStandard,
-  tokenStandardLabel,
 } from "./pages";
+import { tokenStandardLabel } from "@/i18n/labels";
 import { TransactionStatusBadge } from "@/components/TransactionStatus";
 
 type AddressTab =

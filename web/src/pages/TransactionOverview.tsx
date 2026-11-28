@@ -19,8 +19,12 @@ import {
 } from "@/components/format";
 import { CopyableField } from "@/components/CopyButton";
 import { AddressIdentity } from "@/ens/AddressIdentity";
-import { TransactionStatus, TransactionStatusBadge } from "@/components/TransactionStatus";
-import { finalityLabel, transactionTypeLabel, type Translate, yesNo } from "./pages";
+import {
+  TransactionStatus,
+  TransactionStatusBadge,
+  finalityLabel,
+} from "@/components/TransactionStatus";
+import { transactionTypeLabel, type Translate, yesNo } from "@/i18n/labels";
 import { TransactionCalldata, TransactionFailureReason } from "./TransactionCalldata";
 
 function gasUsageValue(gasLimit: string, gasUsed: string | undefined, locale: string): string {

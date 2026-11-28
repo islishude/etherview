@@ -1,3 +1,4 @@
+import type { Translate } from "@/i18n/labels";
 import { useTranslation } from "react-i18next";
 import type { TransactionSummary } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
@@ -98,7 +99,6 @@ export function IncludedTransactionStatus({ transaction }: { transaction: Transa
   );
 }
 
-type Translate = ReturnType<typeof useTranslation>["t"];
 export function finalityLabel(value: string, t: Translate): string {
   switch (value) {
     case "pending":

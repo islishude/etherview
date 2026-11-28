@@ -40,6 +40,22 @@
   },
   "overrides": [
     {
+      "files": ["src/components/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@/pages/**", "**/pages/**"],
+                "message": "Shared components must be usable independently of explorer routes."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test/**/*.ts", "src/test/**/*.tsx"],
       "rules": {
         "complexity": "off",

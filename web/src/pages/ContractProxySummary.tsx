@@ -1,3 +1,4 @@
+import type { Translate } from "@/i18n/labels";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -669,8 +670,6 @@ function IdentityFact({
     </div>
   );
 }
-
-export type Translate = ReturnType<typeof useTranslation>["t"];
 
 function proxyStatusLabel(status: ContractProxyDetails["status"], t: Translate): string {
   switch (status) {

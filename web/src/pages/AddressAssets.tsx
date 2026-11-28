@@ -10,7 +10,8 @@ import type { ERC20Balance, NFTBalance } from "@/api/types";
 import { BrowsingEmpty, BrowsingScope } from "@/components/BrowsingScope";
 import { formatInteger, formatTokenAmount, shorten } from "@/components/format";
 import { QueryNotice } from "@/components/QueryNotice";
-import { CORE_PAGE_SIZE, CursorPagination, NFTTokenIDLink, confidenceLabel } from "./pages";
+import { CORE_PAGE_SIZE, CursorPagination, NFTTokenIDLink } from "./pages";
+import { confidenceLabel } from "@/i18n/labels";
 import "./AddressAssets.css";
 import { AddressDeFi } from "./AddressDeFi";
 

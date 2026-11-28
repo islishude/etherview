@@ -1,3 +1,4 @@
+import type { Translate } from "@/i18n/labels";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -16,15 +17,9 @@ import {
   isAnonymousDecodedLog,
   type LogArgumentRow,
   type TopicDisplayMode,
-} from "@/components/logFormat";
-import {
-  abiSourceKindLabel,
-  attributionLabel,
-  confidenceLabel,
   formatLogArgument,
-  logDecodingKey,
-  yesNo,
-} from "@/pages/pages";
+} from "@/components/logFormat";
+import { confidenceLabel, yesNo } from "@/i18n/labels";
 
 export function TransactionLogCard({
   log,
@@ -371,4 +366,42 @@ function TransactionLogTopicsAndData({
       </section>
     </>
   );
+}
+
+function logDecodingKey(status: string) {
+  switch (status) {
+    case "decoded":
+      return "detail.logDecoded" as const;
+    case "ambiguous":
+      return "detail.logAmbiguous" as const;
+    case "unknown":
+      return "detail.logUnknown" as const;
+    case "malformed":
+      return "detail.logMalformed" as const;
+    default:
+      return "detail.logUnavailable" as const;
+  }
+}
+
+function abiSourceKindLabel(value: string, t: Translate): string {
+  switch (value) {
+    case "exact_address":
+      return t("detail.abiSourceKinds.exactAddress");
+    case "code_hash":
+      return t("detail.abiSourceKinds.codeHash");
+    case "proxy_implementation":
+      return t("detail.abiSourceKinds.proxyImplementation");
+    case "signature_database":
+      return t("detail.abiSourceKinds.signatureDatabase");
+    case "builtin":
+      return t("detail.abiSourceKinds.builtin");
+    default:
+      return value;
+  }
+}
+
+function attributionLabel(value: string, t: Translate): string {
+  return value === "exact_trace"
+    ? t("detail.attributionKinds.exactTrace")
+    : t("detail.attributionKinds.addressFallback");
 }

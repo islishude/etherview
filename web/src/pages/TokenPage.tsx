@@ -30,13 +30,15 @@ import {
   Detail,
   DetailList,
   Page,
-  confidenceLabel,
   formatTokenEventAmount,
   isNFTStandard,
+} from "./pages";
+import {
+  confidenceLabel,
   stageStateLabel,
   tokenEventKindLabel,
   tokenStandardLabel,
-} from "./pages";
+} from "@/i18n/labels";
 
 export function TokenDetailPage({
   address,

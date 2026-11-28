@@ -29,17 +29,9 @@ import {
 } from "@/components/format";
 import { AddressIdentity } from "@/ens/AddressIdentity";
 import { QueryNotice } from "@/components/QueryNotice";
-import {
-  CursorPagination,
-  Detail,
-  DetailList,
-  FinalityBadge,
-  Page,
-  ReorgContext,
-  finalityLabel,
-  yesNo,
-} from "./pages";
-import { TransactionStatusBadge } from "@/components/TransactionStatus";
+import { CursorPagination, Detail, DetailList, FinalityBadge, Page, ReorgContext } from "./pages";
+import { finalityLabel, TransactionStatusBadge } from "@/components/TransactionStatus";
+import { yesNo } from "@/i18n/labels";
 
 const BLOCK_TABS = [
   "overview",

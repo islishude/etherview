@@ -146,3 +146,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isSimpleIdentifier(value: string): boolean {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(value);
 }
+
+export function formatLogArgument(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean" || typeof value === "number" || value === null) {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value) ?? "[unavailable]";
+  } catch {
+    return "[unavailable]";
+  }
+}

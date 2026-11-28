@@ -32,8 +32,8 @@ import {
   NFTTokenIDLink,
   formatTokenEventAmount,
   isNFTStandard,
-  type Translate,
 } from "./pages";
+import { type Translate } from "@/i18n/labels";
 import { UserOperationTable } from "@/components/UserOperationTable";
 import { FeeSettings } from "./TransactionOverview";
 
