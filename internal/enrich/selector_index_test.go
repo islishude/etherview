@@ -3,6 +3,8 @@ package enrich
 import (
 	"encoding/hex"
 	"testing"
+
+	"github.com/islishude/etherview/internal/abicalldata"
 )
 
 func TestNormalizeVerifiedFunctionSelectorsCanonicalizesAndKeepsCollisions(t *testing.T) {
@@ -46,7 +48,7 @@ func TestNormalizeVerifiedFunctionSelectorsRejectsMalformedAndBounds(t *testing.
 	}
 }
 
-func TestVerifiedFunctionCalldataMatchesRequiresExactReencoding(t *testing.T) {
+func TestNormalizedSelectorRequiresExactCalldataReencoding(t *testing.T) {
 	t.Parallel()
 	selectors, err := NormalizeVerifiedFunctionSelectors([]byte(`[
       {"type":"function","name":"setValue","inputs":[{"name":"value","type":"uint256"}]}
@@ -56,10 +58,10 @@ func TestVerifiedFunctionCalldataMatchesRequiresExactReencoding(t *testing.T) {
 	}
 	calldata := append(selectors[0].Selector[:], make([]byte, 32)...)
 	calldata[len(calldata)-1] = 1
-	if !VerifiedFunctionCalldataMatches(selectors[0].ABIEntry, calldata) {
+	if _, ok := abicalldata.DecodeVerifiedFunction(selectors[0].ABIEntry, calldata); !ok {
 		t.Fatal("canonical calldata did not match")
 	}
-	if VerifiedFunctionCalldataMatches(selectors[0].ABIEntry, append(calldata, make([]byte, 32)...)) {
+	if _, ok := abicalldata.DecodeVerifiedFunction(selectors[0].ABIEntry, append(calldata, make([]byte, 32)...)); ok {
 		t.Fatal("calldata with a trailing word matched")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abicalldata"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enrich"
@@ -223,7 +224,7 @@ func loadVerifiedAddressSelectorSelection(
 		if len(codeHashBytes) != common.HashLength {
 			return verifiedAddressSelectorSelection{}, ErrCorruptData
 		}
-		signature, exact := enrich.DecodeVerifiedFunctionCalldata(abiEntry, input)
+		signature, exact := abicalldata.DecodeVerifiedFunction(abiEntry, input)
 		if !exact {
 			continue
 		}

@@ -374,7 +374,7 @@ func loadExactConstructorRegistry(
 	if !bytes.HasSuffix(input, arguments) {
 		return nil, enrich.ABIIdentity{}, nil, "verified constructor arguments are not an exact initcode suffix", nil
 	}
-	if err := validateReadTimeConstructorArguments(abiJSON, arguments); err != nil {
+	if err := abicalldata.ValidateConstructor(abiJSON, arguments); err != nil {
 		return nil, enrich.ABIIdentity{}, nil, "verified constructor arguments do not re-encode exactly", nil
 	}
 	validFrom, err := strconv.ParseUint(validFromText, 10, 64)
@@ -402,10 +402,6 @@ func loadExactConstructorRegistry(
 		return nil, enrich.ABIIdentity{}, nil, "verified constructor ABI is malformed", nil
 	}
 	return registry, abiIdentity, arguments, "", nil
-}
-
-func validateReadTimeConstructorArguments(document, arguments []byte) error {
-	return abicalldata.ValidateConstructor(document, arguments)
 }
 
 func publicTraceConstructor(decoded enrich.DecodeResult) *TraceCallDecoding {

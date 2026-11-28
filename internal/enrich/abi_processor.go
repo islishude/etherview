@@ -393,17 +393,13 @@ func loadABIConstructors(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservat
 		observation.executionCodeHash = &codeHash
 		if !bytes.HasSuffix(initcode, arguments) {
 			observation.malformed = "verified constructor arguments are not an exact initcode suffix"
-		} else if err := validateConstructorArguments(abiJSON, arguments); err != nil {
+		} else if err := abicalldata.ValidateConstructor(abiJSON, arguments); err != nil {
 			observation.malformed = "verified constructor arguments do not re-encode exactly"
 		}
 		observations = append(observations, observation)
 	}
 
 	return observations, nil
-}
-
-func validateConstructorArguments(document, arguments []byte) error {
-	return abicalldata.ValidateConstructor(document, arguments)
 }
 
 func loadABITransactions(executions []effectiveTransactionExecution) []abiObservation {

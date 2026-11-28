@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
-
-	"github.com/islishude/etherview/internal/abicalldata"
 )
 
 // VerifiedFunctionSelector is the bounded, canonical function-only projection
@@ -16,23 +14,6 @@ type VerifiedFunctionSelector struct {
 	Name      string
 	Signature string
 	ABIEntry  json.RawMessage
-}
-
-// VerifiedFunctionCalldataMatches accepts one normalized function entry only
-// when geth can decode the entire argument payload and packing those values
-// produces the exact original bytes. This rejects selector collisions whose
-// permissive shape merely consumes a prefix of the calldata.
-func VerifiedFunctionCalldataMatches(entry json.RawMessage, calldata []byte) bool {
-	_, ok := DecodeVerifiedFunctionCalldata(entry, calldata)
-	return ok
-}
-
-// DecodeVerifiedFunctionCalldata applies the same exact round-trip check as
-// VerifiedFunctionCalldataMatches and returns the signature derived from the
-// normalized singleton ABI entry. Readers therefore do not have to trust a
-// denormalized signature column independently from its ABI payload.
-func DecodeVerifiedFunctionCalldata(entry json.RawMessage, calldata []byte) (string, bool) {
-	return abicalldata.DecodeVerifiedFunction(entry, calldata)
 }
 
 // NormalizeVerifiedFunctionSelectors validates an entire verified ABI with the
