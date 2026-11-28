@@ -265,7 +265,7 @@ func (s *Service) runBackfill(ctx context.Context, wake <-chan struct{}, owner s
 			logger.WarnContext(ctx, "core backfill range failed; retrying from durable coverage",
 				"event", "core_sync_cycle_failed", "component", s.Name(), "lane", "backfill",
 				"latest_block", strconv.FormatUint(s.latest.Load(), 10),
-				"error_code", "backfill_cycle_failed", "error_type", fmt.Sprintf("%T", err))
+				"error_code", events.CodeBackfillCycleFailed, "error_type", fmt.Sprintf("%T", err))
 		}
 		if didWork && err == nil {
 			continue
@@ -630,14 +630,15 @@ func (s *Service) noteRuntimeLane(lane string, laneErr error) {
 	s.statusMu.Lock()
 	defer s.statusMu.Unlock()
 	code := cycleErrorCode(laneErr)
-	if isFatal(laneErr) && s.safetyHaltCode == "" {
+	halted := events.IsSafetyHaltCode(code)
+	if halted && s.safetyHaltCode == "" {
 		s.safetyHaltCode = code
 	}
 	if lane == "live" {
 		s.liveErrorCode = code
 	} else {
-		if code != "" && !isFatal(laneErr) {
-			code = "backfill_cycle_failed"
+		if code != "" && !halted {
+			code = events.CodeBackfillCycleFailed
 		}
 		s.backfillErrCode = code
 	}
@@ -674,7 +675,7 @@ func (s *Service) recordRuntimeStatus(ctx context.Context) error {
 	default:
 		status.ErrorCode = backfillErrorCode
 	}
-	status.SafetyHalt = safetyErrorCode(status.ErrorCode)
+	status.SafetyHalt = events.IsSafetyHaltCode(status.ErrorCode)
 	if coverage.Contiguous != nil {
 		status.Indexed = coverage.Contiguous.Number
 		status.IndexedKnown = true
@@ -1020,10 +1021,7 @@ func (s *Service) now() time.Time {
 }
 
 func isFatal(err error) bool {
-	return errors.Is(err, indexer.ErrFinalizedReorg) ||
-		errors.Is(err, indexer.ErrReorgTooDeep) ||
-		errors.Is(err, indexer.ErrNoCommonAncestor) ||
-		errors.Is(err, indexer.ErrSourceInconsistent)
+	return events.IsSafetyHaltCode(cycleErrorCode(err))
 }
 
 func cycleErrorCode(err error) string {
@@ -1031,24 +1029,15 @@ func cycleErrorCode(err error) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, indexer.ErrFinalizedReorg):
-		return "finalized_reorg"
+		return events.CodeFinalizedReorg
 	case errors.Is(err, indexer.ErrReorgTooDeep):
-		return "reorg_too_deep"
+		return events.CodeReorgTooDeep
 	case errors.Is(err, indexer.ErrNoCommonAncestor):
-		return "no_common_ancestor"
+		return events.CodeNoCommonAncestor
 	case errors.Is(err, indexer.ErrSourceInconsistent):
-		return "source_inconsistent"
+		return events.CodeSourceInconsistent
 	default:
-		return "sync_cycle_failed"
-	}
-}
-
-func safetyErrorCode(code string) bool {
-	switch code {
-	case "finalized_reorg", "reorg_too_deep", "no_common_ancestor", "source_inconsistent":
-		return true
-	default:
-		return false
+		return events.CodeSyncCycleFailed
 	}
 }
 

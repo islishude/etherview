@@ -265,7 +265,7 @@ func (s *PostgresStore) Status(ctx context.Context) (SyncStatus, bool, error) {
 		}
 		*field.value, *field.known = value, true
 	}
-	status.SafetyHalt = safetyHaltErrorCode(status.ErrorCode)
+	status.SafetyHalt = IsSafetyHaltCode(status.ErrorCode)
 	if err := validateSyncStatus(status); err != nil {
 		return SyncStatus{}, false, fmt.Errorf("stored sync runtime status is invalid: %w", err)
 	}
@@ -380,22 +380,13 @@ func validateSyncStatus(status SyncStatus) error {
 	if status.ReporterLease > maximumStatusReporterLease {
 		return errors.New("sync status reporter lease exceeds one hour")
 	}
-	if status.SafetyHalt != safetyHaltErrorCode(status.ErrorCode) {
+	if status.SafetyHalt != IsSafetyHaltCode(status.ErrorCode) {
 		return errors.New("sync safety halt must match a stable safety error code")
 	}
 	if status.SafetyHalt && status.Ready {
 		return errors.New("sync safety halt cannot be ready")
 	}
 	return nil
-}
-
-func safetyHaltErrorCode(code string) bool {
-	switch code {
-	case "finalized_reorg", "reorg_too_deep", "no_common_ancestor", "source_inconsistent":
-		return true
-	default:
-		return false
-	}
 }
 
 func validChainID(value string) bool {

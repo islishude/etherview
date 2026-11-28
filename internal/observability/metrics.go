@@ -15,6 +15,7 @@ import (
 
 	"github.com/islishude/etherview/internal/apiops"
 	"github.com/islishude/etherview/internal/etherscanops"
+	"github.com/islishude/etherview/internal/events"
 )
 
 var requestDurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
@@ -930,12 +931,11 @@ func boundedBillingSettlingReason(value string) string {
 }
 
 func boundedSyncHaltReason(value string) string {
-	switch strings.TrimSpace(value) {
-	case "finalized_reorg", "reorg_too_deep", "no_common_ancestor", "source_inconsistent", "sync_cycle_failed":
-		return strings.TrimSpace(value)
-	default:
-		return "other"
+	code := strings.TrimSpace(value)
+	if events.IsSafetyHaltCode(code) || code == events.CodeSyncCycleFailed {
+		return code
 	}
+	return "other"
 }
 
 func quote(value string) string {
