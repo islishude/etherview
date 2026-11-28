@@ -1,6 +1,6 @@
 # P80 — Architecture consolidation
 
-Status: `in_progress`
+Status: `done`
 
 ## Outcome
 
@@ -11,12 +11,12 @@ The [development guide](../development.md) routes changes to source contracts.
 
 ## Work Items
 
-| ID      | Status      | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
-| ------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| P80-T01 | done        | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
-| P80-T02 | done        | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
-| P80-T03 | done        | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
-| P80-T04 | in_progress | P80-T02    | Extract the fork-bound ABI decoder and migrate all readers, workers and selector indexing                                           | Decoder corpus, caller regressions, PostgreSQL and dependency checks              |
+| ID      | Status | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
+| ------- | ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| P80-T01 | done   | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
+| P80-T02 | done   | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
+| P80-T03 | done   | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
+| P80-T04 | done   | P80-T02    | Extract the fork-bound ABI decoder and migrate all readers, workers and selector indexing                                           | Decoder corpus, caller regressions, PostgreSQL and dependency checks              |
 
 ## Consolidation inventory
 
@@ -36,7 +36,11 @@ a contract and where consumers require different behavior.
 
 ## Optimization queue
 
-- P80-T04 owns the approved decoder migration. The worker retains candidate acquisition and publication. Readers retain snapshot and fallback policy.
+- **Zero selector and selectorless declarations.** Review of the original and
+  migrated candidate filters found that a zero selector can admit a
+  `fallback` or `receive` declaration in facet filtering or signature matching.
+  Decide the candidate admission contract separately. Cover a real zero-selector
+  function and ordinary fallback dispatch before changing it.
 - **Local SQL row mappings.** Billing, address activity and the Etherscan
   transaction/log/token projections now consume typed rows directly. When
   another reader changes, remove positional temporaries within that projection
@@ -66,3 +70,8 @@ None.
 - P80-T03. Managed PostgreSQL regressions demonstrated login on chain 10000
   and push notification across heights 9 and 10. Both cases failed before
   repair. The complete managed PostgreSQL and Go race gates passed.
+- P80-T04. The pre-migration corpus pins fork and transaction isolation,
+  ambiguous layouts, selected-function returns and shared candidate budgets.
+  Worker, reader and selector callers use `abidecode`. Independent review,
+  targeted race and fuzz runs, managed PostgreSQL ABI and selector regressions,
+  full Go tests and the direct/transitive dependency gates passed.

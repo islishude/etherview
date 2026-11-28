@@ -57,7 +57,10 @@ Public read errors, cursor encoding, core reader/status interfaces, and atomic
 home snapshot state live in transport-independent `internal/publicquery`.
 `internal/query` and `internal/state` cannot import `internal/httpapi`;
 `internal/query` also cannot import the enrichment worker package. The exact-state reader
-shares the public contracts directly and cannot import the concrete query reader. Shared ABI
+shares the public contracts directly and cannot import the concrete query reader.
+The catalog and verified selector index depend on the pure ABI decoder. The
+lint gate checks direct imports and their production dependency graphs for
+paths to the enrichment worker. Shared ABI
 provenance/confidence, exact verified calldata, proxy/Diamond vocabulary, and
 durable stage/replay/enqueue identities live in `internal/abicontract`,
 `internal/abicalldata`, `internal/proxycontract`, and

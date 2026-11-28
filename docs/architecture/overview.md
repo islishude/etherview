@@ -56,7 +56,9 @@ flowchart LR
     Query --> Contract
     State --> Contract
     State --> Catalog[catalog]
-    Catalog --> ABI[enrich ABI registry]
+    Catalog --> ABI[abidecode]
+    Enrich --> ABI
+    Selectors[verifiedselector] --> ABI
     Query --> Bundle[chainbundle]
     Sync[syncer] --> Bundle
     Sync --> Input[chaininput]

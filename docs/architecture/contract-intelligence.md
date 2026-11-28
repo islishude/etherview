@@ -166,6 +166,21 @@ See [operator procedures](../operations/recovery.md) and
 
 ## ABI attribution and execution identity
 
+`internal/abidecode` owns the in-memory registry and bounded document/value
+decoder. The caller supplies the exact execution identity, candidate bindings
+and ABI documents. Registration validates each binding. Matching selects by
+provenance and reports ambiguity, malformed input or a decoded result.
+Competing selector candidates share a decode budget. Return decoding uses
+the selected function and its own budget.
+
+The enrich worker resolves historical identities and facet routes, admits
+candidates and publishes bindings and results. Catalog readers own request
+budgets, snapshot selection, public statuses and stored-result fallback.
+Verified selector indexing uses the decoder's normalized function projection
+and owns its PostgreSQL writes. `abicontract` defines shared provenance and
+confidence. `abicalldata` owns exact byte re-encoding checks for constructors
+and verified functions.
+
 - ABI candidates are looked up only by exact chain, target address, runtime
   code hash, context block number/hash, and an inclusive range covering that
   context. Direct verified artifacts outrank verified historical proxy
