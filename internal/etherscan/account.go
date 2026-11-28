@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -87,65 +86,45 @@ func (b *PostgresBackend) accountTransactions(ctx context.Context, values url.Va
 	return result, nil
 }
 
-func scanAccountTransaction(scanner dbgen.EtherscanAccountTransactionsRow) (accountTransaction, error) {
-	var transactionJSON, receiptJSON []byte
-	var blockTimestampText, blockNumberText, tipNumberText string
-	var blockBaseFeeText pgtype.Text
-	var blockHashBytes, transactionHashBytes []byte
-	var transactionIndex int64
-	{
-		transactionJSON = scanner.TransactionRaw
-		receiptJSON = scanner.ReceiptRaw
-		blockTimestampText = scanner.BlockTimestamp
-		var queryValue3 pgtype.Text
-		if scanner.BlockBaseFee != nil {
-			queryValue3 = pgtype.Text{String: *scanner.BlockBaseFee, Valid: true}
-		}
-		blockBaseFeeText = queryValue3
-		blockNumberText = scanner.BlockNumber
-		blockHashBytes = scanner.BlockHash
-		transactionIndex = scanner.TransactionIndex
-		transactionHashBytes = scanner.TransactionHash
-		tipNumberText = scanner.TipNumber
-	}
-	if transactionIndex < 0 {
+func scanAccountTransaction(row dbgen.EtherscanAccountTransactionsRow) (accountTransaction, error) {
+	if row.TransactionIndex < 0 {
 		return accountTransaction{}, errors.New("stored transaction index is negative")
 	}
-	blockNumber, ok := new(big.Int).SetString(blockNumberText, 10)
+	blockNumber, ok := new(big.Int).SetString(row.BlockNumber, 10)
 	if !ok || blockNumber.Sign() < 0 {
 		return accountTransaction{}, errors.New("stored block number is invalid")
 	}
-	tipNumber, ok := new(big.Int).SetString(tipNumberText, 10)
+	tipNumber, ok := new(big.Int).SetString(row.TipNumber, 10)
 	if !ok || tipNumber.Cmp(blockNumber) < 0 {
 		return accountTransaction{}, errors.New("stored canonical tip is invalid")
 	}
-	blockHash, err := hashFromBytes(blockHashBytes)
+	blockHash, err := hashFromBytes(row.BlockHash)
 	if err != nil {
 		return accountTransaction{}, err
 	}
-	transactionHash, err := hashFromBytes(transactionHashBytes)
+	transactionHash, err := hashFromBytes(row.TransactionHash)
 	if err != nil {
 		return accountTransaction{}, err
 	}
 
-	transaction, sender, err := decodeStoredTransaction(transactionJSON, blockHash, blockNumber, transactionIndex)
+	transaction, sender, err := decodeStoredTransaction(row.TransactionRaw, blockHash, blockNumber, row.TransactionIndex)
 	if err != nil {
 		return accountTransaction{}, fmt.Errorf("decode transaction raw JSON: %w", err)
 	}
 	if transaction.Hash() != transactionHash {
 		return accountTransaction{}, errors.New("stored transaction raw identity does not match inclusion")
 	}
-	block, err := decodeStoredBlockContext(blockTimestampText, blockBaseFeeText)
+	block, err := decodeStoredBlockContext(row.BlockTimestamp, row.BlockBaseFee)
 	if err != nil {
 		return accountTransaction{}, err
 	}
 
 	receipt, err := decodeStoredReceiptWithBlockContext(
-		receiptJSON,
+		row.ReceiptRaw,
 		transaction,
 		blockHash,
 		blockNumber,
-		transactionIndex,
+		row.TransactionIndex,
 		block.BaseFee,
 	)
 	if err != nil {
@@ -165,7 +144,7 @@ func scanAccountTransaction(scanner dbgen.EtherscanAccountTransactionsRow) (acco
 
 	item := accountTransaction{
 		BlockNumber: blockNumber.String(), Hash: strings.ToLower(transactionHash.Hex()),
-		BlockHash: strings.ToLower(blockHash.Hex()), TransactionIndex: strconv.FormatInt(transactionIndex, 10),
+		BlockHash: strings.ToLower(blockHash.Hex()), TransactionIndex: strconv.FormatInt(row.TransactionIndex, 10),
 		From: from, To: to, ContractAddress: contractAddress, Input: hexutil.Encode(transaction.Data()),
 		FunctionName: "",
 	}
@@ -248,10 +227,6 @@ func (b *PostgresBackend) minedBlocks(ctx context.Context, values url.Values) ([
 	result := make([]minedBlock, 0, page.limit)
 	for _, storedRow := range rows {
 		numberText, timestampText, hashBytes := storedRow.BlockNumber, storedRow.BlockTimestamp, storedRow.BlockHash
-		var minerText pgtype.Text
-		if storedRow.Miner != nil {
-			minerText = pgtype.Text{String: *storedRow.Miner, Valid: true}
-		}
 
 		number, ok := new(big.Int).SetString(numberText, 10)
 		if !ok || number.Sign() < 0 {
@@ -260,11 +235,11 @@ func (b *PostgresBackend) minedBlocks(ctx context.Context, values url.Values) ([
 		if _, err := hashFromBytes(hashBytes); err != nil {
 			return nil, err
 		}
-		block, err := decodeStoredBlockContext(timestampText, pgtype.Text{})
+		block, err := decodeStoredBlockContext(timestampText, nil)
 		if err != nil {
 			return nil, err
 		}
-		miner, err := decodeStoredBlockMiner(minerText)
+		miner, err := decodeStoredBlockMiner(storedRow.Miner)
 		if err != nil {
 			return nil, err
 		}

@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -216,51 +215,29 @@ func buildTopicFilter(values url.Values) ([]sqlTopicFilter, error) {
 	return result, nil
 }
 
-func scanLogEntry(scanner dbgen.EtherscanLogsAscRow) (logEntry, error) {
-	var logJSON, receiptJSON, transactionJSON []byte
-	var blockTimestampText, blockNumberText string
-	var blockBaseFeeText pgtype.Text
-	var blockHashBytes, transactionHashBytes, addressBytes []byte
-	var logIndex, transactionIndex int64
-	{
-		logJSON = scanner.LogRaw
-		receiptJSON = scanner.ReceiptRaw
-		transactionJSON = scanner.TransactionRaw
-		blockTimestampText = scanner.BlockTimestamp
-		var queryValue4 pgtype.Text
-		if scanner.BlockBaseFee != nil {
-			queryValue4 = pgtype.Text{String: *scanner.BlockBaseFee, Valid: true}
-		}
-		blockBaseFeeText = queryValue4
-		blockNumberText = scanner.BlockNumber
-		blockHashBytes = scanner.BlockHash
-		logIndex = scanner.LogIndex
-		transactionIndex = scanner.TransactionIndex
-		transactionHashBytes = scanner.TransactionHash
-		addressBytes = scanner.Address
-	}
-	if logIndex < 0 || transactionIndex < 0 {
+func scanLogEntry(row dbgen.EtherscanLogsAscRow) (logEntry, error) {
+	if row.LogIndex < 0 || row.TransactionIndex < 0 {
 		return logEntry{}, errors.New("stored log or transaction index is negative")
 	}
-	blockNumber, ok := new(big.Int).SetString(blockNumberText, 10)
+	blockNumber, ok := new(big.Int).SetString(row.BlockNumber, 10)
 	if !ok || blockNumber.Sign() < 0 {
 		return logEntry{}, errors.New("stored log block number is invalid")
 	}
-	blockHash, err := hashFromBytes(blockHashBytes)
+	blockHash, err := hashFromBytes(row.BlockHash)
 	if err != nil {
 		return logEntry{}, err
 	}
-	transactionHash, err := hashFromBytes(transactionHashBytes)
+	transactionHash, err := hashFromBytes(row.TransactionHash)
 	if err != nil {
 		return logEntry{}, err
 	}
-	indexedAddress, err := addressFromBytes(addressBytes)
+	indexedAddress, err := addressFromBytes(row.Address)
 	if err != nil {
 		return logEntry{}, err
 	}
 
 	wireLog, err := decodeStoredLog(
-		logJSON, transactionHash, blockHash, blockNumber, transactionIndex, logIndex,
+		row.LogRaw, transactionHash, blockHash, blockNumber, row.TransactionIndex, row.LogIndex,
 	)
 	if err != nil {
 		return logEntry{}, fmt.Errorf("decode log raw JSON: %w", err)
@@ -269,24 +246,24 @@ func scanLogEntry(scanner dbgen.EtherscanLogsAscRow) (logEntry, error) {
 		return logEntry{}, errors.New("stored log raw identity does not match indexed row")
 	}
 
-	transaction, _, err := decodeStoredTransaction(transactionJSON, blockHash, blockNumber, transactionIndex)
+	transaction, _, err := decodeStoredTransaction(row.TransactionRaw, blockHash, blockNumber, row.TransactionIndex)
 	if err != nil {
 		return logEntry{}, fmt.Errorf("decode log transaction raw JSON: %w", err)
 	}
 	if transaction.Hash() != transactionHash {
 		return logEntry{}, errors.New("stored log transaction identity does not match indexed row")
 	}
-	block, err := decodeStoredBlockContext(blockTimestampText, blockBaseFeeText)
+	block, err := decodeStoredBlockContext(row.BlockTimestamp, row.BlockBaseFee)
 	if err != nil {
 		return logEntry{}, err
 	}
 
 	receipt, err := decodeStoredReceiptWithBlockContext(
-		receiptJSON,
+		row.ReceiptRaw,
 		transaction,
 		blockHash,
 		blockNumber,
-		transactionIndex,
+		row.TransactionIndex,
 		block.BaseFee,
 	)
 	if err != nil {
@@ -297,9 +274,9 @@ func scanLogEntry(scanner dbgen.EtherscanLogsAscRow) (logEntry, error) {
 	result := logEntry{
 		Address: address, Topics: make([]string, len(wireLog.Topics)), Data: hexutil.Encode(wireLog.Data),
 		BlockNumber: "0x" + blockNumber.Text(16), BlockHash: strings.ToLower(blockHash.Hex()),
-		LogIndex:         "0x" + strconv.FormatInt(logIndex, 16),
+		LogIndex:         "0x" + strconv.FormatInt(row.LogIndex, 16),
 		TransactionHash:  strings.ToLower(transactionHash.Hex()),
-		TransactionIndex: "0x" + strconv.FormatInt(transactionIndex, 16),
+		TransactionIndex: "0x" + strconv.FormatInt(row.TransactionIndex, 16),
 	}
 	for index, topic := range wireLog.Topics {
 		result.Topics[index] = strings.ToLower(topic.Hex())

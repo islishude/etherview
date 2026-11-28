@@ -101,77 +101,25 @@ func (b *PostgresBackend) accountTokenTransfers(ctx context.Context, action stri
 	return result, nil
 }
 
-func scanTokenTransfer(scanner dbgen.EtherscanTokenTransfersRow, expectedStandard, tipText string) (tokenTransfer, error) {
-	var (
-		blockNumberText, standard, eventKind  string
-		blockTimestampText                    string
-		blockHashBytes, transactionHashBytes  []byte
-		tokenAddressBytes, fromBytes, toBytes []byte
-		transactionJSON, receiptJSON          []byte
-		logIndex, subIndex, transactionIndex  int64
-		tokenID, amount, name, symbol         pgtype.Text
-		blockBaseFeeText                      pgtype.Text
-		decimals                              pgtype.Int8
-	)
-	if err := func() error {
-		blockNumberText = scanner.BlockNumber
-		blockHashBytes = scanner.BlockHash
-		logIndex = scanner.LogIndex
-		subIndex = int64(scanner.SubIndex)
-		transactionHashBytes = scanner.TransactionHash
-		tokenAddressBytes = scanner.TokenAddress
-		standard = scanner.Standard
-		eventKind = scanner.EventKind
-		fromBytes = scanner.FromAddress
-		toBytes = scanner.ToAddress
-		queryValue10, err := dbaccess.NumericText(scanner.TokenID)
-		if err != nil {
-			return err
-		}
-		tokenID = queryValue10
-		queryValue12, err := dbaccess.NumericText(scanner.Amount)
-		if err != nil {
-			return err
-		}
-		amount = queryValue12
-		transactionJSON = scanner.TransactionRaw
-		receiptJSON = scanner.ReceiptRaw
-		blockTimestampText = scanner.BlockTimestamp
-		var queryValue17 pgtype.Text
-		if scanner.BlockBaseFee != nil {
-			queryValue17 = pgtype.Text{String: *scanner.BlockBaseFee, Valid: true}
-		}
-		blockBaseFeeText = queryValue17
-		transactionIndex = scanner.TransactionIndex
-		var queryValue20 pgtype.Text
-		if scanner.Name != nil {
-			queryValue20 = pgtype.Text{String: *scanner.Name, Valid: true}
-		}
-		name = queryValue20
-		var queryValue22 pgtype.Text
-		if scanner.Symbol != nil {
-			queryValue22 = pgtype.Text{String: *scanner.Symbol, Valid: true}
-		}
-		symbol = queryValue22
-		var queryValue24 pgtype.Int8
-		if scanner.Decimals != nil {
-			queryValue24 = pgtype.Int8{Int64: int64(*scanner.Decimals), Valid: true}
-		}
-		decimals = queryValue24
-		return nil
-	}(); err != nil {
+func scanTokenTransfer(row dbgen.EtherscanTokenTransfersRow, expectedStandard, tipText string) (tokenTransfer, error) {
+	tokenID, err := dbaccess.NumericText(row.TokenID)
+	if err != nil {
 		return tokenTransfer{}, fmt.Errorf("scan token transfer: %w", err)
 	}
-	if standard != expectedStandard {
+	amount, err := dbaccess.NumericText(row.Amount)
+	if err != nil {
+		return tokenTransfer{}, fmt.Errorf("scan token transfer: %w", err)
+	}
+	if row.Standard != expectedStandard {
 		return tokenTransfer{}, errors.New("stored token transfer standard does not match query")
 	}
-	if eventKind != "transfer" && eventKind != "mint" && eventKind != "burn" {
+	if row.EventKind != "transfer" && row.EventKind != "mint" && row.EventKind != "burn" {
 		return tokenTransfer{}, errors.New("stored token transfer event kind is invalid")
 	}
-	if logIndex < 0 || subIndex < 0 || transactionIndex < 0 {
+	if row.LogIndex < 0 || row.SubIndex < 0 || row.TransactionIndex < 0 {
 		return tokenTransfer{}, errors.New("stored token transfer index is negative")
 	}
-	blockNumber, err := storedUint256(blockNumberText, "token transfer block number")
+	blockNumber, err := storedUint256(row.BlockNumber, "token transfer block number")
 	if err != nil {
 		return tokenTransfer{}, err
 	}
@@ -179,37 +127,37 @@ func scanTokenTransfer(scanner dbgen.EtherscanTokenTransfersRow, expectedStandar
 	if err != nil || tip.Cmp(blockNumber) < 0 {
 		return tokenTransfer{}, errors.New("stored token transfer canonical tip is invalid")
 	}
-	blockHash, err := hashFromBytes(blockHashBytes)
+	blockHash, err := hashFromBytes(row.BlockHash)
 	if err != nil {
 		return tokenTransfer{}, err
 	}
-	transactionHash, err := hashFromBytes(transactionHashBytes)
+	transactionHash, err := hashFromBytes(row.TransactionHash)
 	if err != nil {
 		return tokenTransfer{}, err
 	}
-	tokenAddress, err := addressFromBytes(tokenAddressBytes)
+	tokenAddress, err := addressFromBytes(row.TokenAddress)
 	if err != nil {
 		return tokenTransfer{}, err
 	}
 
-	transaction, _, err := decodeStoredTransaction(transactionJSON, blockHash, blockNumber, transactionIndex)
+	transaction, _, err := decodeStoredTransaction(row.TransactionRaw, blockHash, blockNumber, row.TransactionIndex)
 	if err != nil {
 		return tokenTransfer{}, fmt.Errorf("decode token transaction raw JSON: %w", err)
 	}
 	if transaction.Hash() != transactionHash {
 		return tokenTransfer{}, errors.New("stored token transaction raw identity does not match event")
 	}
-	block, err := decodeStoredBlockContext(blockTimestampText, blockBaseFeeText)
+	block, err := decodeStoredBlockContext(row.BlockTimestamp, row.BlockBaseFee)
 	if err != nil {
 		return tokenTransfer{}, err
 	}
 
 	receipt, err := decodeStoredReceiptWithBlockContext(
-		receiptJSON,
+		row.ReceiptRaw,
 		transaction,
 		blockHash,
 		blockNumber,
-		transactionIndex,
+		row.TransactionIndex,
 		block.BaseFee,
 	)
 	if err != nil {
@@ -218,35 +166,35 @@ func scanTokenTransfer(scanner dbgen.EtherscanTokenTransfersRow, expectedStandar
 
 	item := tokenTransfer{
 		BlockNumber: blockNumber.String(), Hash: strings.ToLower(transactionHash.Hex()),
-		BlockHash: strings.ToLower(blockHash.Hex()), TransactionIndex: strconv.FormatInt(transactionIndex, 10),
+		BlockHash: strings.ToLower(blockHash.Hex()), TransactionIndex: strconv.FormatInt(row.TransactionIndex, 10),
 		Input: "deprecated", FunctionName: "",
 	}
 	item.ContractAddress = tokenAddress.Hex()
-	if name.Valid {
-		if len(name.String) > 1<<20 {
+	if row.Name != nil {
+		if len(*row.Name) > 1<<20 {
 			return tokenTransfer{}, errors.New("stored token name is too large")
 		}
-		item.TokenName = name.String
+		item.TokenName = *row.Name
 	}
-	if symbol.Valid {
-		if len(symbol.String) > 1<<20 {
+	if row.Symbol != nil {
+		if len(*row.Symbol) > 1<<20 {
 			return tokenTransfer{}, errors.New("stored token symbol is too large")
 		}
-		item.TokenSymbol = symbol.String
+		item.TokenSymbol = *row.Symbol
 	}
-	if decimals.Valid {
-		if decimals.Int64 < 0 || decimals.Int64 > 255 {
+	if row.Decimals != nil {
+		if *row.Decimals < 0 || *row.Decimals > 255 {
 			return tokenTransfer{}, errors.New("stored token decimals are invalid")
 		}
-		item.TokenDecimal = strconv.FormatInt(decimals.Int64, 10)
+		item.TokenDecimal = strconv.FormatInt(int64(*row.Decimals), 10)
 	}
-	if standard == "erc721" && !decimals.Valid {
+	if row.Standard == "erc721" && row.Decimals == nil {
 		item.TokenDecimal = "0"
 	}
-	if item.From, err = optionalChecksumAddress(fromBytes); err != nil {
+	if item.From, err = optionalChecksumAddress(row.FromAddress); err != nil {
 		return tokenTransfer{}, fmt.Errorf("checksum token transfer sender: %w", err)
 	}
-	if item.To, err = optionalChecksumAddress(toBytes); err != nil {
+	if item.To, err = optionalChecksumAddress(row.ToAddress); err != nil {
 		return tokenTransfer{}, fmt.Errorf("checksum token transfer recipient: %w", err)
 	}
 	item.TimeStamp = decimalUint64(block.Timestamp)
@@ -281,14 +229,14 @@ func scanTokenTransfer(scanner dbgen.EtherscanTokenTransfersRow, expectedStandar
 		if parseErr != nil {
 			return tokenTransfer{}, parseErr
 		}
-		switch standard {
+		switch row.Standard {
 		case "erc20":
 			item.Value = parsed.String()
 		case "erc1155":
 			item.TokenValue = parsed.String()
 		}
 	}
-	switch standard {
+	switch row.Standard {
 	case "erc20":
 		if item.Value == "" || item.TokenID != "" {
 			return tokenTransfer{}, errors.New("stored ERC-20 transfer shape is invalid")

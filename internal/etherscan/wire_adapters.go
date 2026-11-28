@@ -7,8 +7,6 @@ import (
 	"math/big"
 	"strings"
 
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/chainbundle"
@@ -23,15 +21,15 @@ type storedBlockContext struct {
 
 func decodeStoredBlockContext(
 	timestampText string,
-	baseFeeText pgtype.Text,
+	baseFeeText *string,
 ) (storedBlockContext, error) {
 	timestamp, err := storedUint256(timestampText, "block timestamp")
 	if err != nil || !timestamp.IsUint64() {
 		return storedBlockContext{}, errors.New("stored block timestamp is invalid")
 	}
 	context := storedBlockContext{Timestamp: timestamp.Uint64()}
-	if baseFeeText.Valid {
-		context.BaseFee, err = ethrpc.ParseQuantity(baseFeeText.String)
+	if baseFeeText != nil {
+		context.BaseFee, err = ethrpc.ParseQuantity(*baseFeeText)
 		if err != nil {
 			return storedBlockContext{}, errors.New("stored block base fee is invalid")
 		}
@@ -39,11 +37,11 @@ func decodeStoredBlockContext(
 	return context, nil
 }
 
-func decodeStoredBlockMiner(value pgtype.Text) (common.Address, error) {
-	if !value.Valid {
+func decodeStoredBlockMiner(value *string) (common.Address, error) {
+	if value == nil {
 		return common.Address{}, errors.New("stored block miner is missing")
 	}
-	miner, err := ethrpc.ParseAddress(value.String)
+	miner, err := ethrpc.ParseAddress(*value)
 	if err != nil {
 		return common.Address{}, errors.New("stored block miner is invalid")
 	}

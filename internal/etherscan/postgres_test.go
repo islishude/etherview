@@ -15,8 +15,6 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/testpgx"
 
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -69,9 +67,8 @@ func TestNewPostgresBackendValidatesConfiguration(t *testing.T) {
 
 func TestStoredBlockContextUsesNarrowCanonicalScalars(t *testing.T) {
 	t.Parallel()
-	projection, err := decodeStoredBlockContext(
-		"100", pgtype.Text{String: "0x3b9aca00", Valid: true},
-	)
+	baseFee := "0x3b9aca00"
+	projection, err := decodeStoredBlockContext("100", &baseFee)
 	if err != nil {
 		t.Fatal(err)
 	}
