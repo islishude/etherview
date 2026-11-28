@@ -13,8 +13,8 @@ The [development guide](../development.md) routes changes to source contracts.
 
 | ID      | Status      | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
 | ------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| P80-T01 | in_progress | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
-| P80-T02 | in_progress | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
+| P80-T01 | done        | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
+| P80-T02 | done        | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
 | P80-T03 | in_progress | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
 
 ## Consolidation inventory
@@ -61,4 +61,13 @@ None.
 
 ## Evidence
 
-Package regressions cover migrated billing, receipt, identity and browsing paths. Managed PostgreSQL exercised prepaid usage and Etherscan reads. Runtime and repository gates are in progress.
+- P80-T01. Go and managed PostgreSQL verified prepaid charge conversion,
+  receipt projections, stable RPC error classification and Etherscan response
+  mapping. Independent review checked nullable fields and error ordering.
+- P80-T02. Independent review found no runtime cycles in 207 production
+  browser modules. The production build rejects static and lazy cycles in the
+  app and workers. The Go compiler resolved 98 packages with integration and
+  runtime tags. All 282 Chromium scenarios passed.
+- P80-T03. Managed PostgreSQL regressions demonstrated login on chain 10000
+  and push notification across heights 9 and 10. Both cases failed before
+  repair. Full integration and race acceptance are in progress.
