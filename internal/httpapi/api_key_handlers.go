@@ -3,7 +3,6 @@ package httpapi
 import (
 	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -13,8 +12,6 @@ import (
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/auth"
 )
-
-var userAPIKeyPrefixPattern = regexp.MustCompile(`^[a-z2-7]{10}$`)
 
 type userAPIKeyCursor struct {
 	ChainID   string    `json:"chain_id"`
@@ -252,7 +249,7 @@ func validUserAPIKeyName(value string) bool {
 
 func validUserAPIKeyPrefix(w http.ResponseWriter, r *http.Request) (string, bool) {
 	prefix := r.PathValue("prefix")
-	if !userAPIKeyPrefixPattern.MatchString(prefix) {
+	if !auth.ValidAPIKeyPrefix(prefix) {
 		writeError(w, r, http.StatusNotFound, "api_key_not_found", "API key was not found", nil)
 		return "", false
 	}
@@ -272,7 +269,7 @@ func (h *Handler) decodeUserAPIKeyCursor(
 	if DecodeCursor(raw, &cursor) != nil ||
 		cursor.ChainID != strconv.FormatUint(h.cfg.Chain.ID, 10) ||
 		cursor.UserID != userID || cursor.CreatedAt.IsZero() ||
-		!userAPIKeyPrefixPattern.MatchString(cursor.Prefix) {
+		!auth.ValidAPIKeyPrefix(cursor.Prefix) {
 		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is invalid or stale", nil)
 		return nil, false
 	}

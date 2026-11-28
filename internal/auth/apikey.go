@@ -141,7 +141,7 @@ func (m Manager) Rotate(ctx context.Context, prefix string) (IssuedAPIKey, error
 		return IssuedAPIKey{}, errors.New("API key repository does not support atomic rotation")
 	}
 	prefix = strings.ToLower(strings.TrimSpace(prefix))
-	if !validPrefix(prefix) {
+	if !ValidAPIKeyPrefix(prefix) {
 		return IssuedAPIKey{}, errors.New("API key prefix is invalid")
 	}
 	current, err := m.Repository.ByPrefix(ctx, prefix)
@@ -174,7 +174,7 @@ func (m Manager) RotateForUser(ctx context.Context, userID, prefix string) (Issu
 		return IssuedAPIKey{}, errors.New("API key repository does not support user keys")
 	}
 	prefix = strings.ToLower(strings.TrimSpace(prefix))
-	if !validPrefix(prefix) {
+	if !ValidAPIKeyPrefix(prefix) {
 		return IssuedAPIKey{}, ErrAPIKeyNotFound
 	}
 	current, err := repository.UserKey(ctx, userID, prefix)
@@ -302,7 +302,8 @@ func parseToken(token string) (string, bool) {
 	return parts[1], true
 }
 
-func validPrefix(prefix string) bool {
+// ValidAPIKeyPrefix reports whether prefix is a stored API key identifier.
+func ValidAPIKeyPrefix(prefix string) bool {
 	if len(prefix) != 10 || prefix != strings.ToLower(prefix) {
 		return false
 	}

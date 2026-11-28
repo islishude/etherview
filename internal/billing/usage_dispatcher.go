@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/islishude/etherview/internal/auth"
 )
 
 const usagePersistenceTimeout = 5 * time.Second
@@ -101,7 +103,7 @@ func (dispatcher *UsageDispatcher) Serve(
 	}
 	amount, priced := dispatcher.Price(usage.Operation)
 	if dispatcher == nil || !priced || request == nil || handler == nil ||
-		usage.UserID == "" || !validAPIKeyPrefix(usage.APIKeyPrefix) ||
+		usage.UserID == "" || !auth.ValidAPIKeyPrefix(usage.APIKeyPrefix) ||
 		usage.Chargeable == nil ||
 		(request.Method != http.MethodGet && request.Method != http.MethodPost) {
 		writeError(writer, http.StatusServiceUnavailable, "billing_unavailable", "API billing is unavailable")

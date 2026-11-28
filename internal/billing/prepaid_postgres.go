@@ -12,6 +12,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
+	"github.com/islishude/etherview/internal/auth"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
@@ -555,7 +556,7 @@ func (ledger *PrepaidLedger) ReserveUsage(
 	amount, ok := canonicalPositiveNumeric(input.AmountAtomic)
 	if err != nil || !ok || input.ObservedAt.IsZero() ||
 		(input.Method != http.MethodGet && input.Method != http.MethodPost) ||
-		!validAPIKeyPrefix(input.APIKeyPrefix) || !validUsageOperation(input.Operation) {
+		!auth.ValidAPIKeyPrefix(input.APIKeyPrefix) || !validUsageOperation(input.Operation) {
 		return UsageReservation{}, ErrInvalidInput
 	}
 	id, err := uuid.NewRandom()
@@ -1034,7 +1035,7 @@ func usageFromModel(row dbgen.BillingUsageCharge) (UsageCharge, error) {
 		return UsageCharge{}, ErrIntegrity
 	}
 	chainID, err := uint64Numeric(row.ChainID)
-	if err != nil || !validAPIKeyPrefix(row.ApiKeyPrefix) ||
+	if err != nil || !auth.ValidAPIKeyPrefix(row.ApiKeyPrefix) ||
 		(row.Method != http.MethodGet && row.Method != http.MethodPost) || !validUsageOperation(row.Operation) {
 		return UsageCharge{}, ErrIntegrity
 	}

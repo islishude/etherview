@@ -229,7 +229,7 @@ func (r *PostgresRepository) UserKey(
 	userID, prefix string,
 ) (APIKey, error) {
 	identifier, err := apiKeyUserUUID(userID)
-	if err != nil || !validPrefix(prefix) {
+	if err != nil || !ValidAPIKeyPrefix(prefix) {
 		return APIKey{}, ErrAPIKeyNotFound
 	}
 	var row dbgen.ApiKey
@@ -253,7 +253,7 @@ func (r *PostgresRepository) RotateForUser(
 	replacement APIKey,
 ) error {
 	identifier, err := apiKeyUserUUID(userID)
-	if err != nil || !validPrefix(prefix) {
+	if err != nil || !ValidAPIKeyPrefix(prefix) {
 		return ErrAPIKeyNotFound
 	}
 	return dbaccess.WithTransaction(ctx, r.db, func(queries *dbgen.Queries) error {
@@ -298,7 +298,7 @@ func (r *PostgresRepository) RevokeForUser(
 	revokedAt time.Time,
 ) (APIKey, error) {
 	identifier, err := apiKeyUserUUID(userID)
-	if err != nil || !validPrefix(prefix) {
+	if err != nil || !ValidAPIKeyPrefix(prefix) {
 		return APIKey{}, ErrAPIKeyNotFound
 	}
 	var row dbgen.ApiKey
@@ -338,7 +338,7 @@ func (r *PostgresRepository) ListForUser(
 		UserID: identifier, PageLimit: int32(limit),
 	}
 	if after != nil {
-		if after.CreatedAt.IsZero() || !validPrefix(after.Prefix) {
+		if after.CreatedAt.IsZero() || !ValidAPIKeyPrefix(after.Prefix) {
 			return nil, 0, errors.New("invalid API key page position")
 		}
 		params.BeforeCreatedAt = apiKeyTime(after.CreatedAt)
@@ -457,7 +457,7 @@ func scopesFromStrings(values []string) ([]Scope, error) {
 
 func (r *PostgresRepository) DeleteForUser(ctx context.Context, userID, prefix string, at time.Time) error {
 	identifier, err := apiKeyUserUUID(userID)
-	if err != nil || !validPrefix(prefix) {
+	if err != nil || !ValidAPIKeyPrefix(prefix) {
 		return ErrAPIKeyNotFound
 	}
 	return dbaccess.WithTransaction(ctx, r.db, func(queries *dbgen.Queries) error {

@@ -3,7 +3,6 @@ package billing
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/apiops"
+	"github.com/islishude/etherview/internal/auth"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
@@ -233,7 +233,7 @@ func validateReserveInput(input ReserveInput) error {
 		amount.String() != input.AmountAtomic {
 		return fmt.Errorf("%w: amount is not a canonical uint256", ErrInvalidInput)
 	}
-	if input.APIKeyPrefix != nil && !validAPIKeyPrefix(*input.APIKeyPrefix) {
+	if input.APIKeyPrefix != nil && !auth.ValidAPIKeyPrefix(*input.APIKeyPrefix) {
 		return fmt.Errorf("%w: API key attribution is invalid", ErrInvalidInput)
 	}
 	return nil
@@ -359,7 +359,7 @@ func (ledger *PostgresLedger) MarkVerified(
 	if err != nil {
 		return Payment{}, err
 	}
-	if input.APIKeyPrefix != nil && !validAPIKeyPrefix(*input.APIKeyPrefix) {
+	if input.APIKeyPrefix != nil && !auth.ValidAPIKeyPrefix(*input.APIKeyPrefix) {
 		return Payment{}, ErrInvalidInput
 	}
 	return ledger.transition(ctx, id, func(queries *dbgen.Queries) error {
@@ -983,7 +983,7 @@ func (ledger *PostgresLedger) paymentFromRow(row dbgen.BillingPayment) (Payment,
 		}
 		payment.TransactionHash = &value
 	}
-	if payment.APIKeyPrefix != nil && !validAPIKeyPrefix(*payment.APIKeyPrefix) {
+	if payment.APIKeyPrefix != nil && !auth.ValidAPIKeyPrefix(*payment.APIKeyPrefix) {
 		return Payment{}, ErrIntegrity
 	}
 	if payment.FailureCode != nil && !validFailureCode(*payment.FailureCode) {
@@ -1328,15 +1328,6 @@ func zeroTransactionHash(value common.Hash) bool {
 
 func validFailureCode(value string) bool {
 	return billingCodePattern.MatchString(value)
-}
-
-func validAPIKeyPrefix(value string) bool {
-	if len(value) != 10 || value != strings.ToLower(value) {
-		return false
-	}
-	decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).
-		DecodeString(strings.ToUpper(value))
-	return err == nil && len(decoded) == 6
 }
 
 func cloneString(value *string) *string {

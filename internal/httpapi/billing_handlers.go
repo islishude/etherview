@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,13 +13,13 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/apiops"
+	"github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/billing"
 	"github.com/islishude/etherview/internal/etherscanops"
 )
@@ -353,7 +352,7 @@ func (h *Handler) billingPaymentModel(payment billing.Payment) (gen.BillingPayme
 		model.UserId = &userID
 	}
 	if payment.APIKeyPrefix != nil {
-		if !validBillingAPIKeyPrefix(*payment.APIKeyPrefix) {
+		if !auth.ValidAPIKeyPrefix(*payment.APIKeyPrefix) {
 			return gen.BillingPayment{}, errors.New("billing payment API key attribution is invalid")
 		}
 		model.ApiKeyPrefix = cloneStringPointer(*payment.APIKeyPrefix)
@@ -669,15 +668,6 @@ func parseBillingAggregate(value string) (*big.Int, bool) {
 		return nil, false
 	}
 	return integer, true
-}
-
-func validBillingAPIKeyPrefix(value string) bool {
-	if len(value) != 10 || value != strings.ToLower(value) {
-		return false
-	}
-	decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).
-		DecodeString(strings.ToUpper(value))
-	return err == nil && len(decoded) == 6
 }
 
 func cloneStringPointer(value string) *string {
