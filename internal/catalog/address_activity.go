@@ -76,7 +76,7 @@ func (catalog *Postgres) AddressInternalTransactions(
 	if err := readBrowsing(ctx, tx, &snapshot, StageTrace, hasBoundary); err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
-	blockHash, txHash, err := addressInternalBoundaryBytes(boundary, hasBoundary)
+	blockHash, txHash, err := addressActivityBoundaryHashes(boundary.BlockHash, boundary.TransactionHash, hasBoundary)
 	if err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
@@ -170,16 +170,16 @@ func (catalog *Postgres) resolveAddressInternalCursor(
 	return snapshot, cursor, true, nil
 }
 
-func addressInternalBoundaryBytes(cursor addressInternalCursor, hasBoundary bool) ([]byte, []byte, error) {
+func addressActivityBoundaryHashes(blockHashText, txHashText string, hasBoundary bool) ([]byte, []byte, error) {
 	if !hasBoundary {
 		return make([]byte, 32), make([]byte, 32), nil
 	}
-	blockHash, err := decodeFixedHex(cursor.BlockHash, 32)
-	if err != nil || cursor.BlockHash != "0x"+hex.EncodeToString(blockHash) {
+	blockHash, err := decodeFixedHex(blockHashText, 32)
+	if err != nil || blockHashText != "0x"+hex.EncodeToString(blockHash) {
 		return nil, nil, ErrInvalidCursor
 	}
-	txHash, err := decodeFixedHex(cursor.TransactionHash, 32)
-	if err != nil || cursor.TransactionHash != "0x"+hex.EncodeToString(txHash) {
+	txHash, err := decodeFixedHex(txHashText, 32)
+	if err != nil || txHashText != "0x"+hex.EncodeToString(txHash) {
 		return nil, nil, ErrInvalidCursor
 	}
 	return blockHash, txHash, nil
@@ -332,7 +332,7 @@ func (catalog *Postgres) addressTokenTransfers(
 	if err := readBrowsing(ctx, tx, &snapshot, StageToken, hasBoundary); err != nil {
 		return AddressTokenTransferPage{}, err
 	}
-	blockHash, txHash, err := addressTokenBoundaryBytes(boundary, hasBoundary)
+	blockHash, txHash, err := addressActivityBoundaryHashes(boundary.BlockHash, boundary.TransactionHash, hasBoundary)
 	if err != nil {
 		return AddressTokenTransferPage{}, err
 	}
@@ -431,21 +431,6 @@ func (catalog *Postgres) resolveAddressTokenCursor(
 		return Snapshot{}, addressTokenCursor{}, false, ErrInvalidCursor
 	}
 	return snapshot, cursor, true, nil
-}
-
-func addressTokenBoundaryBytes(cursor addressTokenCursor, hasBoundary bool) ([]byte, []byte, error) {
-	if !hasBoundary {
-		return make([]byte, 32), make([]byte, 32), nil
-	}
-	blockHash, err := decodeFixedHex(cursor.BlockHash, 32)
-	if err != nil || cursor.BlockHash != "0x"+hex.EncodeToString(blockHash) {
-		return nil, nil, ErrInvalidCursor
-	}
-	txHash, err := decodeFixedHex(cursor.TransactionHash, 32)
-	if err != nil || cursor.TransactionHash != "0x"+hex.EncodeToString(txHash) {
-		return nil, nil, ErrInvalidCursor
-	}
-	return blockHash, txHash, nil
 }
 
 func (catalog *Postgres) scanAddressTokenTransfer(row dbgen.CatalogAddressTokenTransfersRow) (AddressTokenTransfer, error) {
