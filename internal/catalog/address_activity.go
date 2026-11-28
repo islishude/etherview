@@ -186,79 +186,49 @@ func addressActivityBoundaryHashes(blockHashText, txHashText string, hasBoundary
 }
 
 func (catalog *Postgres) scanAddressInternalTransaction(row dbgen.CatalogAddressInternalTransactionsRow) (AddressInternalTransaction, error) {
-	var (
-		item                       AddressInternalTransaction
-		blockHash, txHash          []byte
-		timestamp, path            string
-		depth                      int64
-		from, to, created, input   []byte
-		value, gas, gasUsed, cause pgtype.Text
-	)
-	if err := func() error {
-		item.BlockNumber = row.TraceBlockNumber
-		blockHash = row.BlockHash
-		timestamp = row.BlockTimestamp
-		txHash = row.TransactionHash
-		item.TransactionIndex = row.TraceTransactionIndex
-		path = row.TracePath
-		depth = int64(row.Depth)
-		item.CallType = row.CallType
-		from = row.FromAddress
-		to = row.ToAddress
-		created = row.CreatedAddress
-		if numericValue, err := dbaccess.NumericText(row.TraceValue); err != nil {
-			return err
-		} else {
-			value = numericValue
-		}
-		if value, err := dbaccess.NumericText(row.TraceGas); err != nil {
-			return err
-		} else {
-			gas = value
-		}
-		if value, err := dbaccess.NumericText(row.TraceGasUsed); err != nil {
-			return err
-		} else {
-			gasUsed = value
-		}
-		input = row.Input
-		var queryValue15 pgtype.Text
-		if row.Error != nil {
-			queryValue15 = pgtype.Text{String: *row.Error, Valid: true}
-		}
-		cause = queryValue15
-		item.Reverted = row.Reverted
-		return nil
-	}(); err != nil {
+	item := AddressInternalTransaction{
+		BlockNumber: row.TraceBlockNumber, TransactionIndex: row.TraceTransactionIndex,
+		CallType: row.CallType, Reverted: row.Reverted,
+	}
+	value, err := dbaccess.NumericText(row.TraceValue)
+	if err != nil {
+		return AddressInternalTransaction{}, err
+	}
+	gas, err := dbaccess.NumericText(row.TraceGas)
+	if err != nil {
+		return AddressInternalTransaction{}, err
+	}
+	gasUsed, err := dbaccess.NumericText(row.TraceGasUsed)
+	if err != nil {
 		return AddressInternalTransaction{}, err
 	}
 	if !canonicalUint256(item.BlockNumber) || !canonicalUint256(item.TransactionIndex) ||
-		depth <= 0 || depth > 128 || item.CallType == "" || len(item.CallType) > 128 {
+		row.Depth <= 0 || row.Depth > 128 || item.CallType == "" || len(item.CallType) > 128 {
 		return AddressInternalTransaction{}, ErrCorruptData
 	}
-	seconds, err := strconv.ParseUint(timestamp, 10, 64)
+	seconds, err := strconv.ParseUint(row.BlockTimestamp, 10, 64)
 	if err != nil || seconds > math.MaxInt64 {
 		return AddressInternalTransaction{}, ErrCorruptData
 	}
 	item.BlockTimestamp = time.Unix(int64(seconds), 0).UTC()
-	if item.BlockHash, err = lowerHex(blockHash); err != nil {
+	if item.BlockHash, err = lowerHex(row.BlockHash); err != nil {
 		return AddressInternalTransaction{}, err
 	}
-	if item.TransactionHash, err = lowerHex(txHash); err != nil {
+	if item.TransactionHash, err = lowerHex(row.TransactionHash); err != nil {
 		return AddressInternalTransaction{}, err
 	}
-	item.Path, err = parseTracePath(path)
-	if err != nil || len(item.Path) != int(depth) {
+	item.Path, err = parseTracePath(row.TracePath)
+	if err != nil || len(item.Path) != int(row.Depth) {
 		return AddressInternalTransaction{}, ErrCorruptData
 	}
-	item.Depth = uint32(depth)
-	if item.From, err = optionalChecksumAddress(from); err != nil {
+	item.Depth = uint32(row.Depth)
+	if item.From, err = optionalChecksumAddress(row.FromAddress); err != nil {
 		return AddressInternalTransaction{}, err
 	}
-	if item.To, err = optionalChecksumAddress(to); err != nil {
+	if item.To, err = optionalChecksumAddress(row.ToAddress); err != nil {
 		return AddressInternalTransaction{}, err
 	}
-	if item.CreatedAddress, err = optionalChecksumAddress(created); err != nil {
+	if item.CreatedAddress, err = optionalChecksumAddress(row.CreatedAddress); err != nil {
 		return AddressInternalTransaction{}, err
 	}
 	for _, optional := range []struct {
@@ -275,15 +245,16 @@ func (catalog *Postgres) scanAddressInternalTransaction(row dbgen.CatalogAddress
 			*optional.destination = &copy
 		}
 	}
-	if input != nil {
-		encoded := "0x" + hex.EncodeToString(input)
+	if row.Input != nil {
+		encoded := "0x" + hex.EncodeToString(row.Input)
 		item.Input = &encoded
 	}
-	if cause.Valid {
-		if len(cause.String) > catalog.options.MaxTextBytes {
+	if row.Error != nil {
+		if len(*row.Error) > catalog.options.MaxTextBytes {
 			return AddressInternalTransaction{}, ErrLimitExceeded
 		}
-		item.Error = &cause.String
+		message := *row.Error
+		item.Error = &message
 	}
 	return item, nil
 }
@@ -434,44 +405,21 @@ func (catalog *Postgres) resolveAddressTokenCursor(
 }
 
 func (catalog *Postgres) scanAddressTokenTransfer(row dbgen.CatalogAddressTokenTransfersRow) (AddressTokenTransfer, error) {
-	var (
-		item                               AddressTokenTransfer
-		blockHash, txHash, token, from, to []byte
-		timestamp                          string
-		tokenID, amount                    pgtype.Text
-		decimals                           pgtype.Int8
-	)
-	if err := func() error {
-		item.BlockNumber = row.EventBlockNumber
-		blockHash = row.BlockHash
-		timestamp = row.BlockTimestamp
-		txHash = row.TransactionHash
-		item.TransactionIndex = row.InclusionTxIndex
-		item.LogIndex = row.EventLogIndex
-		item.SubIndex = row.EventSubIndex
-		token = row.TokenAddress
-		item.Standard = row.Standard
-		item.Kind = row.EventKind
-		from = row.FromAddress
-		to = row.ToAddress
-		queryValue12, err := dbaccess.NumericText(row.EventTokenID)
-		if err != nil {
-			return err
-		}
-		tokenID = queryValue12
-		queryValue14, err := dbaccess.NumericText(row.EventAmount)
-		if err != nil {
-			return err
-		}
-		amount = queryValue14
-		item.Confidence = row.Confidence
-		queryValue17, err := row.Decimals.Int64Value()
-		if err != nil {
-			return err
-		}
-		decimals = queryValue17
-		return nil
-	}(); err != nil {
+	item := AddressTokenTransfer{
+		BlockNumber: row.EventBlockNumber, TransactionIndex: row.InclusionTxIndex,
+		LogIndex: row.EventLogIndex, SubIndex: row.EventSubIndex,
+		Standard: row.Standard, Kind: row.EventKind, Confidence: row.Confidence,
+	}
+	tokenID, err := dbaccess.NumericText(row.EventTokenID)
+	if err != nil {
+		return AddressTokenTransfer{}, err
+	}
+	amount, err := dbaccess.NumericText(row.EventAmount)
+	if err != nil {
+		return AddressTokenTransfer{}, err
+	}
+	decimals, err := row.Decimals.Int64Value()
+	if err != nil {
 		return AddressTokenTransfer{}, err
 	}
 	for _, value := range []string{
@@ -481,24 +429,24 @@ func (catalog *Postgres) scanAddressTokenTransfer(row dbgen.CatalogAddressTokenT
 			return AddressTokenTransfer{}, ErrCorruptData
 		}
 	}
-	seconds, err := strconv.ParseUint(timestamp, 10, 64)
+	seconds, err := strconv.ParseUint(row.BlockTimestamp, 10, 64)
 	if err != nil || seconds > math.MaxInt64 {
 		return AddressTokenTransfer{}, ErrCorruptData
 	}
 	item.BlockTimestamp = time.Unix(int64(seconds), 0).UTC()
-	if item.BlockHash, err = lowerHex(blockHash); err != nil {
+	if item.BlockHash, err = lowerHex(row.BlockHash); err != nil {
 		return AddressTokenTransfer{}, err
 	}
-	if item.TransactionHash, err = lowerHex(txHash); err != nil {
+	if item.TransactionHash, err = lowerHex(row.TransactionHash); err != nil {
 		return AddressTokenTransfer{}, err
 	}
-	if item.TokenAddress, err = checksumAddressBytes(token); err != nil {
+	if item.TokenAddress, err = checksumAddressBytes(row.TokenAddress); err != nil {
 		return AddressTokenTransfer{}, err
 	}
-	if item.From, err = optionalChecksumAddress(from); err != nil {
+	if item.From, err = optionalChecksumAddress(row.FromAddress); err != nil {
 		return AddressTokenTransfer{}, err
 	}
-	if item.To, err = optionalChecksumAddress(to); err != nil {
+	if item.To, err = optionalChecksumAddress(row.ToAddress); err != nil {
 		return AddressTokenTransfer{}, err
 	}
 	switch item.Standard {
