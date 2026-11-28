@@ -9,12 +9,13 @@ import { useEffect, useState, type SubmitEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { isAddress } from "viem";
 import { useSubmitSourcifyVerification } from "@/api/browserVerification";
-import { assertNoDuplicateJSONKeys, errorMessage } from "./pages";
+import { errorMessage } from "./pages";
 import { useAuth } from "@/auth/AuthProvider";
 import { usePrivateIdentity } from "@/api/privateAccount";
 import type { BrowserVerificationJob } from "@/api/types";
 import { VerificationFileUpload } from "./VerificationFileUpload";
 import {
+  assertNoDuplicateJSONKeys,
   byteLength,
   fileMap,
   MAX_UPLOAD_BYTES,

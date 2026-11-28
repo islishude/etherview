@@ -137,3 +137,115 @@ export function useVerificationFiles({
   };
   return { files, reading, error, select, clear, remove, rename };
 }
+
+export class DuplicateJSONKeyError extends Error {}
+export class JSONStructureLimitError extends Error {}
+export class UnsafeJSONNumberError extends Error {}
+
+export function assertNoDuplicateJSONKeys(source: string): void {
+  let offset = 0;
+  const maximumDepth = 256;
+  const whitespace = /\s/;
+
+  const skipWhitespace = () => {
+    while (offset < source.length && whitespace.test(source[offset] ?? "")) offset += 1;
+  };
+
+  const parseString = (): string => {
+    if (source[offset] !== '"') throw new SyntaxError("expected JSON string");
+    const start = offset;
+    offset += 1;
+    while (offset < source.length) {
+      const character = source[offset];
+      if (character === "\\") {
+        offset += 2;
+        continue;
+      }
+      offset += 1;
+      if (character === '"') {
+        return JSON.parse(source.slice(start, offset)) as string;
+      }
+    }
+    throw new SyntaxError("unterminated JSON string");
+  };
+
+  const parseValue = (depth: number): void => {
+    if (depth > maximumDepth) throw new JSONStructureLimitError();
+    skipWhitespace();
+    const character = source[offset];
+    if (character === "{") {
+      offset += 1;
+      skipWhitespace();
+      const keys = new Set<string>();
+      if (source[offset] === "}") {
+        offset += 1;
+        return;
+      }
+      while (offset < source.length) {
+        const key = parseString();
+        if (keys.has(key)) throw new DuplicateJSONKeyError();
+        keys.add(key);
+        skipWhitespace();
+        if (source[offset] !== ":") throw new SyntaxError("expected JSON colon");
+        offset += 1;
+        parseValue(depth + 1);
+        skipWhitespace();
+        if (source[offset] === "}") {
+          offset += 1;
+          return;
+        }
+        if (source[offset] !== ",") throw new SyntaxError("expected JSON comma");
+        offset += 1;
+        skipWhitespace();
+      }
+      throw new SyntaxError("unterminated JSON object");
+    }
+    if (character === "[") {
+      offset += 1;
+      skipWhitespace();
+      if (source[offset] === "]") {
+        offset += 1;
+        return;
+      }
+      while (offset < source.length) {
+        parseValue(depth + 1);
+        skipWhitespace();
+        if (source[offset] === "]") {
+          offset += 1;
+          return;
+        }
+        if (source[offset] !== ",") throw new SyntaxError("expected JSON comma");
+        offset += 1;
+      }
+      throw new SyntaxError("unterminated JSON array");
+    }
+    if (character === '"') {
+      parseString();
+      return;
+    }
+    const start = offset;
+    while (
+      offset < source.length &&
+      !whitespace.test(source[offset] ?? "") &&
+      !",]}".includes(source[offset] ?? "")
+    ) {
+      offset += 1;
+    }
+    if (offset === start) throw new SyntaxError("expected JSON value");
+    const primitive = source.slice(start, offset);
+    if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(primitive)) {
+      const parsed = Number(primitive);
+      if (
+        !Number.isSafeInteger(parsed) ||
+        !/^-?(?:0|[1-9]\d*)$/.test(primitive) ||
+        String(parsed) !== primitive
+      ) {
+        throw new UnsafeJSONNumberError();
+      }
+    }
+  };
+
+  parseValue(0);
+  skipWhitespace();
+  if (offset !== source.length) throw new SyntaxError("unexpected JSON suffix");
+}

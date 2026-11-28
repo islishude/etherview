@@ -18,18 +18,15 @@ import { useAuth } from "@/auth/AuthProvider";
 import { VerificationLogin, VerificationResults } from "./VerificationResults";
 import type { BrowserVerificationJob, VerificationSubmission } from "@/api/types";
 import { QueryNotice } from "@/components/QueryNotice";
-import {
-  DuplicateJSONKeyError,
-  JSONStructureLimitError,
-  Page,
-  UnsafeJSONNumberError,
-  assertNoDuplicateJSONKeys,
-  errorMessage,
-} from "./pages";
+import { Page, errorMessage } from "./pages";
 
 import { VerificationFileUpload } from "./VerificationFileUpload";
 import { CompilerVersionSelect } from "./CompilerVersionSelect";
 import {
+  DuplicateJSONKeyError,
+  JSONStructureLimitError,
+  UnsafeJSONNumberError,
+  assertNoDuplicateJSONKeys,
   byteLength,
   fileMap,
   MAX_UPLOAD_BYTES,
