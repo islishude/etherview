@@ -8,10 +8,14 @@ import (
 	"github.com/islishude/etherview/internal/abicontract"
 )
 
+func (entry abiEntry) matchesSelector(selector []byte) bool {
+	return entry.selectorless == "" && bytes.Equal(entry.selector[:], selector)
+}
+
 // FilterFunctionsBySelector keeps every matching declaration, including collisions.
 func FilterFunctionsBySelector(document []byte, source abicontract.Source, selector [4]byte, limits Limits) ([]byte, error) {
 	return filterEntries(document, source, limits, func(entry abiEntry) bool {
-		return entry.kind == KindFunction && entry.selector == selector
+		return entry.kind == KindFunction && entry.matchesSelector(selector[:])
 	})
 }
 
@@ -72,5 +76,5 @@ func MatchesSignatureCandidate(kind Kind, identifier []byte, signature string, e
 	if kind == KindEvent {
 		return bytes.Equal(parsed[0].topic[:], identifier)
 	}
-	return bytes.Equal(parsed[0].selector[:], identifier)
+	return parsed[0].matchesSelector(identifier)
 }

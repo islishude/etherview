@@ -84,7 +84,7 @@ func TestABIRegistryDecodesReceiveAndFallbackEntries(t *testing.T) {
 		t.Fatalf("receive decoding=%+v", receive)
 	}
 
-	for _, input := range [][]byte{{0x01}, selectorBytes("missing()")} {
+	for _, input := range [][]byte{{0x01}, {0, 0, 0, 0}, selectorBytes("missing()")} {
 		fallback := registry.DecodeCall(identity, input, nil, false)
 		if fallback.Input.Status != DecodeDecoded || fallback.Input.Name != "fallback" ||
 			fallback.Input.Signature != "fallback()" || fallback.Input.Source != abicontract.SourceVerified ||

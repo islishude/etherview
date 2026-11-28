@@ -36,11 +36,6 @@ a contract and where consumers require different behavior.
 
 ## Optimization queue
 
-- **Zero selector and selectorless declarations.** Review of the original and
-  migrated candidate filters found that a zero selector can admit a
-  `fallback` or `receive` declaration in facet filtering or signature matching.
-  Decide the candidate admission contract separately. Cover a real zero-selector
-  function and ordinary fallback dispatch before changing it.
 - **Local SQL row mappings.** Billing, address activity and the Etherscan
   transaction/log/token projections now consume typed rows directly. When
   another reader changes, remove positional temporaries within that projection
@@ -75,3 +70,5 @@ None.
   Worker, reader and selector callers use `abidecode`. Independent review,
   targeted race and fuzz runs, managed PostgreSQL ABI and selector regressions,
   full Go tests and the direct/transitive dependency gates passed.
+  Exact facet and signature matching admit a genuine zero-selector function
+  and exclude selectorless declarations. Registry dispatch retains receive and fallback.

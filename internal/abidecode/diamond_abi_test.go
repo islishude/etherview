@@ -94,3 +94,58 @@ func selectorForSignature(signature string) [4]byte {
 	copy(selector[:], hash[:4])
 	return selector
 }
+
+func TestZeroSelectorCandidatesAndDispatch(t *testing.T) {
+	const (
+		signature = "blockHashAddendsInexpansible(uint256)"
+		function  = `{"type":"function","name":"blockHashAddendsInexpansible","inputs":[{"type":"uint256"}]}`
+		receive   = `{"type":"receive","stateMutability":"payable"}`
+		fallback  = `{"type":"fallback","stateMutability":"payable"}`
+	)
+	var zero [4]byte
+	if got := selectorForSignature(signature); got != zero {
+		t.Fatalf("fixture selector = %x", got)
+	}
+	document := []byte("[" + receive + "," + function + "," + fallback + "]")
+	filtered, err := FilterFunctionsBySelector(document, abicontract.SourceDiamondFacet, zero, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []struct{ Name, Type string }
+	if err := json.Unmarshal(filtered, &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Type != "function" || entries[0].Name != "blockHashAddendsInexpansible" {
+		t.Errorf("filtered declarations = %s", filtered)
+	}
+	for _, tc := range []struct {
+		signature, declaration string
+		want                   bool
+	}{
+		{signature, function, true},
+		{"receive()", receive, false},
+		{"fallback()", fallback, false},
+	} {
+		if got := MatchesSignatureCandidate(KindFunction, zero[:], tc.signature, []byte(tc.declaration), DefaultLimits()); got != tc.want {
+			t.Errorf("signature candidate %s: got %t, want %t", tc.signature, got, tc.want)
+		}
+	}
+	registry := NewRegistry()
+	identity := testABIIdentity(1, 2, 3)
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), document); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input []byte
+		want  string
+	}{
+		{make([]byte, 4+32), signature},
+		{[]byte{0xde, 0xad, 0xbe, 0xef}, "fallback()"},
+		{nil, "receive()"},
+	} {
+		result := registry.DecodeCalldata(identity, tc.input)
+		if result.Status != DecodeDecoded || result.Signature != tc.want {
+			t.Errorf("dispatch %x: got %s %q, want %q", tc.input, result.Status, result.Signature, tc.want)
+		}
+	}
+}
