@@ -48,6 +48,9 @@ test("real golangci-lint enforces database and package rules with the repository
       query: ["httpapi", "enrich", "enssync"],
       state: ["httpapi", "query"],
       publicquery: ["httpapi", "enrich", "enssync", "query", "state"],
+      catalog: ["enrich"],
+      verifiedselector: ["enrich"],
+      abidecode: ["enrich"],
       abicalldata: ["enrich", "enssync"],
       abicontract: ["enrich", "enssync"],
       proxycontract: ["enrich", "enssync"],
@@ -207,5 +210,19 @@ func calls(ctx context.Context, statement string, conn sessionConnection, sessio
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("production ABI readers have no transitive dependency on enrichment workers", () => {
+  for (const owner of ["catalog", "verifiedselector"]) {
+    const graph = spawnSync("go", ["list", "-deps", `./internal/${owner}`], {
+      cwd: repository,
+      encoding: "utf8",
+    });
+    assert.equal(graph.status, 0, graph.stderr);
+    assert.ok(
+      !graph.stdout.trim().split(/\r?\n/u).includes(`${modulePath}/internal/enrich`),
+      owner,
+    );
   }
 });

@@ -85,6 +85,15 @@ linters:
               desc: readers and shared contracts must not depend on enrichment workers
             - pkg: github.com/islishude/etherview/internal/enssync$
               desc: readers and shared contracts must use neutral ENS contracts
+        abi-consumers:
+          files:
+            - "${base-path}/internal/catalog/**"
+            - "${base-path}/internal/verifiedselector/**"
+            - "${base-path}/internal/abidecode/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/islishude/etherview/internal/enrich$
+              desc: ABI readers and selector indexing share abidecode independently of enrichment workers
         sync-owned-node-connections:
           files:
             - "${base-path}/internal/app/runtime_*.go"
