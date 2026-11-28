@@ -8,7 +8,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Search, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAddressLogs, validLogRange, type AddressLogFilter } from "@/api/addressLogs";
-import { useBrowsingCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 import { QueryNotice } from "@/components/QueryNotice";
 import { formatInteger, formatRelativeTimestamp, shorten } from "@/components/format";
@@ -65,7 +65,7 @@ function AddressLogsContent({
     event_id: search.log_mode === "topic" ? undefined : search.event_id,
     ...Object.fromEntries(topicKeys.map((key) => [key, search[key]])),
   };
-  const pager = useBrowsingCursorHistory(`address-logs:${address}:${JSON.stringify(filter)}`);
+  const pager = useCursorHistory(`address-logs:${address}:${JSON.stringify(filter)}`);
   const logs = useAddressLogs(address, filter, pager.request);
   const status = logs.data?.meta.browsing;
   const future = Boolean(status && BigInt(status.from_block) > BigInt(status.to_block));

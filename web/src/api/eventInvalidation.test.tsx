@@ -9,7 +9,7 @@ import {
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { useBrowsingCursorHistory } from "./pagination";
+import { useCursorHistory } from "./pagination";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ChainEventInvalidation, shouldInvalidateFromChainEvent } from "./eventInvalidation";
@@ -247,7 +247,7 @@ describe("durable chain event invalidation", () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
-    const pager = renderHook(() => useBrowsingCursorHistory("address-tokens"), { wrapper });
+    const pager = renderHook(() => useCursorHistory("address-tokens"), { wrapper });
     act(() => pager.result.current.next("old-revision"));
     expect(pager.result.current.page).toBe(2);
     client.setQueryDefaults(["address-tokens"], {

@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAddressLogEvents, type AddressLogRange } from "@/api/addressLogs";
-import { useBrowsingCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import { BrowsingScope } from "@/components/BrowsingScope";
 import { QueryNotice } from "@/components/QueryNotice";
 
@@ -118,7 +118,7 @@ function EventOptions({
     }, 250);
     return () => clearTimeout(timer);
   }, [search, composing]);
-  const pager = useBrowsingCursorHistory(
+  const pager = useCursorHistory(
     `address-log-events:${address}:${JSON.stringify(range)}:${name}`,
   );
   const events = useAddressLogEvents(address, name, range, pager.request);

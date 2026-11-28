@@ -12,7 +12,7 @@ import {
 import "@/i18n/resources/tokenPage";
 import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 
-import { useBrowsingCursorHistory, useCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -46,7 +46,7 @@ export function TokenDetailPage({
   tab?: "transfers" | "holders" | "details";
 }) {
   const { i18n, t } = useTranslation();
-  const transferPager = useBrowsingCursorHistory(`token-transfers:${address}`);
+  const transferPager = useCursorHistory(`token-transfers:${address}`);
   const holderPager = useCursorHistory(`token-holders:${address}`);
   const token = useToken(address);
   const activeTab =

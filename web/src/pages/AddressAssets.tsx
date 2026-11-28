@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { isAddress } from "viem";
 
 import { useAddressERC20Balances, useAddressNFTBalances } from "@/api/hooks";
-import { useBrowsingCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import type { ERC20Balance, NFTBalance } from "@/api/types";
 import { BrowsingEmpty, BrowsingScope } from "@/components/BrowsingScope";
 import { formatInteger, formatTokenAmount, shorten } from "@/components/format";
@@ -19,8 +19,8 @@ export type AddressAssetTab = "tokens" | "nfts" | "defi";
 export function AddressAssets({ address, asset }: { address: string; asset: AddressAssetTab }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
-  const tokenPager = useBrowsingCursorHistory(`address-erc20-balances:${address}`);
-  const nftPager = useBrowsingCursorHistory(`address-nfts:${address}`);
+  const tokenPager = useCursorHistory(`address-erc20-balances:${address}`);
+  const nftPager = useCursorHistory(`address-nfts:${address}`);
   const tokens = useAddressERC20Balances(
     address,
     tokenPager.request,

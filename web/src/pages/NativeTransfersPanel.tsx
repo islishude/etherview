@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/table";
 import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 import * as sdk from "../api/heyapi/sdk.gen";
-import { useBrowsingCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -31,7 +31,7 @@ export function NativeTransfersPanel({
   blockHash?: string;
 }) {
   const { t, i18n } = useTranslation();
-  const pager = useBrowsingCursorHistory(`native-transfers:${kind}:${identity}:${blockHash ?? ""}`);
+  const pager = useCursorHistory(`native-transfers:${kind}:${identity}:${blockHash ?? ""}`);
   const locale = i18n.resolvedLanguage ?? "en";
   const transfers = useQuery({
     queryKey: [

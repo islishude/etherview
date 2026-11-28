@@ -11,7 +11,7 @@ import {
 import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 import { ChevronRight } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
-import { useBrowsingCursorHistory, useCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import { BlobsPanel, BlobHashList } from "./BlobsPanel";
 import { usePublicConfig } from "@/api/publicConfig";
 import { Link } from "@tanstack/react-router";
@@ -259,7 +259,7 @@ export function TransactionUserOperationsPanel({
   hash: string;
 }) {
   const { t } = useTranslation();
-  const pager = useBrowsingCursorHistory(`transaction-user-operations:${hash}`);
+  const pager = useCursorHistory(`transaction-user-operations:${hash}`);
   const operations = useTransactionUserOperations(hash, pager.request);
   const identityCurrent =
     !blockHash ||

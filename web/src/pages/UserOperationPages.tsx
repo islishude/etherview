@@ -3,7 +3,7 @@ import { useQueryWithdrawn } from "@/api/browsingHooks";
 import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 import { CircleAlert } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
-import { useBrowsingCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
@@ -19,7 +19,7 @@ import { CORE_PAGE_SIZE, CursorPagination, Detail, DetailList, FinalityBadge, Pa
 
 export function UserOperationsPage() {
   const { t } = useTranslation();
-  const pager = useBrowsingCursorHistory("user-operations", 1000);
+  const pager = useCursorHistory("user-operations", 1000);
   const operations = useUserOperations(pager.request, CORE_PAGE_SIZE);
   return (
     <Page

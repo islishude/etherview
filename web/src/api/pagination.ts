@@ -9,7 +9,6 @@ export interface CursorRequest {
 }
 export const firstPage: CursorRequest = { refreshGeneration: 0 };
 let nextRefreshGeneration = 0;
-export const useBrowsingCursorHistory = useCursorHistory;
 
 export function useCursorHistory(identity: string, maxItems = Infinity) {
   const [state, setState] = useState({

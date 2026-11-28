@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { isAddress } from "viem";
 import { useAddressDeFiPositions } from "@/api/hooks";
 import { useQueryWithdrawn } from "@/api/browsingHooks";
-import { useBrowsingCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import type { DeFiAsset, DeFiPosition, DeFiProtocol } from "@/api/heyapi/types.gen";
 import { usePublicConfig } from "@/api/publicConfig";
 import { Card } from "@/components/ui/card";
@@ -28,7 +28,7 @@ export function AddressDeFi({ address }: { address: string }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
   const [protocol, setProtocol] = useState<DeFiProtocol | "">("");
-  const pager = useBrowsingCursorHistory(`address-defi:${address}:${protocol}`);
+  const pager = useCursorHistory(`address-defi:${address}:${protocol}`);
   const query = useAddressDeFiPositions(
     address,
     pager.request,

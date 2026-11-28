@@ -18,7 +18,7 @@ import { useNameFreshness } from "@/ens/useNameFreshness";
 import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 import { ArrowRight, CircleAlert, History } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
-import { useBrowsingCursorHistory, useCursorHistory } from "@/api/pagination";
+import { useCursorHistory } from "@/api/pagination";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
@@ -357,7 +357,7 @@ export function TransactionsPage() {
 
 export function TokensPage() {
   const { t } = useTranslation();
-  const pager = useBrowsingCursorHistory("tokens", 150);
+  const pager = useCursorHistory("tokens", 150);
   const tokens = useTokens(pager.request, CORE_PAGE_SIZE);
 
   return (
