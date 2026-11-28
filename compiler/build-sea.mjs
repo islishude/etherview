@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { build } from "esbuild";
@@ -11,12 +10,11 @@ if (!outputArgument) {
 }
 
 const output = resolve(outputArgument);
-const buildDirectory = mkdtempSync(join(tmpdir(), "etherview-solcjs-sea-"));
+mkdirSync(dirname(output), { recursive: true });
+const buildDirectory = mkdtempSync(join(dirname(output), ".etherview-solcjs-sea-"));
+const executable = join(buildDirectory, "etherview-solcjs");
 const bundle = join(buildDirectory, "compile.cjs");
 const config = join(buildDirectory, "sea-config.json");
-
-mkdirSync(dirname(output), { recursive: true });
-mkdirSync(buildDirectory, { recursive: true });
 
 try {
   const bundleResult = await build({
@@ -53,7 +51,7 @@ try {
       {
         main: bundle,
         mainFormat: "commonjs",
-        output,
+        output: executable,
         disableExperimentalSEAWarning: true,
         useSnapshot: false,
         useCodeCache: false,
@@ -74,8 +72,9 @@ try {
 
   execFileSync(process.execPath, ["--build-sea", config], { stdio: "inherit" });
   if (process.platform === "darwin") {
-    execFileSync("codesign", ["--force", "--sign", "-", output], { stdio: "inherit" });
+    execFileSync("codesign", ["--force", "--sign", "-", executable], { stdio: "inherit" });
   }
+  renameSync(executable, output);
 } finally {
   rmSync(buildDirectory, { recursive: true, force: true });
 }
