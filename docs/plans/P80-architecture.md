@@ -1,6 +1,6 @@
 # P80 — Architecture consolidation
 
-Status: `in_progress`
+Status: `done`
 
 ## Outcome
 
@@ -11,11 +11,11 @@ The [development guide](../development.md) routes changes to source contracts.
 
 ## Work Items
 
-| ID      | Status      | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
-| ------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| P80-T01 | done        | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
-| P80-T02 | done        | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
-| P80-T03 | in_progress | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
+| ID      | Status | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
+| ------- | ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| P80-T01 | done   | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
+| P80-T02 | done   | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
+| P80-T03 | done   | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
 
 ## Consolidation inventory
 
@@ -52,8 +52,8 @@ a contract and where consumers require different behavior.
 
 ## Acceptance
 
-- [ ] A single production implementation serves all consumers of each migrated rule.
-- [ ] Independent review and targeted tests cover observable behavior; source and build checks enforce the applicable boundaries.
+- [x] A single production implementation serves all consumers of each migrated rule.
+- [x] Independent review and targeted tests cover observable behavior; source and build checks enforce the applicable boundaries.
 
 ## Current Blockers
 
@@ -67,7 +67,9 @@ None.
 - P80-T02. Independent review found no runtime cycles in 207 production
   browser modules. The production build rejects static and lazy cycles in the
   app and workers. The Go compiler resolved 98 packages with integration and
-  runtime tags. All 282 Chromium scenarios passed.
+  runtime tags. All 282 Chromium scenarios and 1,056 Vitest cases passed.
+  Production-image schema migration, monolithic and split runtime, and x402
+  acceptance passed. Generation, lint and repository test gates passed.
 - P80-T03. Managed PostgreSQL regressions demonstrated login on chain 10000
   and push notification across heights 9 and 10. Both cases failed before
-  repair. Full integration and race acceptance are in progress.
+  repair. The complete managed PostgreSQL and Go race gates passed.
