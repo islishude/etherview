@@ -173,16 +173,19 @@ func (q *Queries) PushDeleteExpiredEndpoint(ctx context.Context, arg PushDeleteE
 
 const pushFollowers = `-- name: PushFollowers :many
 WITH candidates AS MATERIALIZED (
- SELECT w.id, w.user_id, w.chain_id, w.address, w.label, w.kinds, w.direction, w.enabled, w.start_number, w.start_hash, w.created_at FROM (SELECT $1::bytea AS address UNION SELECT $2::bytea) endpoint
+ SELECT w.id, w.user_id, w.chain_id, w.address, w.label, w.kinds, w.direction, w.enabled, w.start_number, w.start_hash, w.created_at FROM (SELECT $2::bytea AS address UNION SELECT $3::bytea) endpoint
  CROSS JOIN LATERAL (
-  SELECT w.id, w.user_id, w.chain_id, w.address, w.label, w.kinds, w.direction, w.enabled, w.start_number, w.start_hash, w.created_at FROM address_watches w WHERE w.chain_id=$3::numeric AND w.address=endpoint.address
-  AND w.enabled AND w.id>$4::uuid ORDER BY w.id LIMIT 201
+  SELECT w.id, w.user_id, w.chain_id, w.address, w.label, w.kinds, w.direction, w.enabled, w.start_number, w.start_hash, w.created_at FROM address_watches w WHERE w.chain_id=$4::numeric AND w.address=endpoint.address
+  AND w.enabled AND w.id>$5::uuid ORDER BY w.id LIMIT 201
  ) w
 )
-SELECT id, user_id, chain_id, address, label, kinds, direction, enabled, start_number, start_hash, created_at FROM candidates ORDER BY id LIMIT 200
+SELECT id, user_id, address, label, kinds, direction,
+       start_number < $1::numeric AS started
+FROM candidates ORDER BY id LIMIT 200
 `
 
 type PushFollowersParams struct {
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
 	FromAddress []byte         `db:"from_address" json:"from_address"`
 	ToAddress   []byte         `db:"to_address" json:"to_address"`
 	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
@@ -190,21 +193,18 @@ type PushFollowersParams struct {
 }
 
 type PushFollowersRow struct {
-	ID          pgtype.UUID        `db:"id" json:"id"`
-	UserID      pgtype.UUID        `db:"user_id" json:"user_id"`
-	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Address     []byte             `db:"address" json:"address"`
-	Label       string             `db:"label" json:"label"`
-	Kinds       []string           `db:"kinds" json:"kinds"`
-	Direction   string             `db:"direction" json:"direction"`
-	Enabled     bool               `db:"enabled" json:"enabled"`
-	StartNumber pgtype.Numeric     `db:"start_number" json:"start_number"`
-	StartHash   []byte             `db:"start_hash" json:"start_hash"`
-	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	ID        pgtype.UUID `db:"id" json:"id"`
+	UserID    pgtype.UUID `db:"user_id" json:"user_id"`
+	Address   []byte      `db:"address" json:"address"`
+	Label     string      `db:"label" json:"label"`
+	Kinds     []string    `db:"kinds" json:"kinds"`
+	Direction string      `db:"direction" json:"direction"`
+	Started   bool        `db:"started" json:"started"`
 }
 
 func (q *Queries) PushFollowers(ctx context.Context, arg PushFollowersParams) ([]PushFollowersRow, error) {
 	rows, err := q.db.Query(ctx, pushFollowers,
+		arg.BlockNumber,
 		arg.FromAddress,
 		arg.ToAddress,
 		arg.ChainID,
@@ -220,15 +220,11 @@ func (q *Queries) PushFollowers(ctx context.Context, arg PushFollowersParams) ([
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,
-			&i.ChainID,
 			&i.Address,
 			&i.Label,
 			&i.Kinds,
 			&i.Direction,
-			&i.Enabled,
-			&i.StartNumber,
-			&i.StartHash,
-			&i.CreatedAt,
+			&i.Started,
 		); err != nil {
 			return nil, err
 		}

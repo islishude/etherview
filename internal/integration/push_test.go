@@ -94,6 +94,17 @@ func TestPushSingleSenderFailureAndRevocation(t *testing.T) {
 	stamp := uint64(time.Now().Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	commitCanonical(t, ctx, repo, genesis)
+	// The following delivery crosses a decimal boundary. PostgreSQL NUMERIC
+	// can represent block 10 with coefficient 1 and exponent 1.
+	parent := genesis.Block.Hash()
+	for height := uint64(1); height <= 9; height++ {
+		block, err := testfixture.New(testfixture.Options{Number: height, ParentHash: parent, Timestamp: stamp + height})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitCanonical(t, ctx, repo, block)
+		parent = block.Block.Hash()
+	}
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('11',20),'hex'),'user','active',now(),now())`, user)
 	service, _ := watchlist.New(db, 1)
@@ -107,7 +118,6 @@ func TestPushSingleSenderFailureAndRevocation(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = standby.Run(standbyCtx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	parent := genesis.Block.Hash()
 	for n := uint64(1); n <= 3; n++ {
 		if n == 2 {
 			sender.mu.Lock()
@@ -117,7 +127,7 @@ func TestPushSingleSenderFailureAndRevocation(t *testing.T) {
 		if n == 3 {
 			execFixture(t, ctx, db, `UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1`, user)
 		}
-		block, _ := testfixture.New(testfixture.Options{Number: n, ParentHash: parent, Timestamp: stamp + n, TransactionTypes: []uint8{types.LegacyTxType}})
+		block, _ := testfixture.New(testfixture.Options{Number: 9 + n, ParentHash: parent, Timestamp: stamp + 9 + n, TransactionTypes: []uint8{types.LegacyTxType}})
 		commitCanonical(t, ctx, repo, block)
 		parent = block.Block.Hash()
 		if n < 3 {
@@ -158,7 +168,7 @@ func TestPushFollowerKeysetBounds(t *testing.T) {
 	cursor := pgtype.UUID{Valid: true}
 	count := 0
 	for range 5 {
-		rows, e := q.PushFollowers(ctx, dbgen.PushFollowersParams{ChainID: numeric, FromAddress: address, ToAddress: address, AfterWatch: cursor})
+		rows, e := q.PushFollowers(ctx, dbgen.PushFollowersParams{ChainID: numeric, FromAddress: address, ToAddress: address, AfterWatch: cursor, BlockNumber: numeric})
 		if e != nil {
 			t.Fatal(e)
 		}

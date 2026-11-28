@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -141,7 +142,13 @@ func (w *PushWorker) lead(parent context.Context) error {
 		}
 	}
 }
-func (w *PushWorker) deliver(parent context.Context, blockNumber string, hash []byte, token bool) error {
+func (w *PushWorker) deliver(parent context.Context, blockText string, hash []byte, token bool) error {
+	height, err := strconv.ParseUint(blockText, 10, 64)
+	if err != nil {
+		w.observe("dropped")
+		return nil
+	}
+	blockNumber := dbaccess.NumericFromUint64(height)
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	q := dbgen.New(w.db)
@@ -159,13 +166,13 @@ func (w *PushWorker) deliver(parent context.Context, blockNumber string, hash []
 			from, to := source.FromAddress, source.ToAddress
 			cursor := pgtype.UUID{Valid: true}
 			for page := range 64 {
-				followers, e := q.PushFollowers(ctx, dbgen.PushFollowersParams{ChainID: w.service.numeric, FromAddress: from, ToAddress: to, AfterWatch: cursor})
+				followers, e := q.PushFollowers(ctx, dbgen.PushFollowersParams{ChainID: w.service.numeric, FromAddress: from, ToAddress: to, AfterWatch: cursor, BlockNumber: blockNumber})
 				if e != nil {
 					return w.deliveryError(ctx, e)
 				}
 				for _, watch := range followers {
 					cursor = watch.ID
-					if !slices.Contains(watch.Kinds, source.SourceKind) || watch.StartNumber.Int.Cmp(number(blockNumber).Int) >= 0 {
+					if !slices.Contains(watch.Kinds, source.SourceKind) || !watch.Started {
 						continue
 					}
 					incoming, outgoing := bytes.Equal(watch.Address, to), bytes.Equal(watch.Address, from)
@@ -173,7 +180,7 @@ func (w *PushWorker) deliver(parent context.Context, blockNumber string, hash []
 					if !matches {
 						continue
 					}
-					recipients, e := q.PushRecipients(ctx, watch.UserID, number(blockNumber))
+					recipients, e := q.PushRecipients(ctx, watch.UserID, blockNumber)
 					if e != nil {
 						return w.deliveryError(ctx, e)
 					}
@@ -212,8 +219,8 @@ func (w *PushWorker) deliveryError(ctx context.Context, e error) error {
 	}
 	return e
 }
-func (w *PushWorker) send(ctx context.Context, q *dbgen.Queries, watch dbgen.PushFollowersRow, recipient dbgen.PushSubscription, source dbgen.PushActivityRow, blockNumber string, hash, from, to []byte) {
-	valid, e := q.PushValidateDelivery(ctx, dbgen.PushValidateDeliveryParams{WatchID: watch.ID, BlockNumber: number(blockNumber), BlockHash: hash, SubscriptionID: recipient.ID, SessionID: recipient.SessionID, P256dh: recipient.P256dh, Auth: recipient.Auth, Kind: source.SourceKind, FromAddress: from, ToAddress: to, SourceGeneration: source.SourceGeneration})
+func (w *PushWorker) send(ctx context.Context, q *dbgen.Queries, watch dbgen.PushFollowersRow, recipient dbgen.PushSubscription, source dbgen.PushActivityRow, blockNumber pgtype.Numeric, hash, from, to []byte) {
+	valid, e := q.PushValidateDelivery(ctx, dbgen.PushValidateDeliveryParams{WatchID: watch.ID, BlockNumber: blockNumber, BlockHash: hash, SubscriptionID: recipient.ID, SessionID: recipient.SessionID, P256dh: recipient.P256dh, Auth: recipient.Auth, Kind: source.SourceKind, FromAddress: from, ToAddress: to, SourceGeneration: source.SourceGeneration})
 	if e != nil || !valid || ctx.Err() != nil {
 		w.observe("dropped")
 		return

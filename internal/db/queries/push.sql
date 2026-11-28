@@ -61,7 +61,9 @@ WITH candidates AS MATERIALIZED (
   AND w.enabled AND w.id>sqlc.arg(after_watch)::uuid ORDER BY w.id LIMIT 201
  ) w
 )
-SELECT * FROM candidates ORDER BY id LIMIT 200;
+SELECT id, user_id, address, label, kinds, direction,
+       start_number < sqlc.arg(block_number)::numeric AS started
+FROM candidates ORDER BY id LIMIT 200;
 
 -- name: PushRecipients :many
 SELECT p.* FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id JOIN users u ON u.id=p.user_id
