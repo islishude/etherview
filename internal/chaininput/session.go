@@ -42,6 +42,11 @@ type Request struct {
 	Gas     hexutil.Uint64  `json:",omitempty"`
 }
 
+// WithinCallLimits checks the input and gas budgets for a stage eth_call.
+func (r Request) WithinCallLimits() bool {
+	return len(r.Data) >= 4 && len(r.Data) <= 128*1024 && r.Gas <= 30_000_000
+}
+
 type Session struct {
 	q     *dbgen.Queries
 	group int64
@@ -124,10 +129,13 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 			From *common.Address
 			Gas  hexutil.Uint64
 		}
-		if json.Unmarshal(raw, &call) != nil || call.To == nil || len(call.Data) < 4 || len(call.Data) > 128*1024 || call.Gas > 30000000 {
+		if json.Unmarshal(raw, &call) != nil || call.To == nil {
 			return s.record(ErrInvalid)
 		}
 		r = Request{Kind: "call", Address: *call.To, Data: call.Data, From: call.From, Gas: call.Gas}
+		if !r.WithinCallLimits() {
+			return s.record(ErrInvalid)
+		}
 	default:
 		return s.record(ErrInvalid)
 	}

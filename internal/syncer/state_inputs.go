@@ -82,7 +82,7 @@ func (c *StateInputCollector) collect(ctx context.Context, chain pgtype.Numeric)
 			}
 			err = ep.CallContext(fetchCtx, &value, "eth_getStorageAt", req.Address, *req.Slot, selector)
 		case "call":
-			if len(req.Data) < 4 || len(req.Data) > 128*1024 || req.Gas > 30000000 {
+			if !req.WithinCallLimits() {
 				return chaininput.ErrInvalid
 			}
 			call := map[string]any{"to": req.Address, "data": req.Data}
