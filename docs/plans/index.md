@@ -84,6 +84,6 @@ change. New plan IDs start at P80; all lower gaps and retired prefixes stay rese
 | P50           | 90                            |
 | P60           | 32                            |
 | P70           | 52                            |
-| P80           | 2                             |
+| P80           | 3                             |
 | P55 (retired) | 4                             |
 | P66 (retired) | 8                             |

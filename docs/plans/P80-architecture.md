@@ -15,13 +15,14 @@ The [development guide](../development.md) routes changes to source contracts.
 | --- | --- | --- | --- | --- |
 | P80-T01 | in_progress | P00 | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation | Typed row conversions, package regressions and source/lint gates |
 | P80-T02 | in_progress | P00 | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences | Production import graph, boundary tests and affected build gates |
+| P80-T03 | in_progress | P00 | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
 
 ## Review queue
 
 | Surface | Owner and investigation |
 | --- | --- |
-| Billing and storage | Four mappings pass 19 positional fields to the same decoder. Compare generated row shapes and enforce equivalence at compile time. |
-| Execution state | NFT observation duplicates the RPC error classifier. Preserve the distinct handling of owner absence, batch failure and unavailable state. |
+| Billing and storage | Four generated rows now share the charge model. Audit typed unsigned SQL parameters separately from nullable values and untrusted decimal text. |
+| Execution state | NFT observation and contract probes now use the RPC classifier; holder invalid-opcode and DeFi code-only rules have distinct outcomes. |
 | Public API | Etherscan wraps the infallible geth address formatter with an error return. Keep raw address decoding and receipt success checks at their current boundaries. Compare stored receipt projections across both readers. |
 | Identity and configuration | Compare prefix validation in auth, billing and HTTP. Check facilitator header policy at config admission and HTTP dispatch. |
 | UI and state | Inspect route, component, query and generated-client imports for cycles and repeated browser policies. |
@@ -38,4 +39,4 @@ None.
 
 ## Evidence
 
-Pending migration and verification.
+Package regressions cover migrated billing, receipt, identity and browsing paths. Managed PostgreSQL exercised prepaid usage and Etherscan reads. Runtime and repository gates are in progress.
