@@ -12,14 +12,14 @@ import (
 	"sync/atomic"
 	"testing"
 
-	testpgx "github.com/islishude/etherview/internal/testpgx"
-	pgx "github.com/jackc/pgx/v5"
-	pgconn "github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/ethrpc"
+	testpgx "github.com/islishude/etherview/internal/testpgx"
+	pgx "github.com/jackc/pgx/v5"
+	pgconn "github.com/jackc/pgx/v5/pgconn"
 )
 
 type tokenRPCCall struct {
@@ -92,11 +92,11 @@ func TestRPCTokenDetectorCombinesERC20SignalsAtFixedBlock(t *testing.T) {
 	job := Job{ID: "detect-20", Stage: TokenStage, ChainID: "1", BlockHash: uintWord(20), BlockNumber: 20}
 	address := testAddress(0x20)
 	code := []byte{0x60, 0x01, 0x60, 0x02}
-	nameSelector := SignatureSelector("name()")
-	symbolSelector := SignatureSelector("symbol()")
-	decimalsSelector := SignatureSelector("decimals()")
-	totalSupplySelector := SignatureSelector("totalSupply()")
-	supportsSelector := SignatureSelector("supportsInterface(bytes4)")
+	nameSelector := abidecode.SignatureSelector("name()")
+	symbolSelector := abidecode.SignatureSelector("symbol()")
+	decimalsSelector := abidecode.SignatureSelector("decimals()")
+	totalSupplySelector := abidecode.SignatureSelector("totalSupply()")
+	supportsSelector := abidecode.SignatureSelector("supportsInterface(bytes4)")
 	caller := &fakeTokenRPCCaller{}
 	caller.handler = func(method string, params []any) ([]byte, error) {
 		switch method {
@@ -229,7 +229,7 @@ func TestPoolTokenDetectorPinsOneEndpointPerBlockAndRotatesBetweenBlocks(t *test
 
 func TestRPCTokenDetectorRecognizesERC721MintedDuringConstructorAtBlockEnd(t *testing.T) {
 	t.Parallel()
-	supportsSelector := SignatureSelector("supportsInterface(bytes4)")
+	supportsSelector := abidecode.SignatureSelector("supportsInterface(bytes4)")
 	caller := &fakeTokenRPCCaller{handler: func(method string, params []any) ([]byte, error) {
 		if method == "eth_getCode" {
 			// A constructor-emitted mint is processed after the block is complete,

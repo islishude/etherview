@@ -1,9 +1,11 @@
-package enrich
+package abidecode
 
 import (
 	"bytes"
 	"encoding/json"
 	"sort"
+
+	"github.com/islishude/etherview/internal/abicontract"
 )
 
 // VerifiedFunctionSelector is the bounded, canonical function-only projection
@@ -23,14 +25,14 @@ func NormalizeVerifiedFunctionSelectors(data []byte) ([]VerifiedFunctionSelector
 	if len(data) == 0 || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return []VerifiedFunctionSelector{}, nil
 	}
-	entries, err := parseABIEntries(data, ABISourceVerified, DefaultDecodeLimits())
+	entries, err := parseABIEntries(data, abicontract.SourceVerified, DefaultLimits())
 	if err != nil {
 		return nil, err
 	}
 	selectors := make([]VerifiedFunctionSelector, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		if entry.kind != ABIKindFunction || entry.selectorless != "" {
+		if entry.kind != KindFunction || entry.selectorless != "" {
 			continue
 		}
 		key := string(entry.selector[:]) + "\x00" + entry.signature

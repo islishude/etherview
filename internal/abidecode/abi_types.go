@@ -1,4 +1,4 @@
-package enrich
+package abidecode
 
 import (
 	"encoding/json"
@@ -13,21 +13,10 @@ import (
 	"github.com/islishude/etherview/internal/abicontract"
 )
 
-type ABISource = abicontract.Source
-
-const (
-	ABISourceVerified            = abicontract.SourceVerified
-	ABISourceCodeHash            = abicontract.SourceCodeHash
-	ABISourceProxyImplementation = abicontract.SourceProxyImplementation
-	ABISourceDiamondFacet        = abicontract.SourceDiamondFacet
-	ABISourceSignatureDatabase   = abicontract.SourceSignatureDatabase
-	ABISourceBuiltin             = abicontract.SourceBuiltin
-)
-
-// ABIIdentity is the exact target identity at which ABI material may be used.
+// Identity is the exact target identity at which ABI material may be used.
 // BlockHash deliberately participates in the identity: two forks at the same
 // height must never share candidates through an in-process registry.
-type ABIIdentity struct {
+type Identity struct {
 	ChainID          string
 	Address          common.Address
 	CodeHash         common.Hash
@@ -37,7 +26,7 @@ type ABIIdentity struct {
 	TransactionIndex uint64
 }
 
-func (identity ABIIdentity) validate() error {
+func (identity Identity) Validate() error {
 	chainID := new(big.Int)
 	if identity.ChainID == "" {
 		return errors.New("ABI identity chain ID is empty")
@@ -54,11 +43,11 @@ func (identity ABIIdentity) validate() error {
 	return nil
 }
 
-// ABIBinding describes the durable provenance and validity interval for one
+// Binding describes the durable provenance and validity interval for one
 // candidate set. Confidence is derived from Source and is never caller-set.
-type ABIBinding struct {
-	Identity       ABIIdentity
-	Source         ABISource
+type Binding struct {
+	Identity       Identity
+	Source         abicontract.Source
 	SourceAddress  common.Address
 	SourceCodeHash common.Hash
 	SelectorScope  common.Hash
@@ -66,8 +55,8 @@ type ABIBinding struct {
 	ValidToBlock   *uint64
 }
 
-func (binding ABIBinding) validate() error {
-	if err := binding.Identity.validate(); err != nil {
+func (binding Binding) Validate() error {
+	if err := binding.Identity.Validate(); err != nil {
 		return err
 	}
 	if !binding.Source.Persistent() {
@@ -82,21 +71,21 @@ func (binding ABIBinding) validate() error {
 	if binding.Identity.BlockNumber < binding.ValidFromBlock || binding.ValidToBlock != nil && binding.Identity.BlockNumber > *binding.ValidToBlock {
 		return errors.New("ABI identity block is outside binding validity range")
 	}
-	if binding.Source != ABISourceProxyImplementation && binding.Source != ABISourceCodeHash &&
-		binding.Source != ABISourceDiamondFacet &&
+	if binding.Source != abicontract.SourceProxyImplementation && binding.Source != abicontract.SourceCodeHash &&
+		binding.Source != abicontract.SourceDiamondFacet &&
 		(binding.SourceAddress != binding.Identity.Address || binding.SourceCodeHash != binding.Identity.CodeHash) {
 		return errors.New("direct and signature ABI bindings must use the target source identity")
 	}
-	if binding.Source == ABISourceDiamondFacet && binding.SelectorScope == (common.Hash{}) {
+	if binding.Source == abicontract.SourceDiamondFacet && binding.SelectorScope == (common.Hash{}) {
 		return errors.New("diamond facet ABI binding is missing its selector scope")
 	}
-	if binding.Source != ABISourceDiamondFacet && binding.SelectorScope != (common.Hash{}) {
+	if binding.Source != abicontract.SourceDiamondFacet && binding.SelectorScope != (common.Hash{}) {
 		return errors.New("non-Diamond ABI binding carries a selector scope")
 	}
 	return nil
 }
 
-func validateABISource(source ABISource) error {
+func validateABISource(source abicontract.Source) error {
 	if source.Confidence() == "" {
 		return fmt.Errorf("unknown ABI source %q", source)
 	}
@@ -120,7 +109,7 @@ type abiEntryJSON struct {
 }
 
 type abiEntry struct {
-	kind           ABIKind
+	kind           Kind
 	name           string
 	signature      string
 	inputs         []abiParameter
@@ -130,7 +119,7 @@ type abiEntry struct {
 	outputsKnown   bool
 	indexed        []bool
 	anonymous      bool
-	source         ABISource
+	source         abicontract.Source
 	sourceAddress  common.Address
 	sourceCodeHash common.Hash
 	selector       [4]byte
@@ -138,15 +127,15 @@ type abiEntry struct {
 	selectorless   string
 }
 
-func (entry abiEntry) confidence() Confidence { return entry.source.Confidence() }
+func (entry abiEntry) confidence() abicontract.Confidence { return entry.source.Confidence() }
 
-type ABIKind string
+type Kind string
 
 const (
-	ABIKindFunction    ABIKind = "function"
-	ABIKindConstructor ABIKind = "constructor"
-	ABIKindEvent       ABIKind = "event"
-	ABIKindError       ABIKind = "error"
+	KindFunction    Kind = "function"
+	KindConstructor Kind = "constructor"
+	KindEvent       Kind = "event"
+	KindError       Kind = "error"
 )
 
 type DecodeStatus string
@@ -182,13 +171,13 @@ type DecodedParameter struct {
 type DecodeResult struct {
 	EventDefinition *abicontract.EventDefinition
 	Status          DecodeStatus
-	Kind            ABIKind
+	Kind            Kind
 	Name            string
 	Signature       string
-	Source          ABISource
+	Source          abicontract.Source
 	SourceAddress   common.Address
 	SourceCodeHash  common.Hash
-	Confidence      Confidence
+	Confidence      abicontract.Confidence
 	Arguments       []DecodedArgument
 	Candidates      []string
 	Warning         string
@@ -212,12 +201,12 @@ type CallDecodeResult struct {
 	Warning      string
 }
 
-// DecodeLimits bound attacker-controlled dynamic values and candidate ABI
+// Limits bound attacker-controlled dynamic values and candidate ABI
 // documents. MaxArguments applies to a tuple parameter list, while
 // MaxArrayElements independently bounds arrays. The decode-wide node, work,
 // and byte limits are shared across selector candidates and count repeated
 // traversal through aliased offsets. MaxDepth applies to tuple/array nesting.
-type DecodeLimits struct {
+type Limits struct {
 	MaxArguments      int
 	MaxArrayElements  int
 	MaxDynamicBytes   int
@@ -230,8 +219,8 @@ type DecodeLimits struct {
 	MaxSignatureBytes int
 }
 
-func DefaultDecodeLimits() DecodeLimits {
-	return DecodeLimits{
+func DefaultLimits() Limits {
+	return Limits{
 		MaxArguments:      256,
 		MaxArrayElements:  4096,
 		MaxDynamicBytes:   4 << 20,
@@ -245,7 +234,7 @@ func DefaultDecodeLimits() DecodeLimits {
 	}
 }
 
-func (limits DecodeLimits) validate() error {
+func (limits Limits) Validate() error {
 	if limits.MaxArguments <= 0 || limits.MaxArrayElements <= 0 || limits.MaxDynamicBytes <= 0 ||
 		limits.MaxDecodeNodes <= 0 || limits.MaxDecodeWork <= 0 || limits.MaxDecodedBytes <= 0 || limits.MaxDepth <= 0 ||
 		limits.MaxDocumentBytes <= 2 || limits.MaxEntries <= 0 || limits.MaxSignatureBytes <= 0 {
@@ -464,7 +453,7 @@ func canonicalParameter(parameter abiParameter) (string, error) {
 	return result.String(), nil
 }
 
-func validateABIParameter(parameter abiParameter, depth int, limits DecodeLimits) error {
+func validateABIParameter(parameter abiParameter, depth int, limits Limits) error {
 	if depth > limits.MaxDepth {
 		return errors.New("ABI parameter nesting exceeds limit")
 	}
@@ -504,11 +493,11 @@ func validateABIParameter(parameter abiParameter, depth int, limits DecodeLimits
 	return nil
 }
 
-func parseABIEntries(data []byte, source ABISource, limits DecodeLimits) ([]abiEntry, error) {
+func parseABIEntries(data []byte, source abicontract.Source, limits Limits) ([]abiEntry, error) {
 	if err := validateABISource(source); err != nil {
 		return nil, err
 	}
-	if err := limits.validate(); err != nil {
+	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
 	if len(data) > limits.MaxDocumentBytes {
@@ -524,23 +513,23 @@ func parseABIEntries(data []byte, source ABISource, limits DecodeLimits) ([]abiE
 	entries := make([]abiEntry, 0, len(raw))
 	for index, item := range raw {
 		rawKind := item.Type
-		kind := ABIKind(rawKind)
+		kind := Kind(rawKind)
 		selectorless := ""
 		if rawKind == "receive" || rawKind == "fallback" {
-			kind = ABIKindFunction
+			kind = KindFunction
 			selectorless = rawKind
 		}
-		if kind != ABIKindFunction && kind != ABIKindConstructor && kind != ABIKindEvent && kind != ABIKindError {
+		if kind != KindFunction && kind != KindConstructor && kind != KindEvent && kind != KindError {
 			continue
 		}
-		if item.Name == "" && kind != ABIKindConstructor && selectorless == "" {
+		if item.Name == "" && kind != KindConstructor && selectorless == "" {
 			return nil, fmt.Errorf("ABI entry %d has no name", index)
 		}
 		if len(item.Inputs) > limits.MaxArguments {
 			return nil, fmt.Errorf("ABI entry %s has too many inputs", item.Name)
 		}
 		name := item.Name
-		if kind == ABIKindConstructor {
+		if kind == KindConstructor {
 			name = "constructor"
 		} else if selectorless != "" {
 			name = selectorless
@@ -555,7 +544,7 @@ func parseABIEntries(data []byte, source ABISource, limits DecodeLimits) ([]abiE
 			anonymous:    item.Anonymous,
 			selectorless: selectorless,
 		}
-		if kind == ABIKindFunction && len(item.Outputs) > 0 && string(item.Outputs) != "null" {
+		if kind == KindFunction && len(item.Outputs) > 0 && string(item.Outputs) != "null" {
 			if err := json.Unmarshal(item.Outputs, &entry.outputs); err != nil {
 				return nil, fmt.Errorf("ABI entry %s outputs: %w", item.Name, err)
 			}
@@ -602,11 +591,11 @@ func parseABIEntries(data []byte, source ABISource, limits DecodeLimits) ([]abiE
 		// Solidity's standard Error and Panic payloads are decoded locally. They
 		// are not contract-specific ABI evidence, regardless of which durable
 		// source document happened to repeat them.
-		if kind == ABIKindError && isBuiltinErrorSignature(entry.signature) {
+		if kind == KindError && isBuiltinErrorSignature(entry.signature) {
 			continue
 		}
-		if kind == ABIKindEvent {
-			entry.topic = signatureHash(entry.signature)
+		if kind == KindEvent {
+			entry.topic = SignatureHash(entry.signature)
 		} else if selectorless == "" {
 			entry.selector = SignatureSelector(entry.signature)
 		}

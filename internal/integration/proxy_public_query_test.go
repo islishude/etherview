@@ -10,11 +10,10 @@ import (
 	"testing"
 	"time"
 
-	pgxpool "github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/etherscan"
@@ -22,6 +21,7 @@ import (
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
+	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestProxyPublicQueryReadinessBoundaries(t *testing.T) {
@@ -154,9 +154,9 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 			Type: types.DynamicFeeTxType, To: &proxy, Data: []byte{0x04},
 			Logs: []*types.Log{
 				{Address: proxy, Topics: []common.Hash{
-					enrich.SignatureHash("Upgraded(address)"), common.BytesToHash(fakeImplementation.Bytes()),
+					abidecode.SignatureHash("Upgraded(address)"), common.BytesToHash(fakeImplementation.Bytes()),
 				}},
-				{Address: proxy, Topics: []common.Hash{enrich.SignatureHash("Initialized(uint64)")}, Data: initializedVersionWord(7)},
+				{Address: proxy, Topics: []common.Hash{abidecode.SignatureHash("Initialized(uint64)")}, Data: initializedVersionWord(7)},
 			},
 		}},
 		Withdrawals: []*types.Withdrawal{},
@@ -170,9 +170,9 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 		Transactions: []integrationTransactionOptions{{
 			Type: types.DynamicFeeTxType, To: &clone, Data: []byte{0x05},
 			Logs: []*types.Log{
-				{Address: clone, Topics: []common.Hash{enrich.SignatureHash("Initialized(uint64)")}, Data: initializedVersionWord(9)},
+				{Address: clone, Topics: []common.Hash{abidecode.SignatureHash("Initialized(uint64)")}, Data: initializedVersionWord(9)},
 				{Address: clone, Topics: []common.Hash{
-					enrich.SignatureHash("Upgraded(address)"), common.BytesToHash(fakeImplementation.Bytes()),
+					abidecode.SignatureHash("Upgraded(address)"), common.BytesToHash(fakeImplementation.Bytes()),
 				}},
 			},
 		}},

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abidecode"
 )
 
 func TestParseERC20AndERC721Transfers(t *testing.T) {
@@ -67,7 +68,7 @@ func TestParseERC1155BatchUsesArrayLimitNotArgumentLimit(t *testing.T) {
 		t.Fatalf("valid batch status=%s events=%d warning=%q", valid.Status, len(valid.Events), valid.Warning)
 	}
 
-	oversized := make([]uint64, DefaultDecodeLimits().MaxArrayElements+1)
+	oversized := make([]uint64, abidecode.DefaultLimits().MaxArrayElements+1)
 	invalid := ParseTokenLog(TokenLog{Contract: testAddress(9), Topics: topics, Data: encodeUintArrayPair(oversized, oversized)})
 	if invalid.Status != TokenMalformed || !strings.Contains(invalid.Warning, "exceeds limit 4096") || strings.Contains(invalid.Warning, "too many values") {
 		t.Fatalf("oversized batch=%+v", invalid)
@@ -158,6 +159,6 @@ func encodeUintArrayPair(left, right []uint64) []byte {
 func wordBytes(word common.Hash) []byte { return append([]byte(nil), word[:]...) }
 
 func selectorBytes(signature string) []byte {
-	selector := SignatureSelector(signature)
+	selector := abidecode.SignatureSelector(signature)
 	return append([]byte(nil), selector[:]...)
 }

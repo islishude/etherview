@@ -1,4 +1,4 @@
-package enrich
+package abidecode
 
 import (
 	"encoding/json"
@@ -6,6 +6,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/islishude/etherview/internal/abicontract"
 )
 
 func TestFilterABIFunctionSelectorKeepsOnlyActiveFacetFunctions(t *testing.T) {
@@ -14,8 +15,8 @@ func TestFilterABIFunctionSelectorKeepsOnlyActiveFacetFunctions(t *testing.T) {
 		{"type":"function","name":"setValue","stateMutability":"nonpayable","inputs":[{"type":"uint256"}],"outputs":[]},
 		{"type":"event","name":"ValueChanged","anonymous":false,"inputs":[{"type":"uint256","indexed":false}]}
 	]`)
-	filtered, err := filterABIFunctionSelector(
-		document, ABISourceDiamondFacet, selectorForSignature("setValue(uint256)"), DefaultDecodeLimits(),
+	filtered, err := FilterFunctionsBySelector(
+		document, abicontract.SourceDiamondFacet, selectorForSignature("setValue(uint256)"), DefaultLimits(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +36,7 @@ func TestFilterABIAuxiliaryEntriesMergesOnlyEventsAndErrors(t *testing.T) {
 		{"type":"event","name":"Changed","anonymous":false,"inputs":[{"type":"uint256","indexed":false}]},
 		{"type":"error","name":"Denied","inputs":[{"type":"address"}]}
 	]`)
-	filtered, err := filterABIAuxiliaryEntries(document, DefaultDecodeLimits())
+	filtered, err := FilterFacetEventsAndErrors(document, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,10 +53,10 @@ func TestDiamondAmbiguityCandidatesRetainFacetProvenance(t *testing.T) {
 	left := common.HexToAddress("0x1000000000000000000000000000000000000001")
 	right := common.HexToAddress("0x2000000000000000000000000000000000000002")
 	entries := []decodedABICandidate{
-		{entry: abiEntry{signature: "Changed(uint256)", source: ABISourceDiamondFacet, sourceAddress: left}},
-		{entry: abiEntry{signature: "Changed(uint256)", source: ABISourceDiamondFacet, sourceAddress: right}},
+		{entry: abiEntry{signature: "Changed(uint256)", source: abicontract.SourceDiamondFacet, sourceAddress: left}},
+		{entry: abiEntry{signature: "Changed(uint256)", source: abicontract.SourceDiamondFacet, sourceAddress: right}},
 	}
-	result, selected := chooseDecodedABICandidate(ABIKindEvent, entries)
+	result, selected := chooseDecodedABICandidate(KindEvent, entries)
 	if result.Status != DecodeAmbiguous || selected != nil || len(result.Candidates) != 2 ||
 		result.Candidates[0] == result.Candidates[1] {
 		t.Fatalf("result=%+v selected=%+v", result, selected)
@@ -72,8 +73,8 @@ func TestFilterABIFunctionSelectorPreservesSelectorCollisionAsAmbiguousCandidate
 	if selector != selectorForSignature("collate_propagate_storage(bytes16)") {
 		t.Fatal("test signatures no longer collide")
 	}
-	filtered, err := filterABIFunctionSelector(
-		document, ABISourceDiamondFacet, selector, DefaultDecodeLimits(),
+	filtered, err := FilterFunctionsBySelector(
+		document, abicontract.SourceDiamondFacet, selector, DefaultLimits(),
 	)
 	if err != nil {
 		t.Fatal(err)

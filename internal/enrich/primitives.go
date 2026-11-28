@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/abicontract"
 )
 
@@ -35,17 +34,6 @@ func WordFromBytes(value []byte) (common.Hash, error) {
 		return common.Hash{}, fmt.Errorf("word must be 32 bytes, got %d", len(value))
 	}
 	return common.BytesToHash(value), nil
-}
-
-// AddressFromWord decodes the ABI/storage representation of an address and
-// rejects non-zero high bytes rather than silently truncating them.
-func AddressFromWord(word common.Hash) (common.Address, error) {
-	for _, value := range word[:12] {
-		if value != 0 {
-			return common.Address{}, errors.New("address word has non-zero high bytes")
-		}
-	}
-	return common.BytesToAddress(word[12:]), nil
 }
 
 func decodeFixedHex(value string, size int) ([]byte, error) {
@@ -74,20 +62,6 @@ func decodeDataHex(value string) ([]byte, error) {
 		return nil, fmt.Errorf("invalid data hex: %w", err)
 	}
 	return decoded, nil
-}
-
-func signatureHash(signature string) common.Hash {
-	return crypto.Keccak256Hash([]byte(signature))
-}
-
-// SignatureHash returns the Ethereum Keccak-256 hash used for event topics and
-// error identifiers.
-func SignatureHash(signature string) common.Hash { return signatureHash(signature) }
-
-// SignatureSelector returns the first four bytes of an Ethereum ABI signature.
-func SignatureSelector(signature string) [4]byte {
-	hash := signatureHash(signature)
-	return [4]byte(hash[:4])
 }
 
 type Confidence = abicontract.Confidence

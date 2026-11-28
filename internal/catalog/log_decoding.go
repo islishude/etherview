@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"strconv"
 
-	pgx "github.com/jackc/pgx/v5"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abicontract"
+	"github.com/islishude/etherview/internal/abidecode"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/enrich"
+	pgx "github.com/jackc/pgx/v5"
+	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
 
 const maxReadTimeLogABICandidates = 16
@@ -35,7 +35,7 @@ type persistedLogDecoding struct {
 
 type logABICandidate struct {
 	abi           []byte
-	source        enrich.ABISource
+	source        abicontract.Source
 	sourceKind    string
 	address       common.Address
 	codeHash      common.Hash
@@ -83,8 +83,8 @@ func resolveTransactionLogDecodingBudget(
 		return emptyLogDecoding("malformed", "ABI candidate limit exceeded"), nil
 	}
 
-	registry := enrich.NewABIRegistry()
-	provenance := make(map[enrich.ABISource]ABISource, len(candidates))
+	registry := abidecode.NewRegistry()
+	provenance := make(map[abicontract.Source]ABISource, len(candidates))
 	for _, candidate := range candidates {
 		if budget != nil {
 			if budget.candidates <= 0 || len(candidate.abi) > budget.bytes {
@@ -101,7 +101,7 @@ func resolveTransactionLogDecodingBudget(
 			}
 			validTo = &value
 		}
-		binding := enrich.ABIBinding{
+		binding := abidecode.Binding{
 			Identity: identity, Source: candidate.source,
 			SourceAddress: candidate.address, SourceCodeHash: candidate.codeHash,
 			SelectorScope:  candidate.selectorScope,
@@ -115,7 +115,7 @@ func resolveTransactionLogDecodingBudget(
 		}
 	}
 	result := registry.DecodeLog(identity, topics, data)
-	if result.Status == enrich.DecodeUnknown && hasStored {
+	if result.Status == abidecode.DecodeUnknown && hasStored {
 		return stored, nil
 	}
 	return publicDecodeResult(result, provenance), nil
@@ -128,7 +128,7 @@ func loadLogABICandidates(
 	blockNumber uint64,
 	blockHash []byte,
 	address common.Address,
-) (enrich.ABIIdentity, []logABICandidate, error) {
+) (abidecode.Identity, []logABICandidate, error) {
 	return loadLogABICandidatesForCodeHash(
 		ctx, tx, chainID, blockNumber, blockHash, address, nil,
 	)
@@ -142,8 +142,8 @@ func loadLogABICandidatesForCodeHash(
 	blockHash []byte,
 	address common.Address,
 	codeHash *common.Hash,
-) (enrich.ABIIdentity, []logABICandidate, error) {
-	identity := enrich.ABIIdentity{
+) (abidecode.Identity, []logABICandidate, error) {
+	identity := abidecode.Identity{
 		ChainID: chainID, Address: address, BlockNumber: blockNumber,
 		BlockHash: common.BytesToHash(blockHash),
 	}
@@ -205,7 +205,7 @@ func loadLogABICandidatesForCodeHash(
 			return identity, nil, ErrCorruptData
 		}
 		identity.CodeHash = common.BytesToHash(targetCodeHash)
-		candidate.source = enrich.ABISource(source)
+		candidate.source = abicontract.Source(source)
 		candidate.sourceKind = sourceKind
 		candidate.address = common.BytesToAddress(sourceAddress)
 		candidate.codeHash = common.BytesToHash(sourceCodeHash)
@@ -275,8 +275,8 @@ func publicPersistedLogDecoding(value persistedLogDecoding) (TransactionLogDecod
 }
 
 func publicDecodeResult(
-	result enrich.DecodeResult,
-	provenance map[enrich.ABISource]ABISource,
+	result abidecode.DecodeResult,
+	provenance map[abicontract.Source]ABISource,
 ) TransactionLogDecoding {
 	decoded := emptyLogDecoding(string(result.Status), result.Warning)
 	decoded.EventName = result.Name
@@ -299,7 +299,7 @@ func publicDecodeResult(
 			Kind: mapDecodeABISource(result.Source), Address: result.SourceAddress.Hex(), CodeHash: result.SourceCodeHash.Hex(),
 		}
 	}
-	if result.Status == enrich.DecodeAmbiguous {
+	if result.Status == abidecode.DecodeAmbiguous {
 		decoded.EventName, decoded.Signature = "", ""
 		decoded.Arguments = []TransactionLogArgument{}
 		decoded.ABISource = nil
@@ -307,17 +307,17 @@ func publicDecodeResult(
 	return decoded
 }
 
-func mapDecodeABISource(source enrich.ABISource) string {
+func mapDecodeABISource(source abicontract.Source) string {
 	switch source {
-	case enrich.ABISourceVerified:
+	case abicontract.SourceVerified:
 		return "exact_address"
-	case enrich.ABISourceCodeHash:
+	case abicontract.SourceCodeHash:
 		return "code_hash"
-	case enrich.ABISourceProxyImplementation:
+	case abicontract.SourceProxyImplementation:
 		return "proxy_implementation"
-	case enrich.ABISourceDiamondFacet:
+	case abicontract.SourceDiamondFacet:
 		return "diamond_facet"
-	case enrich.ABISourceSignatureDatabase:
+	case abicontract.SourceSignatureDatabase:
 		return "signature_database"
 	default:
 		return ""

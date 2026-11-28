@@ -10,13 +10,13 @@ import (
 	"strconv"
 	"uuid"
 
-	pgx "github.com/jackc/pgx/v5"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/islishude/etherview/internal/abidecode"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	pgx "github.com/jackc/pgx/v5"
+	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
 
 func (processor *PostgresProxyProcessor) loadCandidates(
@@ -368,7 +368,7 @@ func parseStrictIndexedAddressEvent(log types.Log) (common.Address, bool) {
 	if len(log.Topics) != 2 || len(log.Data) != 0 {
 		return common.Address{}, false
 	}
-	address, err := AddressFromWord(log.Topics[1])
+	address, err := abidecode.AddressFromWord(log.Topics[1])
 	return address, err == nil && address != (common.Address{})
 }
 

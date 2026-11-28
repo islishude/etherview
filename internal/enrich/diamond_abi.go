@@ -2,19 +2,18 @@ package enrich
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 
-	dbaccess "github.com/islishude/etherview/internal/db"
-	"github.com/jackc/pgx/v5/pgtype"
-
-	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/islishude/etherview/internal/abicontract"
+	"github.com/islishude/etherview/internal/abidecode"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	pgx "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type diamondABIRoute struct {
@@ -277,10 +276,10 @@ func loadDiamondFacetCodeHash(
 func loadDiamondFacetABIBinding(
 	ctx context.Context,
 	tx pgx.Tx,
-	target ABIIdentity,
+	target abidecode.Identity,
 	route diamondABIRoute,
 	selector [4]byte,
-	limits DecodeLimits,
+	limits abidecode.Limits,
 ) (persistedABIBinding, bool, error) {
 	if !route.exact || route.facet == (common.Address{}) ||
 		route.facet == target.Address || route.facetCodeHash == (common.Hash{}) {
@@ -289,12 +288,12 @@ func loadDiamondFacetABIBinding(
 	block := target.BlockNumber
 	candidate, found, err := loadVerifiedABIBinding(
 		ctx, tx, target, route.facet, route.facetCodeHash,
-		abiBlockRange{from: block, to: &block}, ABISourceDiamondFacet,
+		abiBlockRange{from: block, to: &block}, abicontract.SourceDiamondFacet,
 	)
 	if err != nil || !found {
 		return persistedABIBinding{}, found, err
 	}
-	filtered, err := filterABIFunctionSelector(
+	filtered, err := abidecode.FilterFunctionsBySelector(
 		candidate.abi, candidate.binding.Source, selector, limits,
 	)
 	if err != nil {
@@ -308,53 +307,12 @@ func loadDiamondFacetABIBinding(
 	return candidate, true, nil
 }
 
-func filterABIFunctionSelector(
-	document []byte,
-	source ABISource,
-	selector [4]byte,
-	limits DecodeLimits,
-) ([]byte, error) {
-	if len(document) == 0 || len(document) > limits.MaxDocumentBytes {
-		return nil, errors.New("ABI document exceeds configured bounds")
-	}
-	var rawEntries []json.RawMessage
-	if err := json.Unmarshal(document, &rawEntries); err != nil {
-		return nil, err
-	}
-	if len(rawEntries) > limits.MaxEntries {
-		return nil, errors.New("ABI entry count exceeds configured bounds")
-	}
-	selected := make([]json.RawMessage, 0, 1)
-	for _, raw := range rawEntries {
-		wrapper := make([]byte, 0, len(raw)+2)
-		wrapper = append(wrapper, '[')
-		wrapper = append(wrapper, raw...)
-		wrapper = append(wrapper, ']')
-		entries, err := parseABIEntries(wrapper, source, limits)
-		if err != nil {
-			return nil, err
-		}
-		if len(entries) == 1 && entries[0].kind == ABIKindFunction &&
-			entries[0].selector == selector {
-			selected = append(selected, append(json.RawMessage(nil), raw...))
-		}
-	}
-	if len(selected) == 0 {
-		return nil, nil
-	}
-	encoded, err := json.Marshal(selected)
-	if err != nil {
-		return nil, err
-	}
-	return encoded, nil
-}
-
 func loadDiamondAuxiliaryABIBindings(
 	ctx context.Context,
 	tx pgx.Tx,
 	job Job,
-	target ABIIdentity,
-	limits DecodeLimits,
+	target abidecode.Identity,
+	limits abidecode.Limits,
 ) ([]persistedABIBinding, string, error) {
 	rows, err := func() ([][]byte, error) {
 		var queryValue0 pgtype.Numeric
@@ -401,7 +359,7 @@ func loadDiamondAuxiliaryABIBindings(
 		block := target.BlockNumber
 		candidate, found, err := loadVerifiedABIBinding(
 			ctx, tx, target, address, codeHash,
-			abiBlockRange{from: block, to: &block}, ABISourceDiamondFacet,
+			abiBlockRange{from: block, to: &block}, abicontract.SourceDiamondFacet,
 		)
 		if err != nil {
 			return nil, "", err
@@ -409,7 +367,7 @@ func loadDiamondAuxiliaryABIBindings(
 		if !found {
 			continue
 		}
-		candidate.abi, err = filterABIAuxiliaryEntries(candidate.abi, limits)
+		candidate.abi, err = abidecode.FilterFacetEventsAndErrors(candidate.abi, limits)
 		if err != nil {
 			return nil, "", Permanent(fmt.Errorf("filter Diamond event/error ABI: %w", err))
 		}
@@ -422,48 +380,19 @@ func loadDiamondAuxiliaryABIBindings(
 	return bindings, "", nil
 }
 
-func filterABIAuxiliaryEntries(document []byte, limits DecodeLimits) ([]byte, error) {
-	if len(document) == 0 || len(document) > limits.MaxDocumentBytes {
-		return nil, errors.New("ABI document exceeds configured bounds")
-	}
-	var rawEntries []json.RawMessage
-	if err := json.Unmarshal(document, &rawEntries); err != nil {
-		return nil, err
-	}
-	if len(rawEntries) > limits.MaxEntries {
-		return nil, errors.New("ABI entry count exceeds configured bounds")
-	}
-	selected := make([]json.RawMessage, 0)
-	for _, raw := range rawEntries {
-		wrapper := append([]byte{'['}, raw...)
-		wrapper = append(wrapper, ']')
-		entries, err := parseABIEntries(wrapper, ABISourceDiamondFacet, limits)
-		if err != nil {
-			return nil, err
-		}
-		if len(entries) == 1 && (entries[0].kind == ABIKindEvent || entries[0].kind == ABIKindError) {
-			selected = append(selected, append(json.RawMessage(nil), raw...))
-		}
-	}
-	if len(selected) == 0 {
-		return nil, nil
-	}
-	return json.Marshal(selected)
-}
-
 func diamondFunctionCandidates(
 	base []persistedABIBinding,
 	route diamondABIRoute,
 	selector [4]byte,
-	limits DecodeLimits,
+	limits abidecode.Limits,
 ) ([]persistedABIBinding, error) {
 	result := make([]persistedABIBinding, 0, len(base)+1)
 	for _, candidate := range base {
 		if route.facet != candidate.binding.Identity.Address &&
-			candidate.binding.Source != ABISourceSignatureDatabase {
+			candidate.binding.Source != abicontract.SourceSignatureDatabase {
 			continue
 		}
-		filtered, err := filterABIFunctionSelector(
+		filtered, err := abidecode.FilterFunctionsBySelector(
 			candidate.abi, candidate.binding.Source, selector, limits,
 		)
 		if err != nil {

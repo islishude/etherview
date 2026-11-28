@@ -1,4 +1,4 @@
-package enrich
+package abidecode
 
 import (
 	"encoding/hex"
@@ -10,31 +10,31 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-var ErrABIDecodeLimit = errors.New("ABI decode exceeds configured limit")
+var ErrDecodeLimit = errors.New("ABI decode exceeds configured limit")
 
 type abiDecoder struct {
 	data   []byte
-	limits DecodeLimits
+	limits Limits
 	budget *abiDecodeBudget
 }
 
-func decodeABIValues(types []*abiType, data []byte, limits DecodeLimits) ([]any, error) {
+func decodeABIValues(types []*abiType, data []byte, limits Limits) ([]any, error) {
 	return decodeABIValuesWithBudget(types, data, limits, newABIDecodeBudget(limits))
 }
 
-func decodeABIValuesWithBudget(types []*abiType, data []byte, limits DecodeLimits, budget *abiDecodeBudget) ([]any, error) {
+func decodeABIValuesWithBudget(types []*abiType, data []byte, limits Limits, budget *abiDecodeBudget) ([]any, error) {
 	decoder := abiDecoder{data: data, limits: limits, budget: budget}
 	return decoder.decodeTuple(types, 0, 1)
 }
 
 type abiDecodeBudget struct {
-	limits DecodeLimits
+	limits Limits
 	nodes  int
 	work   int
 	bytes  int
 }
 
-func newABIDecodeBudget(limits DecodeLimits) *abiDecodeBudget {
+func newABIDecodeBudget(limits Limits) *abiDecodeBudget {
 	return &abiDecodeBudget{limits: limits}
 }
 
@@ -52,7 +52,7 @@ func (budget *abiDecodeBudget) addBytes(count int) error {
 
 func (*abiDecodeBudget) add(used *int, count, limit int, name string) error {
 	if count < 0 || *used > limit-count {
-		return fmt.Errorf("%w: %s", ErrABIDecodeLimit, name)
+		return fmt.Errorf("%w: %s", ErrDecodeLimit, name)
 	}
 	*used += count
 	return nil
@@ -392,4 +392,27 @@ func allByte(value []byte, expected byte) bool {
 		}
 	}
 	return true
+}
+
+// DecodeUint256ArrayPair decodes two uint256 arrays with a shared default budget.
+// Each element is an exact unsigned decimal. The consumer validates array lengths.
+func DecodeUint256ArrayPair(data []byte) ([]string, []string, error) {
+	limits := DefaultLimits()
+	arrayType, err := parseABIType(abiParameter{Type: "uint256[]"}, 1, limits.MaxDepth)
+	if err != nil {
+		return nil, nil, err
+	}
+	values, err := decodeABIValues([]*abiType{arrayType, arrayType}, data, limits)
+	if err != nil {
+		return nil, nil, err
+	}
+	var arrays [2][]string
+	for i, value := range values {
+		elements := value.([]any)
+		arrays[i] = make([]string, len(elements))
+		for j, element := range elements {
+			arrays[i][j] = element.(string)
+		}
+	}
+	return arrays[0], arrays[1], nil
 }

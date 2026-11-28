@@ -5,12 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/islishude/etherview/internal/testpgx"
-
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/api/gen"
-
-	"github.com/islishude/etherview/internal/enrich"
+	"github.com/islishude/etherview/internal/testpgx"
 )
 
 func TestTransactionMethodProjectionUsesPublishedTransactionScopedEffectiveIdentity(t *testing.T) {
@@ -32,7 +30,7 @@ func TestTransactionMethodProjectionUsesPublishedTransactionScopedEffectiveIdent
 
 func TestDecodeTransactionSelectorRequiresUniqueExactCalldataMatch(t *testing.T) {
 	t.Parallel()
-	indexed, err := enrich.NormalizeVerifiedFunctionSelectors([]byte(`[
+	indexed, err := abidecode.NormalizeVerifiedFunctionSelectors([]byte(`[
       {"type":"function","name":"burn","inputs":[{"name":"value","type":"uint256"}]},
       {"type":"function","name":"collate_propagate_storage","inputs":[{"name":"value","type":"bytes16"}]}
     ]`))

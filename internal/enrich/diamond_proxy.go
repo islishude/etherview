@@ -11,6 +11,7 @@ import (
 
 	gethabi "github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abidecode"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -25,12 +26,12 @@ var diamondLoupeABI = mustGethABI(`[
 ]`)
 
 var (
-	diamondFacetsSelector                 = SignatureSelector("facets()")
-	diamondFacetFunctionSelectorsSelector = SignatureSelector("facetFunctionSelectors(address)")
-	diamondFacetAddressesSelector         = SignatureSelector("facetAddresses()")
-	diamondFacetAddressSelector           = SignatureSelector("facetAddress(bytes4)")
-	diamondCutSelector                    = SignatureSelector("diamondCut((address,uint8,bytes4[])[],address,bytes)")
-	diamondSupportsInterfaceSelector      = SignatureSelector("supportsInterface(bytes4)")
+	diamondFacetsSelector                 = abidecode.SignatureSelector("facets()")
+	diamondFacetFunctionSelectorsSelector = abidecode.SignatureSelector("facetFunctionSelectors(address)")
+	diamondFacetAddressesSelector         = abidecode.SignatureSelector("facetAddresses()")
+	diamondFacetAddressSelector           = abidecode.SignatureSelector("facetAddress(bytes4)")
+	diamondCutSelector                    = abidecode.SignatureSelector("diamondCut((address,uint8,bytes4[])[],address,bytes)")
+	diamondSupportsInterfaceSelector      = abidecode.SignatureSelector("supportsInterface(bytes4)")
 	diamondLoupeInterfaceID               = [4]byte{0x48, 0xe2, 0xb0, 0x93}
 )
 

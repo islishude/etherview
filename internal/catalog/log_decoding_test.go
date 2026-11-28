@@ -3,10 +3,10 @@ package catalog
 import (
 	"testing"
 
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/islishude/etherview/internal/enrich"
+	"github.com/islishude/etherview/internal/abicontract"
+	"github.com/islishude/etherview/internal/abidecode"
+	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestPublicPersistedLogDecodingPreservesIndexedHashAndExactSource(t *testing.T) {
@@ -32,14 +32,14 @@ func TestPublicPersistedLogDecodingPreservesIndexedHashAndExactSource(t *testing
 
 func TestPublicDecodeResultDoesNotSelectAnAmbiguousCandidate(t *testing.T) {
 	t.Parallel()
-	decoded := publicDecodeResult(enrich.DecodeResult{
-		Status: enrich.DecodeAmbiguous, Kind: enrich.ABIKindEvent,
-		Name: "First", Signature: "First(uint256)", Source: enrich.ABISourceCodeHash,
-		Confidence: enrich.ConfidenceHigh,
-		Arguments:  []enrich.DecodedArgument{{Name: "value", Type: "uint256", Value: "1"}},
+	decoded := publicDecodeResult(abidecode.DecodeResult{
+		Status: abidecode.DecodeAmbiguous, Kind: abidecode.KindEvent,
+		Name: "First", Signature: "First(uint256)", Source: abicontract.SourceCodeHash,
+		Confidence: abicontract.ConfidenceHigh,
+		Arguments:  []abidecode.DecodedArgument{{Name: "value", Type: "uint256", Value: "1"}},
 		Candidates: []string{"First(uint256)", "Second(uint256)"},
-	}, map[enrich.ABISource]TransactionLogABISource{
-		enrich.ABISourceCodeHash: {Kind: "code_hash"},
+	}, map[abicontract.Source]TransactionLogABISource{
+		abicontract.SourceCodeHash: {Kind: "code_hash"},
 	})
 	if decoded.Status != "ambiguous" || decoded.Signature != "" || decoded.EventName != "" ||
 		len(decoded.Arguments) != 0 || decoded.ABISource != nil || len(decoded.Candidates) != 2 {

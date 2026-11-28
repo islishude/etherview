@@ -16,15 +16,13 @@ import (
 	"testing"
 	"time"
 
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-	pgxpool "github.com/jackc/pgx/v5/pgxpool"
-
 	gethabi "github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/chainbundle"
@@ -32,6 +30,8 @@ import (
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
+	pgtype "github.com/jackc/pgx/v5/pgtype"
+	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
 
 const integrationTokenABI = `[
@@ -341,7 +341,7 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	customErrorSelector := enrich.SignatureSelector("Unauthorized(address)")
+	customErrorSelector := abidecode.SignatureSelector("Unauthorized(address)")
 	customErrorData := append(append([]byte(nil), customErrorSelector[:]...), abiAddressWord(t, caller)...)
 	execFixture(t, ctx, db, `
 		UPDATE receipts
@@ -1178,7 +1178,7 @@ func abiFixtureBundleAt(
 	variant string,
 ) chainbundle.Bundle {
 	t.Helper()
-	transferTopic := enrich.SignatureHash("Transfer(address,address,uint256)")
+	transferTopic := abidecode.SignatureHash("Transfer(address,address,uint256)")
 	block, err := newIntegrationBundle(integrationBundleOptions{
 		Number:     number,
 		ParentHash: parent,
@@ -1376,7 +1376,7 @@ func insertABISignatureCandidates(t *testing.T, ctx context.Context, db *pgxpool
 		{"error", "Panic(uint256)", `{"type":"error","name":"Panic","inputs":[{"name":"code","type":"uint256"}]}`},
 	}
 	for _, entry := range entries {
-		hash := enrich.SignatureHash(entry.signature)
+		hash := abidecode.SignatureHash(entry.signature)
 		identifier := hash[:]
 		if entry.kind != "event" {
 			identifier = identifier[:4]
@@ -1404,9 +1404,9 @@ func publishABITrace(
 	if err != nil {
 		t.Fatalf("recover ABI trace sender: %v", err)
 	}
-	selector := enrich.SignatureSelector("Unauthorized(address)")
+	selector := abidecode.SignatureSelector("Unauthorized(address)")
 	revert := append(append([]byte(nil), selector[:]...), abiAddressWord(t, caller)...)
-	builtinSelector := enrich.SignatureSelector("Error(string)")
+	builtinSelector := abidecode.SignatureSelector("Error(string)")
 	builtin := append([]byte(nil), builtinSelector[:]...)
 	builtin = append(builtin, abiUintWord(32)...)
 	builtin = append(builtin, abiUintWord(4)...)
@@ -1779,7 +1779,7 @@ func assertSignatureGuessCannotBeVerified(
 
 func abiTransferCalldata(t *testing.T, recipient common.Address, amount uint64) []byte {
 	t.Helper()
-	selector := enrich.SignatureSelector("transfer(address,uint256)")
+	selector := abidecode.SignatureSelector("transfer(address,uint256)")
 	result := append([]byte(nil), selector[:]...)
 	result = append(result, abiAddressWord(t, recipient)...)
 	return append(result, abiUintWord(amount)...)

@@ -7,14 +7,14 @@ import (
 	"strconv"
 	"strings"
 
-	dbaccess "github.com/islishude/etherview/internal/db"
-	pgx "github.com/jackc/pgx/v5"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
 	gethabi "github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abicontract"
+	"github.com/islishude/etherview/internal/abidecode"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/enrich"
+	pgx "github.com/jackc/pgx/v5"
+	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
 
 // TransactionFailure returns the canonical root failure without assembling
@@ -105,7 +105,7 @@ func (catalog *Postgres) TransactionFailure(
 			return TransactionFailure{}, ErrCorruptData
 		}
 	}
-	decoded := enrich.NewABIRegistry().DecodeBuiltinRevert(revertData)
+	decoded := abidecode.NewRegistry().DecodeBuiltinRevert(revertData)
 	blockNumber, err := strconv.ParseUint(identity.BlockNumber, 10, 64)
 	if err != nil {
 		return TransactionFailure{}, ErrCorruptData
@@ -127,7 +127,7 @@ func (catalog *Postgres) TransactionFailure(
 		}
 		contractABI := make([]logABICandidate, 0, len(candidates))
 		for _, candidate := range candidates {
-			if candidate.source != enrich.ABISourceSignatureDatabase {
+			if candidate.source != abicontract.SourceSignatureDatabase {
 				contractABI = append(contractABI, candidate)
 			}
 		}
@@ -165,7 +165,7 @@ func (catalog *Postgres) TransactionFailure(
 }
 
 func transactionFailureDecoding(
-	decoded enrich.DecodeResult,
+	decoded abidecode.DecodeResult,
 	revertData []byte,
 ) (TransactionFailureDecoding, error) {
 	result := TransactionFailureDecoding{
@@ -174,11 +174,11 @@ func transactionFailureDecoding(
 		Candidates: append([]string(nil), decoded.Candidates...),
 		ABISource:  publicDecodeSource(decoded), Confidence: string(decoded.Confidence), Warning: decoded.Warning,
 	}
-	if decoded.Status == enrich.DecodeAmbiguous {
+	if decoded.Status == abidecode.DecodeAmbiguous {
 		result.ErrorName, result.Signature = "", ""
 		result.Arguments, result.ABISource = []TransactionCalldataInput{}, nil
 	}
-	if decoded.Status == enrich.DecodeDecoded && decoded.Source == enrich.ABISourceBuiltin {
+	if decoded.Status == abidecode.DecodeDecoded && decoded.Source == abicontract.SourceBuiltin {
 		reason, err := gethabi.UnpackRevert(revertData)
 		if err != nil {
 			return TransactionFailureDecoding{}, ErrCorruptData

@@ -10,16 +10,15 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
-	dbaccess "github.com/islishude/etherview/internal/db"
-	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/abicalldata"
+	"github.com/islishude/etherview/internal/abicontract"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/chainbundle"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/enrich"
+	pgx "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func (catalog *Postgres) TransactionCalldata(
@@ -136,9 +135,9 @@ func (catalog *Postgres) TransactionCalldata(
 const maxVerifiedAddressSelectorCandidates = 32
 
 type verifiedAddressSelectorMatch struct {
-	identity enrich.ABIIdentity
-	registry *enrich.ABIRegistry
-	input    enrich.DecodeResult
+	identity abidecode.Identity
+	registry *abidecode.Registry
+	input    abidecode.DecodeResult
 }
 
 type verifiedAddressSelectorSelection struct {
@@ -232,13 +231,13 @@ func loadVerifiedAddressSelectorSelection(
 			return verifiedAddressSelectorSelection{}, ErrCorruptData
 		}
 		codeHash := common.BytesToHash(codeHashBytes)
-		identity := enrich.ABIIdentity{
+		identity := abidecode.Identity{
 			ChainID: chainID, Address: address, CodeHash: codeHash,
 			BlockNumber: blockNumber, BlockHash: identityBlockHash,
 		}
 		validTo := blockNumber
-		binding := enrich.ABIBinding{
-			Identity: identity, Source: enrich.ABISourceVerified,
+		binding := abidecode.Binding{
+			Identity: identity, Source: abicontract.SourceVerified,
 			SourceAddress: address, SourceCodeHash: codeHash,
 			ValidFromBlock: blockNumber, ValidToBlock: &validTo,
 		}
@@ -246,12 +245,12 @@ func loadVerifiedAddressSelectorSelection(
 		document = append(document, '[')
 		document = append(document, abiEntry...)
 		document = append(document, ']')
-		registry := enrich.NewABIRegistry()
+		registry := abidecode.NewRegistry()
 		if err := registry.RegisterJSON(binding, document); err != nil {
 			return verifiedAddressSelectorSelection{}, ErrCorruptData
 		}
 		decoded := registry.DecodeCalldata(identity, input)
-		if decoded.Status != enrich.DecodeDecoded || decoded.Signature != storedSignature {
+		if decoded.Status != abidecode.DecodeDecoded || decoded.Signature != storedSignature {
 			return verifiedAddressSelectorSelection{}, ErrCorruptData
 		}
 		matches[storedSignature+"\x00"+codeHash.Hex()] = verifiedAddressSelectorMatch{
@@ -403,7 +402,7 @@ func (catalog *Postgres) decodeTransactionCalldata(
 	}
 	if registryResult.registry == nil {
 		if persistedCall != nil {
-			if persistedCall.Status == string(enrich.DecodeDecoded) || len(persistedCall.Inputs) != 0 {
+			if persistedCall.Status == string(abidecode.DecodeDecoded) || len(persistedCall.Inputs) != 0 {
 				return ErrCorruptData
 			}
 			result.Decoding = transactionCalldataStoredDecoding(persistedCall)
@@ -416,7 +415,7 @@ func (catalog *Postgres) decodeTransactionCalldata(
 	if registryResult.identity.CodeHash != executionCodeHash {
 		return ErrCorruptData
 	}
-	if persistedCall != nil && persistedCall.Status == string(enrich.DecodeDecoded) {
+	if persistedCall != nil && persistedCall.Status == string(abidecode.DecodeDecoded) {
 		if err := validatePersistedTransactionCalldata(
 			registryResult, input, persistedCall,
 		); err != nil {
@@ -424,8 +423,8 @@ func (catalog *Postgres) decodeTransactionCalldata(
 		}
 	}
 	decoded := registryResult.registry.DecodeCalldata(registryResult.identity, input)
-	if persistedCall != nil && persistedCall.Status == string(enrich.DecodeDecoded) {
-		if decoded.Status != enrich.DecodeDecoded && decoded.Status != enrich.DecodeAmbiguous {
+	if persistedCall != nil && persistedCall.Status == string(abidecode.DecodeDecoded) {
+		if decoded.Status != abidecode.DecodeDecoded && decoded.Status != abidecode.DecodeAmbiguous {
 			return ErrCorruptData
 		}
 	}
@@ -518,11 +517,11 @@ func validatePersistedTransactionCalldata(
 		return ErrCorruptData
 	}
 	decoded := registry.DecodeCalldata(registryResult.identity, input)
-	if decoded.Status != enrich.DecodeDecoded {
+	if decoded.Status != abidecode.DecodeDecoded {
 		return ErrCorruptData
 	}
-	fresh := publicTraceCall(enrich.CallDecodeResult{
-		Input: decoded, ReturnStatus: enrich.ReturnNotApplicable, Returns: []enrich.DecodedArgument{},
+	fresh := publicTraceCall(abidecode.CallDecodeResult{
+		Input: decoded, ReturnStatus: abidecode.ReturnNotApplicable, Returns: []abidecode.DecodedArgument{},
 	})
 	if !sameABISource(persisted.ABISource, fresh.ABISource) ||
 		persisted.Signature != fresh.Signature ||
@@ -534,14 +533,14 @@ func validatePersistedTransactionCalldata(
 	return nil
 }
 
-func transactionCalldataDecoding(decoded enrich.DecodeResult) TransactionCalldataDecoding {
+func transactionCalldataDecoding(decoded abidecode.DecodeResult) TransactionCalldataDecoding {
 	result := TransactionCalldataDecoding{
 		Status: string(decoded.Status), FunctionName: decoded.Name, Signature: decoded.Signature,
 		Inputs:     transactionCalldataInputs(decoded.Arguments),
 		Candidates: append([]string(nil), decoded.Candidates...),
 		ABISource:  publicDecodeSource(decoded), Confidence: string(decoded.Confidence), Warning: decoded.Warning,
 	}
-	if decoded.Status == enrich.DecodeAmbiguous {
+	if decoded.Status == abidecode.DecodeAmbiguous {
 		result.FunctionName, result.Signature = "", ""
 		result.Inputs, result.ABISource = []TransactionCalldataInput{}, nil
 	}
@@ -556,7 +555,7 @@ func transactionCalldataStoredDecoding(value *TraceCallDecoding) TransactionCall
 	}
 }
 
-func transactionCalldataInputs(values []enrich.DecodedArgument) []TransactionCalldataInput {
+func transactionCalldataInputs(values []abidecode.DecodedArgument) []TransactionCalldataInput {
 	result := make([]TransactionCalldataInput, len(values))
 	for index, value := range values {
 		result[index] = TransactionCalldataInput{
@@ -567,7 +566,7 @@ func transactionCalldataInputs(values []enrich.DecodedArgument) []TransactionCal
 	return result
 }
 
-func transactionCalldataParameters(values []enrich.DecodedParameter) []TransactionCalldataParameter {
+func transactionCalldataParameters(values []abidecode.DecodedParameter) []TransactionCalldataParameter {
 	result := make([]TransactionCalldataParameter, len(values))
 	for index, value := range values {
 		result[index] = TransactionCalldataParameter{

@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/islishude/etherview/internal/abidecode"
 )
 
 //go:generate go run ../../tools/safe-manifest -input manifests/safe-proxy-sources.json -output manifests/safe-proxy-fingerprints.json
@@ -18,7 +19,7 @@ const safeProxyDetectorVersion = "1.0.0+manifest.1"
 var (
 	safeSingletonSlot      common.Hash
 	safeMasterCopySelector = []byte{0xa6, 0x19, 0x48, 0x6e}
-	safeProxyCreationTopic = SignatureHash("ProxyCreation(address,address)")
+	safeProxyCreationTopic = abidecode.SignatureHash("ProxyCreation(address,address)")
 
 	//go:embed manifests/safe-proxy-fingerprints.json
 	safeProxyManifestJSON []byte
@@ -394,7 +395,7 @@ func (detector *safeProxyDetector) addFactoryProvenance(
 }
 
 func parseSafeAddressWord(word common.Hash) (common.Address, error) {
-	address, err := AddressFromWord(word)
+	address, err := abidecode.AddressFromWord(word)
 	if err != nil {
 		return common.Address{}, errors.New("slot 0 has non-zero high bytes")
 	}
@@ -409,7 +410,7 @@ func ParseSafeMasterCopy(data []byte) (common.Address, error) {
 		return common.Address{}, fmt.Errorf("masterCopy response is %d bytes; want 32", len(data))
 	}
 	word, _ := WordFromBytes(data)
-	address, err := AddressFromWord(word)
+	address, err := abidecode.AddressFromWord(word)
 	if err != nil {
 		return common.Address{}, err
 	}
@@ -430,19 +431,19 @@ func ParseSafeProxyCreationLog(log types.Log) (
 	}
 	switch {
 	case len(log.Topics) == 2 && len(log.Data) == common.HashLength:
-		proxy, err = AddressFromWord(log.Topics[1])
+		proxy, err = abidecode.AddressFromWord(log.Topics[1])
 		if err != nil {
 			return common.Address{}, common.Address{}, "", errors.New("indexed proxy is malformed")
 		}
 		word, _ := WordFromBytes(log.Data)
-		singleton, err = AddressFromWord(word)
+		singleton, err = abidecode.AddressFromWord(word)
 		layout = "indexed-proxy"
 	case len(log.Topics) == 1 && len(log.Data) == 2*common.HashLength:
 		proxyWord, _ := WordFromBytes(log.Data[:common.HashLength])
 		singletonWord, _ := WordFromBytes(log.Data[common.HashLength:])
-		proxy, err = AddressFromWord(proxyWord)
+		proxy, err = abidecode.AddressFromWord(proxyWord)
 		if err == nil {
-			singleton, err = AddressFromWord(singletonWord)
+			singleton, err = abidecode.AddressFromWord(singletonWord)
 		}
 		layout = "unindexed-proxy"
 	default:

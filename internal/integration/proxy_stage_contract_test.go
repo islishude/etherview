@@ -14,17 +14,17 @@ import (
 	"testing"
 	"time"
 
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-	pgxpool "github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/store"
+	pgtype "github.com/jackc/pgx/v5/pgtype"
+	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
 
 type proxyContractState struct {
@@ -803,7 +803,7 @@ func proxyCreationBundle(
 			Data: transaction.Bytes(),
 			Logs: []*types.Log{{
 				Address: proxy,
-				Topics:  []common.Hash{enrich.SignatureHash("Initialized(uint64)")},
+				Topics:  []common.Hash{abidecode.SignatureHash("Initialized(uint64)")},
 				Data:    initializedVersionWord(1),
 			}},
 		}},
@@ -828,7 +828,7 @@ func proxyUpgradeBundle(
 	if len(implementations) == 0 {
 		t.Fatal("proxy upgrade bundle requires at least one implementation")
 	}
-	topic := enrich.SignatureHash("Upgraded(address)")
+	topic := abidecode.SignatureHash("Upgraded(address)")
 	logs := make([]*types.Log, 0, len(implementations)*2)
 	for index, implementation := range implementations {
 		logs = append(logs,
@@ -839,7 +839,7 @@ func proxyUpgradeBundle(
 			},
 			&types.Log{
 				Address: proxy,
-				Topics:  []common.Hash{enrich.SignatureHash("Initialized(uint64)")},
+				Topics:  []common.Hash{abidecode.SignatureHash("Initialized(uint64)")},
 				Data:    initializedVersionWord(uint64(index + 2)),
 			},
 		)

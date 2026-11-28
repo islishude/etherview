@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abidecode"
 )
 
 type rpcProxyDetector struct {
@@ -258,7 +259,7 @@ func strictStorageAddress(word common.Hash) (common.Address, bool) {
 	if word == (common.Hash{}) {
 		return common.Address{}, true
 	}
-	address, err := AddressFromWord(word)
+	address, err := abidecode.AddressFromWord(word)
 	return address, err == nil
 }
 

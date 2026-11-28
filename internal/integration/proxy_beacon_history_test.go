@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	pgxpool "github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/jackc/pgx/v5/pgtype"
+	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestUpgradeableBeaconSharedHistoryFanoutAndReorg(t *testing.T) {
@@ -196,7 +196,7 @@ func beaconUpgradeBundle(
 			Logs: []*types.Log{{
 				Address: beacon,
 				Topics: []common.Hash{
-					enrich.SignatureHash("Upgraded(address)"),
+					abidecode.SignatureHash("Upgraded(address)"),
 					common.BytesToHash(implementation.Bytes()),
 				},
 				Data: []byte{},

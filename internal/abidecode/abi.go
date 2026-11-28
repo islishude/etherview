@@ -1,4 +1,5 @@
-package enrich
+// Package abidecode decodes bounded ABI data against caller-supplied execution identities and candidate documents.
+package abidecode
 
 import (
 	"encoding/hex"
@@ -14,13 +15,13 @@ import (
 	"github.com/islishude/etherview/internal/abicontract"
 )
 
-// ABIRegistry indexes ABI entries by an exact chain/address/code/block
+// Registry indexes ABI entries by an exact chain/address/code/block
 // identity. It is safe to decode while new bindings are being added, and it
 // cannot return candidates registered for a different range or fork.
-type ABIRegistry struct {
+type Registry struct {
 	mu       sync.RWMutex
-	limits   DecodeLimits
-	bindings map[ABIIdentity]*abiCandidateSet
+	limits   Limits
+	bindings map[Identity]*abiCandidateSet
 }
 
 type abiCandidateSet struct {
@@ -52,18 +53,18 @@ func decodedArgumentForParameter(parameter abiParameter, value any) DecodedArgum
 	}
 }
 
-func NewABIRegistry() *ABIRegistry {
-	return &ABIRegistry{
-		limits:   DefaultDecodeLimits(),
-		bindings: make(map[ABIIdentity]*abiCandidateSet),
+func NewRegistry() *Registry {
+	return &Registry{
+		limits:   DefaultLimits(),
+		bindings: make(map[Identity]*abiCandidateSet),
 	}
 }
 
-func NewABIRegistryWithLimits(limits DecodeLimits) (*ABIRegistry, error) {
-	if err := limits.validate(); err != nil {
+func NewRegistryWithLimits(limits Limits) (*Registry, error) {
+	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	registry.limits = limits
 	return registry, nil
 }
@@ -71,11 +72,11 @@ func NewABIRegistryWithLimits(limits DecodeLimits) (*ABIRegistry, error) {
 // RegisterJSON adds callable entries, constructors, events, and custom errors
 // for an exact durable binding. Selectorless receive and fallback entries are
 // kept separately so they can never collide with a four-byte selector.
-func (registry *ABIRegistry) RegisterJSON(binding ABIBinding, data []byte) error {
+func (registry *Registry) RegisterJSON(binding Binding, data []byte) error {
 	if registry == nil {
 		return errors.New("register ABI on nil registry")
 	}
-	if err := binding.validate(); err != nil {
+	if err := binding.Validate(); err != nil {
 		return err
 	}
 	entries, err := parseABIEntries(data, binding.Source, registry.limits)
@@ -97,9 +98,9 @@ func (registry *ABIRegistry) RegisterJSON(binding ABIBinding, data []byte) error
 		entry.sourceAddress = binding.SourceAddress
 		entry.sourceCodeHash = binding.SourceCodeHash
 		switch entry.kind {
-		case ABIKindConstructor:
+		case KindConstructor:
 			candidates.constructors = appendUniqueABIEntry(candidates.constructors, entry)
-		case ABIKindFunction:
+		case KindFunction:
 			switch entry.selectorless {
 			case "receive":
 				candidates.receive = appendUniqueABIEntry(candidates.receive, entry)
@@ -108,9 +109,9 @@ func (registry *ABIRegistry) RegisterJSON(binding ABIBinding, data []byte) error
 			default:
 				candidates.functions[entry.selector] = appendUniqueABIEntry(candidates.functions[entry.selector], entry)
 			}
-		case ABIKindError:
+		case KindError:
 			candidates.errors[entry.selector] = appendUniqueABIEntry(candidates.errors[entry.selector], entry)
-		case ABIKindEvent:
+		case KindEvent:
 			if entry.anonymous {
 				candidates.anonymousEvents = appendUniqueABIEntry(candidates.anonymousEvents, entry)
 			} else {
@@ -121,12 +122,12 @@ func (registry *ABIRegistry) RegisterJSON(binding ABIBinding, data []byte) error
 	return nil
 }
 
-func (registry *ABIRegistry) DecodeConstructor(identity ABIIdentity, arguments []byte) DecodeResult {
+func (registry *Registry) DecodeConstructor(identity Identity, arguments []byte) DecodeResult {
 	if registry == nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindConstructor, Warning: "no ABI registry"}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindConstructor, Warning: "no ABI registry"}
 	}
-	if err := identity.validate(); err != nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindConstructor, Warning: err.Error()}
+	if err := identity.Validate(); err != nil {
+		return DecodeResult{Status: DecodeUnknown, Kind: KindConstructor, Warning: err.Error()}
 	}
 	registry.mu.RLock()
 	candidates := registry.bindings[identity]
@@ -136,12 +137,12 @@ func (registry *ABIRegistry) DecodeConstructor(identity ABIIdentity, arguments [
 	}
 	registry.mu.RUnlock()
 	if len(entries) == 0 {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindConstructor, Warning: "verified ABI has no constructor"}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindConstructor, Warning: "verified ABI has no constructor"}
 	}
 	return registry.decodeConstructors(entries, arguments)
 }
 
-func (registry *ABIRegistry) decodeConstructors(entries []abiEntry, payload []byte) DecodeResult {
+func (registry *Registry) decodeConstructors(entries []abiEntry, payload []byte) DecodeResult {
 	var decoded []decodedABICandidate
 	var failures []string
 	budget := newABIDecodeBudget(registry.limits)
@@ -149,8 +150,8 @@ func (registry *ABIRegistry) decodeConstructors(entries []abiEntry, payload []by
 		values, err := decodeABIValuesWithBudget(entry.types, payload, registry.limits, budget)
 		if err != nil {
 			failures = append(failures, entry.signature+": "+err.Error())
-			if errors.Is(err, ErrABIDecodeLimit) {
-				return DecodeResult{Status: DecodeMalformed, Kind: ABIKindConstructor, Candidates: uniqueSignatures(entries), Warning: strings.Join(failures, "; ")}
+			if errors.Is(err, ErrDecodeLimit) {
+				return DecodeResult{Status: DecodeMalformed, Kind: KindConstructor, Candidates: uniqueSignatures(entries), Warning: strings.Join(failures, "; ")}
 			}
 			continue
 		}
@@ -161,9 +162,9 @@ func (registry *ABIRegistry) decodeConstructors(entries []abiEntry, payload []by
 		decoded = append(decoded, decodedABICandidate{entry: entry, arguments: arguments})
 	}
 	if len(decoded) == 0 {
-		return DecodeResult{Status: DecodeMalformed, Kind: ABIKindConstructor, Candidates: uniqueSignatures(entries), Warning: strings.Join(failures, "; ")}
+		return DecodeResult{Status: DecodeMalformed, Kind: KindConstructor, Candidates: uniqueSignatures(entries), Warning: strings.Join(failures, "; ")}
 	}
-	result, _ := chooseDecodedABICandidate(ABIKindConstructor, decoded)
+	result, _ := chooseDecodedABICandidate(KindConstructor, decoded)
 	return result
 }
 
@@ -172,7 +173,7 @@ func appendUniqueABIEntry(entries []abiEntry, candidate abiEntry) []abiEntry {
 		if existing.kind == candidate.kind && existing.signature == candidate.signature && existing.source == candidate.source &&
 			existing.sourceAddress == candidate.sourceAddress && existing.sourceCodeHash == candidate.sourceCodeHash &&
 			existing.anonymous == candidate.anonymous && existing.selectorless == candidate.selectorless &&
-			(candidate.kind != ABIKindEvent || reflect.DeepEqual(existing.inputs, candidate.inputs)) {
+			(candidate.kind != KindEvent || reflect.DeepEqual(existing.inputs, candidate.inputs)) {
 			entries[index] = candidate
 			return entries
 		}
@@ -180,22 +181,22 @@ func appendUniqueABIEntry(entries []abiEntry, candidate abiEntry) []abiEntry {
 	return append(entries, candidate)
 }
 
-func (registry *ABIRegistry) DecodeCalldata(identity ABIIdentity, input []byte) DecodeResult {
+func (registry *Registry) DecodeCalldata(identity Identity, input []byte) DecodeResult {
 	result, _ := registry.decodeCalldataWithEntry(identity, input)
 	return result
 }
 
-func (registry *ABIRegistry) decodeCalldataWithEntry(identity ABIIdentity, input []byte) (DecodeResult, *abiEntry) {
+func (registry *Registry) decodeCalldataWithEntry(identity Identity, input []byte) (DecodeResult, *abiEntry) {
 	if registry == nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindFunction, Warning: "no ABI registry"}, nil
+		return DecodeResult{Status: DecodeUnknown, Kind: KindFunction, Warning: "no ABI registry"}, nil
 	}
-	if err := identity.validate(); err != nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindFunction, Warning: err.Error()}, nil
+	if err := identity.Validate(); err != nil {
+		return DecodeResult{Status: DecodeUnknown, Kind: KindFunction, Warning: err.Error()}, nil
 	}
 	if len(input) == 0 {
 		entries := registry.selectorlessEntries(identity, true)
 		if len(entries) == 0 {
-			return DecodeResult{Status: DecodeUnknown, Kind: ABIKindFunction, Warning: "empty calldata has no receive or fallback ABI entry"}, nil
+			return DecodeResult{Status: DecodeUnknown, Kind: KindFunction, Warning: "empty calldata has no receive or fallback ABI entry"}, nil
 		}
 		return chooseSelectorlessABICandidate(entries)
 	}
@@ -204,12 +205,12 @@ func (registry *ABIRegistry) decodeCalldataWithEntry(identity ABIIdentity, input
 		if len(entries) != 0 {
 			return chooseSelectorlessABICandidate(entries)
 		}
-		return DecodeResult{Status: DecodeMalformed, Kind: ABIKindFunction, Warning: "calldata has no complete selector and ABI declares no fallback entry"}, nil
+		return DecodeResult{Status: DecodeMalformed, Kind: KindFunction, Warning: "calldata has no complete selector and ABI declares no fallback entry"}, nil
 	}
 	var selector [4]byte
 	copy(selector[:], input[:4])
-	entries := registry.callableEntries(identity, ABIKindFunction, selector)
-	result, selected := registry.decodeCallablesWithEntry(ABIKindFunction, selector, entries, input[4:])
+	entries := registry.callableEntries(identity, KindFunction, selector)
+	result, selected := registry.decodeCallablesWithEntry(KindFunction, selector, entries, input[4:])
 	if result.Status != DecodeUnknown {
 		return result, selected
 	}
@@ -220,7 +221,7 @@ func (registry *ABIRegistry) decodeCalldataWithEntry(identity ABIIdentity, input
 	return result, nil
 }
 
-func (registry *ABIRegistry) DecodeCall(identity ABIIdentity, input, output []byte, directReverted bool) CallDecodeResult {
+func (registry *Registry) DecodeCall(identity Identity, input, output []byte, directReverted bool) CallDecodeResult {
 	if directReverted {
 		return CallDecodeResult{Input: registry.DecodeCalldata(identity, input), ReturnStatus: ReturnNotApplicable}
 	}
@@ -258,7 +259,7 @@ func (registry *ABIRegistry) DecodeCall(identity ABIIdentity, input, output []by
 	return result
 }
 
-func (registry *ABIRegistry) selectorlessEntries(identity ABIIdentity, preferReceive bool) []abiEntry {
+func (registry *Registry) selectorlessEntries(identity Identity, preferReceive bool) []abiEntry {
 	if registry == nil {
 		return nil
 	}
@@ -279,69 +280,69 @@ func chooseSelectorlessABICandidate(entries []abiEntry) (DecodeResult, *abiEntry
 	for index := range entries {
 		decoded[index] = decodedABICandidate{entry: entries[index], arguments: []DecodedArgument{}}
 	}
-	return chooseDecodedABICandidate(ABIKindFunction, decoded)
+	return chooseDecodedABICandidate(KindFunction, decoded)
 }
 
-func (registry *ABIRegistry) DecodeRevert(identity ABIIdentity, data []byte) DecodeResult {
+func (registry *Registry) DecodeRevert(identity Identity, data []byte) DecodeResult {
 	if registry == nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindError, Warning: "no ABI registry"}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindError, Warning: "no ABI registry"}
 	}
-	if err := identity.validate(); err != nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindError, Warning: err.Error()}
+	if err := identity.Validate(); err != nil {
+		return DecodeResult{Status: DecodeUnknown, Kind: KindError, Warning: err.Error()}
 	}
 	if len(data) == 0 {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindError, Warning: "empty revert data"}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindError, Warning: "empty revert data"}
 	}
 	if len(data) < 4 {
-		return DecodeResult{Status: DecodeMalformed, Kind: ABIKindError, Warning: "revert data has no complete selector"}
+		return DecodeResult{Status: DecodeMalformed, Kind: KindError, Warning: "revert data has no complete selector"}
 	}
 	var selector [4]byte
 	copy(selector[:], data[:4])
 	if builtin := registry.decodeBuiltinRevert(selector, data[4:]); builtin != nil {
 		return *builtin
 	}
-	entries := registry.callableEntries(identity, ABIKindError, selector)
-	result, _ := registry.decodeCallablesWithEntry(ABIKindError, selector, entries, data[4:])
+	entries := registry.callableEntries(identity, KindError, selector)
+	result, _ := registry.decodeCallablesWithEntry(KindError, selector, entries, data[4:])
 	return result
 }
 
 // DecodeBuiltinRevert decodes Solidity's protocol-stable Error and Panic
 // payloads without requiring a contract identity. Custom errors deliberately
 // remain bound to an exact ABI candidate.
-func (registry *ABIRegistry) DecodeBuiltinRevert(data []byte) DecodeResult {
+func (registry *Registry) DecodeBuiltinRevert(data []byte) DecodeResult {
 	if registry == nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindError, Warning: "no ABI registry"}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindError, Warning: "no ABI registry"}
 	}
 	if len(data) == 0 {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindError, Warning: "empty revert data"}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindError, Warning: "empty revert data"}
 	}
 	if len(data) < 4 {
-		return DecodeResult{Status: DecodeMalformed, Kind: ABIKindError, Warning: "revert data has no complete selector"}
+		return DecodeResult{Status: DecodeMalformed, Kind: KindError, Warning: "revert data has no complete selector"}
 	}
 	var selector [4]byte
 	copy(selector[:], data[:4])
 	if builtin := registry.decodeBuiltinRevert(selector, data[4:]); builtin != nil {
 		return *builtin
 	}
-	return DecodeResult{Status: DecodeUnknown, Kind: ABIKindError, Warning: "revert selector has no builtin ABI"}
+	return DecodeResult{Status: DecodeUnknown, Kind: KindError, Warning: "revert selector has no builtin ABI"}
 }
 
-func (registry *ABIRegistry) decodeBuiltinRevert(selector [4]byte, payload []byte) *DecodeResult {
+func (registry *Registry) decodeBuiltinRevert(selector [4]byte, payload []byte) *DecodeResult {
 	var entry abiEntry
 	switch selector {
 	case SignatureSelector("Error(string)"):
-		entry = builtinEntry(ABIKindError, "Error", []abiParameter{{Name: "message", Type: "string"}}, registry.limits)
+		entry = builtinEntry(KindError, "Error", []abiParameter{{Name: "message", Type: "string"}}, registry.limits)
 	case SignatureSelector("Panic(uint256)"):
-		entry = builtinEntry(ABIKindError, "Panic", []abiParameter{{Name: "code", Type: "uint256"}}, registry.limits)
+		entry = builtinEntry(KindError, "Panic", []abiParameter{{Name: "code", Type: "uint256"}}, registry.limits)
 	default:
 		return nil
 	}
-	result := registry.decodeCallables(ABIKindError, selector, []abiEntry{entry}, payload)
+	result := registry.decodeCallables(KindError, selector, []abiEntry{entry}, payload)
 	return &result
 }
 
-func builtinEntry(kind ABIKind, name string, inputs []abiParameter, limits DecodeLimits) abiEntry {
-	entry := abiEntry{kind: kind, name: name, inputs: inputs, source: ABISourceBuiltin}
+func builtinEntry(kind Kind, name string, inputs []abiParameter, limits Limits) abiEntry {
+	entry := abiEntry{kind: kind, name: name, inputs: inputs, source: abicontract.SourceBuiltin}
 	canonical := make([]string, len(inputs))
 	entry.types = make([]*abiType, len(inputs))
 	for index, input := range inputs {
@@ -357,11 +358,11 @@ func isBuiltinErrorSignature(signature string) bool {
 	return signature == "Error(string)" || signature == "Panic(uint256)"
 }
 
-func isBuiltinErrorSelector(selector [4]byte) bool {
+func IsBuiltinErrorSelector(selector [4]byte) bool {
 	return selector == SignatureSelector("Error(string)") || selector == SignatureSelector("Panic(uint256)")
 }
 
-func (registry *ABIRegistry) callableEntries(identity ABIIdentity, kind ABIKind, selector [4]byte) []abiEntry {
+func (registry *Registry) callableEntries(identity Identity, kind Kind, selector [4]byte) []abiEntry {
 	if registry == nil {
 		return nil
 	}
@@ -372,7 +373,7 @@ func (registry *ABIRegistry) callableEntries(identity ABIIdentity, kind ABIKind,
 		return nil
 	}
 	var source []abiEntry
-	if kind == ABIKindFunction {
+	if kind == KindFunction {
 		source = candidates.functions[selector]
 	} else {
 		source = candidates.errors[selector]
@@ -380,12 +381,12 @@ func (registry *ABIRegistry) callableEntries(identity ABIIdentity, kind ABIKind,
 	return append([]abiEntry(nil), source...)
 }
 
-func (registry *ABIRegistry) decodeCallables(kind ABIKind, selector [4]byte, entries []abiEntry, payload []byte) DecodeResult {
+func (registry *Registry) decodeCallables(kind Kind, selector [4]byte, entries []abiEntry, payload []byte) DecodeResult {
 	result, _ := registry.decodeCallablesWithEntry(kind, selector, entries, payload)
 	return result
 }
 
-func (registry *ABIRegistry) decodeCallablesWithEntry(kind ABIKind, selector [4]byte, entries []abiEntry, payload []byte) (DecodeResult, *abiEntry) {
+func (registry *Registry) decodeCallablesWithEntry(kind Kind, selector [4]byte, entries []abiEntry, payload []byte) (DecodeResult, *abiEntry) {
 	identifier := "0x" + hex.EncodeToString(selector[:])
 	if len(entries) == 0 {
 		return DecodeResult{Status: DecodeUnknown, Kind: kind, Warning: "unknown ABI identifier " + identifier}, nil
@@ -397,7 +398,7 @@ func (registry *ABIRegistry) decodeCallablesWithEntry(kind ABIKind, selector [4]
 		values, err := decodeABIValuesWithBudget(entry.types, payload, registry.limits, budget)
 		if err != nil {
 			failures = append(failures, entry.signature+": "+err.Error())
-			if errors.Is(err, ErrABIDecodeLimit) {
+			if errors.Is(err, ErrDecodeLimit) {
 				return DecodeResult{
 					Status: DecodeMalformed, Kind: kind,
 					Candidates: uniqueSignatures(entries), Warning: strings.Join(failures, "; "),
@@ -427,18 +428,18 @@ type decodedABICandidate struct {
 	arguments []DecodedArgument
 }
 
-func chooseDecodedABICandidate(kind ABIKind, decoded []decodedABICandidate) (DecodeResult, *abiEntry) {
+func chooseDecodedABICandidate(kind Kind, decoded []decodedABICandidate) (DecodeResult, *abiEntry) {
 	sort.SliceStable(decoded, func(left, right int) bool {
-		return confidenceRank(decoded[left].entry.confidence()) > confidenceRank(decoded[right].entry.confidence())
+		return abicontract.ConfidenceRank(decoded[left].entry.confidence()) > abicontract.ConfidenceRank(decoded[right].entry.confidence())
 	})
-	bestRank := confidenceRank(decoded[0].entry.confidence())
+	bestRank := abicontract.ConfidenceRank(decoded[0].entry.confidence())
 	bestSignatures := make(map[string]struct{})
 	for _, item := range decoded {
-		if confidenceRank(item.entry.confidence()) != bestRank {
+		if abicontract.ConfidenceRank(item.entry.confidence()) != bestRank {
 			break
 		}
 		key := abiCandidateLabel(item.entry)
-		if kind == ABIKindEvent {
+		if kind == KindEvent {
 			shape, _ := json.Marshal(item.entry.inputs)
 			key += fmt.Sprintf("/%t/%s", item.entry.anonymous, shape)
 		}
@@ -502,18 +503,18 @@ func uniqueDecodedSignatures(entries []decodedABICandidate) []string {
 }
 
 func abiCandidateLabel(entry abiEntry) string {
-	if entry.source == ABISourceDiamondFacet && entry.sourceAddress != (common.Address{}) {
+	if entry.source == abicontract.SourceDiamondFacet && entry.sourceAddress != (common.Address{}) {
 		return entry.signature + " @ " + entry.sourceAddress.Hex()
 	}
 	return entry.signature
 }
 
-func (registry *ABIRegistry) DecodeLog(identity ABIIdentity, topics []common.Hash, data []byte) DecodeResult {
+func (registry *Registry) DecodeLog(identity Identity, topics []common.Hash, data []byte) DecodeResult {
 	if registry == nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindEvent, Warning: "no ABI registry"}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindEvent, Warning: "no ABI registry"}
 	}
-	if err := identity.validate(); err != nil {
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindEvent, Warning: err.Error()}
+	if err := identity.Validate(); err != nil {
+		return DecodeResult{Status: DecodeUnknown, Kind: KindEvent, Warning: err.Error()}
 	}
 	registry.mu.RLock()
 	candidates := registry.bindings[identity]
@@ -530,7 +531,7 @@ func (registry *ABIRegistry) DecodeLog(identity ABIIdentity, topics []common.Has
 		if len(topics) > 0 {
 			identifier = "event topic " + topics[0].String()
 		}
-		return DecodeResult{Status: DecodeUnknown, Kind: ABIKindEvent, Warning: "unknown " + identifier}
+		return DecodeResult{Status: DecodeUnknown, Kind: KindEvent, Warning: "unknown " + identifier}
 	}
 	var decoded []decodedABICandidate
 	var failures []string
@@ -539,9 +540,9 @@ func (registry *ABIRegistry) DecodeLog(identity ABIIdentity, topics []common.Has
 		arguments, err := registry.decodeEvent(entry, topics, data, budget)
 		if err != nil {
 			failures = append(failures, entry.signature+": "+err.Error())
-			if errors.Is(err, ErrABIDecodeLimit) {
+			if errors.Is(err, ErrDecodeLimit) {
 				return DecodeResult{
-					Status: DecodeMalformed, Kind: ABIKindEvent,
+					Status: DecodeMalformed, Kind: KindEvent,
 					Candidates: uniqueSignatures(entries), Warning: strings.Join(failures, "; "),
 				}
 			}
@@ -552,12 +553,12 @@ func (registry *ABIRegistry) DecodeLog(identity ABIIdentity, topics []common.Has
 	if len(decoded) == 0 {
 		return DecodeResult{
 			Status:     DecodeMalformed,
-			Kind:       ABIKindEvent,
+			Kind:       KindEvent,
 			Candidates: uniqueSignatures(entries),
 			Warning:    strings.Join(failures, "; "),
 		}
 	}
-	result, selected := chooseDecodedABICandidate(ABIKindEvent, decoded)
+	result, selected := chooseDecodedABICandidate(KindEvent, decoded)
 	if selected != nil {
 		definition := &abicontract.EventDefinition{Anonymous: selected.anonymous, IndexedFields: []abicontract.EventField{}}
 		position := 1
@@ -576,7 +577,7 @@ func (registry *ABIRegistry) DecodeLog(identity ABIIdentity, topics []common.Has
 	return result
 }
 
-func (registry *ABIRegistry) decodeEvent(entry abiEntry, topics []common.Hash, data []byte, budget *abiDecodeBudget) ([]DecodedArgument, error) {
+func (registry *Registry) decodeEvent(entry abiEntry, topics []common.Hash, data []byte, budget *abiDecodeBudget) ([]DecodedArgument, error) {
 	indexedCount := 0
 	var nonIndexedTypes []*abiType
 	for index, indexed := range entry.indexed {

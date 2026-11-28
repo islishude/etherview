@@ -10,14 +10,14 @@ import (
 	"strconv"
 	"strings"
 
-	dbaccess "github.com/islishude/etherview/internal/db"
-	pgx "github.com/jackc/pgx/v5"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/abicalldata"
+	"github.com/islishude/etherview/internal/abicontract"
+	"github.com/islishude/etherview/internal/abidecode"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/enrich"
+	pgx "github.com/jackc/pgx/v5"
+	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -264,7 +264,7 @@ func (catalog *Postgres) decorateConstructorFrame(
 ) error {
 	frame.Decoding = &TraceCallDecoding{
 		Kind: "constructor", Status: "unavailable", Inputs: []ABIValue{},
-		OutputStatus: string(enrich.ReturnNotApplicable), Outputs: []ABIValue{},
+		OutputStatus: string(abidecode.ReturnNotApplicable), Outputs: []ABIValue{},
 		Candidates: []string{}, Warning: "no exact verified creation match is available",
 	}
 	if frame.DirectReverted && frame.Output != nil {
@@ -272,7 +272,7 @@ func (catalog *Postgres) decorateConstructorFrame(
 		if err != nil {
 			return ErrCorruptData
 		}
-		frame.Decoding.Revert = publicTraceRevert(enrich.NewABIRegistry().DecodeBuiltinRevert(output))
+		frame.Decoding.Revert = publicTraceRevert(abidecode.NewRegistry().DecodeBuiltinRevert(output))
 	}
 	if frame.CreatedAddress == nil || frame.Input == nil {
 		return nil
@@ -333,7 +333,7 @@ func (catalog *Postgres) decorateConstructorFrame(
 func loadExactConstructorRegistry(
 	ctx context.Context, tx pgx.Tx, chainID string, blockNumber uint64,
 	blockHash []byte, address common.Address, initcode string,
-) (*enrich.ABIRegistry, enrich.ABIIdentity, []byte, string, error) {
+) (*abidecode.Registry, abidecode.Identity, []byte, string, error) {
 	var codeHash, abiJSON, arguments []byte
 	var validFromText string
 	var validTo pgtype.Text
@@ -359,61 +359,61 @@ func loadExactConstructorRegistry(
 		return nil
 	}()
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, enrich.ABIIdentity{}, nil, "", nil
+		return nil, abidecode.Identity{}, nil, "", nil
 	}
 	if err != nil {
-		return nil, enrich.ABIIdentity{}, nil, "", fmt.Errorf("query exact constructor artifact: %w", err)
+		return nil, abidecode.Identity{}, nil, "", fmt.Errorf("query exact constructor artifact: %w", err)
 	}
 	if len(codeHash) != common.HashLength {
-		return nil, enrich.ABIIdentity{}, nil, "", ErrCorruptData
+		return nil, abidecode.Identity{}, nil, "", ErrCorruptData
 	}
 	input, err := decodeTraceData(initcode)
 	if err != nil {
-		return nil, enrich.ABIIdentity{}, nil, "", ErrCorruptData
+		return nil, abidecode.Identity{}, nil, "", ErrCorruptData
 	}
 	if !bytes.HasSuffix(input, arguments) {
-		return nil, enrich.ABIIdentity{}, nil, "verified constructor arguments are not an exact initcode suffix", nil
+		return nil, abidecode.Identity{}, nil, "verified constructor arguments are not an exact initcode suffix", nil
 	}
 	if err := abicalldata.ValidateConstructor(abiJSON, arguments); err != nil {
-		return nil, enrich.ABIIdentity{}, nil, "verified constructor arguments do not re-encode exactly", nil
+		return nil, abidecode.Identity{}, nil, "verified constructor arguments do not re-encode exactly", nil
 	}
 	validFrom, err := strconv.ParseUint(validFromText, 10, 64)
 	if err != nil {
-		return nil, enrich.ABIIdentity{}, nil, "", ErrCorruptData
+		return nil, abidecode.Identity{}, nil, "", ErrCorruptData
 	}
 	var validToBlock *uint64
 	if validTo.Valid {
 		value, err := strconv.ParseUint(validTo.String, 10, 64)
 		if err != nil {
-			return nil, enrich.ABIIdentity{}, nil, "", ErrCorruptData
+			return nil, abidecode.Identity{}, nil, "", ErrCorruptData
 		}
 		validToBlock = &value
 	}
-	abiIdentity := enrich.ABIIdentity{
+	abiIdentity := abidecode.Identity{
 		ChainID: chainID, Address: address, CodeHash: common.BytesToHash(codeHash),
 		BlockNumber: blockNumber, BlockHash: common.BytesToHash(blockHash),
 	}
-	registry := enrich.NewABIRegistry()
-	if err := registry.RegisterJSON(enrich.ABIBinding{
-		Identity: abiIdentity, Source: enrich.ABISourceVerified,
+	registry := abidecode.NewRegistry()
+	if err := registry.RegisterJSON(abidecode.Binding{
+		Identity: abiIdentity, Source: abicontract.SourceVerified,
 		SourceAddress: address, SourceCodeHash: abiIdentity.CodeHash,
 		ValidFromBlock: validFrom, ValidToBlock: validToBlock,
 	}, abiJSON); err != nil {
-		return nil, enrich.ABIIdentity{}, nil, "verified constructor ABI is malformed", nil
+		return nil, abidecode.Identity{}, nil, "verified constructor ABI is malformed", nil
 	}
 	return registry, abiIdentity, arguments, "", nil
 }
 
-func publicTraceConstructor(decoded enrich.DecodeResult) *TraceCallDecoding {
+func publicTraceConstructor(decoded abidecode.DecodeResult) *TraceCallDecoding {
 	result := &TraceCallDecoding{
 		Kind: "constructor", Status: string(decoded.Status), FunctionName: decoded.Name,
 		Signature: decoded.Signature, Inputs: publicABIValues(decoded.Arguments),
-		OutputStatus: string(enrich.ReturnNotApplicable), Outputs: []ABIValue{},
+		OutputStatus: string(abidecode.ReturnNotApplicable), Outputs: []ABIValue{},
 		Candidates: append([]string(nil), decoded.Candidates...),
 		ABISource:  publicDecodeSource(decoded), Confidence: string(decoded.Confidence),
 		Warning: decoded.Warning,
 	}
-	if decoded.Status == enrich.DecodeAmbiguous {
+	if decoded.Status == abidecode.DecodeAmbiguous {
 		result.FunctionName, result.Signature = "", ""
 		result.Inputs, result.ABISource = []ABIValue{}, nil
 	}
@@ -547,9 +547,9 @@ func decodeVerifiedAddressSelectorTraceCall(
 		return nil, false, err
 	}
 	if selection.ambiguous {
-		outputStatus := string(enrich.ReturnUnknown)
+		outputStatus := string(abidecode.ReturnUnknown)
 		if directReverted {
-			outputStatus = string(enrich.ReturnNotApplicable)
+			outputStatus = string(abidecode.ReturnNotApplicable)
 		}
 		decoding := &TraceCallDecoding{
 			Kind: "function", Status: "ambiguous", Inputs: []ABIValue{},
@@ -558,7 +558,7 @@ func decodeVerifiedAddressSelectorTraceCall(
 			Warning:    "multiple verified address selector candidates decode this call frame",
 		}
 		if directReverted {
-			decoding.Revert = publicTraceRevert(enrich.NewABIRegistry().DecodeBuiltinRevert(output))
+			decoding.Revert = publicTraceRevert(abidecode.NewRegistry().DecodeBuiltinRevert(output))
 		}
 		return decoding, true, nil
 	}
@@ -568,7 +568,7 @@ func decodeVerifiedAddressSelectorTraceCall(
 	decoded := selection.match.registry.DecodeCall(
 		selection.match.identity, input, output, directReverted,
 	)
-	if decoded.Input.Status != enrich.DecodeDecoded ||
+	if decoded.Input.Status != abidecode.DecodeDecoded ||
 		decoded.Input.Signature != selection.match.input.Signature {
 		return nil, false, ErrCorruptData
 	}
@@ -588,8 +588,8 @@ func decodeVerifiedAddressSelectorTraceCall(
 }
 
 type traceRegistryResult struct {
-	identity   enrich.ABIIdentity
-	registry   *enrich.ABIRegistry
+	identity   abidecode.Identity
+	registry   *abidecode.Registry
 	candidates []logABICandidate
 }
 
@@ -656,10 +656,10 @@ func loadTraceRegistryForCodeHash(
 }
 
 func traceRegistryForCandidates(
-	identity enrich.ABIIdentity,
+	identity abidecode.Identity,
 	candidates []logABICandidate,
-) (*enrich.ABIRegistry, error) {
-	registry := enrich.NewABIRegistry()
+) (*abidecode.Registry, error) {
+	registry := abidecode.NewRegistry()
 	for _, candidate := range candidates {
 		var validTo *uint64
 		if candidate.validTo.Valid {
@@ -669,7 +669,7 @@ func traceRegistryForCandidates(
 			}
 			validTo = &value
 		}
-		if err := registry.RegisterJSON(enrich.ABIBinding{
+		if err := registry.RegisterJSON(abidecode.Binding{
 			Identity: identity, Source: candidate.source,
 			SourceAddress: candidate.address, SourceCodeHash: candidate.codeHash,
 			ValidFromBlock: candidate.validFrom, ValidToBlock: validTo,
@@ -771,14 +771,14 @@ func (value *persistedTraceDecoding) publicCall(directReverted bool) (*TraceCall
 		return nil, err
 	}
 	if directReverted {
-		result.OutputStatus = string(enrich.ReturnNotApplicable)
+		result.OutputStatus = string(abidecode.ReturnNotApplicable)
 		result.Outputs = []ABIValue{}
 	}
-	if result.Status == string(enrich.DecodeAmbiguous) {
+	if result.Status == string(abidecode.DecodeAmbiguous) {
 		result.FunctionName, result.Signature = "", ""
 		result.Inputs, result.Outputs = []ABIValue{}, []ABIValue{}
 		if !directReverted {
-			result.OutputStatus = string(enrich.ReturnUnknown)
+			result.OutputStatus = string(abidecode.ReturnUnknown)
 		}
 		result.ABISource = nil
 	}
@@ -797,14 +797,14 @@ func (value *persistedTraceDecoding) publicConstructor() (*TraceCallDecoding, er
 	result := &TraceCallDecoding{
 		Kind: "constructor", Status: value.status.String,
 		FunctionName: "constructor", Signature: value.signature.String,
-		Inputs: inputs, OutputStatus: string(enrich.ReturnNotApplicable), Outputs: []ABIValue{},
+		Inputs: inputs, OutputStatus: string(abidecode.ReturnNotApplicable), Outputs: []ABIValue{},
 		Candidates: candidates, Confidence: value.confidence.String, Warning: value.warning.String,
 	}
 	result.ABISource, err = value.publicSource()
 	if err != nil {
 		return nil, err
 	}
-	if result.Status == string(enrich.DecodeAmbiguous) {
+	if result.Status == string(abidecode.DecodeAmbiguous) {
 		result.FunctionName, result.Signature = "", ""
 		result.Inputs, result.ABISource = []ABIValue{}, nil
 	}
@@ -829,7 +829,7 @@ func (value *persistedTraceDecoding) publicRevert() (*TraceRevertDecoding, error
 		Signature: value.signature.String, Arguments: arguments, Candidates: candidates,
 		ABISource: source, Confidence: value.confidence.String, Warning: value.warning.String,
 	}
-	if result.Status == string(enrich.DecodeAmbiguous) {
+	if result.Status == string(abidecode.DecodeAmbiguous) {
 		result.ErrorName, result.Signature = "", ""
 		result.Arguments, result.ABISource = []ABIValue{}, nil
 	}
@@ -896,7 +896,7 @@ func decodeStoredCandidates(data []byte) ([]string, error) {
 	return result, nil
 }
 
-func publicTraceCall(decoded enrich.CallDecodeResult) *TraceCallDecoding {
+func publicTraceCall(decoded abidecode.CallDecodeResult) *TraceCallDecoding {
 	warning := decoded.Input.Warning
 	if decoded.Warning != "" {
 		if warning == "" {
@@ -914,33 +914,33 @@ func publicTraceCall(decoded enrich.CallDecodeResult) *TraceCallDecoding {
 		Confidence: string(decoded.Input.Confidence), Warning: warning,
 	}
 	result.ABISource = publicDecodeSource(decoded.Input)
-	if decoded.Input.Status == enrich.DecodeAmbiguous {
+	if decoded.Input.Status == abidecode.DecodeAmbiguous {
 		result.FunctionName, result.Signature = "", ""
 		result.Inputs, result.Outputs = []ABIValue{}, []ABIValue{}
-		if decoded.ReturnStatus != enrich.ReturnNotApplicable {
-			result.OutputStatus = string(enrich.ReturnUnknown)
+		if decoded.ReturnStatus != abidecode.ReturnNotApplicable {
+			result.OutputStatus = string(abidecode.ReturnUnknown)
 		}
 		result.ABISource = nil
 	}
 	return result
 }
 
-func publicTraceRevert(decoded enrich.DecodeResult) *TraceRevertDecoding {
+func publicTraceRevert(decoded abidecode.DecodeResult) *TraceRevertDecoding {
 	result := &TraceRevertDecoding{
 		Status: string(decoded.Status), ErrorName: decoded.Name, Signature: decoded.Signature,
 		Arguments: publicABIValues(decoded.Arguments), Candidates: append([]string(nil), decoded.Candidates...),
 		ABISource: publicDecodeSource(decoded), Confidence: string(decoded.Confidence), Warning: decoded.Warning,
 	}
-	if decoded.Status == enrich.DecodeAmbiguous {
+	if decoded.Status == abidecode.DecodeAmbiguous {
 		result.ErrorName, result.Signature = "", ""
 		result.Arguments, result.ABISource = []ABIValue{}, nil
 	}
 	return result
 }
 
-func publicDecodeSource(decoded enrich.DecodeResult) *ABISource {
+func publicDecodeSource(decoded abidecode.DecodeResult) *ABISource {
 	kind := mapDecodeABISource(decoded.Source)
-	if decoded.Source == enrich.ABISourceBuiltin {
+	if decoded.Source == abicontract.SourceBuiltin {
 		return &ABISource{Kind: "builtin"}
 	}
 	if kind == "" || decoded.SourceAddress == (common.Address{}) || decoded.SourceCodeHash == (common.Hash{}) {
@@ -949,7 +949,7 @@ func publicDecodeSource(decoded enrich.DecodeResult) *ABISource {
 	return &ABISource{Kind: kind, Address: decoded.SourceAddress.Hex(), CodeHash: decoded.SourceCodeHash.Hex()}
 }
 
-func publicABIValues(values []enrich.DecodedArgument) []ABIValue {
+func publicABIValues(values []abidecode.DecodedArgument) []ABIValue {
 	result := make([]ABIValue, len(values))
 	for index, value := range values {
 		result[index] = ABIValue{Name: value.Name, Type: value.Type, Value: value.Value}
@@ -958,9 +958,9 @@ func publicABIValues(values []enrich.DecodedArgument) []ABIValue {
 }
 
 func unavailableTraceCallDecoding(directReverted bool, warning string) *TraceCallDecoding {
-	outputStatus := string(enrich.ReturnUnavailable)
+	outputStatus := string(abidecode.ReturnUnavailable)
 	if directReverted {
-		outputStatus = string(enrich.ReturnNotApplicable)
+		outputStatus = string(abidecode.ReturnNotApplicable)
 	}
 	result := &TraceCallDecoding{
 		Kind:   "function",
@@ -978,7 +978,7 @@ func unavailableTraceCallDecoding(directReverted bool, warning string) *TraceCal
 func notApplicableTraceCallDecoding(warning string) *TraceCallDecoding {
 	return &TraceCallDecoding{
 		Kind: "function", Status: "not_applicable", Inputs: []ABIValue{},
-		OutputStatus: string(enrich.ReturnNotApplicable), Outputs: []ABIValue{},
+		OutputStatus: string(abidecode.ReturnNotApplicable), Outputs: []ABIValue{},
 		Candidates: []string{}, Warning: warning,
 	}
 }

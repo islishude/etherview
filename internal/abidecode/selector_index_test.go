@@ -1,4 +1,4 @@
-package enrich
+package abidecode
 
 import (
 	"encoding/hex"
@@ -42,7 +42,7 @@ func TestNormalizeVerifiedFunctionSelectorsRejectsMalformedAndBounds(t *testing.
 	if _, err := NormalizeVerifiedFunctionSelectors([]byte(`[{"type":"function","name":"bad","inputs":[{"type":"tuple"}]}]`)); err == nil {
 		t.Fatal("malformed tuple ABI was accepted")
 	}
-	oversized := make([]byte, DefaultDecodeLimits().MaxDocumentBytes+1)
+	oversized := make([]byte, DefaultLimits().MaxDocumentBytes+1)
 	if _, err := NormalizeVerifiedFunctionSelectors(oversized); err == nil {
 		t.Fatal("oversized ABI was accepted")
 	}

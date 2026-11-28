@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abidecode"
+	pgx "github.com/jackc/pgx/v5"
 )
 
 type abiDecodeSummary struct {
-	counts        map[DecodeStatus]int
+	counts        map[abidecode.DecodeStatus]int
 	unbound       int
 	diamondRouted int
 	bindings      int
@@ -21,13 +21,13 @@ func (processor *PostgresABIProcessor) decodeObservations(
 	tx pgx.Tx,
 	job Job,
 	observations []abiObservation,
-	registry *ABIRegistry,
-	baseBindings map[ABIIdentity][]persistedABIBinding,
+	registry *abidecode.Registry,
+	baseBindings map[abidecode.Identity][]persistedABIBinding,
 	persistedBindings map[string]struct{},
-	diamondAuxiliaryWarnings map[ABIIdentity]string,
+	diamondAuxiliaryWarnings map[abidecode.Identity]string,
 	bindingsCount int,
 ) (abiDecodeSummary, error) {
-	counts := map[DecodeStatus]int{}
+	counts := map[abidecode.DecodeStatus]int{}
 	unbound, diamondRouted := 0, 0
 	routeCache := make(map[diamondABIRouteKey]diamondABIRoute)
 	facetBindingCache := make(map[diamondABIRouteKey]*persistedABIBinding)
@@ -53,7 +53,7 @@ func (processor *PostgresABIProcessor) decodeObservations(
 			if route.detected {
 				diamondRouted++
 				routeWarning = route.warning
-				routeRegistry, registryErr := NewABIRegistryWithLimits(processor.limits)
+				routeRegistry, registryErr := abidecode.NewRegistryWithLimits(processor.limits)
 				if registryErr != nil {
 					return abiDecodeSummary{}, Permanent(registryErr)
 				}

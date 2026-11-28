@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	dbaccess "github.com/islishude/etherview/internal/db"
-
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abidecode"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/islishude/etherview/internal/ethrpc"
 )
 
@@ -32,10 +32,10 @@ const (
 )
 
 var (
-	proxyUpgradedTopic       = SignatureHash("Upgraded(address)")
-	proxyBeaconUpgradedTopic = SignatureHash("BeaconUpgraded(address)")
-	proxyInitializedTopic    = SignatureHash("Initialized(uint64)")
-	proxyDiamondCutTopic     = SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")
+	proxyUpgradedTopic       = abidecode.SignatureHash("Upgraded(address)")
+	proxyBeaconUpgradedTopic = abidecode.SignatureHash("BeaconUpgraded(address)")
+	proxyInitializedTopic    = abidecode.SignatureHash("Initialized(uint64)")
+	proxyDiamondCutTopic     = abidecode.SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")
 )
 
 type ProxyLimits struct {

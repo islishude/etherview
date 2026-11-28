@@ -7,6 +7,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/islishude/etherview/internal/abidecode"
 )
 
 type TokenStandard string
@@ -70,11 +71,11 @@ type TokenParseResult struct {
 }
 
 var (
-	topicTransfer       = SignatureHash("Transfer(address,address,uint256)")
-	topicApproval       = SignatureHash("Approval(address,address,uint256)")
-	topicApprovalForAll = SignatureHash("ApprovalForAll(address,address,bool)")
-	topicTransferSingle = SignatureHash("TransferSingle(address,address,address,uint256,uint256)")
-	topicTransferBatch  = SignatureHash("TransferBatch(address,address,address,uint256[],uint256[])")
+	topicTransfer       = abidecode.SignatureHash("Transfer(address,address,uint256)")
+	topicApproval       = abidecode.SignatureHash("Approval(address,address,uint256)")
+	topicApprovalForAll = abidecode.SignatureHash("ApprovalForAll(address,address,bool)")
+	topicTransferSingle = abidecode.SignatureHash("TransferSingle(address,address,address,uint256,uint256)")
+	topicTransferBatch  = abidecode.SignatureHash("TransferBatch(address,address,address,uint256[],uint256[])")
 )
 
 // ParseTokenLog recognizes only exact standard layouts. Recognized topics with
@@ -103,11 +104,11 @@ func parseTransfer(log TokenLog) TokenParseResult {
 	if len(log.Topics) != 3 && len(log.Topics) != 4 {
 		return malformedToken("Transfer has %d topics; want 3 for ERC-20 or 4 for ERC-721", len(log.Topics))
 	}
-	from, err := AddressFromWord(log.Topics[1])
+	from, err := abidecode.AddressFromWord(log.Topics[1])
 	if err != nil {
 		return malformedToken("Transfer from: %v", err)
 	}
-	to, err := AddressFromWord(log.Topics[2])
+	to, err := abidecode.AddressFromWord(log.Topics[2])
 	if err != nil {
 		return malformedToken("Transfer to: %v", err)
 	}
@@ -149,11 +150,11 @@ func parseApproval(log TokenLog) TokenParseResult {
 	if len(log.Topics) != 3 && len(log.Topics) != 4 {
 		return malformedToken("Approval has %d topics; want 3 for ERC-20 or 4 for ERC-721", len(log.Topics))
 	}
-	owner, err := AddressFromWord(log.Topics[1])
+	owner, err := abidecode.AddressFromWord(log.Topics[1])
 	if err != nil {
 		return malformedToken("Approval owner: %v", err)
 	}
-	spender, err := AddressFromWord(log.Topics[2])
+	spender, err := abidecode.AddressFromWord(log.Topics[2])
 	if err != nil {
 		return malformedToken("Approval spender: %v", err)
 	}
@@ -186,11 +187,11 @@ func parseApprovalForAll(log TokenLog) TokenParseResult {
 	if len(log.Topics) != 3 {
 		return malformedToken("ApprovalForAll has %d topics; want 3", len(log.Topics))
 	}
-	owner, err := AddressFromWord(log.Topics[1])
+	owner, err := abidecode.AddressFromWord(log.Topics[1])
 	if err != nil {
 		return malformedToken("ApprovalForAll owner: %v", err)
 	}
-	operator, err := AddressFromWord(log.Topics[2])
+	operator, err := abidecode.AddressFromWord(log.Topics[2])
 	if err != nil {
 		return malformedToken("ApprovalForAll operator: %v", err)
 	}
@@ -245,29 +246,15 @@ func parseTransferBatch(log TokenLog) TokenParseResult {
 	if result.Status != "" {
 		return result
 	}
-	arrayType, err := parseABIType(abiParameter{Type: "uint256[]"}, 1, DefaultDecodeLimits().MaxDepth)
-	if err != nil {
-		return malformedToken("TransferBatch decoder initialization: %v", err)
-	}
-	values, err := decodeABIValues([]*abiType{arrayType, arrayType}, log.Data, DefaultDecodeLimits())
+	ids, amounts, err := abidecode.DecodeUint256ArrayPair(log.Data)
 	if err != nil {
 		return malformedToken("TransferBatch data: %v", err)
-	}
-	ids, idsOK := values[0].([]any)
-	amounts, amountsOK := values[1].([]any)
-	if !idsOK || !amountsOK {
-		return malformedToken("TransferBatch arrays have unexpected decoded types")
 	}
 	if len(ids) != len(amounts) {
 		return malformedToken("TransferBatch has %d ids but %d amounts", len(ids), len(amounts))
 	}
 	events := make([]TokenEvent, len(ids))
 	for index := range ids {
-		id, idOK := ids[index].(string)
-		amount, amountOK := amounts[index].(string)
-		if !idOK || !amountOK {
-			return malformedToken("TransferBatch element %d is not uint256", index)
-		}
 		events[index] = TokenEvent{
 			Standard:   TokenERC1155,
 			Kind:       transferAction(from, to),
@@ -275,8 +262,8 @@ func parseTransferBatch(log TokenLog) TokenParseResult {
 			Operator:   addressPointer(operator),
 			From:       addressPointer(from),
 			To:         addressPointer(to),
-			TokenID:    id,
-			Amount:     amount,
+			TokenID:    ids[index],
+			Amount:     amounts[index],
 			LogIndex:   log.LogIndex,
 			SubIndex:   uint32(index),
 			Confidence: ConfidenceHigh,
@@ -286,15 +273,15 @@ func parseTransferBatch(log TokenLog) TokenParseResult {
 }
 
 func parseERC1155Addresses(topics []common.Hash) (common.Address, common.Address, common.Address, TokenParseResult) {
-	operator, err := AddressFromWord(topics[1])
+	operator, err := abidecode.AddressFromWord(topics[1])
 	if err != nil {
 		return common.Address{}, common.Address{}, common.Address{}, malformedToken("ERC-1155 operator: %v", err)
 	}
-	from, err := AddressFromWord(topics[2])
+	from, err := abidecode.AddressFromWord(topics[2])
 	if err != nil {
 		return common.Address{}, common.Address{}, common.Address{}, malformedToken("ERC-1155 from: %v", err)
 	}
-	to, err := AddressFromWord(topics[3])
+	to, err := abidecode.AddressFromWord(topics[3])
 	if err != nil {
 		return common.Address{}, common.Address{}, common.Address{}, malformedToken("ERC-1155 to: %v", err)
 	}
@@ -320,7 +307,7 @@ func staticBool(data []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !allByte(word[:31], 0) || word[31] > 1 {
+	if word != (common.Hash{}) && word != (common.Hash{31: 1}) {
 		return false, errors.New("boolean word is neither zero nor one")
 	}
 	return word[31] == 1, nil

@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/proxycontract"
 )
 
@@ -115,7 +116,7 @@ type ProxyReference struct {
 func ParseEIP1967Storage(implementationWord, beaconWord common.Hash) ([]ProxyReference, error) {
 	var references []ProxyReference
 	if implementationWord != (common.Hash{}) {
-		implementation, err := AddressFromWord(implementationWord)
+		implementation, err := abidecode.AddressFromWord(implementationWord)
 		if err != nil {
 			return nil, fmt.Errorf("implementation slot: %w", err)
 		}
@@ -129,7 +130,7 @@ func ParseEIP1967Storage(implementationWord, beaconWord common.Hash) ([]ProxyRef
 		}
 	}
 	if beaconWord != (common.Hash{}) {
-		beacon, err := AddressFromWord(beaconWord)
+		beacon, err := abidecode.AddressFromWord(beaconWord)
 		if err != nil {
 			return nil, fmt.Errorf("beacon slot: %w", err)
 		}
@@ -151,7 +152,7 @@ func ParseBeaconImplementation(data []byte) (common.Address, error) {
 		return common.Address{}, fmt.Errorf("beacon implementation response is %d bytes; want 32", len(data))
 	}
 	word, _ := WordFromBytes(data)
-	address, err := AddressFromWord(word)
+	address, err := abidecode.AddressFromWord(word)
 	if err != nil {
 		return common.Address{}, err
 	}

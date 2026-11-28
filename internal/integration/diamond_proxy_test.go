@@ -12,18 +12,18 @@ import (
 	"testing"
 	"time"
 
-	pgxpool "github.com/jackc/pgx/v5/pgxpool"
-
 	gethabi "github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/store"
+	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
 
 var integrationDiamondABI = mustIntegrationDiamondABI(`[
@@ -214,14 +214,14 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 	facetRuntimeB := []byte{0x60, 0xb2}
 	facetRuntimeC := []byte{0x60, 0xc3}
 
-	setValueSelector := enrich.SignatureSelector("setValue(uint256)")
-	transientSelector := enrich.SignatureSelector("transientValue()")
+	setValueSelector := abidecode.SignatureSelector("setValue(uint256)")
+	transientSelector := abidecode.SignatureSelector("transientValue()")
 	immutableSelectors := [][4]byte{
-		enrich.SignatureSelector("facets()"),
-		enrich.SignatureSelector("facetFunctionSelectors(address)"),
-		enrich.SignatureSelector("facetAddresses()"),
-		enrich.SignatureSelector("facetAddress(bytes4)"),
-		enrich.SignatureSelector("supportsInterface(bytes4)"),
+		abidecode.SignatureSelector("facets()"),
+		abidecode.SignatureSelector("facetFunctionSelectors(address)"),
+		abidecode.SignatureSelector("facetAddresses()"),
+		abidecode.SignatureSelector("facetAddress(bytes4)"),
+		abidecode.SignatureSelector("supportsInterface(bytes4)"),
 	}
 	blockOne := integrationDiamondBlockOne(
 		t, genesis.Block.Hash(), diamond, facetA, init, falseEmitter,
@@ -379,12 +379,12 @@ func integrationDiamondBlockOne(
 			Logs: []*types.Log{
 				{
 					Address: diamond,
-					Topics:  []common.Hash{enrich.SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")},
+					Topics:  []common.Hash{abidecode.SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")},
 					Data:    data,
 				},
 				{
 					Address: falseEmitter,
-					Topics:  []common.Hash{enrich.SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")},
+					Topics:  []common.Hash{abidecode.SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")},
 					Data:    data,
 				},
 			},
@@ -420,7 +420,7 @@ func integrationDiamondBlockTwo(
 				Type: types.DynamicFeeTxType, To: &diamond, Data: []byte{0xca, 0xfe},
 				Logs: []*types.Log{{
 					Address: diamond,
-					Topics:  []common.Hash{enrich.SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")},
+					Topics:  []common.Hash{abidecode.SignatureHash("DiamondCut((address,uint8,bytes4[])[],address,bytes)")},
 					Data:    cutData,
 				}},
 			},

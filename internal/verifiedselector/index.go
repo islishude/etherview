@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/islishude/etherview/internal/abidecode"
 	dbaccess "github.com/islishude/etherview/internal/db"
-	"github.com/jackc/pgx/v5/pgtype"
-
-	pgx "github.com/jackc/pgx/v5"
-
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/enrich"
+	pgx "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Identity struct {
@@ -24,7 +22,7 @@ type Identity struct {
 }
 
 func Persist(ctx context.Context, tx pgx.Tx, identity Identity, abiJSON []byte) error {
-	selectors, parseErr := enrich.NormalizeVerifiedFunctionSelectors(abiJSON)
+	selectors, parseErr := abidecode.NormalizeVerifiedFunctionSelectors(abiJSON)
 	status, warning := "complete", ""
 	if parseErr != nil {
 		status, warning = "invalid", "verified_abi_invalid"

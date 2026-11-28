@@ -1,4 +1,4 @@
-package enrich
+package abidecode
 
 import (
 	"bytes"
@@ -8,10 +8,10 @@ import (
 	"math/big"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	gethabi "github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abicontract"
 )
 
 const tokenABI = `[
@@ -31,39 +31,21 @@ func TestSignatureHashUsesEthereumKeccak(t *testing.T) {
 	}
 }
 
-func TestTruncateUTF8BytesPreservesPostgresTextBoundary(t *testing.T) {
-	t.Parallel()
-
-	value := strings.Repeat("a", 4095) + "界" + "tail"
-	truncated := truncateUTF8Bytes(value, 4096)
-	if !utf8.ValidString(truncated) {
-		t.Fatalf("truncated warning is not valid UTF-8: %q", truncated)
-	}
-	if len(truncated) != 4095 || truncated != strings.Repeat("a", 4095) {
-		t.Fatalf("truncated warning length/value = %d/%q", len(truncated), truncated)
-	}
-
-	invalid := truncateUTF8Bytes("ok\xfftail", 64)
-	if !utf8.ValidString(invalid) || invalid != "ok\uFFFDtail" {
-		t.Fatalf("invalid warning was not normalized: %q", invalid)
-	}
-}
-
 func TestABIRegistryDecodesCalldataLogAndRevertWithConfidence(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(10, 100, 1000)
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceSignatureDatabase), []byte(tokenABI)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceSignatureDatabase), []byte(tokenABI)); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(tokenABI)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(tokenABI)); err != nil {
 		t.Fatal(err)
 	}
 	address := testAddress(0x42)
 	calldata := append(selectorBytes("transfer(address,uint256)"), wordBytes(addressWord(address))...)
 	calldata = append(calldata, wordBytes(uintWord(123))...)
 	decoded := registry.DecodeCalldata(identity, calldata)
-	if decoded.Status != DecodeDecoded || decoded.Signature != "transfer(address,uint256)" || decoded.Confidence != ConfidenceVerified || decoded.Source != ABISourceVerified {
+	if decoded.Status != DecodeDecoded || decoded.Signature != "transfer(address,uint256)" || decoded.Confidence != abicontract.ConfidenceVerified || decoded.Source != abicontract.SourceVerified {
 		t.Fatalf("decoded=%+v", decoded)
 	}
 	if decoded.Arguments[0].Value != address.String() || decoded.Arguments[1].Value != "123" {
@@ -86,8 +68,8 @@ func TestABIRegistryDecodesCalldataLogAndRevertWithConfidence(t *testing.T) {
 func TestABIRegistryDecodesReceiveAndFallbackEntries(t *testing.T) {
 	t.Parallel()
 	identity := testABIIdentity(14, 104, 1004)
-	registry := NewABIRegistry()
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(`[
+	registry := NewRegistry()
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(`[
 		{"type":"receive","stateMutability":"payable"},
 		{"type":"fallback","stateMutability":"payable"}
 	]`)); err != nil {
@@ -95,9 +77,9 @@ func TestABIRegistryDecodesReceiveAndFallbackEntries(t *testing.T) {
 	}
 
 	receive := registry.DecodeCall(identity, nil, nil, false)
-	if receive.Input.Status != DecodeDecoded || receive.Input.Kind != ABIKindFunction ||
+	if receive.Input.Status != DecodeDecoded || receive.Input.Kind != KindFunction ||
 		receive.Input.Name != "receive" || receive.Input.Signature != "receive()" ||
-		receive.Input.Source != ABISourceVerified || receive.ReturnStatus != ReturnEmpty ||
+		receive.Input.Source != abicontract.SourceVerified || receive.ReturnStatus != ReturnEmpty ||
 		len(receive.Input.Arguments) != 0 || len(receive.Returns) != 0 {
 		t.Fatalf("receive decoding=%+v", receive)
 	}
@@ -105,14 +87,14 @@ func TestABIRegistryDecodesReceiveAndFallbackEntries(t *testing.T) {
 	for _, input := range [][]byte{{0x01}, selectorBytes("missing()")} {
 		fallback := registry.DecodeCall(identity, input, nil, false)
 		if fallback.Input.Status != DecodeDecoded || fallback.Input.Name != "fallback" ||
-			fallback.Input.Signature != "fallback()" || fallback.Input.Source != ABISourceVerified ||
+			fallback.Input.Signature != "fallback()" || fallback.Input.Source != abicontract.SourceVerified ||
 			fallback.ReturnStatus != ReturnUnavailable || len(fallback.Input.Arguments) != 0 {
 			t.Fatalf("fallback input=%x decoding=%+v", input, fallback)
 		}
 	}
 
-	fallbackOnly := NewABIRegistry()
-	if err := fallbackOnly.RegisterJSON(testABIBinding(identity, ABISourceCodeHash), []byte(`[
+	fallbackOnly := NewRegistry()
+	if err := fallbackOnly.RegisterJSON(testABIBinding(identity, abicontract.SourceCodeHash), []byte(`[
 		{"type":"fallback","stateMutability":"payable"}
 	]`)); err != nil {
 		t.Fatal(err)
@@ -125,16 +107,16 @@ func TestABIRegistryDecodesReceiveAndFallbackEntries(t *testing.T) {
 
 func TestABIRegistryDynamicBuiltInAndMalformed(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(11, 101, 1001)
 	body := encodeDynamicBytes([]byte("denied"))
 	data := append(selectorBytes("Error(string)"), body...)
 	result := registry.DecodeRevert(identity, data)
-	if result.Status != DecodeDecoded || result.Source != ABISourceBuiltin || result.Arguments[0].Value != "denied" {
+	if result.Status != DecodeDecoded || result.Source != abicontract.SourceBuiltin || result.Arguments[0].Value != "denied" {
 		t.Fatalf("result=%+v", result)
 	}
 
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(tokenABI)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(tokenABI)); err != nil {
 		t.Fatal(err)
 	}
 	malformed := registry.DecodeCalldata(identity, selectorBytes("transfer(address,uint256)"))
@@ -149,9 +131,9 @@ func TestABIRegistryDynamicBuiltInAndMalformed(t *testing.T) {
 
 func TestABIRegistryDecodesOutputsBoundToSelectedFunction(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(13, 103, 1003)
-	binding := testABIBinding(identity, ABISourceCodeHash)
+	binding := testABIBinding(identity, abicontract.SourceCodeHash)
 	abi := `[{
 	  "type":"function","name":"inspect","inputs":[],
 	  "outputs":[{"name":"count","type":"uint256"},{"name":"owner","type":"address"}]
@@ -188,8 +170,8 @@ func TestABIRegistryDecodesOutputsBoundToSelectedFunction(t *testing.T) {
 func TestABIRegistryDecodesExactConstructorArguments(t *testing.T) {
 	t.Parallel()
 	identity := testABIIdentity(14, 140, 141)
-	registry := NewABIRegistry()
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(`[
+	registry := NewRegistry()
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(`[
 		{"type":"constructor","inputs":[{"name":"initialOwner","type":"address"}]},
 		{"type":"function","name":"owner","inputs":[],"outputs":[{"name":"","type":"address"}]}
 	]`)); err != nil {
@@ -198,23 +180,23 @@ func TestABIRegistryDecodesExactConstructorArguments(t *testing.T) {
 	owner := testAddress(0x77)
 	encodedOwner := addressWord(owner)
 	result := registry.DecodeConstructor(identity, encodedOwner[:])
-	if result.Status != DecodeDecoded || result.Kind != ABIKindConstructor ||
+	if result.Status != DecodeDecoded || result.Kind != KindConstructor ||
 		result.Signature != "constructor(address)" || len(result.Arguments) != 1 ||
 		result.Arguments[0].Name != "initialOwner" || result.Arguments[0].Value != owner.Hex() {
 		t.Fatalf("constructor decoding = %+v", result)
 	}
 	malformed := registry.DecodeConstructor(identity, []byte{1})
-	if malformed.Status != DecodeMalformed || malformed.Kind != ABIKindConstructor {
+	if malformed.Status != DecodeMalformed || malformed.Kind != KindConstructor {
 		t.Fatalf("malformed constructor decoding = %+v", malformed)
 	}
 }
 
 func TestABIRegistryHashesIndexedDynamicValues(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(12, 102, 1002)
 	abi := `[{"type":"event","name":"Message","inputs":[{"name":"value","type":"string","indexed":true}]}]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceProxyImplementation), []byte(abi)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceProxyImplementation), []byte(abi)); err != nil {
 		t.Fatal(err)
 	}
 	hashed := SignatureHash("hello")
@@ -226,10 +208,10 @@ func TestABIRegistryHashesIndexedDynamicValues(t *testing.T) {
 
 func TestABIRegistryDecodesAnonymousEventWithoutSignatureTopic(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(10, 100, 1000)
 	abi := []byte(`[{"type":"event","name":"AnonymousValue","anonymous":true,"inputs":[{"name":"owner","type":"address","indexed":true},{"name":"value","type":"uint256"}]}]`)
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), abi); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), abi); err != nil {
 		t.Fatal(err)
 	}
 	owner := testAddress(0x42)
@@ -243,17 +225,17 @@ func TestABIRegistryDecodesAnonymousEventWithoutSignatureTopic(t *testing.T) {
 
 func TestABIRegistryIsolatesTransactionTargetCodeRangeAndFork(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(20, 200, 2000)
 	identity.TransactionHash = uintWord(2001)
 	identity.TransactionIndex = 2
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(tokenABI)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(tokenABI)); err != nil {
 		t.Fatal(err)
 	}
 	calldata := append(selectorBytes("transfer(address,uint256)"), wordBytes(addressWord(testAddress(1)))...)
 	calldata = append(calldata, wordBytes(uintWord(1))...)
 
-	variants := []ABIIdentity{
+	variants := []Identity{
 		{ChainID: "2", Address: identity.Address, CodeHash: identity.CodeHash, BlockNumber: identity.BlockNumber, BlockHash: identity.BlockHash},
 		{ChainID: identity.ChainID, Address: testAddress(21), CodeHash: identity.CodeHash, BlockNumber: identity.BlockNumber, BlockHash: identity.BlockHash},
 		{ChainID: identity.ChainID, Address: identity.Address, CodeHash: uintWord(201), BlockNumber: identity.BlockNumber, BlockHash: identity.BlockHash},
@@ -268,12 +250,12 @@ func TestABIRegistryIsolatesTransactionTargetCodeRangeAndFork(t *testing.T) {
 		}
 	}
 	end := identity.BlockNumber - 1
-	invalid := testABIBinding(identity, ABISourceVerified)
+	invalid := testABIBinding(identity, abicontract.SourceVerified)
 	invalid.ValidToBlock = &end
 	if err := registry.RegisterJSON(invalid, []byte(tokenABI)); err == nil {
 		t.Fatal("out-of-range binding unexpectedly registered")
 	}
-	guess := testABIBinding(identity, ABISourceSignatureDatabase)
+	guess := testABIBinding(identity, abicontract.SourceSignatureDatabase)
 	guess.SourceCodeHash = uintWord(999)
 	if err := registry.RegisterJSON(guess, []byte(tokenABI)); err == nil {
 		t.Fatal("signature binding with foreign source identity unexpectedly registered")
@@ -282,14 +264,14 @@ func TestABIRegistryIsolatesTransactionTargetCodeRangeAndFork(t *testing.T) {
 
 func TestABIRegistryReportsEqualConfidenceSelectorCollision(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(30, 300, 3000)
 	// These real signatures share selector 0x42966c68.
 	collisionABI := `[
 	  {"type":"function","name":"burn","inputs":[{"name":"value","type":"uint256"}]},
 	  {"type":"function","name":"collate_propagate_storage","inputs":[{"name":"value","type":"bytes16"}]}
 	]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceSignatureDatabase), []byte(collisionABI)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceSignatureDatabase), []byte(collisionABI)); err != nil {
 		t.Fatal(err)
 	}
 	if SignatureSelector("burn(uint256)") != SignatureSelector("collate_propagate_storage(bytes16)") {
@@ -297,20 +279,20 @@ func TestABIRegistryReportsEqualConfidenceSelectorCollision(t *testing.T) {
 	}
 	calldata := append(selectorBytes("burn(uint256)"), make([]byte, 32)...)
 	result := registry.DecodeCalldata(identity, calldata)
-	if result.Status != DecodeAmbiguous || result.Confidence != ConfidenceGuess || len(result.Candidates) != 2 {
+	if result.Status != DecodeAmbiguous || result.Confidence != abicontract.ConfidenceGuess || len(result.Candidates) != 2 {
 		t.Fatalf("collision result=%+v", result)
 	}
 }
 
 func TestABIRegistryDecodesTupleAndDynamicArray(t *testing.T) {
 	t.Parallel()
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(40, 400, 4000)
 	abi := `[{"type":"function","name":"mix","inputs":[
 	  {"name":"pair","type":"tuple","components":[{"name":"count","type":"uint256"},{"name":"owner","type":"address"}]},
 	  {"name":"values","type":"uint256[]"}
 	]}]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(abi)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(abi)); err != nil {
 		t.Fatal(err)
 	}
 	payload := append(wordBytes(uintWord(7)), wordBytes(addressWord(testAddress(9)))...)
@@ -327,7 +309,7 @@ func TestABIRegistryDecodesTupleAndDynamicArray(t *testing.T) {
 func TestABIRegistryRetainsValidatedCalldataParameterStructure(t *testing.T) {
 	t.Parallel()
 	identity := testABIIdentity(43, 403, 4003)
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	abiJSON := `[{
 	  "type":"function","name":"configure","inputs":[
 	    {"name":"config","type":"tuple","internalType":"struct Fixture.Config","components":[
@@ -342,7 +324,7 @@ func TestABIRegistryRetainsValidatedCalldataParameterStructure(t *testing.T) {
 	    ]}
 	  ],"outputs":[]
 	}]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(abiJSON)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(abiJSON)); err != nil {
 		t.Fatal(err)
 	}
 	packingABI := strings.Replace(abiJSON, `{"name":"","type":"bool"}`, `{"name":"enabled","type":"bool"}`, 1)
@@ -407,10 +389,10 @@ func TestABIRegistryRejectsUnboundedOrContradictoryParameterMetadata(t *testing.
 	for _, abiJSON := range []string{
 		`[{"type":"function","name":"bad","inputs":[{"name":"value","type":"uint256","components":[{"name":"nested","type":"uint8"}]}]}]`,
 		`[{"type":"function","name":"bad","inputs":[{"name":"value","type":"uint256","internalType":" uint256"}]}]`,
-		`[{"type":"function","name":"bad","inputs":[{"name":"value","type":"uint256","internalType":"` + strings.Repeat("x", DefaultDecodeLimits().MaxSignatureBytes+1) + `"}]}]`,
+		`[{"type":"function","name":"bad","inputs":[{"name":"value","type":"uint256","internalType":"` + strings.Repeat("x", DefaultLimits().MaxSignatureBytes+1) + `"}]}]`,
 	} {
-		registry := NewABIRegistry()
-		if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(abiJSON)); err == nil {
+		registry := NewRegistry()
+		if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(abiJSON)); err == nil {
 			t.Fatalf("accepted invalid parameter metadata: %.120s", abiJSON)
 		}
 	}
@@ -418,24 +400,24 @@ func TestABIRegistryRejectsUnboundedOrContradictoryParameterMetadata(t *testing.
 
 func TestABIDecodeBudgetIsGlobalAcrossAliasedDynamicOffsets(t *testing.T) {
 	t.Parallel()
-	valueType, err := parseABIType(abiParameter{Type: "bytes[][]"}, 1, DefaultDecodeLimits().MaxDepth)
+	valueType, err := parseABIType(abiParameter{Type: "bytes[][]"}, 1, DefaultLimits().MaxDepth)
 	if err != nil {
 		t.Fatal(err)
 	}
 	payload := encodeAliasedNestedDynamicBytes(8, 8, []byte("x"))
 	for _, test := range []struct {
 		name   string
-		change func(*DecodeLimits)
+		change func(*Limits)
 	}{
-		{name: "nodes", change: func(limits *DecodeLimits) { limits.MaxDecodeNodes = 32 }},
-		{name: "work", change: func(limits *DecodeLimits) { limits.MaxDecodeWork = 64 }},
-		{name: "bytes", change: func(limits *DecodeLimits) { limits.MaxDecodedBytes = 1024 }},
+		{name: "nodes", change: func(limits *Limits) { limits.MaxDecodeNodes = 32 }},
+		{name: "work", change: func(limits *Limits) { limits.MaxDecodeWork = 64 }},
+		{name: "bytes", change: func(limits *Limits) { limits.MaxDecodedBytes = 1024 }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			limits := DefaultDecodeLimits()
+			limits := DefaultLimits()
 			test.change(&limits)
-			if _, err := decodeABIValues([]*abiType{valueType}, payload, limits); !errors.Is(err, ErrABIDecodeLimit) {
+			if _, err := decodeABIValues([]*abiType{valueType}, payload, limits); !errors.Is(err, ErrDecodeLimit) {
 				t.Fatalf("err=%v", err)
 			}
 		})
@@ -444,9 +426,9 @@ func TestABIDecodeBudgetIsGlobalAcrossAliasedDynamicOffsets(t *testing.T) {
 
 func TestABIDecodeBudgetIsSharedAcrossSelectorCandidates(t *testing.T) {
 	t.Parallel()
-	limits := DefaultDecodeLimits()
+	limits := DefaultLimits()
 	limits.MaxDecodeNodes = 1
-	registry, err := NewABIRegistryWithLimits(limits)
+	registry, err := NewRegistryWithLimits(limits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,20 +437,20 @@ func TestABIDecodeBudgetIsSharedAcrossSelectorCandidates(t *testing.T) {
 	  {"type":"function","name":"burn","inputs":[{"name":"value","type":"uint256"}]},
 	  {"type":"function","name":"collate_propagate_storage","inputs":[{"name":"value","type":"bytes16"}]}
 	]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceSignatureDatabase), []byte(collisionABI)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceSignatureDatabase), []byte(collisionABI)); err != nil {
 		t.Fatal(err)
 	}
 	result := registry.DecodeCalldata(identity, append(selectorBytes("burn(uint256)"), make([]byte, 32)...))
-	if result.Status != DecodeMalformed || !strings.Contains(result.Warning, ErrABIDecodeLimit.Error()) {
+	if result.Status != DecodeMalformed || !strings.Contains(result.Warning, ErrDecodeLimit.Error()) {
 		t.Fatalf("result=%+v", result)
 	}
 	// Two scalar candidates fit exactly when both receive one node.
 	limits.MaxDecodeNodes = 2
-	registry, err = NewABIRegistryWithLimits(limits)
+	registry, err = NewRegistryWithLimits(limits)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceSignatureDatabase), []byte(collisionABI)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceSignatureDatabase), []byte(collisionABI)); err != nil {
 		t.Fatal(err)
 	}
 	result = registry.DecodeCalldata(identity, append(selectorBytes("burn(uint256)"), make([]byte, 32)...))
@@ -481,39 +463,18 @@ func TestABIDecodeBudgetIsSharedAcrossSelectorCandidates(t *testing.T) {
 func TestBuiltinErrorsRemainDecoderLocal(t *testing.T) {
 	t.Parallel()
 	identity := testABIIdentity(42, 402, 4002)
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	material := `[
 	  {"type":"error","name":"Error","inputs":[{"name":"message","type":"string"}]},
 	  {"type":"error","name":"Panic","inputs":[{"name":"code","type":"uint256"}]},
 	  {"type":"error","name":"Custom","inputs":[{"name":"code","type":"uint256"}]}
 	]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceSignatureDatabase), []byte(material)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceSignatureDatabase), []byte(material)); err != nil {
 		t.Fatal(err)
 	}
 	result := registry.DecodeRevert(identity, append(selectorBytes("Error(string)"), encodeDynamicBytes([]byte("local"))...))
-	if result.Status != DecodeDecoded || result.Source != ABISourceBuiltin || result.Signature != "Error(string)" {
+	if result.Status != DecodeDecoded || result.Source != abicontract.SourceBuiltin || result.Signature != "Error(string)" {
 		t.Fatalf("result=%+v", result)
-	}
-	observations := []abiObservation{
-		{objectKind: abiObjectTraceRevert, input: append(selectorBytes("Error(string)"), make([]byte, 32)...)},
-		{objectKind: abiObjectTraceRevert, input: append(selectorBytes("Panic(uint256)"), make([]byte, 32)...)},
-		{objectKind: abiObjectTraceRevert, input: append(selectorBytes("Custom(uint256)"), make([]byte, 32)...)},
-	}
-	identifiers := observedABIIdentifiers(observations)
-	if len(identifiers) != 1 || identifiers[0].identifier != "0x"+hex.EncodeToString(selectorBytes("Custom(uint256)")) {
-		t.Fatalf("identifiers=%+v", identifiers)
-	}
-	for _, signature := range []string{"Error(string)", "Panic(uint256)"} {
-		selector := selectorBytes(signature)
-		name, inputType := "Error", "string"
-		if signature == "Panic(uint256)" {
-			name, inputType = "Panic", "uint256"
-		}
-		entry := []byte(`{"type":"error","name":"` + name + `","inputs":[{"name":"value","type":"` + inputType + `"}]}`)
-		identifier := abiIdentifier{kind: ABIKindError, identifier: "0x" + hex.EncodeToString(selector), bytes: selector}
-		if validSignatureCandidate(identifier, signature, entry, DefaultDecodeLimits()) {
-			t.Fatalf("accepted decoder-local builtin %s as a signature candidate", signature)
-		}
 	}
 }
 
@@ -526,8 +487,8 @@ func FuzzABIRegistryBoundedMalformed(f *testing.F) {
 		if len(payload) > 8192 {
 			payload = payload[:8192]
 		}
-		registry := NewABIRegistry()
-		if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(tokenABI)); err != nil {
+		registry := NewRegistry()
+		if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(tokenABI)); err != nil {
 			t.Fatal(err)
 		}
 		_ = registry.DecodeCalldata(identity, payload)
@@ -554,8 +515,8 @@ func FuzzABIRegistryTupleArrayAndError(f *testing.F) {
 			body = body[:8192]
 		}
 		payload := append(append([]byte(nil), selector...), body...)
-		registry := NewABIRegistry()
-		if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(abi)); err != nil {
+		registry := NewRegistry()
+		if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(abi)); err != nil {
 			t.Fatal(err)
 		}
 		_ = registry.DecodeCalldata(identity, payload)
@@ -571,11 +532,11 @@ func FuzzABIDecodeAliasedOffsetsBudget(f *testing.F) {
 		if len(value) > 64 {
 			value = value[:64]
 		}
-		valueType, err := parseABIType(abiParameter{Type: "bytes[][]"}, 1, DefaultDecodeLimits().MaxDepth)
+		valueType, err := parseABIType(abiParameter{Type: "bytes[][]"}, 1, DefaultLimits().MaxDepth)
 		if err != nil {
 			t.Fatal(err)
 		}
-		limits := DefaultDecodeLimits()
+		limits := DefaultLimits()
 		limits.MaxArrayElements = 32
 		limits.MaxDecodeNodes = 256
 		limits.MaxDecodeWork = 1024
@@ -632,19 +593,19 @@ func uintWord(value uint64) common.Hash {
 	return word
 }
 
-func testABIIdentity(block, codeHash, blockHash uint64) ABIIdentity {
-	return ABIIdentity{
+func testABIIdentity(block, codeHash, blockHash uint64) Identity {
+	return Identity{
 		ChainID: "1", Address: testAddress(byte(block)), CodeHash: uintWord(codeHash),
 		BlockNumber: block, BlockHash: uintWord(blockHash),
 	}
 }
 
-func testABIBinding(identity ABIIdentity, source ABISource) ABIBinding {
-	binding := ABIBinding{
+func testABIBinding(identity Identity, source abicontract.Source) Binding {
+	binding := Binding{
 		Identity: identity, Source: source, SourceAddress: identity.Address,
 		SourceCodeHash: identity.CodeHash, ValidFromBlock: identity.BlockNumber,
 	}
-	if source == ABISourceProxyImplementation || source == ABISourceCodeHash {
+	if source == abicontract.SourceProxyImplementation || source == abicontract.SourceCodeHash {
 		binding.SourceAddress = testAddress(0xee)
 		binding.SourceCodeHash = uintWord(0xee)
 	}
@@ -652,10 +613,10 @@ func testABIBinding(identity ABIIdentity, source ABISource) ABIBinding {
 }
 
 func TestABIEventDefinitionRetainsHistoricalIndexedShape(t *testing.T) {
-	registry := NewABIRegistry()
+	registry := NewRegistry()
 	identity := testABIIdentity(10, 100, 1000)
 	document := `[{"type":"event","name":"Example","inputs":[{"name":"first","type":"address","indexed":true},{"name":"third","type":"uint256"},{"name":"pair","type":"tuple[]","indexed":true,"components":[{"name":"label","type":"string"},{"name":"n","type":"int16"}]}]}]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(document)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(document)); err != nil {
 		t.Fatal(err)
 	}
 	topics := []common.Hash{SignatureHash("Example(address,uint256,(string,int16)[])"), addressWord(testAddress(1)), uintWord(9)}
@@ -670,11 +631,18 @@ func TestABIEventDefinitionRetainsHistoricalIndexedShape(t *testing.T) {
 	// A same-signature equal-confidence declaration with another indexed layout
 	// must not manufacture a unique historical field mapping.
 	second := `[{"type":"event","name":"Example","inputs":[{"name":"first","type":"address"},{"name":"third","type":"uint256","indexed":true},{"name":"pair","type":"tuple[]","indexed":true,"components":[{"name":"label","type":"string"},{"name":"n","type":"int16"}]}]}]`
-	if err := registry.RegisterJSON(testABIBinding(identity, ABISourceVerified), []byte(second)); err != nil {
+	if err := registry.RegisterJSON(testABIBinding(identity, abicontract.SourceVerified), []byte(second)); err != nil {
 		t.Fatal(err)
 	}
 	result = registry.DecodeLog(identity, topics, wordBytes(uintWord(3)))
 	if result.Status != DecodeAmbiguous || result.EventDefinition != nil {
 		t.Fatalf("ambiguous shape: %+v", result)
 	}
+}
+
+func wordBytes(word common.Hash) []byte { return append([]byte(nil), word[:]...) }
+
+func selectorBytes(signature string) []byte {
+	selector := SignatureSelector(signature)
+	return append([]byte(nil), selector[:]...)
 }
