@@ -428,3 +428,10 @@ func scanTokenEvent(row dbgen.CatalogTransactionTokenEventsRow) (TokenEvent, err
 	}
 	return event, nil
 }
+
+func tokenStateUnavailable(snapshot Snapshot) error {
+	return StageUnavailableError{
+		Stage: StageToken, State: StageUnavailable,
+		BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
+	}
+}

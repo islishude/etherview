@@ -40,7 +40,7 @@ func (catalog *Postgres) NFTOwner(ctx context.Context, chainID, tokenAddressText
 		return NFTOwnership{}, fmt.Errorf("%w: owner lookup requires an ERC-721 contract", ErrInvalidInput)
 	}
 	if catalog.nftState == nil {
-		return NFTOwnership{}, nftStateUnavailable(snapshot)
+		return NFTOwnership{}, tokenStateUnavailable(snapshot)
 	}
 	// Do not hold a repeatable-read PostgreSQL snapshot or pool connection while
 	// waiting for an external state RPC. The reconciler binds the call to the
@@ -50,7 +50,7 @@ func (catalog *Postgres) NFTOwner(ctx context.Context, chainID, tokenAddressText
 	}
 	observation, err := catalog.nftState.Owner(ctx, snapshot, checksummedToken, tokenID)
 	if err != nil {
-		return NFTOwnership{}, nftStateUnavailable(snapshot)
+		return NFTOwnership{}, tokenStateUnavailable(snapshot)
 	}
 	if !observation.Exists {
 		return NFTOwnership{}, ErrNotFound
@@ -181,7 +181,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 		})
 	}
 	if len(candidates) > 0 && catalog.nftState == nil {
-		return NFTBalancePage{}, nftStateUnavailable(snapshot)
+		return NFTBalancePage{}, tokenStateUnavailable(snapshot)
 	}
 	// Candidate discovery is complete and copied into local bounded values.
 	// Release the database snapshot before potentially slow state RPC calls;
@@ -193,7 +193,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 	if len(candidates) > 0 {
 		observations, err = catalog.nftState.Balances(ctx, snapshot, checksummedOwner, candidates)
 		if err != nil {
-			return NFTBalancePage{}, nftStateUnavailable(snapshot)
+			return NFTBalancePage{}, tokenStateUnavailable(snapshot)
 		}
 		if len(observations) != len(candidates) {
 			return NFTBalancePage{}, ErrCorruptData
@@ -226,11 +226,4 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 		}
 	}
 	return NFTBalancePage{Items: items, NextCursor: next, Snapshot: snapshot}, nil
-}
-
-func nftStateUnavailable(snapshot Snapshot) error {
-	return StageUnavailableError{
-		Stage: StageToken, State: StageUnavailable,
-		BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
-	}
 }

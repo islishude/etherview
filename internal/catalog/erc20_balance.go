@@ -125,7 +125,7 @@ func (catalog *Postgres) ERC20Balances(
 		stateCandidates = append(stateCandidates, ERC20BalanceCandidate{TokenAddress: checksummed})
 	}
 	if len(stateCandidates) > 0 && catalog.erc20State == nil {
-		return ERC20BalancePage{}, erc20StateUnavailable(snapshot)
+		return ERC20BalancePage{}, tokenStateUnavailable(snapshot)
 	}
 	if err := commitRead(ctx, tx); err != nil {
 		return ERC20BalancePage{}, err
@@ -135,7 +135,7 @@ func (catalog *Postgres) ERC20Balances(
 	if len(stateCandidates) > 0 {
 		observations, err = catalog.erc20State.ERC20Balances(ctx, snapshot, checksummedOwner, stateCandidates)
 		if err != nil {
-			return ERC20BalancePage{}, erc20StateUnavailable(snapshot)
+			return ERC20BalancePage{}, tokenStateUnavailable(snapshot)
 		}
 	}
 	if len(observations) != len(candidates) {
@@ -171,11 +171,4 @@ func (catalog *Postgres) ERC20Balances(
 		}
 	}
 	return ERC20BalancePage{Items: items, NextCursor: next, Snapshot: snapshot}, nil
-}
-
-func erc20StateUnavailable(snapshot Snapshot) error {
-	return StageUnavailableError{
-		Stage: StageToken, State: StageUnavailable,
-		BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
-	}
 }
