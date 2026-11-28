@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -722,11 +723,19 @@ func requiredTime(value pgtype.Timestamptz) (time.Time, error) {
 }
 
 func uint64Numeric(value pgtype.Numeric) (uint64, error) {
-	if !value.Valid || value.InfinityModifier != pgtype.Finite ||
-		value.Int == nil || value.Exp != 0 || !value.Int.IsUint64() {
+	// The scale-zero chain column can decode as a coefficient times 10^Exp.
+	if value.Int == nil || !value.Int.IsUint64() || value.Exp < 0 || value.Exp > 19 {
 		return 0, errStoredStateInvalid
 	}
-	return value.Int.Uint64(), nil
+	text, err := dbaccess.NumericText(value)
+	if err != nil || !text.Valid {
+		return 0, errStoredStateInvalid
+	}
+	chain, err := strconv.ParseUint(text.String, 10, 64)
+	if err != nil {
+		return 0, errStoredStateInvalid
+	}
+	return chain, nil
 }
 
 // UserCount returns all users on the configured chain from the writer.

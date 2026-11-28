@@ -287,12 +287,16 @@ func TestPostgresConcurrentChallengeConsumptionAndImmediateRevocation(t *testing
 
 func TestPostgresConcurrentFirstLoginsShareOneUser(t *testing.T) {
 	db := newUserAuthPostgres(t)
-	repository, err := NewPostgresRepository(db, 11155111)
+	// pgx returns this chain identity with a positive decimal exponent.
+	if _, err := db.Exec(t.Context(), "INSERT INTO chains (chain_id) VALUES (10000)"); err != nil {
+		t.Fatal(err)
+	}
+	repository, err := NewPostgresRepository(db, 10000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	service, err := NewService(repository, Options{
-		ChainID: 11155111, PublicURL: "https://explorer.example",
+		ChainID: 10000, PublicURL: "https://explorer.example",
 		ChallengeTTL: 5 * time.Minute, SessionTTL: time.Hour,
 		Pepper: bytes.Repeat([]byte{5}, 32),
 	})
