@@ -46,7 +46,7 @@ test("real golangci-lint enforces database and package rules with the repository
 
     const boundaries = {
       query: ["httpapi", "enrich", "enssync"],
-      state: ["httpapi"],
+      state: ["httpapi", "query"],
       publicquery: ["httpapi", "enrich", "enssync", "query", "state"],
       abicalldata: ["enrich", "enssync"],
       abicontract: ["enrich", "enssync"],

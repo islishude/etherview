@@ -161,6 +161,13 @@ linters:
               desc: DeFi contracts must not depend on workers
             - pkg: github.com/islishude/etherview/internal/httpapi$
               desc: DeFi contracts must not depend on HTTP transport
+        state-reader:
+          files:
+            - "${base-path}/internal/state/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/islishude/etherview/internal/query$
+              desc: exact-state readers compose the publicquery contract, not its PostgreSQL implementation
         neutral-public-contracts:
           files:
             - "${base-path}/internal/publicquery/**"
