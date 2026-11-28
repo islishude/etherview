@@ -18,6 +18,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/etherscanops"
+	"github.com/islishude/etherview/internal/netpolicy"
 )
 
 // Validate checks structural and security-sensitive invariants without making
@@ -476,7 +477,7 @@ func validateBillingConfig(cfg Config) error {
 		for name, value := range headers {
 			canonical := http.CanonicalHeaderKey(name)
 			if !httpHeaderNamePattern.MatchString(name) || canonical != name || value == "" ||
-				strings.ContainsAny(value, "\r\n") || forbiddenFacilitatorHeader(canonical) {
+				strings.ContainsAny(value, "\r\n") || netpolicy.ReservedFacilitatorHeader(canonical) {
 				errs = append(errs, errors.New("billing facilitator headers contain an invalid or forbidden entry"))
 				break
 			}
@@ -576,16 +577,6 @@ func validateHTTPSOrigin(name, raw string) error {
 		return fmt.Errorf("%s must be an absolute HTTPS origin without credentials, path, query, or fragment", name)
 	}
 	return nil
-}
-
-func forbiddenFacilitatorHeader(name string) bool {
-	switch name {
-	case "Host", "Connection", "Content-Length", "Transfer-Encoding",
-		"Proxy-Authorization", "Proxy-Authenticate", "Trailer", "Upgrade":
-		return true
-	default:
-		return strings.HasPrefix(strings.ToLower(name), "payment-")
-	}
 }
 
 func decodeNonzeroSHA256(value string) ([]byte, error) {

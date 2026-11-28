@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/islishude/etherview/internal/jsonstrict"
+	"github.com/islishude/etherview/internal/netpolicy"
 	"github.com/islishude/etherview/internal/x402settlement"
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"golang.org/x/net/http/httpguts"
@@ -709,23 +710,13 @@ func validatedFacilitatorHeaders(values map[string]string) (http.Header, error) 
 		if canonical == "" || canonical != name ||
 			!httpguts.ValidHeaderFieldName(name) ||
 			!httpguts.ValidHeaderFieldValue(value) ||
-			value == "" || forbiddenFacilitatorHeader(canonical) ||
+			value == "" || netpolicy.ReservedFacilitatorHeader(canonical) ||
 			totalBytes > maximumFacilitatorHeaderBytes {
 			return nil, errors.New("invalid header")
 		}
 		headers.Set(canonical, value)
 	}
 	return headers, nil
-}
-
-func forbiddenFacilitatorHeader(name string) bool {
-	switch name {
-	case "Host", "Connection", "Content-Length", "Transfer-Encoding",
-		"Proxy-Authorization", "Proxy-Authenticate", "Trailer", "Upgrade":
-		return true
-	default:
-		return strings.HasPrefix(strings.ToLower(name), "payment-")
-	}
 }
 
 func (c *Client) safeDial(ctx context.Context, network, address string) (net.Conn, error) {
