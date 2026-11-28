@@ -29,6 +29,12 @@ After changing build-tag coverage or repairing lint findings, run
 
 ## Formatting and frontend tooling
 
+Go embeds files from `web/dist` at compile time. Vite clears and rebuilds
+that directory. In one checkout, run gates that rebuild and embed the SPA in
+one Make invocation, such as `make test-integration test-race`, so they share
+the completed build. Independent worktrees provide separate asset directories
+for concurrent builds.
+
 Use `make format` to format repository JavaScript, YAML, Markdown, and the
 existing hand-written frontend scope. Root formatting sorts imports; the separate
 frontend configuration retains its existing import order. `make preview-lint`
