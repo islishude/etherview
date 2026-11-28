@@ -4,11 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strconv"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/islishude/etherview/internal/chainbundle"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -48,12 +45,10 @@ func (c *BALCollector) CollectOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	block, err := chainbundle.DecodeStoredBlock(raw)
-	height, errHeight := dbaccess.NumericText(job.BlockNumber)
 	var result ethrpc.BALResult
 	code := "invalid"
-	if err == nil && errHeight == nil && block.Block != nil && block.Block.Hash() == common.BytesToHash(job.BlockHash) && strconv.FormatUint(block.Block.NumberU64(), 10) == height.String {
-		result, err = c.Fetcher.Fetch(fetchCtx, block.Block)
+	if block := decodeAcquisitionBlock(raw, job.BlockNumber, job.BlockHash); block != nil {
+		result, err = c.Fetcher.Fetch(fetchCtx, block)
 		switch {
 		case err == nil:
 			code = "ready"

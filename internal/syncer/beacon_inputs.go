@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/consensus"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -49,9 +47,8 @@ func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	finish := dbgen.BlockInputFinishParams{ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Kind: job.Kind, Generation: job.Generation, Attempts: job.Attempts}
-	block, err := chainbundle.DecodeStoredBlock(raw)
-	height, heightErr := dbaccess.NumericText(job.BlockNumber)
-	if err != nil || heightErr != nil || block.Block == nil || block.Block.Hash() != common.BytesToHash(job.BlockHash) || strconv.FormatUint(block.Block.NumberU64(), 10) != height.String {
+	block := decodeAcquisitionBlock(raw, job.BlockNumber, job.BlockHash)
+	if block == nil {
 		finish.ErrorCode = "consensus_execution_identity"
 	} else {
 		fetchCtx, cancel := context.WithTimeout(ctx, c.Timeout)
@@ -64,10 +61,10 @@ func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 				return true, e
 			}
 			var observation consensus.Observation
-			if json.Unmarshal(row.Observation, &observation) != nil || observation.ExecutionHash != block.Block.Hash().Hex() {
+			if json.Unmarshal(row.Observation, &observation) != nil || observation.ExecutionHash != block.Hash().Hex() {
 				return true, errors.New("consensus_observation_invalid")
 			}
-			refs, e := consensus.References(block.Block, observation)
+			refs, e := consensus.References(block, observation)
 			if e == nil {
 				refs, e = c.Client.ArchiveBlock(fetchCtx, c.Archive, c.Namespace, observation, refs)
 			}
@@ -76,7 +73,7 @@ func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 			var network consensus.Network
 			network, fetchErr = c.Client.Network(fetchCtx, c.ChainID)
 			if fetchErr == nil {
-				evidence, fetchErr = c.Client.FetchBlock(fetchCtx, network, block.Block, job.Kind == "requests")
+				evidence, fetchErr = c.Client.FetchBlock(fetchCtx, network, block, job.Kind == "requests")
 			}
 		}
 		if fetchErr != nil {
