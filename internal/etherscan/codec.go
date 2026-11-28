@@ -29,10 +29,6 @@ func decodeRawObject(raw []byte, destination any) error {
 	return nil
 }
 
-func checksumAddress(address common.Address) (string, error) {
-	return address.Hex(), nil
-}
-
 func parseAddressParameter(raw, name string) (common.Address, []byte, error) {
 	address, err := ethrpc.ParseAddress(strings.TrimSpace(raw))
 	if err != nil {

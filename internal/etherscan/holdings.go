@@ -288,10 +288,7 @@ func (b *PostgresBackend) erc20HoldingCandidates(
 		if err != nil {
 			return catalog.Snapshot{}, nil, false, err
 		}
-		candidate.checksum, err = checksumAddress(address)
-		if err != nil {
-			return catalog.Snapshot{}, nil, false, err
-		}
+		candidate.checksum = address.Hex()
 		if name.Valid {
 			candidate.name = name.String
 		}
@@ -376,10 +373,7 @@ func (b *PostgresBackend) erc721HoldingCandidates(
 		if err != nil {
 			return catalog.Snapshot{}, nil, false, nil, err
 		}
-		candidate.checksum, err = checksumAddress(address)
-		if err != nil {
-			return catalog.Snapshot{}, nil, false, nil, err
-		}
+		candidate.checksum = address.Hex()
 		if name.Valid {
 			candidate.name = name.String
 		}

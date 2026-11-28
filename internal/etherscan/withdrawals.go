@@ -89,10 +89,7 @@ func (b *PostgresBackend) beaconWithdrawals(ctx context.Context, values url.Valu
 		if err != nil {
 			return nil, err
 		}
-		item.Address, err = checksumAddress(parsed)
-		if err != nil {
-			return nil, fmt.Errorf("checksum withdrawal address: %w", err)
-		}
+		item.Address = parsed.Hex()
 		result = append(result, item)
 	}
 

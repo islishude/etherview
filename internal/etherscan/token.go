@@ -221,10 +221,7 @@ func scanTokenTransfer(scanner dbgen.EtherscanTokenTransfersRow, expectedStandar
 		BlockHash: strings.ToLower(blockHash.Hex()), TransactionIndex: strconv.FormatInt(transactionIndex, 10),
 		Input: "deprecated", FunctionName: "",
 	}
-	item.ContractAddress, err = checksumAddress(tokenAddress)
-	if err != nil {
-		return tokenTransfer{}, fmt.Errorf("checksum token contract: %w", err)
-	}
+	item.ContractAddress = tokenAddress.Hex()
 	if name.Valid {
 		if len(name.String) > 1<<20 {
 			return tokenTransfer{}, errors.New("stored token name is too large")
@@ -421,10 +418,7 @@ func (b *PostgresBackend) tokenInformation(ctx context.Context, values url.Value
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit token information snapshot: %w", err)
 	}
-	contractAddress, err := checksumAddress(address)
-	if err != nil {
-		return nil, fmt.Errorf("checksum token contract: %w", err)
-	}
+	contractAddress := address.Hex()
 	item := tokenInfo{ContractAddress: contractAddress, TokenType: strings.ToUpper(token.standard)}
 	if token.name.Valid {
 		item.TokenName = token.name.String
@@ -546,10 +540,7 @@ func (b *PostgresBackend) tokenHolders(ctx context.Context, values url.Values) (
 		if err != nil {
 			return nil, err
 		}
-		checksum, err := checksumAddress(holderAddress)
-		if err != nil {
-			return nil, err
-		}
+		checksum := holderAddress.Hex()
 		if _, err := storedUint256(quantity, "token holder quantity"); err != nil {
 			return nil, err
 		}

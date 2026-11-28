@@ -152,24 +152,15 @@ func scanAccountTransaction(scanner dbgen.EtherscanAccountTransactionsRow) (acco
 		return accountTransaction{}, fmt.Errorf("decode receipt raw JSON: %w", err)
 	}
 
-	from, err := checksumAddress(sender)
-	if err != nil {
-		return accountTransaction{}, fmt.Errorf("checksum transaction sender: %w", err)
-	}
+	from := sender.Hex()
 	to := ""
 	if transaction.To() != nil {
-		to, err = checksumAddress(*transaction.To())
-		if err != nil {
-			return accountTransaction{}, fmt.Errorf("checksum transaction recipient: %w", err)
-		}
+		to = transaction.To().Hex()
 	}
 	contractAddress := ""
 	if receipt.ContractAddress != (common.Address{}) &&
 		(len(receipt.PostState) > 0 || receipt.Status == types.ReceiptStatusSuccessful) {
-		contractAddress, err = checksumAddress(receipt.ContractAddress)
-		if err != nil {
-			return accountTransaction{}, fmt.Errorf("checksum created contract: %w", err)
-		}
+		contractAddress = receipt.ContractAddress.Hex()
 	}
 
 	item := accountTransaction{

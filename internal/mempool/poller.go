@@ -306,10 +306,10 @@ func pendingTransaction(raw json.RawMessage, chainID uint64, endpoint string, fi
 	if err != nil || sender != *projection.From {
 		return Transaction{}, errors.New("transaction sender is invalid")
 	}
-	from := checksumAddress(sender)
+	from := sender.Hex()
 	var to *string
 	if wire.To() != nil {
-		value := checksumAddress(*wire.To())
+		value := wire.To().Hex()
 		to = &value
 	}
 	if projection.ChainID != nil {

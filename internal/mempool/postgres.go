@@ -942,7 +942,7 @@ func fixedAddress(value []byte) (string, error) {
 	if len(value) != common.AddressLength {
 		return "", fmt.Errorf("%w: pending address has %d bytes", ErrCorruptData, len(value))
 	}
-	return checksumAddress(common.BytesToAddress(value)), nil
+	return common.BytesToAddress(value).Hex(), nil
 }
 
 func nullableString(value *string) *string {

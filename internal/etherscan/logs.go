@@ -293,10 +293,7 @@ func scanLogEntry(scanner dbgen.EtherscanLogsAscRow) (logEntry, error) {
 		return logEntry{}, fmt.Errorf("decode log receipt raw JSON: %w", err)
 	}
 
-	address, err := checksumAddress(wireLog.Address)
-	if err != nil {
-		return logEntry{}, fmt.Errorf("checksum log address: %w", err)
-	}
+	address := wireLog.Address.Hex()
 	result := logEntry{
 		Address: address, Topics: make([]string, len(wireLog.Topics)), Data: hexutil.Encode(wireLog.Data),
 		BlockNumber: "0x" + blockNumber.Text(16), BlockHash: strings.ToLower(blockHash.Hex()),

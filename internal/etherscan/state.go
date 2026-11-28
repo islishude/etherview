@@ -35,17 +35,12 @@ func (b *PostgresBackend) nativeBalances(ctx context.Context, values url.Values)
 		return nil, invalidParameter("address must contain between 1 and 20 accounts")
 	}
 	addresses := make([]string, len(raw))
-	checksummed := make([]string, len(raw))
 	for index, item := range raw {
 		address, _, err := parseAddressParameter(strings.TrimSpace(item), "address")
 		if err != nil {
 			return nil, err
 		}
-		addresses[index] = address.String()
-		checksummed[index], err = checksumAddress(address)
-		if err != nil {
-			return nil, err
-		}
+		addresses[index] = address.Hex()
 	}
 	balances, err := b.fixedNativeBalances(ctx, addresses)
 	if err != nil {
@@ -53,7 +48,7 @@ func (b *PostgresBackend) nativeBalances(ctx context.Context, values url.Values)
 	}
 	result := make([]accountBalance, len(balances))
 	for index := range balances {
-		result[index] = accountBalance{Account: checksummed[index], Balance: balances[index]}
+		result[index] = accountBalance{Account: addresses[index], Balance: balances[index]}
 	}
 	return result, nil
 }

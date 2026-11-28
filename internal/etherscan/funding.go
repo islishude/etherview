@@ -140,10 +140,7 @@ func (b *PostgresBackend) fundedBy(ctx context.Context, values url.Values) (fund
 	if err != nil || source == address {
 		return fundedByResult{}, errors.New("stored funding source is invalid")
 	}
-	result.FundingAddress, err = checksumAddress(source)
-	if err != nil {
-		return fundedByResult{}, fmt.Errorf("checksum funding source: %w", err)
-	}
+	result.FundingAddress = source.Hex()
 	transactionHash, err := hashFromBytes(transactionHashBytes)
 	if err != nil {
 		return fundedByResult{}, err

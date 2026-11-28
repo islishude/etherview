@@ -289,7 +289,7 @@ func optionalChecksumAddress(raw []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return checksumAddress(address)
+	return address.Hex(), nil
 }
 
 func validateTracePath(value string) (int, error) {

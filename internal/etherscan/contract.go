@@ -493,14 +493,8 @@ func (b *PostgresBackend) oneContractCreation(
 	if len(creationBytecode) > b.maxVerificationInputBytes*2+2 {
 		return contractCreationResult{}, errors.New("stored contract creation bytecode exceeds the response limit")
 	}
-	creator, err := checksumAddress(sender)
-	if err != nil {
-		return contractCreationResult{}, fmt.Errorf("checksum contract creator: %w", err)
-	}
-	contract, err := checksumAddress(requested)
-	if err != nil {
-		return contractCreationResult{}, fmt.Errorf("checksum created contract: %w", err)
-	}
+	creator := sender.Hex()
+	contract := requested.Hex()
 	return contractCreationResult{
 		ContractAddress: contract, ContractCreator: creator,
 		TxHash: strings.ToLower(transactionHash.Hex()), BlockNumber: blockNumberText,
