@@ -101,12 +101,12 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 			catalogLanguage = new(string(LanguageVyper))
 		}
 	}
-	var chainID *string
+	var chainID pgtype.Numeric
 	var address []byte
 	var codeHash []byte
 	var blockHash []byte
 	if request.Kind == JobAddress || request.Kind == JobSourcifyImport || request.Kind == JobProxy {
-		chainID = new(strconv.FormatUint(request.Target.ChainID, 10))
+		chainID = dbaccess.NumericFromUint64(request.Target.ChainID)
 		address, _ = decodeFixedHex(request.Target.Address, 20)
 		codeHash, _ = decodeFixedHex(request.Target.CodeHash, 32)
 		blockHash, _ = decodeFixedHex(request.Target.AtBlockHash, 32)
@@ -116,16 +116,10 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 		if err := queryValue0.Scan(id); err != nil {
 			return VerificationJob{}, err
 		}
-		var queryValue1 pgtype.Numeric
-		if chainID != nil {
-			if err := queryValue1.Scan(*chainID); err != nil {
-				return VerificationJob{}, err
-			}
-		}
 		if repository.options.MaxAttempts < -2147483648 || repository.options.MaxAttempts > 2147483647 {
 			return VerificationJob{}, errors.New("invalid stored query value")
 		}
-		row, err := queries.VerifyV2SubmitJob(ctx, dbgen.VerifyV2SubmitJobParams{ID: queryValue0, Kind: string(request.Kind), Language: language, CatalogLanguage: catalogLanguage, CompilerVersion: version, CompilerPlatform: platform, CatalogGenerationID: generation, CompilerDigest: compilerDigest, ChainID: queryValue1, Address: address, CodeHash: codeHash, BlockHash: blockHash, Request: metadata, RequestPayload: encoded, RequestDigest: digest[:], MaxAttempts: int32(repository.options.MaxAttempts), AdmissionPrincipal: admissionPrincipal(ctx)})
+		row, err := queries.VerifyV2SubmitJob(ctx, dbgen.VerifyV2SubmitJobParams{ID: queryValue0, Kind: string(request.Kind), Language: language, CatalogLanguage: catalogLanguage, CompilerVersion: version, CompilerPlatform: platform, CatalogGenerationID: generation, CompilerDigest: compilerDigest, ChainID: chainID, Address: address, CodeHash: codeHash, BlockHash: blockHash, Request: metadata, RequestPayload: encoded, RequestDigest: digest[:], MaxAttempts: int32(repository.options.MaxAttempts), AdmissionPrincipal: admissionPrincipal(ctx)})
 		if err != nil {
 			return VerificationJob{}, err
 		}
@@ -544,22 +538,14 @@ func (repository *PostgresRepository) publishVerifiedContractTx(
 			return nil
 		}
 	}
-	chainID := strconv.FormatUint(job.RequestV2.Target.ChainID, 10)
-	blockNumber := strconv.FormatUint(publication.BlockNumber, 10)
+	chainID := dbaccess.NumericFromUint64(job.RequestV2.Target.ChainID)
+	blockNumber := dbaccess.NumericFromUint64(publication.BlockNumber)
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(blockNumber); err != nil {
-			return err
-		}
 		var queryValue2 pgtype.UUID
 		if err := queryValue2.Scan(job.ID); err != nil {
 			return err
 		}
-		return dbgen.New(tx).VerifyInlineCompleteV2Statement4(ctx, dbgen.VerifyInlineCompleteV2Statement4Params{ChainID: queryValue0, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: queryValue1, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.RuntimeMatch, Abi: fields.ABI, Sources: fields.Sources, Settings: fields.Settings, CompilationArtifacts: fields.CompilationArtifacts, CreationCodeArtifacts: fields.CreationArtifacts, RuntimeCodeArtifacts: fields.RuntimeArtifacts, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint})
+		return dbgen.New(tx).VerifyInlineCompleteV2Statement4(ctx, dbgen.VerifyInlineCompleteV2Statement4Params{ChainID: chainID, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: blockNumber, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.RuntimeMatch, Abi: fields.ABI, Sources: fields.Sources, Settings: fields.Settings, CompilationArtifacts: fields.CompilationArtifacts, CreationCodeArtifacts: fields.CreationArtifacts, RuntimeCodeArtifacts: fields.RuntimeArtifacts, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint})
 	}(); err != nil {
 		return err
 	}
@@ -570,26 +556,18 @@ func (repository *PostgresRepository) publishVerifiedContractTx(
 			immutable = artifact.RuntimeImmutable[:]
 		}
 		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(chainID); err != nil {
-				return err
-			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(blockNumber); err != nil {
-				return err
-			}
 			var queryValue2 pgtype.UUID
 			if err := queryValue2.Scan(job.ID); err != nil {
 				return err
 			}
-			return dbgen.New(tx).VerifyInlineCompleteV2Statement5(ctx, dbgen.VerifyInlineCompleteV2Statement5Params{ChainID: queryValue0, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: queryValue1, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], ArtifactKind: artifact.Kind, StandardVersion: artifact.StandardVersion, RuntimeImmutableAddress: immutable, SourceManifestSha256: artifact.SourceManifestSHA256[:]})
+			return dbgen.New(tx).VerifyInlineCompleteV2Statement5(ctx, dbgen.VerifyInlineCompleteV2Statement5Params{ChainID: chainID, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: blockNumber, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], ArtifactKind: artifact.Kind, StandardVersion: artifact.StandardVersion, RuntimeImmutableAddress: immutable, SourceManifestSha256: artifact.SourceManifestSHA256[:]})
 		}(); err != nil {
 			return fmt.Errorf("publish authenticated OpenZeppelin proxy artifact: %w", err)
 		}
 	}
 	selectorABI := fields.ABI
 	if err := verifiedselector.Persist(ctx, tx, verifiedselector.Identity{
-		JobID: job.ID, RequestDigest: job.RequestDigest[:], ChainID: chainID,
+		JobID: job.ID, RequestDigest: job.RequestDigest[:], ChainID: strconv.FormatUint(job.RequestV2.Target.ChainID, 10),
 		Address: publication.Address, CodeHash: publication.CodeHash,
 		ValidFromBlock: publication.BlockNumber,
 	}, selectorABI); err != nil {

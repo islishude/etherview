@@ -320,11 +320,7 @@ func (b *PostgresBackend) canonicalTokenContract(
 ) (storedTokenContract, error) {
 	var token storedTokenContract
 	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(queryer).EtherscanCanonicalTokenContract(ctx, queryValue0, addressBytes)
+		queryRow, err := dbgen.New(queryer).EtherscanCanonicalTokenContract(ctx, dbaccess.NumericFromUint64(b.chainID), addressBytes)
 		if err != nil {
 			return err
 		}
@@ -514,15 +510,11 @@ func (b *PostgresBackend) tokenHolders(ctx context.Context, values url.Values) (
 		return nil, err
 	}
 	rows, err := func() ([]dbgen.EtherscanHolderPageRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return nil, err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(snapshot.blockNumber); err != nil {
 			return nil, err
 		}
-		return dbgen.New(tx).EtherscanHolderPage(ctx, dbgen.EtherscanHolderPageParams{RowOffset: page.offset, RowLimit: int64(page.limit), ChainID: queryValue0, TokenAddress: tokenAddress, BlockNumber: queryValue1})
+		return dbgen.New(tx).EtherscanHolderPage(ctx, dbgen.EtherscanHolderPageParams{RowOffset: page.offset, RowLimit: int64(page.limit), ChainID: dbaccess.NumericFromUint64(b.chainID), TokenAddress: tokenAddress, BlockNumber: queryValue1})
 	}()
 	if err != nil {
 		return nil, fmt.Errorf("query token holders: %w", err)

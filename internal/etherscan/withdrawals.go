@@ -36,10 +36,6 @@ func (b *PostgresBackend) beaconWithdrawals(ctx context.Context, values url.Valu
 	}
 	endArgument := end
 	rows, err := func() ([]dbgen.EtherscanBeaconWithdrawalsRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return nil, err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(start); err != nil {
 			return nil, err
@@ -56,7 +52,7 @@ func (b *PostgresBackend) beaconWithdrawals(ctx context.Context, values url.Valu
 		if page.offset < -2147483648 || page.offset > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).EtherscanBeaconWithdrawals(ctx, dbgen.EtherscanBeaconWithdrawalsParams{ChainID: queryValue0, Address: address, MinBlockNumber: queryValue1, MaxBlockNumber: queryValue2, Limit: int32(page.limit), Offset: int32(page.offset), SortOrder: page.direction})
+		return dbgen.New(tx).EtherscanBeaconWithdrawals(ctx, dbgen.EtherscanBeaconWithdrawalsParams{ChainID: dbaccess.NumericFromUint64(b.chainID), Address: address, MinBlockNumber: queryValue1, MaxBlockNumber: queryValue2, Limit: int32(page.limit), Offset: int32(page.offset), SortOrder: page.direction})
 	}()
 	if err != nil {
 		return nil, fmt.Errorf("query beacon withdrawals: %w", err)

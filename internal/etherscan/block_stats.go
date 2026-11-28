@@ -8,8 +8,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	pgx "github.com/jackc/pgx/v5"
@@ -86,11 +84,7 @@ func (b *PostgresBackend) blockCountdown(ctx context.Context, values url.Values)
 		sampleCountText, configuredStartText, rangeStartText, rangeEndText string
 	)
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).EtherscanBlockCountdown(ctx, queryValue0)
+		queryRow, err := dbgen.New(tx).EtherscanBlockCountdown(ctx, dbaccess.NumericFromUint64(b.chainID))
 		if err != nil {
 			return err
 		}

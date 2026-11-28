@@ -59,18 +59,12 @@ func (repository *PostgresRepository) CompleteProxyV2(
 	if err := validateProxyVerificationSubmission(request); err != nil {
 		return errors.New("stored proxy verification request is invalid")
 	}
-	chainID := strconv.FormatUint(request.Target.ChainID, 10)
+	chainID := dbaccess.NumericFromUint64(request.Target.ChainID)
 	// Serialize the entire current-state read and immutable publication with
 	// every proxy interaction coverage refresh. Taking this fence only in the
 	// binding INSERT trigger leaves a window where a canonical-tip advance or a
 	// same-block proxy/state-diff replay can replace the facts selected below.
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		return dbgen.New(tx).VerifyInlineCompleteProxyV2Statement1(ctx, queryValue0)
-	}(); err != nil {
+	if err := dbgen.New(tx).VerifyInlineCompleteProxyV2Statement1(ctx, chainID); err != nil {
 		return err
 	}
 	proxyAddress, _ := decodeFixedHex(request.Target.Address, 20)
@@ -112,15 +106,11 @@ func (repository *PostgresRepository) CompleteProxyV2(
 	var artifactResolution, beaconGeneration, uupsGeneration pgtype.Int8
 	var contextHash []byte
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(request.ProxyTarget.SubmissionContextBlockNumber); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).VerifyLegacyProxyVerificationCurrentTarget(ctx, dbgen.VerifyLegacyProxyVerificationCurrentTargetParams{CodeHash: proxyCodeHash, BlockHash: blockHash, ProxyKind: request.ProxyTarget.Kind, ImplementationAddress: implementationAddress, ImplementationCodeHash: implementationCodeHash, ProxyPattern: request.ProxyTarget.Pattern, StandardVersion: standardVersion, AdminAddress: adminAddress, AdminCodeHash: adminCodeHash, BeaconAddress: beaconAddress, BeaconCodeHash: beaconCodeHash, ObservationGenerationID: observationGenerationID, ArtifactResolutionID: artifactResolutionID, BeaconGenerationID: beaconGenerationID, UupsGenerationID: uupsGenerationID, ChainID: queryValue0, ManagementKind: request.ProxyTarget.ManagementKind, ManagementAddress: managementAddress, ManagementCodeHash: managementCodeHash, ProxyAddress: proxyAddress, SubmissionBlockNumber: queryValue1, SubmissionBlockHash: submissionContextHash})
+		queryRow, err := dbgen.New(tx).VerifyLegacyProxyVerificationCurrentTarget(ctx, dbgen.VerifyLegacyProxyVerificationCurrentTargetParams{CodeHash: proxyCodeHash, BlockHash: blockHash, ProxyKind: request.ProxyTarget.Kind, ImplementationAddress: implementationAddress, ImplementationCodeHash: implementationCodeHash, ProxyPattern: request.ProxyTarget.Pattern, StandardVersion: standardVersion, AdminAddress: adminAddress, AdminCodeHash: adminCodeHash, BeaconAddress: beaconAddress, BeaconCodeHash: beaconCodeHash, ObservationGenerationID: observationGenerationID, ArtifactResolutionID: artifactResolutionID, BeaconGenerationID: beaconGenerationID, UupsGenerationID: uupsGenerationID, ChainID: chainID, ManagementKind: request.ProxyTarget.ManagementKind, ManagementAddress: managementAddress, ManagementCodeHash: managementCodeHash, ProxyAddress: proxyAddress, SubmissionBlockNumber: queryValue1, SubmissionBlockHash: submissionContextHash})
 		if err != nil {
 			return err
 		}
@@ -199,10 +189,6 @@ func (repository *PostgresRepository) CompleteProxyV2(
 		return err
 	}
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(observationBlock); err != nil {
 			return err
@@ -215,7 +201,7 @@ func (repository *PostgresRepository) CompleteProxyV2(
 		if err := queryValue3.Scan(job.ID); err != nil {
 			return err
 		}
-		return dbgen.New(tx).VerifyInlineCompleteProxyV2Statement4(ctx, dbgen.VerifyInlineCompleteProxyV2Statement4Params{ChainID: queryValue0, ProxyAddress: proxyAddress, ProxyCodeHash: proxyCodeHash, ObservationBlockNumber: queryValue1, ObservationBlockHash: blockHash, ProxyKind: request.ProxyTarget.Kind, ProxyPattern: request.ProxyTarget.Pattern, StandardVersion: standardVersion, ImplementationAddress: implementationAddress, ImplementationCodeHash: implementationCodeHash, AdminAddress: adminAddress, AdminCodeHash: adminCodeHash, BeaconAddress: beaconAddress, BeaconCodeHash: beaconCodeHash, ManagementKind: request.ProxyTarget.ManagementKind, ManagementAddress: managementAddress, ManagementCodeHash: managementCodeHash, ObservationGenerationID: observationGeneration, ArtifactResolutionID: nullInt64SQLValue(artifactResolution), BeaconGenerationID: nullInt64SQLValue(beaconGeneration), UupsGenerationID: nullInt64SQLValue(uupsGeneration), ContextBlockNumber: queryValue2, ContextBlockHash: contextHash, VerificationJobID: queryValue3, RequestDigest: job.RequestDigest[:]})
+		return dbgen.New(tx).VerifyInlineCompleteProxyV2Statement4(ctx, dbgen.VerifyInlineCompleteProxyV2Statement4Params{ChainID: chainID, ProxyAddress: proxyAddress, ProxyCodeHash: proxyCodeHash, ObservationBlockNumber: queryValue1, ObservationBlockHash: blockHash, ProxyKind: request.ProxyTarget.Kind, ProxyPattern: request.ProxyTarget.Pattern, StandardVersion: standardVersion, ImplementationAddress: implementationAddress, ImplementationCodeHash: implementationCodeHash, AdminAddress: adminAddress, AdminCodeHash: adminCodeHash, BeaconAddress: beaconAddress, BeaconCodeHash: beaconCodeHash, ManagementKind: request.ProxyTarget.ManagementKind, ManagementAddress: managementAddress, ManagementCodeHash: managementCodeHash, ObservationGenerationID: observationGeneration, ArtifactResolutionID: nullInt64SQLValue(artifactResolution), BeaconGenerationID: nullInt64SQLValue(beaconGeneration), UupsGenerationID: nullInt64SQLValue(uupsGeneration), ContextBlockNumber: queryValue2, ContextBlockHash: contextHash, VerificationJobID: queryValue3, RequestDigest: job.RequestDigest[:]})
 	}(); err != nil {
 		return err
 	}

@@ -153,11 +153,11 @@ func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
 		return RollupResult{}, fmt.Errorf("begin analytics rollup: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	chainID := strconv.FormatUint(worker.options.ChainID, 10)
+	chainID := dbaccess.NumericFromUint64(worker.options.ChainID)
 	var locked bool
 	if err := func() error {
 
-		queryRow, err := dbgen.New(tx).AnalyticsWriteRollupLock(ctx, new(chainID))
+		queryRow, err := dbgen.New(tx).AnalyticsWriteRollupLock(ctx, new(strconv.FormatUint(worker.options.ChainID, 10)))
 		if err != nil {
 			return err
 		}
@@ -169,16 +169,12 @@ func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
 	if !locked {
 		return RollupResult{}, nil
 	}
-	if err := dbgen.New(tx).AnalyticsWriteReconcile(ctx, analyticsNumeric(chainID)); err != nil {
+	if err := dbgen.New(tx).AnalyticsWriteReconcile(ctx, chainID); err != nil {
 		return RollupResult{}, fmt.Errorf("reconcile analytics sources: %w", err)
 	}
 	result := RollupResult{Locked: true}
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).AnalyticsWriteNextDirty(ctx, queryValue0, pgtype.Timestamptz{Time: now, Valid: true})
+		queryRow, err := dbgen.New(tx).AnalyticsWriteNextDirty(ctx, chainID, pgtype.Timestamptz{Time: now, Valid: true})
 		if err != nil {
 			return err
 		}
@@ -209,11 +205,7 @@ func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
 	}
 	var canonicalCount, readyCount int64
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).AnalyticsWriteSourceReadiness(ctx, queryValue0, pgtype.Timestamptz{Time: result.BucketStart, Valid: true})
+		queryRow, err := dbgen.New(tx).AnalyticsWriteSourceReadiness(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true})
 		if err != nil {
 			return err
 		}
@@ -224,13 +216,7 @@ func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
 		return RollupResult{}, fmt.Errorf("check analytics source readiness: %w", err)
 	}
 	if canonicalCount == 0 {
-		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(chainID); err != nil {
-				return err
-			}
-			return dbgen.New(tx).AnalyticsWriteDeleteRollup(ctx, queryValue0, pgtype.Timestamptz{Time: result.BucketStart, Valid: true})
-		}(); err != nil {
+		if err := dbgen.New(tx).AnalyticsWriteDeleteRollup(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}); err != nil {
 			return RollupResult{}, fmt.Errorf("delete empty analytics rollup: %w", err)
 		}
 		if err := deleteDirtyGeneration(ctx, tx, chainID, result); err != nil {
@@ -238,23 +224,11 @@ func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
 		}
 		result.Published, result.SourceReady = true, true
 	} else if readyCount != canonicalCount {
-		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(chainID); err != nil {
-				return err
-			}
-			return dbgen.New(tx).AnalyticsWriteDeferDirty(ctx, dbgen.AnalyticsWriteDeferDirtyParams{ChainID: queryValue0, BucketStart: pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, Generation: result.Generation, NextAttemptAt: pgtype.Timestamptz{Time: now.Add(worker.options.RetryInterval), Valid: true}})
-		}(); err != nil {
+		if err := dbgen.New(tx).AnalyticsWriteDeferDirty(ctx, dbgen.AnalyticsWriteDeferDirtyParams{ChainID: chainID, BucketStart: pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, Generation: result.Generation, NextAttemptAt: pgtype.Timestamptz{Time: now.Add(worker.options.RetryInterval), Valid: true}}); err != nil {
 			return RollupResult{}, fmt.Errorf("defer incomplete analytics hour: %w", err)
 		}
 	} else {
-		write, err := func() (int64, error) {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(chainID); err != nil {
-				return 0, err
-			}
-			return dbgen.New(tx).AnalyticsWriteRecomputeRollup(ctx, queryValue0, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, result.Generation)
-		}()
+		write, err := dbgen.New(tx).AnalyticsWriteRecomputeRollup(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, result.Generation)
 		if err != nil {
 			return RollupResult{}, fmt.Errorf("recompute analytics hour: %w", err)
 		}
@@ -282,16 +256,12 @@ func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
 func readRollupMetrics(
 	ctx context.Context,
 	tx pgx.Tx,
-	chainID string,
+	chainID pgtype.Numeric,
 	now time.Time,
 	result *RollupResult,
 ) error {
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).AnalyticsWriteRollupMetrics(ctx, pgtype.Timestamptz{Time: now, Valid: true}, queryValue0)
+		queryRow, err := dbgen.New(tx).AnalyticsWriteRollupMetrics(ctx, pgtype.Timestamptz{Time: now, Valid: true}, chainID)
 		if err != nil {
 			return err
 		}
@@ -305,14 +275,8 @@ func readRollupMetrics(
 	return nil
 }
 
-func deleteDirtyGeneration(ctx context.Context, tx pgx.Tx, chainID string, result RollupResult) error {
-	deleted, err := func() (int64, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return 0, err
-		}
-		return dbgen.New(tx).AnalyticsWriteDeleteDirty(ctx, queryValue0, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, result.Generation)
-	}()
+func deleteDirtyGeneration(ctx context.Context, tx pgx.Tx, chainID pgtype.Numeric, result RollupResult) error {
+	deleted, err := dbgen.New(tx).AnalyticsWriteDeleteDirty(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, result.Generation)
 	if err != nil {
 		return fmt.Errorf("delete analytics dirty generation: %w", err)
 	}
@@ -323,14 +287,8 @@ func deleteDirtyGeneration(ctx context.Context, tx pgx.Tx, chainID string, resul
 	return nil
 }
 
-func refreshBackfillState(ctx context.Context, tx pgx.Tx, chainID string) error {
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		return dbgen.New(tx).AnalyticsWriteRefreshBackfill(ctx, queryValue0)
-	}(); err != nil {
+func refreshBackfillState(ctx context.Context, tx pgx.Tx, chainID pgtype.Numeric) error {
+	if err := dbgen.New(tx).AnalyticsWriteRefreshBackfill(ctx, chainID); err != nil {
 		return fmt.Errorf("refresh analytics backfill state: %w", err)
 	}
 	return nil

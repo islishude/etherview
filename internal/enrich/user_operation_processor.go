@@ -74,17 +74,13 @@ func (processor *PostgresUserOperationProcessor) Process(ctx context.Context, jo
 
 func loadUserOperationBundle(ctx context.Context, db dbaccess.Database, job Job) (chainbundle.Bundle, error) {
 	var rawBlock []byte
-	blockNumber := strconv.FormatUint(job.BlockNumber, 10)
+	blockNumber := dbaccess.NumericFromUint64(job.BlockNumber)
 	if err := func() error {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(blockNumber); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(db).GetRawBlockByIdentity(ctx, queryValue0, queryValue1, job.BlockHash[:])
+		queryRow, err := dbgen.New(db).GetRawBlockByIdentity(ctx, queryValue0, blockNumber, job.BlockHash[:])
 		if err != nil {
 			return err
 		}
@@ -102,11 +98,7 @@ func loadUserOperationBundle(ctx context.Context, db dbaccess.Database, job Job)
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(blockNumber); err != nil {
-			return nil, err
-		}
-		return dbgen.New(db).ERC4337SourceReceipts(ctx, queryValue0, queryValue1, job.BlockHash[:])
+		return dbgen.New(db).ERC4337SourceReceipts(ctx, queryValue0, blockNumber, job.BlockHash[:])
 	}()
 	if err != nil {
 		return chainbundle.Bundle{}, fmt.Errorf("query UserOperation source receipts: %w", err)
@@ -145,18 +137,14 @@ func (processor *PostgresUserOperationProcessor) persistBlock(
 		return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "stale_canonical_skipped"}}, nil
 	}
 	digest := processor.registry.Digest()
-	blockNumber := strconv.FormatUint(job.BlockNumber, 10)
+	blockNumber := dbaccess.NumericFromUint64(job.BlockNumber)
 
 	if err := func() error {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(blockNumber); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).ERC4337RemoveCoveredBlock(ctx, queryValue0, digest[:], queryValue1)
+		queryRow, err := dbgen.New(tx).ERC4337RemoveCoveredBlock(ctx, queryValue0, digest[:], blockNumber)
 		if err != nil {
 			return err
 		}
@@ -170,11 +158,7 @@ func (processor *PostgresUserOperationProcessor) persistBlock(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(blockNumber); err != nil {
-			return err
-		}
-		return dbgen.New(tx).ERC4337DeleteBlockOutput(ctx, dbgen.ERC4337DeleteBlockOutputParams{ChainID: queryValue0, ConfigurationDigest: digest[:], BlockNumber: queryValue1, BlockHash: job.BlockHash[:]})
+		return dbgen.New(tx).ERC4337DeleteBlockOutput(ctx, dbgen.ERC4337DeleteBlockOutputParams{ChainID: queryValue0, ConfigurationDigest: digest[:], BlockNumber: blockNumber, BlockHash: job.BlockHash[:]})
 	}(); err != nil {
 		return StageResult{}, fmt.Errorf("delete prior UserOperation block output: %w", err)
 	}
@@ -194,11 +178,7 @@ func (processor *PostgresUserOperationProcessor) persistBlock(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(blockNumber); err != nil {
-				return err
-			}
-			queryRow, err := dbgen.New(tx).ERC4337AddCoveredBlock(ctx, dbgen.ERC4337AddCoveredBlockParams{ChainID: queryValue0, ConfigurationDigest: digest[:], BlockNumber: queryValue1, BlockHash: job.BlockHash[:], DurableJobID: identity.jobID, JobGeneration: identity.generation})
+			queryRow, err := dbgen.New(tx).ERC4337AddCoveredBlock(ctx, dbgen.ERC4337AddCoveredBlockParams{ChainID: queryValue0, ConfigurationDigest: digest[:], BlockNumber: blockNumber, BlockHash: job.BlockHash[:], DurableJobID: identity.jobID, JobGeneration: identity.generation})
 			if err != nil {
 				return err
 			}

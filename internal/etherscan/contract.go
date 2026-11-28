@@ -228,11 +228,7 @@ func (b *PostgresBackend) currentVerifiedProxy(
 	}
 	var implementation []byte
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(b.db).EtherscanVerifiedProxy(ctx, queryValue0, address, codeHash)
+		queryRow, err := dbgen.New(b.db).EtherscanVerifiedProxy(ctx, dbaccess.NumericFromUint64(b.chainID), address, codeHash)
 		if err != nil {
 			return err
 		}
@@ -391,11 +387,7 @@ func (b *PostgresBackend) oneContractCreation(
 	var tracePath, callType pgtype.Text
 	var traceDepth pgtype.Int8
 	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(queryer).EtherscanContractCreation(ctx, queryValue0, requestedBytes)
+		queryRow, err := dbgen.New(queryer).EtherscanContractCreation(ctx, dbaccess.NumericFromUint64(b.chainID), requestedBytes)
 		if err != nil {
 			return err
 		}

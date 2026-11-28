@@ -50,15 +50,11 @@ func (b *PostgresBackend) fundedBy(ctx context.Context, values url.Values) (fund
 	defer dbaccess.Rollback(ctx, tx)
 	var canonical bool
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(referenceNumber); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).EtherscanCanonicalReference(ctx, queryValue0, queryValue1, referenceHashBytes)
+		queryRow, err := dbgen.New(tx).EtherscanCanonicalReference(ctx, dbaccess.NumericFromUint64(b.chainID), queryValue1, referenceHashBytes)
 		if err != nil {
 			return err
 		}
@@ -74,15 +70,11 @@ func (b *PostgresBackend) fundedBy(ctx context.Context, values url.Values) (fund
 	var sourceBytes, transactionHashBytes []byte
 	var valueHex, valueDecimal pgtype.Text
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(referenceNumber); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).EtherscanFirstFunding(ctx, queryValue0, queryValue1, addressBytes)
+		queryRow, err := dbgen.New(tx).EtherscanFirstFunding(ctx, dbaccess.NumericFromUint64(b.chainID), queryValue1, addressBytes)
 		if err != nil {
 			return err
 		}

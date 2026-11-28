@@ -142,11 +142,7 @@ func (resolver *Resolver) ResolveAtBlock(
 		if err := queryValue0.Scan(chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(contextNumber); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).ContractArtifactTargetAtBlock(ctx, dbgen.ContractArtifactTargetAtBlockParams{ChainID: queryValue0, Address: address, Number: queryValue1, BlockHash: blockHash})
+		queryRow, err := dbgen.New(tx).ContractArtifactTargetAtBlock(ctx, dbgen.ContractArtifactTargetAtBlockParams{ChainID: queryValue0, Address: address, Number: dbaccess.NumericFromUint64(blockNumber), BlockHash: blockHash})
 		if err != nil {
 			return err
 		}

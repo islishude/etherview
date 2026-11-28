@@ -18,6 +18,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/auth"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/verify"
 )
@@ -82,11 +83,7 @@ func (b *PostgresBackend) submitProxyVerification(ctx context.Context, values ur
 	}
 	var target proxyVerificationTarget
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(b.db).EtherscanProxyVerificationTarget(ctx, queryValue0, addressBytes)
+		queryRow, err := dbgen.New(b.db).EtherscanProxyVerificationTarget(ctx, dbaccess.NumericFromUint64(b.chainID), addressBytes)
 		if err != nil {
 			return err
 		}

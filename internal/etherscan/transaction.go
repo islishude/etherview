@@ -8,8 +8,6 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	pgx "github.com/jackc/pgx/v5"
@@ -30,11 +28,7 @@ func (b *PostgresBackend) transactionStatus(ctx context.Context, values url.Valu
 	var blockNumberText string
 	var transactionIndex int64
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).EtherscanTransactionStatus(ctx, queryValue0, hashBytes)
+		queryRow, err := dbgen.New(tx).EtherscanTransactionStatus(ctx, dbaccess.NumericFromUint64(b.chainID), hashBytes)
 		if err != nil {
 			return err
 		}

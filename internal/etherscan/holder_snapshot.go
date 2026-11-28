@@ -4,16 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func (b *PostgresBackend) completedHolderTip(ctx context.Context, queryer enrichmentQueryer, address []byte) (string, error) {
-	var chain, number pgtype.Numeric
-	if err := chain.Scan(b.chain); err != nil {
-		return "", err
-	}
+	chain := dbaccess.NumericFromUint64(b.chainID)
+	var number pgtype.Numeric
 	row, err := dbgen.New(queryer).CatalogHolderReadSnapshot(ctx, chain, address)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrStateUnavailable

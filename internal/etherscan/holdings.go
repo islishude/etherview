@@ -244,10 +244,6 @@ func (b *PostgresBackend) erc20HoldingCandidates(
 	}
 	defer dbaccess.Rollback(ctx, tx)
 	rows, err := func() ([]dbgen.EtherscanERC20HoldingCandidatesRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return nil, err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(snapshot.BlockNumber); err != nil {
 			return nil, err
@@ -255,7 +251,7 @@ func (b *PostgresBackend) erc20HoldingCandidates(
 		if maxHoldingCandidates+1 < -2147483648 || maxHoldingCandidates+1 > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).EtherscanERC20HoldingCandidates(ctx, dbgen.EtherscanERC20HoldingCandidatesParams{ChainID: queryValue0, MaxBlockNumber: queryValue1, OwnerAddress: owner, Limit: int32(maxHoldingCandidates + 1)})
+		return dbgen.New(tx).EtherscanERC20HoldingCandidates(ctx, dbgen.EtherscanERC20HoldingCandidatesParams{ChainID: dbaccess.NumericFromUint64(b.chainID), MaxBlockNumber: queryValue1, OwnerAddress: owner, Limit: int32(maxHoldingCandidates + 1)})
 	}()
 	if err != nil {
 		return catalog.Snapshot{}, nil, false, fmt.Errorf("query ERC-20 holding candidates: %w", err)
@@ -331,10 +327,6 @@ func (b *PostgresBackend) erc721HoldingCandidates(
 		contractArgument = contract
 	}
 	rows, err := func() ([]dbgen.EtherscanERC721HoldingCandidatesRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return nil, err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(snapshot.BlockNumber); err != nil {
 			return nil, err
@@ -342,7 +334,7 @@ func (b *PostgresBackend) erc721HoldingCandidates(
 		if maxHoldingCandidates+1 < -2147483648 || maxHoldingCandidates+1 > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).EtherscanERC721HoldingCandidates(ctx, dbgen.EtherscanERC721HoldingCandidatesParams{ChainID: queryValue0, MaxBlockNumber: queryValue1, OwnerAddress: owner, TokenAddress: contractArgument, Limit: int32(maxHoldingCandidates + 1)})
+		return dbgen.New(tx).EtherscanERC721HoldingCandidates(ctx, dbgen.EtherscanERC721HoldingCandidatesParams{ChainID: dbaccess.NumericFromUint64(b.chainID), MaxBlockNumber: queryValue1, OwnerAddress: owner, TokenAddress: contractArgument, Limit: int32(maxHoldingCandidates + 1)})
 	}()
 	if err != nil {
 		return catalog.Snapshot{}, nil, false, nil, fmt.Errorf("query ERC-721 holding candidates: %w", err)
@@ -411,11 +403,7 @@ func (b *PostgresBackend) beginHoldingSnapshot(ctx context.Context) (pgx.Tx, cat
 	var number string
 	var hashBytes []byte
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).EtherscanCanonicalSnapshot(ctx, queryValue0)
+		queryRow, err := dbgen.New(tx).EtherscanCanonicalSnapshot(ctx, dbaccess.NumericFromUint64(b.chainID))
 		if err != nil {
 			return err
 		}

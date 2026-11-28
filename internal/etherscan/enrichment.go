@@ -43,10 +43,6 @@ func (b *PostgresBackend) requireCanonicalStageRange(
 	var incompleteNumber, state pgtype.Text
 	var incompleteHash []byte
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(start); err != nil {
 			return err
@@ -57,7 +53,7 @@ func (b *PostgresBackend) requireCanonicalStageRange(
 				return err
 			}
 		}
-		queryRow, err := dbgen.New(queryer).EtherscanCanonicalStageRange(ctx, dbgen.EtherscanCanonicalStageRangeParams{ChainID: queryValue0, MinNumber: queryValue1, RangeEnd: queryValue2, Stage: stage})
+		queryRow, err := dbgen.New(queryer).EtherscanCanonicalStageRange(ctx, dbgen.EtherscanCanonicalStageRangeParams{ChainID: dbaccess.NumericFromUint64(b.chainID), MinNumber: queryValue1, RangeEnd: queryValue2, Stage: stage})
 		if err != nil {
 			return err
 		}

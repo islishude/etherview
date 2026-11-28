@@ -54,10 +54,6 @@ func (b *PostgresBackend) requireCanonicalCoreRange(
 	var tip string
 	var configuredStart, coveredStart, coveredEnd pgtype.Text
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(start); err != nil {
 			return err
@@ -68,7 +64,7 @@ func (b *PostgresBackend) requireCanonicalCoreRange(
 				return err
 			}
 		}
-		queryRow, err := dbgen.New(queryer).EtherscanCanonicalCoreRange(ctx, queryValue0, queryValue1, queryValue2)
+		queryRow, err := dbgen.New(queryer).EtherscanCanonicalCoreRange(ctx, dbaccess.NumericFromUint64(b.chainID), queryValue1, queryValue2)
 		if err != nil {
 			return err
 		}

@@ -120,11 +120,7 @@ func (b *PostgresBackend) canonicalTransactionBlock(
 ) (string, error) {
 	var block string
 	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(queryer).EtherscanCanonicalTransactionBlock(ctx, queryValue0, hash)
+		queryRow, err := dbgen.New(queryer).EtherscanCanonicalTransactionBlock(ctx, dbaccess.NumericFromUint64(b.chainID), hash)
 		if err != nil {
 			return err
 		}

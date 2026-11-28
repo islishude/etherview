@@ -33,15 +33,11 @@ func (b *PostgresBackend) blockTransactionCounts(ctx context.Context, values url
 	}
 	var result blockTransactionCounts
 	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(b.chain); err != nil {
-			return err
-		}
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(blockText); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).EtherscanBlockTransactionCounts(ctx, queryValue0, queryValue1)
+		queryRow, err := dbgen.New(tx).EtherscanBlockTransactionCounts(ctx, dbaccess.NumericFromUint64(b.chainID), queryValue1)
 		if err != nil {
 			return err
 		}
