@@ -32,22 +32,14 @@ func (c *StateInputCollector) Run(ctx context.Context) error {
 	if err := chain.Scan(c.ChainID); err != nil {
 		return err
 	}
-	ticker := time.NewTicker(c.PollInterval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
+	collect := func(ctx context.Context) (bool, error) {
 		err := c.collect(ctx, chain)
-		if err == nil {
-			continue
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
 		}
-		if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil && c.Logger != nil {
-			c.Logger.WarnContext(ctx, "stage input collection deferred", "error_code", "stage_input_unavailable")
-		}
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-		}
+		return err == nil, err
 	}
-	return nil
+	return pollAcquisition(ctx, c.PollInterval, c.Logger, "stage input collection deferred", "stage_input_unavailable", collect)
 }
 func (c *StateInputCollector) collect(ctx context.Context, chain pgtype.Numeric) error {
 	q := dbgen.New(c.DB)

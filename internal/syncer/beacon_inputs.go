@@ -29,22 +29,7 @@ type BeaconCollector struct {
 
 func (*BeaconCollector) Name() string { return "beacon-inputs" }
 func (c *BeaconCollector) Run(ctx context.Context) error {
-	ticker := time.NewTicker(c.PollInterval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		found, err := c.CollectOne(ctx)
-		if found && err == nil {
-			continue
-		}
-		if err != nil && c.Logger != nil && ctx.Err() == nil {
-			c.Logger.WarnContext(ctx, "Beacon acquisition deferred", "error_code", "beacon_acquisition_unavailable")
-		}
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-		}
-	}
-	return nil
+	return pollAcquisition(ctx, c.PollInterval, c.Logger, "Beacon acquisition deferred", "beacon_acquisition_unavailable", c.CollectOne)
 }
 func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 	q := dbgen.New(c.DB)

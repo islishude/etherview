@@ -27,22 +27,7 @@ type BALCollector struct {
 
 func (*BALCollector) Name() string { return "bal-acquisition" }
 func (c *BALCollector) Run(ctx context.Context) error {
-	ticker := time.NewTicker(c.PollInterval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		found, err := c.CollectOne(ctx)
-		if err == nil && found {
-			continue
-		}
-		if err != nil && c.Logger != nil && ctx.Err() == nil {
-			c.Logger.WarnContext(ctx, "BAL acquisition deferred", "error_code", "bal_acquisition_unavailable")
-		}
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-		}
-	}
-	return nil
+	return pollAcquisition(ctx, c.PollInterval, c.Logger, "BAL acquisition deferred", "bal_acquisition_unavailable", c.CollectOne)
 }
 func (c *BALCollector) CollectOne(ctx context.Context) (bool, error) {
 	var chain pgtype.Numeric
