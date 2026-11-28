@@ -40,7 +40,7 @@ func (p *ConsensusProcessor) Process(ctx context.Context, job Job) (StageResult,
 		return StageResult{}, err
 	}
 	number, _ := consensusNumeric(strconv.FormatUint(job.BlockNumber, 10))
-	raw, err := dbgen.New(p.DB).ConsensusSource(ctx, chain, number, job.BlockHash[:])
+	raw, err := dbgen.New(p.DB).GetRawBlockByIdentity(ctx, chain, number, job.BlockHash[:])
 	if err != nil {
 		return StageResult{}, err
 	}

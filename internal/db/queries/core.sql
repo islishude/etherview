@@ -14,6 +14,13 @@ WHERE canonical.chain_id = sqlc.arg('chain_id')::numeric
 ORDER BY canonical.number DESC
 LIMIT 1;
 
+-- name: GetRawBlockByIdentity :one
+SELECT block.raw
+FROM blocks AS block
+WHERE block.chain_id = sqlc.arg('chain_id')::numeric
+  AND block.number = sqlc.arg('block_number')::numeric
+  AND block.hash = sqlc.arg('block_hash')::bytea;
+
 -- name: GetCanonicalBlock :one
 SELECT canonical.number::text AS number, canonical.block_hash, block.parent_hash
 FROM canonical_blocks AS canonical

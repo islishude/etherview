@@ -377,17 +377,6 @@ func (q *Queries) ConsensusSlots(ctx context.Context, chainID pgtype.Numeric, bl
 	return items, nil
 }
 
-const consensusSource = `-- name: ConsensusSource :one
-SELECT raw FROM blocks WHERE chain_id = $1::numeric AND number = $2::numeric AND hash = $3
-`
-
-func (q *Queries) ConsensusSource(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
-	row := q.db.QueryRow(ctx, consensusSource, chainID, blockNumber, blockHash)
-	var raw []byte
-	err := row.Scan(&raw)
-	return raw, err
-}
-
 const consensusStageState = `-- name: ConsensusStageState :one
 SELECT state, COALESCE(last_error,'')::text AS code FROM published_block_stage_results
 WHERE chain_id=$1::numeric AND block_hash=$2 AND stage=$3 AND stage_version=1

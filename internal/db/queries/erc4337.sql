@@ -1,10 +1,3 @@
--- name: ERC4337SourceBlock :one
-SELECT block.raw
-FROM blocks AS block
-WHERE block.chain_id = sqlc.arg('chain_id')::numeric
-  AND block.number = sqlc.arg('block_number')::numeric
-  AND block.hash = sqlc.arg('block_hash')::bytea;
-
 -- name: ERC4337SourceReceipts :many
 SELECT receipt.raw
 FROM receipts AS receipt

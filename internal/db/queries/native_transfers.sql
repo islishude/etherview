@@ -1,6 +1,3 @@
--- name: NativeTransferSourceBlock :one
-SELECT raw FROM blocks WHERE chain_id=sqlc.arg(chain_id)::numeric AND number=sqlc.arg(block_number)::numeric AND hash=sqlc.arg(block_hash);
-
 -- name: NativeTransferSourceReceipts :many
 SELECT raw FROM receipts WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash) ORDER BY tx_index;
 

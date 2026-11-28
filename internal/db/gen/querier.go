@@ -175,7 +175,6 @@ type Querier interface {
 	ConsensusRetainedManifest(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	ConsensusRetainedObservation(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	ConsensusSlots(ctx context.Context, chainID pgtype.Numeric, blockHashes [][]byte) ([]ConsensusSlotsRow, error)
-	ConsensusSource(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	ConsensusStageState(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, stage string) (ConsensusStageStateRow, error)
 	ConsensusWriteManifest(ctx context.Context, arg ConsensusWriteManifestParams) (int64, error)
 	ConsensusWriteObservation(ctx context.Context, arg ConsensusWriteObservationParams) (int64, error)
@@ -250,7 +249,6 @@ type Querier interface {
 	ERC4337RemoveBlockCoverage(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (int32, error)
 	ERC4337RemoveCoveredBlock(ctx context.Context, chainID pgtype.Numeric, configurationDigest []byte, blockNumber pgtype.Numeric) (bool, error)
 	ERC4337SearchUserOperation(ctx context.Context, arg ERC4337SearchUserOperationParams) (ERC4337SearchUserOperationRow, error)
-	ERC4337SourceBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	ERC4337SourceReceipts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([][]byte, error)
 	ERC4337ValidateSnapshot(ctx context.Context, arg ERC4337ValidateSnapshotParams) (bool, error)
 	EmitDeFiPublication(ctx context.Context, chainID pgtype.Numeric, deployment string, blockNumber string) error
@@ -524,6 +522,7 @@ type Querier interface {
 	// are retained for audit but never cross the public boundary.
 	GetProxyAPISnapshot(ctx context.Context, chainID pgtype.Numeric) (GetProxyAPISnapshotRow, error)
 	GetProxyHistoryCoverage(ctx context.Context, arg GetProxyHistoryCoverageParams) (GetProxyHistoryCoverageRow, error)
+	GetRawBlockByIdentity(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	GetRuntimeEventReplayBounds(ctx context.Context, chainID pgtype.Numeric) (GetRuntimeEventReplayBoundsRow, error)
 	GetSyncRuntimeStatus(ctx context.Context, chainID pgtype.Numeric) (GetSyncRuntimeStatusRow, error)
 	GetUserBillingTopupIntent(ctx context.Context, iD pgtype.UUID, chainID pgtype.Numeric, userID pgtype.UUID) (BillingTopupIntent, error)
@@ -676,7 +675,6 @@ type Querier interface {
 	NativeTransferCoverage(ctx context.Context, chainID pgtype.Numeric, startNumber pgtype.Numeric, endNumber pgtype.Numeric) (bool, error)
 	NativeTransferInsert(ctx context.Context, arg NativeTransferInsertParams) error
 	NativeTransferList(ctx context.Context, arg NativeTransferListParams) ([]NativeTransferListRow, error)
-	NativeTransferSourceBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	NativeTransferSourceReceipts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([][]byte, error)
 	NativeTransferTransactionBlock(ctx context.Context, chainID pgtype.Numeric, transactionHash []byte, snapshotNumber pgtype.Numeric) (NativeTransferTransactionBlockRow, error)
 	NativeTransferValidateSnapshot(ctx context.Context, chainID pgtype.Numeric, snapshotNumber pgtype.Numeric, snapshotHash []byte) (bool, error)

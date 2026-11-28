@@ -1,6 +1,3 @@
--- name: ConsensusSource :one
-SELECT raw FROM blocks WHERE chain_id = sqlc.arg(chain_id)::numeric AND number = sqlc.arg(block_number)::numeric AND hash = sqlc.arg(block_hash);
-
 -- name: ConsensusBindNetwork :execrows
 INSERT INTO consensus_networks (chain_id, identity) VALUES (sqlc.arg(chain_id)::numeric, sqlc.arg(identity)::jsonb)
 ON CONFLICT (chain_id) DO UPDATE SET identity = consensus_networks.identity

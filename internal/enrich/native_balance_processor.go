@@ -51,7 +51,7 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 		return StageResult{}, Permanent(err)
 	}
 	q := dbgen.New(p.db)
-	raw, err := q.NativeTransferSourceBlock(ctx, chain, number, job.BlockHash[:])
+	raw, err := q.GetRawBlockByIdentity(ctx, chain, number, job.BlockHash[:])
 	if err != nil {
 		return StageResult{}, err
 	}

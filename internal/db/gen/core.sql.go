@@ -91,6 +91,21 @@ func (q *Queries) GetFinalizedHeight(ctx context.Context, chainID pgtype.Numeric
 	return finalized_number, err
 }
 
+const getRawBlockByIdentity = `-- name: GetRawBlockByIdentity :one
+SELECT block.raw
+FROM blocks AS block
+WHERE block.chain_id = $1::numeric
+  AND block.number = $2::numeric
+  AND block.hash = $3::bytea
+`
+
+func (q *Queries) GetRawBlockByIdentity(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getRawBlockByIdentity, chainID, blockNumber, blockHash)
+	var raw []byte
+	err := row.Scan(&raw)
+	return raw, err
+}
+
 const listAppliedMigrations = `-- name: ListAppliedMigrations :many
 SELECT version, checksum, applied_at
 FROM etherview_schema_migrations

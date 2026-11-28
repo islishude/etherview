@@ -42,7 +42,7 @@ func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	raw, err := q.ConsensusSource(ctx, chain, job.BlockNumber, job.BlockHash)
+	raw, err := q.GetRawBlockByIdentity(ctx, chain, job.BlockNumber, job.BlockHash)
 	if err != nil {
 		return true, err
 	}

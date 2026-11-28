@@ -84,7 +84,7 @@ func loadUserOperationBundle(ctx context.Context, db dbaccess.Database, job Job)
 		if err := queryValue1.Scan(blockNumber); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(db).ERC4337SourceBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
+		queryRow, err := dbgen.New(db).GetRawBlockByIdentity(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		if err != nil {
 			return err
 		}

@@ -1181,21 +1181,6 @@ func (q *Queries) ERC4337SearchUserOperation(ctx context.Context, arg ERC4337Sea
 	return i, err
 }
 
-const eRC4337SourceBlock = `-- name: ERC4337SourceBlock :one
-SELECT block.raw
-FROM blocks AS block
-WHERE block.chain_id = $1::numeric
-  AND block.number = $2::numeric
-  AND block.hash = $3::bytea
-`
-
-func (q *Queries) ERC4337SourceBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
-	row := q.db.QueryRow(ctx, eRC4337SourceBlock, chainID, blockNumber, blockHash)
-	var raw []byte
-	err := row.Scan(&raw)
-	return raw, err
-}
-
 const eRC4337SourceReceipts = `-- name: ERC4337SourceReceipts :many
 SELECT receipt.raw
 FROM receipts AS receipt

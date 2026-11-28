@@ -159,17 +159,6 @@ func (q *Queries) NativeTransferList(ctx context.Context, arg NativeTransferList
 	return items, nil
 }
 
-const nativeTransferSourceBlock = `-- name: NativeTransferSourceBlock :one
-SELECT raw FROM blocks WHERE chain_id=$1::numeric AND number=$2::numeric AND hash=$3
-`
-
-func (q *Queries) NativeTransferSourceBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
-	row := q.db.QueryRow(ctx, nativeTransferSourceBlock, chainID, blockNumber, blockHash)
-	var raw []byte
-	err := row.Scan(&raw)
-	return raw, err
-}
-
 const nativeTransferSourceReceipts = `-- name: NativeTransferSourceReceipts :many
 SELECT raw FROM receipts WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3 ORDER BY tx_index
 `

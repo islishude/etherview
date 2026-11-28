@@ -41,7 +41,7 @@ func (c *BALCollector) CollectOne(ctx context.Context) (bool, error) {
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	raw, err := q.NativeTransferSourceBlock(fetchCtx, chain, job.BlockNumber, job.BlockHash)
+	raw, err := q.GetRawBlockByIdentity(fetchCtx, chain, job.BlockNumber, job.BlockHash)
 	if err != nil {
 		return true, err
 	}
