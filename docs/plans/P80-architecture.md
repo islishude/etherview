@@ -1,6 +1,6 @@
 # P80 — Architecture consolidation
 
-Status: `done`
+Status: `in_progress`
 
 ## Outcome
 
@@ -11,11 +11,12 @@ The [development guide](../development.md) routes changes to source contracts.
 
 ## Work Items
 
-| ID      | Status | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
-| ------- | ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| P80-T01 | done   | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
-| P80-T02 | done   | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
-| P80-T03 | done   | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
+| ID      | Status      | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
+| ------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| P80-T01 | done        | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
+| P80-T02 | done        | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
+| P80-T03 | done        | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
+| P80-T04 | in_progress | P80-T02    | Extract the fork-bound ABI decoder and migrate all readers, workers and selector indexing                                           | Decoder corpus, caller regressions, PostgreSQL and dependency checks              |
 
 ## Consolidation inventory
 
@@ -35,15 +36,7 @@ a contract and where consumers require different behavior.
 
 ## Optimization queue
 
-- **Architecture decision pending — ABI registry ownership.** Four catalog readers
-  use the in-process enrich registry for logs, traces, calldata and reverts. A
-  forwarding interface would keep this dependency. A neutral decoding package
-  could remove it, but Diamond routing, ERC-1155 batch parsing and worker
-  selector projection also use its private parser. Before moving it, agree on
-  the operations those consumers need, then pin fork identity, ambiguity,
-  per-candidate work sharing and distinct limits in a common corpus. The
-  decision affects package ownership and can proceed independently of P80's
-  completed migrations.
+- P80-T04 owns the approved decoder migration. The worker retains candidate acquisition and publication. Readers retain snapshot and fallback policy.
 - **Local SQL row mappings.** Billing, address activity and the Etherscan
   transaction/log/token projections now consume typed rows directly. When
   another reader changes, remove positional temporaries within that projection
