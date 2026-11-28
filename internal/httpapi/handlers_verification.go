@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/auth"
@@ -670,11 +669,11 @@ func verificationJobModel(job verify.VerificationJob) gen.VerificationJob {
 func verifiedContractModel(contract verify.VerifiedContract) (gen.VerifiedContract, error) {
 	var abi []map[string]any
 	var sources, settings, compilation, creationArtifacts, runtimeArtifacts map[string]any
-	targetAddress, err := checksumAddress(contract.Target.Address)
+	targetAddress, err := ethrpc.ChecksumAddress(contract.Target.Address)
 	if err != nil {
 		return gen.VerifiedContract{}, fmt.Errorf("checksum artifact target address: %w", err)
 	}
-	sourceAddress, err := checksumAddress(contract.Source.Address)
+	sourceAddress, err := ethrpc.ChecksumAddress(contract.Source.Address)
 	if err != nil {
 		return gen.VerifiedContract{}, fmt.Errorf("checksum artifact source address: %w", err)
 	}
@@ -744,11 +743,11 @@ func verifiedContractModel(contract verify.VerifiedContract) (gen.VerifiedContra
 		model.Source.ValidToBlock = &value
 	}
 	if contract.DerivedFrom != nil {
-		creator, err := checksumAddress(contract.DerivedFrom.CreatorAddress)
+		creator, err := ethrpc.ChecksumAddress(contract.DerivedFrom.CreatorAddress)
 		if err != nil {
 			return gen.VerifiedContract{}, err
 		}
-		created, err := checksumAddress(contract.DerivedFrom.CreatedAddress)
+		created, err := ethrpc.ChecksumAddress(contract.DerivedFrom.CreatedAddress)
 		if err != nil {
 			return gen.VerifiedContract{}, err
 		}
@@ -764,7 +763,7 @@ func verifiedContractModel(contract verify.VerifiedContract) (gen.VerifiedContra
 		}
 	}
 	for _, child := range contract.DerivedChildren {
-		address, err := checksumAddress(child.Address)
+		address, err := ethrpc.ChecksumAddress(child.Address)
 		if err != nil {
 			return gen.VerifiedContract{}, err
 		}
@@ -801,12 +800,4 @@ func matchDetailsModel(details *verify.VerificationMatchDetails) *gen.Verificati
 		model.Transformations = make([]gen.VerificationTransformation, 0)
 	}
 	return &model
-}
-
-func checksumAddress(value string) (string, error) {
-	address, err := ethrpc.ParseAddress(value)
-	if err != nil {
-		return "", err
-	}
-	return common.Address(address).Hex(), nil
 }

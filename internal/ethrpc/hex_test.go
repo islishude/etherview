@@ -59,3 +59,20 @@ func TestParseDataHashAndAddressReturnGethTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestChecksumAddressEIP55Vectors(t *testing.T) {
+	t.Parallel()
+	for _, expected := range []string{
+		"0x52908400098527886E0F7030069857D2E4169EE7",
+		"0xde709f2102306220921060314715629080e2fb77",
+		"0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+	} {
+		actual, err := ChecksumAddress(strings.ToLower(expected))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if actual != expected {
+			t.Errorf("ChecksumAddress(%q) = %q, want %q", strings.ToLower(expected), actual, expected)
+		}
+	}
+}

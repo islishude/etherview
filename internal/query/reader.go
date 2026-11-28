@@ -635,10 +635,7 @@ func (r *PostgresReader) search(
 		return nil, "", err
 	}
 	if address, parseErr := ethrpc.ParseAddress(value); parseErr == nil {
-		checksummed, err := ChecksumAddress(address.String())
-		if err != nil {
-			return nil, "", err
-		}
+		checksummed := address.Hex()
 		extra := gen.SearchResult{Kind: gen.SearchResultKindAddress, Key: checksummed, Label: checksummed, Rank: 50}
 		catalogHasAddress := false
 		for _, result := range results {

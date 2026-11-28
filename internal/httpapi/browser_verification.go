@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/api/gen"
+	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/verify"
 )
 
@@ -79,7 +80,7 @@ func (h *Handler) writeVerificationJob(w http.ResponseWriter, r *http.Request, s
 				address, chain = target.Address, target.ChainID
 			}
 		}
-		if canonical, err := checksumAddress(address); err == nil {
+		if canonical, err := ethrpc.ChecksumAddress(address); err == nil {
 			if id, err := strconv.ParseUint(chain, 10, 64); err == nil && id > 0 && strconv.FormatUint(id, 10) == chain {
 				browser.Address, browser.ChainId = &canonical, &chain
 			}

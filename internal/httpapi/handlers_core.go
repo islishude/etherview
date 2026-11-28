@@ -442,11 +442,7 @@ func (h *Handler) addressNamesPage(w http.ResponseWriter, r *http.Request) {
 			h.handleReaderError(w, r, errors.New("ENS address-name service reordered a batch"))
 			return
 		}
-		address, checksumErr := checksumAddress(value.Address.Hex())
-		if checksumErr != nil {
-			h.handleReaderError(w, r, checksumErr)
-			return
-		}
+		address := value.Address.Hex()
 		item := gen.AddressNameLookup{Address: address}
 		switch {
 		case value.Outcome == enscontract.Resolved:

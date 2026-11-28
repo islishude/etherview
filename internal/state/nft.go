@@ -19,7 +19,6 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/publicquery"
-	"github.com/islishude/etherview/internal/query"
 )
 
 var (
@@ -284,10 +283,7 @@ func decodeERC721Owner(result []byte, err error) (catalog.NFTOwnerObservation, e
 	if owner == (common.Address{}) {
 		return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
 	}
-	checksummed, err := query.ChecksumAddress(owner.Hex())
-	if err != nil {
-		return catalog.NFTOwnerObservation{}, errors.New("checksum exact ERC-721 owner")
-	}
+	checksummed := owner.Hex()
 	return catalog.NFTOwnerObservation{
 		Exists: true, Owner: checksummed, Confidence: catalog.NFTStateConfidenceRPCExact,
 	}, nil
@@ -505,10 +501,7 @@ func decodeOwnerObservation(state string, ownerBytes []byte, confidence string) 
 		if len(ownerBytes) != 20 {
 			return catalog.NFTOwnerObservation{}, errors.New("ERC-721 observation owner has invalid length")
 		}
-		owner, err := query.ChecksumAddress(common.BytesToAddress(ownerBytes).Hex())
-		if err != nil {
-			return catalog.NFTOwnerObservation{}, errors.New("invalid ERC-721 observation owner")
-		}
+		owner := common.BytesToAddress(ownerBytes).Hex()
 		return catalog.NFTOwnerObservation{Exists: true, Owner: owner, Confidence: confidence}, nil
 	default:
 		return catalog.NFTOwnerObservation{}, errors.New("invalid ERC-721 observation state")

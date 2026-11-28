@@ -458,7 +458,7 @@ func proxyUpgrade(upgrade query.ProxyUpgrade) (gen.ProxyUpgrade, error) {
 }
 
 func proxyAddress(value string) (gen.Address, error) {
-	address, err := query.ChecksumAddress(value)
+	address, err := ethrpc.ChecksumAddress(value)
 	return gen.Address(address), err
 }
 

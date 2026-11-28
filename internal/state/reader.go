@@ -24,7 +24,6 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/publicquery"
-	"github.com/islishude/etherview/internal/query"
 )
 
 type CanonicalRef struct {
@@ -177,10 +176,7 @@ func (r *Reader) Address(ctx context.Context, value string) (gen.AddressSummary,
 		return gen.AddressSummary{}, err
 	}
 	balanceDecimal, nonceDecimal, code := input.Balance, input.Nonce, input.Code
-	checksummed, err := query.ChecksumAddress(address.Hex())
-	if err != nil {
-		return gen.AddressSummary{}, err
-	}
+	checksummed := address.Hex()
 	accountType, codeHash := classifyCode(code)
 	hasDelegationHistory := false
 	if accountType == gen.AddressSummaryTypeEoa || accountType == gen.AddressSummaryTypeDelegatedEoa {
@@ -299,10 +295,7 @@ func (r *Reader) canonicalUnavailableDelegation(
 func (r *Reader) delegationBinding(
 	authority common.Address, reference CanonicalRef, input accountInput,
 ) (gen.DelegationBinding, error) {
-	authorityText, err := query.ChecksumAddress(authority.Hex())
-	if err != nil {
-		return gen.DelegationBinding{}, err
-	}
+	authorityText := authority.Hex()
 	binding := gen.DelegationBinding{
 		Authority: authorityText, Status: gen.DelegationBindingStatusNotDelegated,
 		ChainId: r.chainID(), BlockNumber: strconv.FormatUint(reference.Number, 10),
@@ -316,10 +309,7 @@ func (r *Reader) delegationBinding(
 		return gen.DelegationBinding{}, stateUnavailable(nil)
 	}
 	delegateCode := input.DelegateCode
-	delegateText, err := query.ChecksumAddress(delegate.Hex())
-	if err != nil {
-		return gen.DelegationBinding{}, err
-	}
+	delegateText := delegate.Hex()
 	hash := strings.ToLower(crypto.Keccak256Hash(delegateCode).Hex())
 	binding.Status = gen.DelegationBindingStatusDelegated
 	binding.Delegate = &delegateText
@@ -328,7 +318,7 @@ func (r *Reader) delegationBinding(
 }
 
 func unavailableDelegationBinding(r *Reader, authority common.Address, reference CanonicalRef) gen.DelegationBinding {
-	authorityText, _ := query.ChecksumAddress(authority.Hex())
+	authorityText := authority.Hex()
 	reason := gen.DelegationBindingReasonStateUnavailable
 	return gen.DelegationBinding{
 		Authority: authorityText, Status: gen.DelegationBindingStatusUnavailable,

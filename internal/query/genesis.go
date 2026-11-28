@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -141,7 +142,7 @@ func decodeGenesisCursor(
 }
 
 func genesisAccountModel(row dbgen.ListGenesisAccountsRow) (gen.GenesisAccount, error) {
-	if len(row.Address) != 20 || len(row.CodeHash) != 32 ||
+	if len(row.Address) != common.AddressLength || len(row.CodeHash) != 32 ||
 		len(row.StorageRoot) != 32 || len(row.BlockHash) != 32 {
 		return gen.GenesisAccount{}, errors.New("stored genesis account identity is invalid")
 	}
@@ -151,16 +152,12 @@ func genesisAccountModel(row dbgen.ListGenesisAccountsRow) (gen.GenesisAccount, 
 	if err := validateUint256Decimal(row.Nonce); err != nil {
 		return gen.GenesisAccount{}, errors.New("stored genesis account nonce is invalid")
 	}
-	address, err := ChecksumAddress("0x" + hex.EncodeToString(row.Address))
-	if err != nil {
-		return gen.GenesisAccount{}, errors.New("stored genesis account address is invalid")
-	}
 	kind := gen.GenesisAccountTypeEoa
 	if row.Contract {
 		kind = gen.GenesisAccountTypeContract
 	}
 	return gen.GenesisAccount{
-		Address: address, Type: kind, Balance: row.Balance, Nonce: row.Nonce,
+		Address: common.BytesToAddress(row.Address).Hex(), Type: kind, Balance: row.Balance, Nonce: row.Nonce,
 		CodeHash:    "0x" + hex.EncodeToString(row.CodeHash),
 		StorageRoot: "0x" + hex.EncodeToString(row.StorageRoot),
 		BlockHash:   "0x" + hex.EncodeToString(row.BlockHash),

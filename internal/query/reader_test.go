@@ -17,29 +17,13 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/config"
+	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/testpgx"
 
 	"github.com/islishude/etherview/internal/erc4337"
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/publicquery"
 )
-
-func TestChecksumAddressEIP55Vectors(t *testing.T) {
-	t.Parallel()
-	for _, expected := range []string{
-		"0x52908400098527886E0F7030069857D2E4169EE7",
-		"0xde709f2102306220921060314715629080e2fb77",
-		"0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
-	} {
-		actual, err := ChecksumAddress(strings.ToLower(expected))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if actual != expected {
-			t.Errorf("ChecksumAddress(%q) = %q, want %q", strings.ToLower(expected), actual, expected)
-		}
-	}
-}
 
 func TestPublicQueriesDoNotTransferFullBlockRaw(t *testing.T) {
 	t.Parallel()
@@ -909,7 +893,7 @@ func checksumOrderInversion(t *testing.T) (string, string) {
 	candidates := make([]candidate, 0, 512)
 	for value := uint64(1); value <= 512; value++ {
 		normalized := fmt.Sprintf("0x%040x", value)
-		checksum, err := ChecksumAddress(normalized)
+		checksum, err := ethrpc.ChecksumAddress(normalized)
 		if err != nil {
 			t.Fatal(err)
 		}

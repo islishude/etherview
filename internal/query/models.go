@@ -91,7 +91,7 @@ func (r *PostgresReader) decodeBlock(scanner dbgen.QueryListBlocksFirstRow, forc
 		return blockRecord{}, err
 	}
 	if scanner.MinerText != nil {
-		miner, err := ChecksumAddress(*scanner.MinerText)
+		miner, err := ethrpc.ChecksumAddress(*scanner.MinerText)
 		if err != nil {
 			return blockRecord{}, fmt.Errorf("checksum block miner: %w", err)
 		}
@@ -206,7 +206,7 @@ func decodeStoredWithdrawals(
 		if err != nil {
 			return nil, fmt.Errorf("decode block withdrawal %d amount: %w", index, err)
 		}
-		address, err := ChecksumAddress(withdrawal.Address)
+		address, err := ethrpc.ChecksumAddress(withdrawal.Address)
 		if err != nil {
 			return nil, fmt.Errorf("checksum block withdrawal %d address: %w", index, err)
 		}
@@ -256,10 +256,7 @@ func (r *PostgresReader) transactionModel(
 	if wire.Hash() != transactionHash {
 		return gen.Transaction{}, errors.New("stored transaction raw hash does not match indexed identity")
 	}
-	from, err := ChecksumAddress(sender.Hex())
-	if err != nil {
-		return gen.Transaction{}, fmt.Errorf("checksum transaction sender: %w", err)
-	}
+	from := sender.Hex()
 	model := gen.Transaction{
 		Hash:             strings.ToLower(transactionHash.Hex()),
 		BlockHash:        new(strings.ToLower(blockHash.Hex())),
@@ -275,10 +272,7 @@ func (r *PostgresReader) transactionModel(
 		return gen.Transaction{}, err
 	}
 	if wire.To() != nil {
-		to, err := ChecksumAddress(wire.To().Hex())
-		if err != nil {
-			return gen.Transaction{}, fmt.Errorf("checksum transaction recipient: %w", err)
-		}
+		to := wire.To().Hex()
 		model.To = &to
 	}
 	model.Nonce = strconv.FormatUint(wire.Nonce(), 10)
@@ -302,10 +296,7 @@ func (r *PostgresReader) transactionModel(
 		accessList := wire.AccessList()
 		entries := make([]gen.TransactionAccessListEntry, len(accessList))
 		for index, entry := range accessList {
-			address, err := ChecksumAddress(entry.Address.Hex())
-			if err != nil {
-				return gen.Transaction{}, fmt.Errorf("checksum transaction access-list address: %w", err)
-			}
+			address := entry.Address.Hex()
 			storageKeys := make([]gen.Hash, len(entry.StorageKeys))
 			for keyIndex, key := range entry.StorageKeys {
 				storageKeys[keyIndex] = gen.Hash(strings.ToLower(key.Hex()))
@@ -354,10 +345,7 @@ func (r *PostgresReader) transactionModel(
 	model.Status = &status
 	if wire.To() == nil && receipt.ContractAddress != (common.Address{}) &&
 		(len(receipt.PostState) > 0 || receipt.Status == types.ReceiptStatusSuccessful) {
-		contractAddress, err := ChecksumAddress(receipt.ContractAddress.Hex())
-		if err != nil {
-			return gen.Transaction{}, fmt.Errorf("checksum created contract address: %w", err)
-		}
+		contractAddress := receipt.ContractAddress.Hex()
 		model.ContractAddress = &contractAddress
 	}
 	model.GasUsed = ptrQuantity(strconv.FormatUint(receipt.GasUsed, 10))

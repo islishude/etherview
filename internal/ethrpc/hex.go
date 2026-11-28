@@ -91,6 +91,15 @@ func ParseAddress(value string) (common.Address, error) {
 	return address, nil
 }
 
+// ChecksumAddress returns the EIP-55 mixed-case form of an Ethereum address.
+func ChecksumAddress(value string) (string, error) {
+	address, err := ParseAddress(value)
+	if err != nil {
+		return "", err
+	}
+	return address.Hex(), nil
+}
+
 func EqualData(left, right string) bool {
 	leftData, leftErr := ParseData(left)
 	rightData, rightErr := ParseData(right)

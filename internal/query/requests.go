@@ -10,6 +10,7 @@ import (
 	"github.com/islishude/etherview/internal/consensus"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -132,7 +133,7 @@ func (r *PostgresReader) BlockRequests(ctx context.Context, id, filter, encoded 
 			return result, "", errors.New("invalid request record")
 		}
 		if record.SourceAddress != "" {
-			address, err := ChecksumAddress(record.SourceAddress)
+			address, err := ethrpc.ChecksumAddress(record.SourceAddress)
 			if err != nil {
 				return result, "", errors.New("invalid request record")
 			}

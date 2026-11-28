@@ -18,6 +18,7 @@ import (
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/enrich"
+	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/metadata"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
@@ -148,7 +149,7 @@ func checksumAddressOrderInversion(t *testing.T) (string, string) {
 	candidates := make([]candidate, 0, 512)
 	for value := uint64(1); value <= 512; value++ {
 		normalized := strings.ToLower(testAddress(value).Hex())
-		checksum, err := query.ChecksumAddress(normalized)
+		checksum, err := ethrpc.ChecksumAddress(normalized)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -474,10 +474,7 @@ func normalizeSearchResult(
 		if err != nil {
 			return gen.SearchResult{}, fmt.Errorf("database returned invalid search address: %w", err)
 		}
-		key, err = ChecksumAddress(address.String())
-		if err != nil {
-			return gen.SearchResult{}, err
-		}
+		key = address.Hex()
 	case gen.SearchResultKindBlock:
 		if hash, err := ethrpc.ParseHash(key); err == nil {
 			key = strings.ToLower(hash.String())
