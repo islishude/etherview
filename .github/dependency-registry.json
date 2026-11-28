@@ -456,21 +456,6 @@
           "count": 1
         },
         {
-          "path": ".github/scripts/make-targets.test.mjs",
-          "template": "          \"PREVIEW_GATEWAY_IMAGE=caddy:{{version}}-alpine\",",
-          "count": 1
-        },
-        {
-          "path": ".github/scripts/make-targets.test.mjs",
-          "template": "      ? [\"etherview:local\", \"caddy:{{version}}-alpine\", previewHelperImage, previewVerifierImage]",
-          "count": 1
-        },
-        {
-          "path": ".github/scripts/make-targets.test.mjs",
-          "template": "      assert.deepEqual(prebuilt.commands[1].args, [\"image\", \"inspect\", \"caddy:{{version}}-alpine\"]);",
-          "count": 1
-        },
-        {
           "path": "e2e/previewgateway/gateway_test.go",
           "template": "\t\timage = \"caddy:{{version}}-alpine\"",
           "count": 1

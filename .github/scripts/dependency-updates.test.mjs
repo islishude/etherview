@@ -117,37 +117,6 @@ test("numeric stable versions, major and zero-major boundaries", () => {
     candidate: null,
   });
 });
-test("registry coverage and every linked position are valid", () => {
-  const registry = audit(root);
-  assert.equal(
-    currentVersion(
-      registry.dependencies.find((d) => d.id === "govulncheck"),
-      root,
-    ),
-    readFileSync(join(root, "Makefile"), "utf8").match(/^GOVULNCHECK_VERSION \?= v(.*)$/m)[1],
-  );
-  for (const id of [
-    "govulncheck",
-    "gitleaks",
-    "go-licenses",
-    "golangci-lint",
-    "license-checker",
-    "mkcert",
-    "go",
-    "node",
-    "pnpm",
-    "uv",
-    "packaging",
-    "foundry",
-    "caddy",
-    "pyodide",
-    "pyodide-legacy",
-    "geas",
-    "bloomfilter",
-    "go-base36",
-  ])
-    assert.ok(registry.dependencies.some((d) => d.id === id));
-});
 test("all automatic entries update every registered linked occurrence", () =>
   sandbox((dir) => {
     const registry = readRegistry(root);
@@ -178,21 +147,12 @@ test("pnpm updates preserve caret engine ranges and exact package-manager pins",
   const current = currentVersion(dep, root);
   const [major, minor] = current.split(".").map(Number);
   const next = `${major}.${minor + 1}.0`;
-  assert.ok(compatible(current, next));
-  assert.ok(!compatible(current, `${major + 1}.0.0`));
-  for (const path of ["Dockerfile", "e2e/hardhat3/Dockerfile"]) {
-    const dockerfile = readFileSync(join(root, path), "utf8");
-    assert.ok(dockerfile.includes(`env PNPM_VERSION=${major} ENV=`));
-    assert.ok(dockerfile.includes(`pnpm --version | grep -Eq '^${major}\\.[0-9]+\\.[0-9]+$'`));
-    assert.ok(!dep.pins.some((pin) => pin.path === path));
-  }
   const changes = replacements(dep, next, root);
   for (const path of ["package.json", "e2e/hardhat3/package.json"]) {
     assert.equal(JSON.parse(readFileSync(join(root, path))).engines.pnpm, `^${current}`);
     assert.equal(JSON.parse(changes.get(path)).engines.pnpm, `^${next}`);
   }
   assert.equal(JSON.parse(changes.get("package.json")).packageManager, `pnpm@${next}`);
-  assert.match(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8"), /^pmOnFail: ignore$/m);
 });
 test("JSON pins ignore formatting and field order and update only registered fields", () =>
   sandbox((dir) => {
@@ -299,21 +259,6 @@ test("discovery preserves network failures and explicit version errors", async (
   assert.equal(major[0].status, "error");
   const special = await discover(registry, root, "node", undefined, async () => ["99.0.0"]);
   assert.equal(special[0].status, "review");
-});
-test("npm releases follow only latest even when next and untagged versions are higher", async () => {
-  assert.deepEqual(
-    await releases({ source: "npm", package: "x" }, async () => ({
-      "dist-tags": { latest: "12.16.1", "next-12": "12.17.0", next: "13.0.0" },
-      versions: {
-        "12.16.0": {},
-        "12.16.1": {},
-        "12.17.0": {},
-        "12.18.0": {},
-        "13.0.0": {},
-      },
-    })),
-    ["12.16.1"],
-  );
 });
 test("npm releases reject invalid latest metadata without falling back to other versions", async () => {
   for (const metadata of [

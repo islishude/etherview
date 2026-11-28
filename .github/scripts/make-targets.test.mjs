@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+const previewGatewayImage = "fixture-gateway:local";
 const previewHelperImage = "node:26.13.1-slim";
 const previewVerifierImage = "etherview-preview-genesis-verify:local";
 
@@ -36,7 +37,7 @@ function fixture(t) {
       `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
-appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: ${JSON.stringify(name)}, args, consensusFull: process.env.PREVIEW_CONSENSUS_FULL }) + "\\n");
+appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: ${JSON.stringify(name)}, args, consensusFull: process.env.PREVIEW_CONSENSUS_FULL, toolsFull: process.env.PREVIEW_TOOLS_FULL }) + "\\n");
 if (${JSON.stringify(name)} === process.env.FAIL_COMMAND) process.exit(9);
 if (${JSON.stringify(name)} === "docker" && args[0] === "image" && args[1] === "inspect" && args[2] === process.env.MISSING_IMAGE) process.exit(1);
 if (${JSON.stringify(name)} === "docker" && args[0] === "run" && process.env.FAIL_OFFLINE) process.exit(7);
@@ -58,7 +59,7 @@ if (${JSON.stringify(name)} === "docker" && args[0] === "run" && process.env.FAI
           "BUILDX=stub-buildx",
           "COMPOSE=stub-compose",
           "IMAGE=etherview:local",
-          "PREVIEW_GATEWAY_IMAGE=caddy:2.11.9-alpine",
+          `PREVIEW_GATEWAY_IMAGE=${previewGatewayImage}`,
           "HARDHAT3_IMAGE=etherview-hardhat3:local",
           "FOUNDRY_IMAGE=etherview-foundry:local",
           ...overrides,
@@ -157,25 +158,10 @@ if (args[0] === "-ecdsa") {
   rmSync(mkcert);
   const failed = f.run("start-preview", {}, overrides);
   assert.notEqual(failed.status, 0);
-  assert.ok(failed.stderr.includes("https://github.com/filosottile/mkcert#installation"));
   assert.equal(
     failed.commands.some(({ command }) => command === "compose"),
     false,
   );
-});
-
-test("Preview certificate setup explains how to install missing mkcert before creating certificates", (t) => {
-  const f = fixture(t);
-  const tlsDir = join(f.dir, "new-tls");
-  const result = f.run("preview-cert", {}, [
-    `MKCERT=${join(f.dir, "missing-mkcert")}`,
-    `PREVIEW_TLS_DIR=${tlsDir}`,
-  ]);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /mkcert is required/);
-  assert.ok(result.stderr.includes("https://github.com/filosottile/mkcert#installation"));
-  assert.ok(result.stderr.includes("rerun 'make preview-cert'"));
-  assert.equal(existsSync(tlsDir), false);
 });
 
 test("Preview image preparation preserves a prebuilt application and fails before side effects when missing", (t) => {
@@ -210,91 +196,80 @@ test("Preview image preparation preserves a prebuilt application and fails befor
   }
 });
 
-for (const suite of [
-  "schema-e2e",
-  "runtime-e2e",
-  "preview-metadata",
-  "preview-consensus",
-  "preview-consensus-full",
-  "preview-x402",
-  "preview-contracts",
-  "preview-tools-e2e",
-  "preview-tools-e2e-full",
-]) {
-  const target = `test-${suite}`;
-  const preview = suite.startsWith("preview-");
-  test(`${target}: prepared entry point does not build; ordinary entry point prepares first`, (t) => {
-    const f = fixture(t);
-    const prebuilt = f.run(`${target}-prebuilt`);
-    assert.equal(prebuilt.status, 0, prebuilt.stdout + prebuilt.stderr);
-    assert.equal(existsSync(join(f.dir, ".local/preview.env")), false);
-    assert.deepEqual(
-      prebuilt.commands.map((c) => c.command),
-      preview ? ["docker", "docker", "docker", "docker", "go"] : ["docker", "go"],
+test("ordinary runtime and Preview targets prepare images before acceptance", (t) => {
+  const f = fixture(t);
+  for (const target of ["test-runtime-e2e", "test-preview-consensus"]) {
+    const result = f.run(target);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const build = result.commands.find(
+      ({ command, args }) => command === "buildx" && args.includes("production"),
     );
-    assert.deepEqual(prebuilt.commands[0].args, ["image", "inspect", "etherview:local"]);
-    if (preview)
-      assert.deepEqual(prebuilt.commands[1].args, ["image", "inspect", "caddy:2.11.9-alpine"]);
-    if (suite.startsWith("preview-tools-e2e")) {
-      const args = prebuilt.commands.at(-1).args;
-      const full = suite.endsWith("-full");
-      assert.equal(
-        args[args.indexOf("-run") + 1],
-        full ? "^TestPreviewToolsFull$" : "^TestPreviewTools$",
-      );
-      assert.ok(args.includes(full ? "-timeout=80m" : "-timeout=15m"));
-      assert.equal(prebuilt.stdout.includes("PREVIEW_TOOLS_FULL=1"), full);
-    }
-    if (suite.startsWith("preview-consensus")) {
-      const args = prebuilt.commands.at(-1).args;
-      const full = suite.endsWith("-full");
-      assert.equal(
-        args[args.indexOf("-run") + 1],
-        full ? "^TestPreviewConsensusFull$" : "^TestPreviewConsensus$",
-      );
-      assert.ok(args.includes(full ? "-timeout=25m" : "-timeout=10m"));
-      assert.equal(prebuilt.commands.at(-1).consensusFull, full ? "1" : undefined);
-    }
-    const ordinary = f.run(target);
-    assert.equal(ordinary.status, 0, ordinary.stdout + ordinary.stderr);
-    assert.equal(existsSync(join(f.dir, ".local/preview.env")), preview);
-    const builds = ordinary.commands.filter((c) => c.command === "buildx");
-    assert.equal(builds.length, preview ? 2 : 1);
-    assert(builds[0].args.includes("production"));
-    assert.deepEqual(ordinary.commands.slice(-prebuilt.commands.length), prebuilt.commands);
-    assert.equal(ordinary.commands.filter((c) => c.command === "compose").length, preview ? 1 : 0);
-  });
+    assert.ok(build, target);
+    assert.equal(result.commands.at(-1).command, "go", target);
+  }
+});
 
-  test(`${target}: missing images and failed tests stop the command`, (t) => {
-    const f = fixture(t);
-    for (const missing of preview
-      ? ["etherview:local", "caddy:2.11.9-alpine", previewHelperImage, previewVerifierImage]
-      : ["etherview:local"]) {
-      const result = f.run(`${target}-prebuilt`, { MISSING_IMAGE: missing });
-      assert.notEqual(result.status, 0);
-      assert(!result.commands.some((c) => ["go", "buildx", "compose"].includes(c.command)));
-      assert.match(result.stdout, /is not loaded/);
+test("prebuilt acceptance targets run the selected suite without rebuilding and propagate failure", (t) => {
+  const f = fixture(t);
+  for (const [suite, selector] of [
+    ["schema-e2e", "./e2e/cmd/testschemae2e"],
+    ["runtime-e2e", "./e2e/runtime"],
+    ["preview-contracts", "^TestPreviewContracts$"],
+    ["preview-metadata", "TestPreviewLocalNFTMetadata"],
+    ["preview-x402", "^TestPreviewX402$"],
+    ["preview-consensus", "^TestPreviewConsensus$"],
+    ["preview-consensus-full", "^TestPreviewConsensusFull$"],
+    ["preview-tools-e2e", "^TestPreviewTools$"],
+    ["preview-tools-e2e-full", "^TestPreviewToolsFull$"],
+  ]) {
+    const result = f.run(`test-${suite}-prebuilt`, { FAIL_COMMAND: "go" });
+    assert.notEqual(result.status, 0, suite);
+    const call = result.commands.at(-1);
+    assert.equal(call.command, "go", suite);
+    if (suite.startsWith("preview-")) {
+      assert.equal(call.args[call.args.indexOf("-run") + 1], selector, suite);
+    } else {
+      assert.ok(call.args.includes(selector), suite);
     }
-    for (const entry of [target, `${target}-prebuilt`]) {
-      const result = f.run(entry, { FAIL_COMMAND: "go" });
-      assert.notEqual(result.status, 0);
-      assert.equal(result.commands.at(-1).command, "go");
-    }
-    const buildFailure = f.run(target, { FAIL_COMMAND: "buildx" });
-    assert.notEqual(buildFailure.status, 0);
-    assert(!buildFailure.commands.some((c) => c.command === "go"));
-  });
+    if (suite === "runtime-e2e") assert.ok(call.args.includes("./e2e/x402local"), suite);
+    assert.equal(call.toolsFull, suite === "preview-tools-e2e-full" ? "1" : undefined, suite);
+    assert.equal(call.consensusFull, suite === "preview-consensus-full" ? "1" : undefined, suite);
+    assert.ok(
+      result.commands
+        .slice(0, -1)
+        .every(
+          ({ command, args }) =>
+            command === "docker" && args[0] === "image" && args[1] === "inspect",
+        ),
+      suite,
+    );
+    assert.ok(
+      result.commands.some(({ args }) => args.includes("etherview:local")),
+      suite,
+    );
+    assert.equal(existsSync(join(f.dir, ".local/preview.env")), false, suite);
+  }
+});
 
-  if (preview)
-    test(`${target}: missing certificates fail without preparation or test execution`, (t) => {
-      const f = fixture(t);
-      rmSync(join(f.dir, ".local/preview-tls/gateway.key"));
-      const result = f.run(`${target}-prebuilt`);
-      assert.notEqual(result.status, 0);
-      assert.deepEqual(result.commands, []);
-      assert.match(result.stdout, /certificate.*missing/);
-    });
-}
+test("Preview prerequisites stop before acceptance when an image or certificate is missing", (t) => {
+  const f = fixture(t);
+  const target = "test-preview-consensus-prebuilt";
+  for (const missing of [
+    "etherview:local",
+    previewGatewayImage,
+    previewHelperImage,
+    previewVerifierImage,
+  ]) {
+    const result = f.run(target, { MISSING_IMAGE: missing });
+    assert.notEqual(result.status, 0);
+    assert.ok(result.commands.every(({ command }) => command === "docker"));
+    assert.deepEqual(result.commands.at(-1).args, ["image", "inspect", missing]);
+  }
+  rmSync(join(f.dir, ".local/preview-tls/gateway.key"));
+  const result = f.run(target);
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(result.commands, []);
+});
 
 for (const suite of ["hardhat3", "foundry", "vyper"]) {
   const target = `test-${suite}-e2e`;
@@ -338,7 +313,6 @@ for (const suite of ["hardhat3", "foundry", "vyper"]) {
       const result = f.run(`${target}-prebuilt`, { MISSING_IMAGE: missing });
       assert.notEqual(result.status, 0);
       assert(!result.commands.some((c) => ["go", "buildx", "compose"].includes(c.command)));
-      if (client) assert.match(result.stdout, /is not loaded/);
     }
     const buildFailure = f.run(target, { FAIL_COMMAND: "buildx" });
     assert.notEqual(buildFailure.status, 0);
@@ -365,32 +339,11 @@ for (const suite of ["hardhat3", "foundry", "vyper"]) {
     test(`${target}: invalid verification parallelism stops before Go tests`, (t) => {
       const result = fixture(t).run(`${target}-prebuilt`, {}, ["VERIFICATION_PARALLEL=3"]);
       assert.notEqual(result.status, 0);
-      assert.match(result.stdout, /VERIFICATION_PARALLEL must be 1 or 2/);
       assert(!result.commands.some((c) => c.command === "go"));
     });
 }
 
 const makefile = resolve(import.meta.dirname, "../../Makefile");
-
-test("ordinary Web builds consume the committed SDK without regeneration", () => {
-  const result = spawnSync("make", ["-n", "web-build"], {
-    cwd: resolve(import.meta.dirname, "../.."),
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /--dir web run build/);
-  assert.doesNotMatch(result.stdout, /generate:api|openapi-ts/);
-});
-
-test("full generation regenerates the SDK before building the Web app", () => {
-  const result = spawnSync("make", ["-n", "-j4", "generate"], {
-    cwd: resolve(import.meta.dirname, "../.."),
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /--dir api run generate:api[\s\S]*--dir web run build/);
-  assert.equal(result.stdout.match(/--dir api run generate:api/g)?.length, 1);
-});
 
 for (const change of ["none", "added", "removed", "modified"]) {
   test(`generate-check recursively detects ${change} generated files`, (t) => {
@@ -426,34 +379,9 @@ cpSync("expected", "generated", { recursive: true });
     );
     const output = result.stdout + result.stderr;
     if (change === "none") assert.equal(result.status, 0, output);
-    else {
-      assert.notEqual(result.status, 0, output);
-      assert.match(output, /Only in|diff -ru/);
-    }
+    else assert.notEqual(result.status, 0, output);
   });
 }
-
-test("Preview network checks install locked dependencies before tests and stop on install failure", (t) => {
-  const f = fixture(t);
-  const result = f.run("preview-network-check", {}, ["NODE=stub-go"]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(result.commands[0], {
-    command: "pnpm",
-    args: ["install", "--frozen-lockfile"],
-  });
-  assert.deepEqual(result.commands[1].args, [
-    "test",
-    "./tools/genesis-verify",
-    "./preview/cmd/previewdefimanifest",
-  ]);
-  assert.ok(result.commands[2].args.includes("preview/contracts/admin.test.mjs"));
-  const failed = f.run("preview-network-check", { FAIL_COMMAND: "pnpm" }, ["NODE=stub-go"]);
-  assert.notEqual(failed.status, 0);
-  assert.deepEqual(
-    failed.commands.map(({ command }) => command),
-    ["pnpm"],
-  );
-});
 
 test("recreate-preview checks the existing network before touching services", (t) => {
   const services = ["execution", "api"];

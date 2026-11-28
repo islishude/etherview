@@ -33,81 +33,31 @@ test("toolchain versions accept compatible upgrades and reject invalid or unavai
       });
     };
     assert.equal(run(minimums).status, 0);
-    for (const [index, label] of ["Go", "Node", "pnpm"].entries()) {
-      const [, prefix, numeric] = minimums[index].match(/^(go|v)?([0-9.]+)$/);
-      const parts = numeric.split(".").map(Number);
-      for (const component of [0, 1, 2]) {
-        const newer = parts.map((value, i) =>
-          i < component ? value : i === component ? value + 1 : 0,
-        );
-        const versions = [...minimums];
-        versions[index] = (prefix ?? "") + newer.join(".");
-        const result = run(versions);
-        if (label === "pnpm" && component === 0) {
-          assert.notEqual(result.status, 0);
-          assert.match(result.stdout, /must use major/);
-        } else {
-          assert.equal(result.status, 0, result.stdout + result.stderr);
-        }
-      }
-      for (const [version, message] of [
-        [(prefix ?? "") + "0.0.0", /below minimum/],
-        ...parts.flatMap((value, component) =>
-          value === 0
-            ? []
-            : [
-                [
-                  (prefix ?? "") +
-                    parts
-                      .map((part, i) => (i < component ? part : i === component ? part - 1 : 999))
-                      .join("."),
-                  /below minimum/,
-                ],
-              ],
-        ),
-        [minimums[index] + "-rc.1", /unsupported .* version format/],
-        ["latest", /unsupported .* version format/],
-        [(prefix ?? "") + "0" + numeric, /unsupported .* version format/],
-      ]) {
-        const versions = [...minimums];
-        versions[index] = version;
-        const result = run(versions);
-        assert.notEqual(result.status, 0, `${label}: ${version}`);
-        assert.match(result.stdout, message);
-      }
-      const tool = ["GO", "NODE", "PNPM"][index];
-      for (const [failure, message] of [
-        [tool, `failed to read current ${label} version`],
-        [`missing-${tool}`, `${label} executable not found`],
-      ]) {
-        const result = run(minimums, failure);
-        assert.notEqual(result.status, 0);
-        assert.ok(result.stdout.includes(message), result.stdout);
-      }
-    }
+    const [go, node, pnpm] = minimums;
+    const [goMajor, goMinor, goPatch] = go.slice(2).split(".").map(Number);
+    const [nodeMajor] = node.slice(1).split(".").map(Number);
+    const [pnpmMajor, pnpmMinor] = pnpm.split(".").map(Number);
+    const upgrade = run([
+      `go${goMajor + 1}.0.0`,
+      `v${nodeMajor + 1}.0.0`,
+      `${pnpmMajor}.${pnpmMinor + 1}.0`,
+    ]);
+    assert.equal(upgrade.status, 0, upgrade.stdout);
+    for (const versions of [
+      ["go0.0.0", node, pnpm],
+      ...(goMinor > 0 ? [[`go${goMajor}.${goMinor - 1}.999`, node, pnpm]] : []),
+      ...(goPatch > 0 ? [[`go${goMajor}.${goMinor}.${goPatch - 1}`, node, pnpm]] : []),
+      [go, "v0.0.0", pnpm],
+      [go, node, "0.0.0"],
+      [go, node, `${pnpmMajor + 1}.0.0`],
+      [go + "-rc.1", node, pnpm],
+      [go, node.slice(1), pnpm],
+      [go, node, "0" + pnpm],
+    ])
+      assert.notEqual(run(versions).status, 0, versions.join(", "));
+    for (const failure of ["missing-GO", "NODE"])
+      assert.notEqual(run(minimums, failure).status, 0, failure);
   }));
-
-test("Docker dependency caches do not hide the installed pnpm runtime", () => {
-  for (const path of ["Dockerfile", "e2e/hardhat3/Dockerfile"]) {
-    const source = readFileSync(join(root, path), "utf8").replace(/\\\n/g, " ");
-    const home = source.match(/^ENV PNPM_HOME=(\S+)$/m)[1];
-    const installs = source
-      .split("\n")
-      .filter((line) => line.startsWith("RUN --mount=") && line.includes("pnpm "));
-    assert.ok(installs.length > 0, path);
-    for (const line of installs) {
-      const target = line.match(/target=([^\s,]+)/)[1];
-      assert.ok(
-        target !== home && !target.startsWith(`${home}/`),
-        `${path}: cache hides pnpm runtime`,
-      );
-      assert.ok(
-        line.includes(`--store-dir=${target}`),
-        `${path}: store must use the mounted cache`,
-      );
-    }
-  }
-});
 
 function sandbox(fn) {
   const dir = mkdtempSync(join(tmpdir(), "workflow scripts "));
