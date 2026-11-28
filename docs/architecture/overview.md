@@ -40,6 +40,45 @@ on the writer. Verification workers own compiler execution; API processes admit
 and read jobs. Compiler catalogs, metadata sources and payment facilitators have
 separate bounded external-service contracts.
 
+## Code dependencies and state ownership
+
+An arrow in this graph means “imports”. The runtime graph above shows the
+direction in which data travels. The Go compiler checks package cycles.
+Use `go list -tags=integration,runtimee2e -f '{{.ImportPath}} {{join .Imports " "}}' ./...`
+to inspect the full Go dependency graph for the current checkout.
+
+```mermaid
+flowchart LR
+    App[app role builders] --> HTTP[httpapi]
+    App --> Query[query]
+    App --> State[state]
+    HTTP --> Contract[publicquery]
+    Query --> Contract
+    State --> Contract
+    State --> Catalog[catalog]
+    Catalog --> ABI[enrich ABI registry]
+    Query --> Bundle[chainbundle]
+    Sync[syncer] --> Bundle
+    Sync --> Input[chaininput]
+    Enrich[enrich workers] --> Input
+    Sync --> Events[events]
+    Metrics[observability] --> Events
+    Page[React routes] --> Component[shared components]
+    Page --> Client[browser API modules]
+    Client --> Generated[generated same-origin client]
+```
+
+| Change surface                        | Owner and permitted consumers                                                                                                                                                                                                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Execution facts and state acquisition | Sync pins the execution or Beacon endpoint and block identity. Readers and processors consume PostgreSQL facts and bounded, typed acquisition results. `chainbundle` owns receipt decoding and checks internal consistency.                                                     |
+| Publication, jobs and caches          | The PostgreSQL writer commits canonicality, leases, publication and outbox records. Reader projections, Redis, NATS and trace caches consume those facts. PostgreSQL manifests authorize optional durable blob bodies.                                                          |
+| SQL and domain values                 | sqlc generates typed requests and rows from `internal/db/queries`. The `internal/db` package owns pgx binding and exact numeric text conversion. Domain readers own nullability, range and integrity errors.                                                                    |
+| HTTP and identity                     | OpenAPI generates Go and TypeScript wire contracts. `httpapi` maps domain outcomes to transport responses. `auth` owns API key wire and storage rules, `userauth` owns SIWE/session lifecycle, and `billing` owns prepaid credit and settlement.                                |
+| Configuration and network access      | `config` loads defaults, YAML and role-scoped overrides. `components` parses role selections. `netpolicy` owns shared network predicates. Each adapter retains its protocol, credential and retry constraints.                                                                  |
+| Errors and observability              | The producer classifies failures. `ethrpc` classifies RPC responses, and `events` owns persisted sync safety codes. The sync loop, writer and metrics consume those codes. Metrics and logs carry bounded diagnostics.                                                          |
+| Browser views and state               | Routes compose shared components and domain views. React Query owns request caching, the route owns navigation and cursor history, and the session provider owns browser identity. Shared labels belong to i18n. The design guide and shared UI components govern presentation. |
+| Build and verification                | Go embeds the Vite-built SPA. Isolated compilers execute verification jobs. The Makefile selects generation, depguard, Oxlint, Vitest, Playwright and managed PostgreSQL/Compose checks. The testing guide defines what each gate establishes.                                  |
+
 ## Chain Correctness
 
 Each deployment binds chain ID and genesis hash. Blocks retain immutable hash

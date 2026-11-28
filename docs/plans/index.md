@@ -72,7 +72,7 @@ request billing) was replaced by P60/ADR-0044. Neither has active work.
 Never renumber or reuse an allocated ID, including removed items. Allocate a
 new item only when the planning threshold is met, above both the watermark
 below and every item currently in its plan. Advance the watermark in the same
-change. New plan IDs start at P80; all lower gaps and retired prefixes stay reserved.
+change. New plan IDs start at P81; all lower gaps and retired prefixes stay reserved.
 
 | Plan          | Highest allocated task number |
 | ------------- | ----------------------------- |

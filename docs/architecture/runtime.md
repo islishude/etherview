@@ -17,6 +17,9 @@ Etherview is a modular monolith packaged as one Go binary. Components are
 selected by roles and are instantiated identically whether all roles share one
 process or run in separate deployments.
 
+Role selection and parsing live in `internal/components`. Configuration, CLI and
+assembly consume the same roles.
+
 The feature-aware production component manifest is executable architecture:
 startup compares it with the exact deduplicated keys registered by the runtime.
 The parity suite also proves that `roles=all` is the union of the split-role
@@ -53,7 +56,8 @@ write.
 Public read errors, cursor encoding, core reader/status interfaces, and atomic
 home snapshot state live in transport-independent `internal/publicquery`.
 `internal/query` and `internal/state` cannot import `internal/httpapi`;
-`internal/query` also cannot import the enrichment worker package. Shared ABI
+`internal/query` also cannot import the enrichment worker package. The exact-state reader
+shares the public contracts directly and cannot import the concrete query reader. Shared ABI
 provenance/confidence, exact verified calldata, proxy/Diamond vocabulary, and
 durable stage/replay/enqueue identities live in `internal/abicontract`,
 `internal/abicalldata`, `internal/proxycontract`, and
