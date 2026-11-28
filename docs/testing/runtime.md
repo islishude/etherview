@@ -84,12 +84,9 @@
   without exposing the key to worker roles or depending on the local mkcert
   trust store.
   A bounded test-only Go RPC adapter removes the orphan `blobGasPrice` field
-  emitted by Anvil when `blobGasUsed` is absent. Anvil
-  can also omit geth-style prestate fields for cleared delegation code,
-  implicit delegated authority code, and the executed delegate account. The
-  adapter normalizes only the explicit clearing post-state gap; it deliberately
-  does not add authority or delegate code to transaction prestate. The runtime
-  therefore exercises `abi@5` recovery from the exact root Trace and prior
+  emitted by Anvil when `blobGasUsed` is absent. Raw transaction prestate
+  and post-state from the pinned node exercise EIP-7702 delegation clearing
+  and `abi@5` recovery from the exact root trace and prior
   canonical code observations. Both monolith and the seven-role topology assert that the
   adapter observed `debug_traceBlockByHash` and no `debug_traceTransaction`
   calls. Complete provider observations pass through unchanged, so production

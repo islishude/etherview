@@ -210,39 +210,6 @@ func TestProductionComposeRuntimeE2E(t *testing.T) {
 	}
 }
 
-func TestNormalizeAnvilClearedDelegations(t *testing.T) {
-	payload := map[string]any{
-		"jsonrpc": "2.0",
-		"result": map[string]any{
-			"pre": map[string]any{
-				"0x0000000000000000000000000000000000000001": map[string]any{
-					"nonce": "0x2", "code": "0xef01000000000000000000000000000000000000000002",
-				},
-				"0x0000000000000000000000000000000000000003": map[string]any{
-					"nonce": "0x2", "code": "0x6000",
-				},
-			},
-			"post": map[string]any{
-				"0x0000000000000000000000000000000000000001": map[string]any{"nonce": "0x3"},
-				"0x0000000000000000000000000000000000000003": map[string]any{"nonce": "0x3"},
-			},
-		},
-	}
-	if got := normalizeAnvilClearedDelegations(payload); got != 1 {
-		t.Fatalf("normalized cleared delegations = %d, want 1", got)
-	}
-	result := payload["result"].(map[string]any)
-	post := result["post"].(map[string]any)
-	cleared := post["0x0000000000000000000000000000000000000001"].(map[string]any)
-	if cleared["code"] != "0x" {
-		t.Fatalf("cleared delegation post-state = %#v", cleared)
-	}
-	ordinary := post["0x0000000000000000000000000000000000000003"].(map[string]any)
-	if _, present := ordinary["code"]; present {
-		t.Fatalf("ordinary account post-state was changed: %#v", ordinary)
-	}
-}
-
 func TestRuntimeTLSKeyPairPermissions(t *testing.T) {
 	certificateFile, keyFile, _ := writeRuntimeTLSKeyPair(t)
 	for _, filename := range []string{certificateFile, keyFile} {
@@ -543,9 +510,6 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 		h.fixture.finalHash = finalBlock.Hash
 		h.fixture.finalHeight = mustDecodeUint64(t, finalBlock.Number)
 		h.waitCanonical(ctx, h.fixture.finalHeight, h.fixture.finalHash)
-		if h.rpcProxy.clearedDelegation.Load() == 0 {
-			t.Fatal("RPC fixture adapter did not normalize Anvil's cleared delegation post-state")
-		}
 		if clearingReceipt := h.waitReceipt(ctx, h.fixture.clearingHash); clearingReceipt.Status != "0x1" {
 			t.Fatalf("clearing receipt status = %s, want 0x1", clearingReceipt.Status)
 		}
@@ -1772,7 +1736,6 @@ type receiptProxy struct {
 	listener          net.Listener
 	server            *http.Server
 	client            *http.Client
-	clearedDelegation atomic.Uint64
 	blockTraceCalls   atomic.Uint64
 	transactionTraces atomic.Uint64
 	ensOffline        atomic.Bool
@@ -1886,7 +1849,6 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	normalizeAnvilReceipts(payload)
-	p.clearedDelegation.Add(normalizeAnvilClearedDelegations(payload))
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		http.Error(writer, "encode normalized JSON-RPC response", http.StatusBadGateway)
@@ -1894,44 +1856,6 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 	}
 	writer.Header().Set("Content-Type", "application/json")
 	_, _ = writer.Write(encoded)
-}
-
-func normalizeAnvilClearedDelegations(value any) uint64 {
-	switch typed := value.(type) {
-	case []any:
-		var normalized uint64
-		for _, item := range typed {
-			normalized += normalizeAnvilClearedDelegations(item)
-		}
-		return normalized
-	case map[string]any:
-		var normalized uint64
-		pre, hasPre := typed["pre"].(map[string]any)
-		post, hasPost := typed["post"].(map[string]any)
-		if hasPre && hasPost {
-			for address, preValue := range pre {
-				preAccount, preOK := preValue.(map[string]any)
-				postAccount, postOK := post[address].(map[string]any)
-				code, hasCode := preAccount["code"].(string)
-				_, postHasCode := postAccount["code"]
-				_, postHasNonce := postAccount["nonce"]
-				if preOK && postOK && hasCode && strings.HasPrefix(strings.ToLower(code), "0xef0100") &&
-					!postHasCode && postHasNonce {
-					// Anvil can omit code when a Prague authorization clears
-					// delegation. geth's diffMode contract uses an explicit empty
-					// value for a changed scalar, so normalize only this fixture gap.
-					postAccount["code"] = "0x"
-					normalized++
-				}
-			}
-		}
-		for _, item := range typed {
-			normalized += normalizeAnvilClearedDelegations(item)
-		}
-		return normalized
-	default:
-		return 0
-	}
 }
 
 func normalizeAnvilReceipts(value any) uint64 {
