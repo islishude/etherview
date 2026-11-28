@@ -67,7 +67,7 @@ func fetchTokenInputs(ctx context.Context, endpoint *ethrpc.Endpoint, ref Canoni
 		return nil, stateUnavailable(err)
 	}
 	for i, elem := range batch {
-		if elem.Error != nil && nftExecutionReverted(elem.Error) && catalogStandard(arg[i*tokenCandidateBytes]) == standardERC721 {
+		if elem.Error != nil && ethrpc.IsExecutionReverted(elem.Error) && catalogStandard(arg[i*tokenCandidateBytes]) == standardERC721 {
 			values[i] = tokenResult{Reverted: true}
 		} else if elem.Error != nil || len(values[i].Value) != 32 {
 			return nil, stateUnavailable(elem.Error)

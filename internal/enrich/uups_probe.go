@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/google/uuid"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/ethrpc"
 )
 
 type uupsProbeState string
@@ -198,7 +199,7 @@ func callDirectUUPSProbe(
 	request := map[string]any{"to": address, "data": hexutil.Bytes(input)}
 	var encoded hexutil.Bytes
 	if err := caller.CallContext(ctx, &encoded, "eth_call", request, blockReference); err != nil {
-		if executionReverted(err) {
+		if ethrpc.IsExecutionReverted(err) {
 			return nil, false, nil
 		}
 		return nil, false, exactStateRPCError(ctx, "eth_call", err)

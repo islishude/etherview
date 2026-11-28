@@ -13,7 +13,7 @@ func IsExecutionReverted(err error) bool {
 		return false
 	}
 	message := strings.ToLower(rpcError.Error())
-	return rpcError.ErrorCode() == 3 || strings.Contains(message, "execution reverted") || strings.Contains(message, "revert")
+	return rpcError.ErrorCode() == 3 || strings.Contains(message, "revert")
 }
 
 func IsExactStateUnavailable(err error) bool {

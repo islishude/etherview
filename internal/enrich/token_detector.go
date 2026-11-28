@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/big"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -398,7 +397,7 @@ func (detector *RPCTokenDetector) callData(
 		blockReference,
 	)
 	if err != nil {
-		if executionReverted(err) {
+		if ethrpc.IsExecutionReverted(err) {
 			return nil, false, nil
 		}
 		return nil, false, exactStateRPCError(ctx, "eth_call", err)
@@ -408,17 +407,6 @@ func (detector *RPCTokenDetector) callData(
 		return nil, false, nil
 	}
 	return output, true, nil
-}
-
-func executionReverted(err error) bool {
-	var rpcError rpc.Error
-	if !errors.As(err, &rpcError) {
-		return false
-	}
-	message := strings.ToLower(rpcError.Error())
-	return rpcError.ErrorCode() == 3 ||
-		strings.Contains(message, "execution reverted") ||
-		strings.Contains(message, "revert")
 }
 
 func classifyToken(evidence TokenLogEvidence, probes tokenProbeResults) (TokenStandard, Confidence) {

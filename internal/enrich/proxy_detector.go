@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/proxycontract"
 )
 
@@ -831,7 +832,7 @@ func (detectionContext *ProxyDetectionContext) Call(
 	if err := detectionContext.caller.CallContext(
 		ctx, &encoded, "eth_call", request, detectionContext.blockReference(),
 	); err != nil {
-		if executionReverted(err) {
+		if ethrpc.IsExecutionReverted(err) {
 			result := ProxyCallResult{Error: "execution_reverted"}
 			detectionContext.memo.mu.Lock()
 			detectionContext.memo.calls[key] = result

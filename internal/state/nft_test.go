@@ -58,10 +58,15 @@ func TestERC721OwnerObservationUsesExactBlockHashAndABI(t *testing.T) {
 func TestERC721OwnerRevertIsExactNotFound(t *testing.T) {
 	t.Parallel()
 	contract, _ := ethrpc.ParseAddress("0x1111111111111111111111111111111111111111")
-	service := &testStateRPC{err: &testRPCError{code: 3, message: "execution reverted"}}
-	observation, err := callERC721Owner(t.Context(), newTestStateEndpoint(t, service), CanonicalRef{Number: 1, Hash: testStateHash(1)}, contract, big.NewInt(1))
-	if err != nil || observation.Exists || observation.Owner != "" || observation.Confidence != catalog.NFTStateConfidenceRPCExact {
-		t.Fatalf("observation=%+v error=%v", observation, err)
+	for _, rpcErr := range []*testRPCError{
+		{code: 3, message: "contract failed"},
+		{code: -32000, message: "VM REVERT"},
+	} {
+		service := &testStateRPC{err: rpcErr}
+		observation, err := callERC721Owner(t.Context(), newTestStateEndpoint(t, service), CanonicalRef{Number: 1, Hash: testStateHash(1)}, contract, big.NewInt(1))
+		if err != nil || observation.Exists || observation.Owner != "" || observation.Confidence != catalog.NFTStateConfidenceRPCExact {
+			t.Fatalf("RPC error %v: observation=%+v error=%v", rpcErr, observation, err)
+		}
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -268,7 +267,7 @@ func erc721OwnerCallData(tokenID *big.Int) []byte {
 
 func decodeERC721Owner(result []byte, err error) (catalog.NFTOwnerObservation, error) {
 	if err != nil {
-		if nftExecutionReverted(err) {
+		if ethrpc.IsExecutionReverted(err) {
 			return catalog.NFTOwnerObservation{Confidence: catalog.NFTStateConfidenceRPCExact}, nil
 		}
 		return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
@@ -357,7 +356,7 @@ func callNFTBalanceBatch(
 	}
 	values := make([]tokenResult, len(missing))
 	for i, elem := range elements {
-		if elem.Error != nil && !nftExecutionReverted(elem.Error) {
+		if elem.Error != nil && !ethrpc.IsExecutionReverted(elem.Error) {
 			return nil, nftRPCUnavailable()
 		}
 		values[i] = tokenResult{Value: rpcResults[i], Reverted: elem.Error != nil}
@@ -425,15 +424,6 @@ func fixedNFTCall(
 
 func fixedNFTCallObject(contract common.Address, callData []byte) map[string]any {
 	return map[string]any{"to": contract, "data": hexutil.Bytes(callData)}
-}
-
-func nftExecutionReverted(err error) bool {
-	var rpcError rpc.Error
-	if !errors.As(err, &rpcError) {
-		return false
-	}
-	message := strings.ToLower(rpcError.Error())
-	return rpcError.ErrorCode() == 3 || strings.Contains(message, "execution reverted") || strings.Contains(message, "revert")
 }
 
 func nftRPCUnavailable() error {
