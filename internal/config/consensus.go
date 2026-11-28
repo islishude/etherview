@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/islishude/etherview/internal/components"
 )
 
 type ConsensusConfig struct {
@@ -44,14 +46,14 @@ func validateConsensusConfig(c Config) error {
 	if !v.Enabled {
 		return nil
 	}
-	roles, err := NormalizeRoles(c.Runtime.Roles)
+	roles, err := components.ParseRoles(c.Runtime.Roles)
 	if err != nil {
 		return err
 	}
 	if v.PollInterval < time.Second || v.PollInterval > time.Hour || v.RequestTimeout < time.Second || v.RequestTimeout > time.Minute || v.WorkerCount < 1 || v.WorkerCount > 16 || v.MaxResponseBytes < 1<<20 || v.MaxResponseBytes > 128<<20 {
 		return errors.New("consensus limits are outside supported bounds")
 	}
-	if slices.Contains(roles, "sync") {
+	if slices.Contains(roles, components.RoleSync) {
 		u, parseErr := url.Parse(v.URL)
 		if parseErr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return errors.New("consensus.url must be an HTTP(S) URL without credentials, query or fragment")
@@ -65,7 +67,7 @@ func validateConsensusConfig(c Config) error {
 			}
 		}
 	}
-	if v.Blobs.Enabled && (slices.Contains(roles, "api") || slices.Contains(roles, "enrich") || slices.Contains(roles, "sync")) {
+	if v.Blobs.Enabled && (slices.Contains(roles, components.RoleAPI) || slices.Contains(roles, components.RoleEnrich) || slices.Contains(roles, components.RoleSync)) {
 		b := v.Blobs
 		u, parseErr := url.Parse(b.Endpoint)
 		if parseErr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || b.Bucket == "" || b.Bucket == c.Adapters.S3Bucket {
@@ -103,7 +105,7 @@ func applyConsensusEnvironment(c *Config, lookup func(string) (string, bool), re
 	if err := setBool(lookup, "CONSENSUS_BLOBS_ENABLED", &v.Blobs.Enabled); err != nil {
 		return err
 	}
-	roles, err := NormalizeRoles(c.Runtime.Roles)
+	roles, err := components.ParseRoles(c.Runtime.Roles)
 	if err != nil {
 		return err
 	}
@@ -119,11 +121,11 @@ func applyConsensusEnvironment(c *Config, lookup func(string) (string, bool), re
 	if err := setInt64(lookup, "CONSENSUS_MAX_RESPONSE_BYTES", &v.MaxResponseBytes); err != nil {
 		return err
 	}
-	if !slices.Contains(roles, "sync") {
+	if !slices.Contains(roles, components.RoleSync) {
 		v.URL = ""
 		v.Headers = nil
 	}
-	if v.Enabled && slices.Contains(roles, "sync") {
+	if v.Enabled && slices.Contains(roles, components.RoleSync) {
 		address, e := lookupValueOrFile("CONSENSUS_URL", lookup, readFile)
 		if e != nil {
 			return e
@@ -141,7 +143,7 @@ func applyConsensusEnvironment(c *Config, lookup func(string) (string, bool), re
 			}
 		}
 	}
-	if v.Blobs.Enabled && (slices.Contains(roles, "api") || slices.Contains(roles, "enrich") || slices.Contains(roles, "sync")) {
+	if v.Blobs.Enabled && (slices.Contains(roles, components.RoleAPI) || slices.Contains(roles, components.RoleEnrich) || slices.Contains(roles, components.RoleSync)) {
 		for key, target := range map[string]*string{"ENDPOINT": &v.Blobs.Endpoint, "BUCKET": &v.Blobs.Bucket, "REGION": &v.Blobs.Region, "ACCESS_KEY": &v.Blobs.AccessKey, "SECRET_KEY": &v.Blobs.SecretKey, "SESSION_TOKEN": &v.Blobs.SessionToken} {
 			value, e := lookupValueOrFile("CONSENSUS_BLOBS_"+key, lookup, readFile)
 			if e != nil {

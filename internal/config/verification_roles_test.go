@@ -4,10 +4,16 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/islishude/etherview/internal/components"
 )
 
 func TestVerificationCredentialRoleScope(t *testing.T) {
-	for _, role := range allowedRoles {
+	roles, err := components.ParseRoles([]string{"all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range roles.Names() {
 		t.Run(role, func(t *testing.T) {
 			cfg := Default()
 			cfg.Security.APIKeyPepper = strings.Repeat("c", 32)

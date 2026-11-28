@@ -11,33 +11,9 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
-)
 
-func TestNormalizeRoles(t *testing.T) {
-	t.Parallel()
-	got, err := NormalizeRoles([]string{"trace,api", "api"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"api", "trace"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-	all, err := NormalizeRoles([]string{"all"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(all, allowedRoles) {
-		t.Fatalf("all expanded to %v", all)
-	}
-	if _, err := NormalizeRoles([]string{"api", "unknown"}); err == nil {
-		t.Fatal("expected unknown role error")
-	}
-	if _, err := NormalizeRoles([]string{"verify"}); err == nil ||
-		!strings.Contains(err.Error(), "use the verification role") {
-		t.Fatalf("removed verify role error = %v", err)
-	}
-}
+	"github.com/islishude/etherview/internal/components"
+)
 
 func TestDefaultCompilerCatalogUsesAutomaticSolidityPlatform(t *testing.T) {
 	t.Parallel()
@@ -807,7 +783,7 @@ func TestENSCurrentChainEnvironment(t *testing.T) {
 	if !cfg.Features.ENS || cfg.ENS.Manifest != "/ens/current.json" || len(cfg.ENS.Gateways) != 2 {
 		t.Fatal(cfg.ENS)
 	}
-	if _, e := NormalizeRoles([]string{"ens"}); e == nil {
+	if _, e := components.ParseRoles([]string{"ens"}); e == nil {
 		t.Fatal("removed ENS role accepted")
 	}
 }

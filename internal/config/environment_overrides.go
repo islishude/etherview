@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/islishude/etherview/internal/components"
 )
 
 func applyRoleEnvironment(cfg *Config, lookup func(string) (string, bool), forcedRoles []string) (bool, error) {
@@ -55,11 +57,11 @@ func applyRoleEnvironment(cfg *Config, lookup func(string) (string, bool), force
 	} else if value, ok := lookup(envPrefix + "ROLES"); ok {
 		cfg.Runtime.Roles = strings.Split(value, ",")
 	}
-	roles, err := NormalizeRoles(cfg.Runtime.Roles)
+	roles, err := components.ParseRoles(cfg.Runtime.Roles)
 	if err != nil {
 		return false, err
 	}
-	apiRole := slices.Contains(roles, "api")
+	apiRole := slices.Contains(roles, components.RoleAPI)
 	return apiRole, nil
 }
 
@@ -84,8 +86,8 @@ func applySecretEnvironment(cfg *Config, lookup func(string) (string, bool), rea
 	if err := setBool(lookup, "PUSH_UNSAFE_ALLOW_PRIVATE_NETWORKS", &cfg.Push.UnsafeAllowPrivateNetworks); err != nil {
 		return err
 	}
-	roles, _ := NormalizeRoles(cfg.Runtime.Roles)
-	if cfg.Push.Enabled && slices.Contains(roles, "maintenance") {
+	roles, _ := components.ParseRoles(cfg.Runtime.Roles)
+	if cfg.Push.Enabled && slices.Contains(roles, components.RoleMaintenance) {
 		key, err := lookupValueOrFile("PUSH_PRIVATE_KEY", lookup, readFile)
 		if err != nil {
 			return err
@@ -127,7 +129,7 @@ func applySecretEnvironment(cfg *Config, lookup func(string) (string, bool), rea
 	if value, ok := lookup(envPrefix + "WALLET_ADD_CHAIN_ICON_URLS"); ok {
 		cfg.Wallet.AddChain.IconURLs = splitCSV(value)
 	}
-	if apiRole || slices.Contains(roles, "verification") {
+	if apiRole || slices.Contains(roles, components.RoleVerification) {
 		pepper, err := lookupValueOrFile("API_KEY_PEPPER", lookup, readFile)
 		if err != nil {
 			return err
@@ -549,11 +551,11 @@ func applyBooleanEnvironment(cfg *Config, lookup func(string) (string, bool)) er
 }
 
 func applyRPCEnvironment(cfg *Config, lookup func(string) (string, bool), readFile func(string) ([]byte, error), _ bool) error {
-	roles, err := NormalizeRoles(cfg.Runtime.Roles)
+	roles, err := components.ParseRoles(cfg.Runtime.Roles)
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(roles, "sync") {
+	if !slices.Contains(roles, components.RoleSync) {
 		cfg.RPC.Endpoints = nil
 		return nil
 	}

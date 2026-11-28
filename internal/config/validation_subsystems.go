@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/islishude/etherview/internal/components"
 	"github.com/islishude/etherview/internal/netpolicy"
 )
 
@@ -270,8 +271,8 @@ func validateFeatureSecurityConfig(c Config) error {
 	if c.Security.PublicVerification && !c.Features.Verification {
 		errs = append(errs, errors.New("public verification requires features.verification"))
 	}
-	roles, _ := NormalizeRoles(c.Runtime.Roles)
-	needsPepper := slices.Contains(roles, "api") || (slices.Contains(roles, "verification") && c.Features.Sourcify)
+	roles, _ := components.ParseRoles(c.Runtime.Roles)
+	needsPepper := slices.Contains(roles, components.RoleAPI) || (slices.Contains(roles, components.RoleVerification) && c.Features.Sourcify)
 	if c.Security.PublicVerification && needsPepper && len(c.Security.APIKeyPepper) < 32 {
 		errs = append(errs, errors.New("public verification requires API key authentication"))
 	}
@@ -444,6 +445,6 @@ func validateAdapterConfig(c Config) error {
 }
 
 func validateConfiguredRoles(roles []string) error {
-	_, err := NormalizeRoles(roles)
+	_, err := components.ParseRoles(roles)
 	return err
 }

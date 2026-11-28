@@ -14,49 +14,6 @@ import (
 	"time"
 )
 
-var allowedRoles = []string{"api", "sync", "enrich", "trace", "metadata", "maintenance", "verification"}
-
-// NormalizeRoles validates roles, expands all, removes duplicates, and returns
-// roles in stable architectural order.
-func NormalizeRoles(input []string) ([]string, error) {
-	if len(input) == 0 {
-		return nil, errors.New("runtime.roles cannot be empty")
-	}
-	wanted := make(map[string]bool, len(input))
-	for _, raw := range input {
-		for role := range strings.SplitSeq(raw, ",") {
-			role = strings.ToLower(strings.TrimSpace(role))
-			if role == "" {
-				continue
-			}
-			if role == "all" {
-				for _, item := range allowedRoles {
-					wanted[item] = true
-				}
-				continue
-			}
-			if role == "verify" {
-				return nil, errors.New(`runtime role "verify" was removed; use the verification role`)
-			}
-			known := slices.Contains(allowedRoles, role)
-			if !known {
-				return nil, fmt.Errorf("unsupported runtime role %q", role)
-			}
-			wanted[role] = true
-		}
-	}
-	if len(wanted) == 0 {
-		return nil, errors.New("runtime.roles cannot be empty")
-	}
-	out := make([]string, 0, len(wanted))
-	for _, role := range allowedRoles {
-		if wanted[role] {
-			out = append(out, role)
-		}
-	}
-	return out, nil
-}
-
 func applyEnvironment(cfg *Config, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) error {
 	return applyEnvironmentForRoles(cfg, lookup, readFile, nil)
 }

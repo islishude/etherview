@@ -6,15 +6,12 @@ import (
 )
 
 func componentRoles(names []string) ([]components.Role, map[components.Role]bool, error) {
-	normalized, err := config.NormalizeRoles(names)
+	roles, err := components.ParseRoles(names)
 	if err != nil {
 		return nil, nil, err
 	}
-	roles := make([]components.Role, 0, len(normalized))
-	set := make(map[components.Role]bool, len(normalized))
-	for _, name := range normalized {
-		role := components.Role(name)
-		roles = append(roles, role)
+	set := make(map[components.Role]bool, len(roles))
+	for _, role := range roles {
 		set[role] = true
 	}
 	return roles, set, nil

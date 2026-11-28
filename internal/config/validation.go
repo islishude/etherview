@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/components"
 	"github.com/islishude/etherview/internal/etherscanops"
 	"github.com/islishude/etherview/internal/netpolicy"
 )
@@ -101,7 +102,7 @@ func validateERC4337Config(cfg Config) error {
 // Load deliberately does not require them so doctor and config tooling can
 // report all missing values in one pass.
 func (c Config) ValidateForRoles(roles []string) error {
-	normalized, err := NormalizeRoles(roles)
+	normalized, err := components.ParseRoles(roles)
 	if err != nil {
 		return err
 	}
@@ -120,18 +121,18 @@ func (c Config) ValidateForRoles(roles []string) error {
 	needsVerificationWorker := false
 	needsVerificationReadAuth := false
 	needsAPI := false
-	metadataOnly := len(normalized) == 1 && normalized[0] == "metadata" && c.Features.NFTMetadata
+	metadataOnly := len(normalized) == 1 && normalized[0] == components.RoleMetadata && c.Features.NFTMetadata
 	for _, role := range normalized {
-		if role == "sync" {
+		if role == components.RoleSync {
 			needsRPC = true
 		}
-		if role == "verification" && c.Features.Verification {
+		if role == components.RoleVerification && c.Features.Verification {
 			needsVerificationWorker = true
 		}
-		if role == "api" && c.Features.Verification {
+		if role == components.RoleAPI && c.Features.Verification {
 			needsVerificationReadAuth = true
 		}
-		if role == "api" {
+		if role == components.RoleAPI {
 			needsAPI = true
 		}
 	}
@@ -198,7 +199,7 @@ func (c Config) ValidateForRoles(roles []string) error {
 			errs = append(errs, errors.New("API role x402 billing requires facilitator_allowed_cidrs"))
 		}
 	}
-	if slices.Contains(normalized, "enrich") && c.Features.ENS && strings.TrimSpace(c.ENS.Manifest) == "" {
+	if slices.Contains(normalized, components.RoleEnrich) && c.Features.ENS && strings.TrimSpace(c.ENS.Manifest) == "" {
 		errs = append(errs, errors.New("enrich ENS requires ens.manifest"))
 	}
 

@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/islishude/etherview/internal/components"
 	"github.com/islishude/etherview/internal/config"
 )
 
@@ -132,10 +133,11 @@ func (p Program) runServe(ctx context.Context, args []string) error {
 		return err
 	}
 	roles := cfg.Runtime.Roles
-	normalized, err := config.NormalizeRoles(roles)
+	selection, err := components.ParseRoles(roles)
 	if err != nil {
 		return err
 	}
+	normalized := selection.Names()
 	if err := cfg.ValidateForRoles(normalized); err != nil {
 		return err
 	}
@@ -157,10 +159,11 @@ func (p Program) runDoctor(ctx context.Context, args []string, stdout io.Writer)
 	if err := p.configureLogging(cfg.Observability); err != nil {
 		return err
 	}
-	roles, err := config.NormalizeRoles(cfg.Runtime.Roles)
+	selection, err := components.ParseRoles(cfg.Runtime.Roles)
 	if err != nil {
 		return err
 	}
+	roles := selection.Names()
 	roleErr := cfg.ValidateForRoles(roles)
 	checkErr := roleErr
 	if roleErr == nil {

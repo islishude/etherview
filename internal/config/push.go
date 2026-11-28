@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/islishude/etherview/internal/components"
 )
 
 func validatePushConfig(c Config) error {
@@ -31,8 +33,8 @@ func validatePushConfig(c Config) error {
 	if !allowedContact {
 		return errors.New("push contact must be mailto or HTTPS")
 	}
-	roles, _ := NormalizeRoles(c.Runtime.Roles)
-	if slices.Contains(roles, "maintenance") {
+	roles, _ := components.ParseRoles(c.Runtime.Roles)
+	if slices.Contains(roles, components.RoleMaintenance) {
 		raw, e := base64.RawURLEncoding.DecodeString(c.Push.PrivateKey)
 		if e != nil {
 			return errors.New("push private key is invalid")

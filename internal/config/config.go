@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/islishude/etherview/internal/billing/paymentoption"
+	"github.com/islishude/etherview/internal/components"
 	"io"
 	"os"
 	"time"
@@ -551,11 +552,11 @@ type Overrides struct {
 func LoadWithOverrides(path string, overrides Overrides) (Config, error) {
 	var forcedRoles []string
 	if overrides.Roles != nil {
-		normalized, err := NormalizeRoles(overrides.Roles)
+		normalized, err := components.ParseRoles(overrides.Roles)
 		if err != nil {
 			return Config{}, err
 		}
-		forcedRoles = normalized
+		forcedRoles = normalized.Names()
 	}
 	return load(path, forcedRoles, overrides)
 }
