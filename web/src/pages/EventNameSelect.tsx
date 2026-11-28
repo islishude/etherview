@@ -118,9 +118,7 @@ function EventOptions({
     }, 250);
     return () => clearTimeout(timer);
   }, [search, composing]);
-  const pager = useCursorHistory(
-    `address-log-events:${address}:${JSON.stringify(range)}:${name}`,
-  );
+  const pager = useCursorHistory(`address-log-events:${address}:${JSON.stringify(range)}:${name}`);
   const events = useAddressLogEvents(address, name, range, pager.request);
   const reset = () => {
     input.current?.focus();
