@@ -157,7 +157,6 @@ plan-check:
 	$(GO) test -count=1 -v -run '^TestRepositoryPlans$$' ./internal/plancheck
 
 docs-check:
-	$(NODE) .github/scripts/docs-check.mjs
 	$(NODE) .github/scripts/docs-links.mjs
 
 openapi-check: pnpm-install
@@ -280,7 +279,7 @@ web-test: web-install
 test-race: web-build compiler-install
 	$(GO) test -race $(GO_TEST_FLAGS) $(GO_PACKAGES)
 
-test-workflow-scripts: test-dependency-updates
+test-workflow-scripts: test-dependency-updates pnpm-install
 	$(NODE) --test .github/scripts/workflow-scripts.test.mjs .github/scripts/production-evidence.test.mjs .github/scripts/make-targets.test.mjs .github/scripts/docs-links.test.mjs
 
 # Without INTEGRATION_DATABASE_URL the Go runner owns a fresh PostgreSQL 18

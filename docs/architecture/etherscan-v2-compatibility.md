@@ -298,7 +298,7 @@ still derives and persists the exact value from canonical creation input.
   `checkproxyverification` require an authenticated key. Authentication and
   rate limiting happen before action dispatch.
 - Compatibility successes use `{ "status": "1", "message": "OK",
-"result": ... }`. Ordinary validation, not-found, pending, and capability
+  "result": ... }`. Ordinary validation, not-found, pending, and capability
   failures normally retain HTTP 200 with `status: "0"`. Request parsing can
   return 400, non-GET/POST methods return 405, authentication returns
   400/401/413 as applicable, rate limiting returns 429, and unexpected backend

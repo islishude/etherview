@@ -19,7 +19,8 @@
   },
   "devDependencies": {
     "@lizenz/checker": "0.0.2",
-    "oxfmt": "0.70.0",
+    "js-yaml": "5.5.0",
+    "oxfmt": "0.80.0",
     "oxlint": "1.85.0",
     "oxlint-tsgolint": "7.0.2005"
   }

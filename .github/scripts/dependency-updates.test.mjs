@@ -600,17 +600,3 @@ test("publication recovers failed PR creation without rewriting a branch, then r
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test("workflow isolates publication rights and keeps candidate validation in ordinary CI", () => {
-  const workflow = readFileSync(join(root, ".github/workflows/dependency-updates.yml"), "utf8");
-  assert.match(workflow, /47 1 \* \* 1/);
-  const [before, publishJob] = workflow.split("\n  publish:\n");
-  assert.ok(!before.includes("contents: write"));
-  assert.ok(!before.includes("pull-requests: write"));
-  assert.match(publishJob, /contents: write/);
-  assert.match(publishJob, /pull-requests: write/);
-  assert.ok(!workflow.includes("pull_request_target"));
-  assert.match(
-    readFileSync(join(root, "Makefile"), "utf8"),
-    /test-workflow-scripts: test-dependency-updates/,
-  );
-});

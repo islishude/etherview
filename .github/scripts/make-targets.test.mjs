@@ -131,6 +131,13 @@ if (args[0] === "-ecdsa") {
   ];
   const existing = f.run("start-preview", {}, overrides);
   assert.equal(existing.status, 0, existing.stdout + existing.stderr);
+  const calls = existing.commands;
+  const index = (script) =>
+    calls.findIndex(({ args }) => args[0] === `preview/scripts/${script}.mjs`);
+  const up = calls.findIndex(({ command, args }) => command === "compose" && args.includes("up"));
+  assert.ok(index("env") >= 0 && index("env") < index("network"));
+  assert.equal(calls[index("network")].args[1], "prepare");
+  assert.ok(index("network") < up && up < index("ready") && index("ready") < index("verify"));
   assert.equal(
     existing.commands.some(({ command }) => command === "mkcert"),
     false,
@@ -448,10 +455,39 @@ test("Preview network checks install locked dependencies before tests and stop o
   );
 });
 
-test("deployment CI sets up the repository toolchains before invoking Make", () => {
-  const workflow = readFileSync(new URL("../workflows/ci-checks.yml", import.meta.url), "utf8");
-  const deployment = workflow.slice(workflow.indexOf("  deployment:"));
-  const setup = deployment.indexOf("uses: ./.github/actions/setup-toolchain");
-  assert.ok(setup >= 0);
-  assert.ok(setup < deployment.indexOf("run: make deployment-check"));
+test("recreate-preview checks the existing network before touching services", (t) => {
+  const services = ["execution", "api"];
+  const result = fixture(t).run("recreate-preview", {}, [
+    "NODE=stub-go",
+    "-o",
+    "docker-build",
+    `PREVIEW_RUNTIME_SERVICES=${services.join(" ")}`,
+  ]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const network = result.commands.filter(({ args }) => args[0] === "preview/scripts/network.mjs");
+  assert.deepEqual(
+    network.map(({ args }) => args[1]),
+    ["check"],
+  );
+  const compose = result.commands.findIndex(({ command }) => command === "compose");
+  const env = result.commands.findIndex(({ args }) => args[0] === "preview/scripts/env.mjs");
+  assert.ok(env >= 0 && env < result.commands.indexOf(network[0]));
+  assert.ok(compose > result.commands.indexOf(network[0]));
+  const up = result.commands.findIndex(
+    ({ command, args }) => command === "compose" && args.includes("up"),
+  );
+  const ready = result.commands.findIndex(({ args }) => args[0] === "preview/scripts/ready.mjs");
+  const remove = result.commands.findIndex(
+    ({ command, args }) => command === "compose" && args.includes("rm"),
+  );
+  assert.ok(remove >= compose && up > remove && ready > up);
+  for (const service of services) {
+    assert.ok(result.commands[remove].args.includes(service), service);
+    assert.ok(result.commands[up].args.includes(service), service);
+  }
+  assert.ok(
+    !result.commands.some(
+      ({ args }) => args.includes("preview/scripts/verify.mjs") || args.includes("genesis-verify"),
+    ),
+  );
 });

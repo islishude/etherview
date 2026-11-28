@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { load } from "js-yaml";
+
 const root = resolve(import.meta.dirname, "../..");
 
 test("toolchain versions accept compatible upgrades and reject invalid or unavailable tools", () =>
@@ -313,179 +315,80 @@ if(args[1]==='load') readFileSync(args[3]);
     }
 });
 
-test("docs checker accepts aligned action tables and still rejects missing or unknown actions", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "docs-check-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const matrixPath = "docs/architecture/etherscan-v2-compatibility.md";
-  for (const file of [
-    "README.md",
-    "deploy/README.md",
-    "deploy/helm/etherview/README.md",
-    "docs/architecture/overview.md",
-    "docs/architecture/runtime.md",
-    "docs/architecture/storage.md",
-    "docs/architecture/indexing.md",
-    "docs/architecture/publication.md",
-    "docs/architecture/contract-intelligence.md",
-    "docs/architecture/verification.md",
-    "docs/architecture/api.md",
-    "docs/architecture/web.md",
-    "docs/architecture/ens.md",
-    "docs/architecture/tokens.md",
-    "docs/architecture/billing.md",
-    "docs/architecture/consensus.md",
-    matrixPath,
-    "docs/operations.md",
-    "docs/operations/accounts.md",
-    "docs/operations/billing.md",
-    "docs/operations/capacity.md",
-    "docs/operations/chain-data.md",
-    "docs/operations/deployment.md",
-    "docs/operations/maintenance.md",
-    "docs/operations/observability.md",
-    "docs/operations/recovery.md",
-    "docs/operations/trace-cache.md",
-    "docs/operations/verification.md",
-    "docs/testing.md",
-    "docs/development.md",
-    "docs/development/implementation.md",
-    "docs/development/tooling.md",
-    "docs/development/dependencies.md",
-    "docs/reviews/native-pgx-acceptance.md",
-    "docs/testing/ci.md",
-    "docs/testing/quality.md",
-    "docs/testing/browser.md",
-    "docs/testing/integration.md",
-    "docs/testing/runtime.md",
-    "docs/testing/verification-clients.md",
-    "docs/testing/compilers.md",
-    "docs/testing/contracts.md",
-    "docs/testing/chain-data.md",
-    "docs/testing/billing.md",
-    "docs/testing/performance.md",
-    "preview/docs/operations.md",
-    "preview/docs/contracts.md",
-    "preview/docs/architecture.md",
-    "preview/docs/testing.md",
-    "preview/docs/setup.md",
-    "preview/docs/README.md",
-    "preview/Caddyfile",
-    "Makefile",
-    "Dockerfile",
-    "deploy/compose.yaml",
-    "compose.yaml",
-    ".github/scripts/solcjs-runtime-image-check.mjs",
-    "docs/decisions/ADR-0031-api-owned-solc-js-executor.md",
-    "internal/stagecontract/stage.go",
-    "internal/etherscan/handler.go",
-  ]) {
-    mkdirSync(resolve(dir, file, ".."), { recursive: true });
-    writeFileSync(join(dir, file), readFileSync(join(root, file)));
-  }
-  const run = () =>
-    spawnSync(process.execPath, [join(root, ".github/scripts/docs-check.mjs")], {
+// Run acceptance step bodies with the runner's fail-fast shell and disposable
+// stand-ins. A mentioned command only counts if it runs and its failure escapes.
+function checkStepCommand(step, command, dir, inheritedEnv = {}) {
+  const script = `
+    record() { printf '%s\\n' "$*" >> "$LOG"; [[ "$*" != "$FAIL" ]]; }
+    make() { [[ "$IMAGE" == "etherview:local" && "$GO" == go && -z "$MAKEFLAGS" ]] && record "make $*"; }
+    node() { record "node $*"; }
+    mkdir() { :; }
+    ${step.run}
+  `;
+  const log = join(dir, "calls");
+  function run(fail) {
+    writeFileSync(log, "");
+    return spawnSync("/bin/bash", ["-e", "-c", script], {
       cwd: dir,
+      env: {
+        GO: "go",
+        IMAGE: "etherview:local",
+        ...inheritedEnv,
+        ...step.env,
+        PATH: dir,
+        TMPDIR: dir,
+        LOG: log,
+        FAIL: fail,
+      },
       encoding: "utf8",
-      timeout: 20_000,
     });
-  const matrix = readFileSync(join(dir, matrixPath), "utf8");
-  for (const spaces of [" ", "      ", "\t"]) {
-    writeFileSync(
-      join(dir, matrixPath),
-      matrix.replace(/^\|\s*`([^`]+)`\s*\|/gm, `|${spaces}\`$1\`${spaces}|`),
-    );
-    const result = run();
-    assert.equal(result.status, 0, result.stdout + result.stderr);
   }
-  for (const changed of [
-    matrix.replace(/^\|\s*`balance`[^\n]*\n/m, ""),
-    matrix.replace("`balance`", "`unknown_action`"),
-  ]) {
-    writeFileSync(join(dir, matrixPath), changed);
-    const result = run();
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stderr, /action map and compatibility matrix drift/);
-  }
-  writeFileSync(join(dir, matrixPath), matrix);
-  for (const [file, mutate, diagnostic] of [
-    [
-      "docs/operations/recovery.md",
-      (text) => text.replace("reindex --stage", "reindex --removed-stage"),
-      /recovery\.md is missing: reindex --stage/,
-    ],
-    [
-      "docs/operations/verification.md",
-      (text) => `${text}\n--profile verification\n`,
-      /verification\.md contains stale text/,
-    ],
-    [
-      "docs/development/implementation.md",
-      (text) => `${text}\nroles=verify\n`,
-      /implementation\.md contains stale text/,
-    ],
-    [
-      "docs/testing/quality.md",
-      (text) => text.replaceAll("Node ", "RetiredNodeVersion "),
-      /quality\.md is missing: Node/,
-    ],
-    [
-      "docs/architecture/verification.md",
-      (text) => text.replace("wrapper protocol", "removed protocol"),
-      /verification\.md is missing: .*wrapper protocol/,
-    ],
-    [
-      "docs/architecture/runtime.md",
-      (text) => `${text}\nroles=verify\n`,
-      /runtime\.md contains stale text/,
-    ],
-    [
-      "docs/operations/verification.md",
-      (text) => text.replaceAll("ETHERVIEW_DERIVED_VERIFY_", "DERIVED_VERIFY_"),
-      /verification\.md.*DERIVED_VERIFY_/,
-    ],
-    [
-      "docs/operations/billing.md",
-      (text) => `${text}\nRoll out with an empty operation-price map.\n`,
-      /billing\.md contains stale text/,
-    ],
-  ]) {
-    const original = readFileSync(join(dir, file), "utf8");
-    writeFileSync(join(dir, file), mutate(original));
-    const result = run();
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stderr, diagnostic);
-    writeFileSync(join(dir, file), original);
-  }
-});
+  const success = run("");
+  assert.equal(success.status, 0, success.stderr);
+  const calls = readFileSync(log, "utf8").trim().split("\n");
+  assert.ok(calls.includes(command), `Skipped Preview command: ${command}`);
+  assert.equal(run(command).status, 1, `Ignored failure: ${command}`);
+  return calls;
+}
 
-test("Preview groups short checks and isolates heavy suites without losing failure coverage", () => {
-  const workflow = readFileSync(join(root, ".github/workflows/ci-runtime.yml"), "utf8");
-  const jobs = new Map(
-    [
-      ...workflow
-        .split("\njobs:\n")[1]
-        .matchAll(/^  ([\w-]+):\n([\s\S]*?)(?=^  [\w-]+:\n|$(?![\s\S]))/gm),
-    ].map(([, id, body]) => [id, body]),
+test("required Preview suites use the production artifact and propagate failures", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "preview-acceptance-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const yaml = (path) => load(readFileSync(join(root, path), "utf8"));
+  const required = (step) => step && step.if === undefined && !step["continue-on-error"];
+  const caller = Object.values(yaml(".github/workflows/ci.yml").jobs).find(
+    (job) => job.uses === "./.github/workflows/ci-runtime.yml",
   );
-  assert.deepEqual(
-    [...jobs.keys()],
-    ["runtime", "preview-smoke", "preview-metadata", "preview-contracts"],
+  assert.ok(required(caller));
+  assert.equal(
+    caller.with["image-artifact-id"],
+    "${{ needs.production-image-amd64.outputs.artifact-id }}",
   );
-  const smoke = jobs.get("preview-smoke");
-  assert.equal(smoke.split("uses: ./.github/actions/setup-preview").length - 1, 1);
-  assert.match(smoke, /id: setup/);
-  for (const binary of ["anvil", "cast"]) {
-    assert.ok(
-      smoke.includes(
-        `docker cp "$container:/usr/local/bin/${binary}" "$RUNNER_TEMP/preview-tools/${binary}"`,
-      ),
-    );
-    assert.ok(smoke.includes(`${binary.toUpperCase()}="$RUNNER_TEMP/preview-tools/${binary}"`));
-  }
-  assert.doesNotMatch(
-    smoke,
-    /browser:|PLAYWRIGHT_USE_BUNDLED|tools-e2e-full|PREVIEW_TOOLS_FULL|continue-on-error/,
+  const artifact = "${{ inputs.image-artifact-id }}";
+  const steps = yaml(".github/actions/setup-preview/action.yml").runs.steps;
+  const loader = steps.findIndex(
+    (step) => step.uses === "./.github/actions/load-production-image" && required(step),
   );
+  assert.ok(loader >= 0);
+  assert.equal(steps[loader].with["image-artifact-id"], artifact);
+  assert.equal(steps[loader].with.arch, "amd64");
+  const verification = steps
+    .slice(loader + 1)
+    .find((step) => required(step) && step.run?.includes("production-image-bundle.mjs"));
+  assert.ok(verification, "Missing image verification after loading");
+  const verify =
+    "node .github/scripts/production-image-bundle.mjs verify .local/production-image amd64";
+  const calls = checkStepCommand(verification, verify, dir);
+  const prepare = steps.findIndex(
+    (step) => required(step) && step.run?.includes("make preview-images-prebuilt"),
+  );
+  assert.ok(prepare > loader && prepare <= steps.indexOf(verification));
+  const preparation = checkStepCommand(steps[prepare], "make preview-images-prebuilt", dir);
+  if (steps[prepare] === verification)
+    assert.ok(preparation.indexOf("make preview-images-prebuilt") < calls.indexOf(verify));
+
+  const workflow = yaml(".github/workflows/ci-runtime.yml");
+  const jobs = Object.values(workflow.jobs);
   for (const command of [
     "make preview-contracts-check",
     "node preview/contracts/upstream.mjs --check",
@@ -493,85 +396,61 @@ test("Preview groups short checks and isolates heavy suites without losing failu
     "make test-preview-x402-prebuilt",
     "make test-preview-tools-e2e-prebuilt",
     "make test-preview-consensus-prebuilt",
+    "make test-preview-metadata-prebuilt",
+    "make test-preview-contracts-prebuilt",
   ]) {
-    assert.equal(workflow.split(command).length - 1, 1, command);
-    const step = smoke.split(/^      - /m).find((part) => part.includes(command));
-    assert.ok(
-      step.includes("if: ${{ !cancelled() && steps.setup.outcome == 'success' }}"),
-      command,
+    const job = jobs.find(
+      (job) => required(job) && job.steps.some((step) => step.run?.includes(command)),
     );
-  }
-  assert.ok(smoke.includes("always() && steps.tools.outcome != 'skipped'"));
-  assert.ok(smoke.includes("name: preview-tools-${{ github.run_id }}-${{ github.run_attempt }}"));
-  assert.match(smoke, /Run Preview consensus and blobs smoke/);
-  assert.doesNotMatch(smoke, /consensus-full|PREVIEW_CONSENSUS_FULL/);
-  assert.ok(smoke.includes("always() && steps.consensus.outcome != 'skipped'"));
-  assert.ok(smoke.includes("TMPDIR: ${{ runner.temp }}/preview-consensus"));
-  assert.ok(smoke.includes('mkdir -p "$TMPDIR"'));
-  assert.ok(
-    smoke.includes("name: preview-consensus-${{ github.run_id }}-${{ github.run_attempt }}"),
-  );
-  assert.ok(
-    smoke.includes("path: ${{ runner.temp }}/preview-consensus/etherview-preview-metadata-*"),
-  );
-  for (const suite of ["smoke", "metadata", "contracts"]) {
-    const job = jobs.get(`preview-${suite}`);
-    assert.doesNotMatch(job, /^    (needs|continue-on-error|if):/m);
-    assert.match(job, /uses: actions\/checkout@/);
-    assert.match(job, /uses: docker\/setup-buildx-action@/);
-    assert.match(job, /uses: \.\/\.github\/actions\/setup-preview/);
-    assert.ok(job.includes("image-artifact-id: ${{ inputs.image-artifact-id }}"));
-    const browser = ["metadata", "contracts"].includes(suite);
-    assert.equal(job.includes('browser: "true"'), browser);
-    assert.equal(job.includes('PLAYWRIGHT_USE_BUNDLED: "1"'), browser);
-    // runner is available in step env, but not in job env: GitHub rejects
-    // the whole reusable workflow before any jobs start if this regresses.
-    assert.doesNotMatch(job.split("    steps:")[0], /\$\{\{[^}]*\brunner\./);
-    for (const step of job.split(/^      - /m).slice(1)) {
-      if (/make test-preview-(?:x402|tools-e2e|metadata|contracts)-prebuilt/.test(step))
-        assert.match(step, /        env:\n          TMPDIR: \$\{\{ runner\.temp \}\}/);
+    assert.ok(job, `Missing required Preview acceptance: ${command}`);
+    const setup = job.steps.findIndex(
+      (step) =>
+        required(step) &&
+        step.uses === "./.github/actions/setup-preview" &&
+        step.with?.["image-artifact-id"] === artifact,
+    );
+    assert.ok(setup >= 0, command);
+    const step = job.steps.slice(setup + 1).find((step) => step.run?.includes(command));
+    assert.ok(step && !step["continue-on-error"], command);
+    // Shared smoke jobs keep running independent suites after a previous failure.
+    const shared =
+      job.steps.filter((step) =>
+        /make (test-preview-|preview-contracts-check)/.test(step.run ?? ""),
+      ).length > 1;
+    if (shared || step.if !== undefined) {
+      assert.ok(job.steps[setup].id, command);
+      assert.equal(
+        String(step.if)
+          .replace(/\s/g, "")
+          .replace(/^\$\{\{|\}\}$/g, ""),
+        `!cancelled()&&steps.${job.steps[setup].id}.outcome=='success'`,
+        command,
+      );
     }
-    assert.match(job, /uses: actions\/upload-artifact@/);
-    assert.ok(job.includes("path: ${{ runner.temp }}/etherview-preview-metadata-*"));
-    assert.match(job, /retention-days: 7/);
-    if (suite === "smoke") continue;
-    const target = `make test-preview-${suite}-prebuilt`;
-    assert.equal(workflow.split(target).length - 1, 1, target);
-    assert.ok(job.includes(target));
-    assert.ok(job.includes("always() && steps.acceptance.outcome != 'skipped'"));
-    assert.ok(
-      job.includes(`name: preview-${suite}-\${{ github.run_id }}-\${{ github.run_attempt }}`),
-    );
+    checkStepCommand(step, command, dir, { ...workflow.env, ...job.env });
   }
 });
 
-test("shared Preview setup preserves image identity and makes browser preparation optional", () => {
-  const action = readFileSync(join(root, ".github/actions/setup-preview/action.yml"), "utf8");
-  assert.match(action, /using: composite/);
-  assert.match(action, /browser:\n\s+required: false\n\s+default: "false"/);
-  assert.ok(action.includes("image-artifact-id: ${{ inputs.image-artifact-id }}"));
-  assert.match(action, /arch: amd64/);
-  assert.match(action, /uses: \.\/\.github\/actions\/load-production-image/);
-  assert.doesNotMatch(action, /docker-build|actions\/checkout|setup-buildx-action/);
-  const steps = action.split(/^    - /m).slice(1);
-  assert.doesNotMatch(action, /\bdf\b/);
-  assert.doesNotMatch(action, /sudo rm|\/usr\/local\/lib\/android|\/usr\/share\/dotnet/);
-  for (const step of steps) {
-    if (step.includes("run:")) assert.match(step, /shell: bash/);
-    if (/playwright install|sudo sed/.test(step))
-      assert.ok(step.includes("if: ${{ inputs.browser == 'true' }}"));
-  }
-  for (const command of [
-    "pnpm install --frozen-lockfile",
-    "make install-preview-tools",
-    "make preview-cert",
-    "make preview-images-prebuilt",
-  ])
-    assert.equal(action.split(command).length - 1, 1, command);
-  assert.ok(action.includes("CAROOT: ${{ runner.temp }}/preview-ca"));
-  assert.match(action, /TRUST_STORES: system/);
-  assert.match(
-    action,
-    /make preview-images-prebuilt\n\s+node \.github\/scripts\/production-image-bundle\.mjs verify/,
+test("only the publication job can write dependency updates", () => {
+  const workflow = load(
+    readFileSync(join(root, ".github/workflows/dependency-updates.yml"), "utf8"),
   );
+  assert.ok(Object.hasOwn(workflow.jobs, "publish"));
+  const events = workflow.on;
+  assert.ok(
+    !(
+      typeof events === "string" ? [events] : Array.isArray(events) ? events : Object.keys(events)
+    ).includes("pull_request_target"),
+  );
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    const permissions = job.permissions ?? workflow.permissions;
+    assert.ok(permissions, `${name} must declare or inherit explicit permissions`);
+    for (const scope of ["contents", "pull-requests"]) {
+      assert.equal(
+        permissions === "write-all" || permissions?.[scope] === "write",
+        name === "publish",
+        `${name} ${scope}`,
+      );
+    }
+  }
 });

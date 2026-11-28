@@ -86,7 +86,7 @@ Pass `apiClient` explicitly to operation functions, retain domain
 aliases, and keep specialized EventSource/raw-response handling at the existing
 boundary. `make generate-check` compares the complete regenerated directory.
 The [testing guide](../testing.md) owns exact limits,
-formatting scope, and tool-policy regression coverage.
+formatting scope, and verification commands.
 
 ### Push worker build
 

@@ -73,7 +73,7 @@ their own bounded identity-recovery state for the complete transaction identity.
   API, compatibility, operational, asset-shaped, malformed, HEAD, and mutating
   misses stay distinguishable. The index is `no-store`; exact Vite
   content-hashed assets are immutable with SHA-256 ETags. A `default-src
-'none'` CSP explicitly permits only required same-origin resource types and
+  'none'` CSP explicitly permits only required same-origin resource types and
   forbids inline/evaluated script. Optional Turnstile adds only its fixed
   script/frame origin to shell responses when enabled; see
   [ADR-0013](../decisions/ADR-0013-embedded-spa-serving-and-browser-security.md).

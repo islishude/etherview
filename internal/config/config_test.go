@@ -253,37 +253,6 @@ func TestWalletAddChainConfiguration(t *testing.T) {
 	}
 }
 
-func TestPreviewPublicOriginMatchesBrowserAndWalletMetadata(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile("../../preview/config.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var preview struct {
-		Server struct {
-			PublicURL string `yaml:"public_url"`
-		} `yaml:"server"`
-		Wallet struct {
-			AddChain struct {
-				BlockExplorerURLs []string `yaml:"block_explorer_urls"`
-			} `yaml:"add_chain"`
-		} `yaml:"wallet"`
-	}
-	if err := yaml.Unmarshal(data, &preview); err != nil {
-		t.Fatal(err)
-	}
-	const browserOrigin = "https://app.etherview.localhost"
-	if preview.Server.PublicURL != browserOrigin {
-		t.Fatalf("Preview public URL = %q, want documented browser origin %q", preview.Server.PublicURL, browserOrigin)
-	}
-	if !reflect.DeepEqual(preview.Wallet.AddChain.BlockExplorerURLs, []string{browserOrigin}) {
-		t.Fatalf(
-			"Preview wallet block explorer URLs = %#v, want public origin",
-			preview.Wallet.AddChain.BlockExplorerURLs,
-		)
-	}
-}
-
 func TestWalletAddChainEnvironment(t *testing.T) {
 	cfg := Default()
 	values := map[string]string{

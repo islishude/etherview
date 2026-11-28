@@ -1004,11 +1004,6 @@
           "path": "e2e/previewmetadata/consensus_test.go",
           "template": "\t\t\"execution\": \"v{{version}}\",",
           "count": 1
-        },
-        {
-          "path": ".github/scripts/docs-check.mjs",
-          "template": "contains(\"preview/docs/architecture.md\", \"Reth v{{version}}\");",
-          "count": 1
         }
       ],
       "commands": [],
@@ -1027,8 +1022,7 @@
         "preview/docs/architecture.md",
         "preview/docs/operations.md",
         "docs/architecture/billing.md",
-        "docs/decisions/ADR-0044-prepaid-api-billing-and-x402-topups.md",
-        ".github/scripts/docs-check.mjs"
+        "docs/decisions/ADR-0044-prepaid-api-billing-and-x402-topups.md"
       ]
     }
   ],

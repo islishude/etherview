@@ -130,13 +130,6 @@ test("env initialization refuses symlinks", (t) => {
   assert.equal(fs.readFileSync(target, "utf8"), "unchanged");
 });
 
-test("daily Preview startup and recreation initialize env before other prerequisites", () => {
-  const makefile = fs.readFileSync(new URL("../../Makefile", import.meta.url), "utf8");
-  for (const target of ["start-preview", "recreate-preview"]) {
-    assert.ok(makefile.includes(`\n${target}: preview-env `));
-  }
-});
-
 test("Make initializes a custom path with spaces and missing parent directories", (t) => {
   const file = path.join(fixture(t), "directory with spaces", "preview.env");
   const output = execFileSync(

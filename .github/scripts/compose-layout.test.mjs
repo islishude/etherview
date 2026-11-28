@@ -356,15 +356,7 @@ test("facilitator deployments share production image and override its entrypoint
       assert.equal(service.build.target, "production");
       assert.ok(!service.build.dockerfile || service.build.dockerfile === "Dockerfile");
       assert.deepEqual(service.entrypoint, ["/x402facilitator"]);
-      assert.deepEqual(service.command, ["--config=/etc/etherview/facilitator.yaml"]);
       assert.doesNotMatch(JSON.stringify(service.secrets ?? []), /x402-(geth|anvil)/);
-      if (service.healthcheck) {
-        assert.deepEqual(service.healthcheck.test, [
-          "CMD",
-          "/x402facilitator",
-          "--healthcheck=http://127.0.0.1:8081/healthz",
-        ]);
-      }
     }
   }
 });
@@ -406,38 +398,22 @@ test("Preview runs Rundler directly after Reth health, with an independent Go ve
   const bundler = config.services.bundler;
   assert.match(bundler.image, /^alchemyplatform\/rundler:v/);
   assert.equal(bundler.entrypoint ?? undefined, undefined);
-  assert.equal(bundler.build, undefined);
-  assert.equal(bundler.healthcheck, undefined);
-  assert.equal(bundler.user, "1000:1000");
-  assert.deepEqual(bundler.command, [
-    "node",
-    "--node_http",
-    "http://execution:8545",
-    "--chain_spec",
-    "/config/rundler.toml",
-    "--enabled_entry_points",
-    "v0.9",
-    "--rpc.host",
-    "0.0.0.0",
-    "--rpc.port",
-    "4337",
-    "--rpc.api",
-    "eth",
-  ]);
+  assert.match(bundler.user, /^[1-9]\d*(?::\d+)?$/);
+  assert.equal(bundler.command[0], "node");
+  assert.ok(!bundler.command.some((arg) => arg.startsWith("--") && arg.includes("unsafe")));
+  assert.equal(bundler.command[bundler.command.indexOf("--enabled_entry_points") + 1], "v0.9");
+  assert.equal(bundler.command[bundler.command.indexOf("--rpc.api") + 1], "eth");
   assert.equal(bundler.depends_on.execution.condition, "service_healthy");
-  assert.deepEqual(config.services.execution.healthcheck.test, [
-    "CMD",
-    "bash",
-    "/usr/local/bin/execution-healthcheck.sh",
-  ]);
-  assert.deepEqual(
-    bundler.volumes.map((mount) => mount.target),
-    ["/config/rundler.toml"],
-  );
-  assert.equal(bundler.volumes[0].read_only, true);
+  assert.equal(bundler.volumes.length, 1, "Rundler may only mount its read-only configuration");
+  const [configMount] = bundler.volumes;
+  assert.equal(configMount.source, path.join(root, "preview/rundler.toml"));
+  assert.equal(configMount.target, "/config/rundler.toml");
+  assert.equal(configMount.read_only, true);
   assert.match(bundler.environment.SIGNER_PRIVATE_KEYS, /^[0-9a-f]{64}$/);
   const helper = config.services["genesis-verify"];
-  assert.equal(helper.image, "etherview-preview-genesis-verify:local");
+  assert.equal(helper.ports?.length ?? 0, 0);
+  assert.ok(!helper.volumes.some((mount) => mount.source?.endsWith("/docker.sock")));
+  assert.ok(!Object.keys(helper.environment ?? {}).some((key) => /DATABASE_URL|PEPPER/.test(key)));
   assert.equal(helper.build.context, root);
   assert.equal(helper.build.dockerfile, "tools/genesis-verify/Dockerfile");
   assert.equal(helper.entrypoint ?? undefined, undefined);

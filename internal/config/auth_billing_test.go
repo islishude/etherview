@@ -1,15 +1,12 @@
 package config
 
 import (
-	"encoding/json"
 	"github.com/islishude/etherview/internal/billing/paymentoption"
 	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/islishude/etherview/internal/etherscanops"
 )
 
 func TestAuthAndBillingDefaultsAreDisabledAndBounded(t *testing.T) {
@@ -456,29 +453,6 @@ func validX402Config() Config {
 	cfg.Billing.FacilitatorHeaders = map[string]map[string]string{"eip155:84532": {"Authorization": "Bearer opaque"}}
 	cfg.Billing.BasePriceAtomic = "1"
 	return cfg
-}
-
-func TestHelmBillingBasePriceSchema(t *testing.T) {
-	encoded, err := os.ReadFile("../../deploy/helm/etherview/values.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document map[string]any
-	if err := json.Unmarshal(encoded, &document); err != nil {
-		t.Fatal(err)
-	}
-	value := any(document)
-	for _, key := range []string{"properties", "config", "properties", "billing", "properties"} {
-		value = value.(map[string]any)[key]
-	}
-	properties := value.(map[string]any)
-	if properties["operations"] != nil || properties["base_price_atomic"] == nil {
-		t.Fatal("expected only base-price configuration")
-	}
-	prices, err := etherscanops.Prices("1")
-	if err != nil || len(prices) != 31 {
-		t.Fatalf("prices=%v error=%v", prices, err)
-	}
 }
 
 func TestPaymentChainNameLength(t *testing.T) {

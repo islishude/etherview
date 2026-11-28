@@ -10,7 +10,9 @@
 - `make test-workflow-scripts`: exercise extracted workflow helpers with temporary
   Git repositories and stub commands, covering metadata, digest export,
   PR flags, toolchain versions, Makefile entry points, production-image/evidence
-  handoff and failure propagation without pushing images or PRs.
+  handoff and failure propagation without pushing images or PRs. It also checks that
+  required Preview acceptance steps consume the production image artifact and
+  that `recreate-preview` checks the existing network before touching services.
   `make compose-check` runs the production deployment rendering matrix through
   `.github/scripts/compose-check.mjs`, with shared in-process assertions for
   compiler ownership, credentials and verification-suite isolation.
@@ -24,9 +26,7 @@
   caching disabled to validate current repository plan links, IDs, statuses,
   dependencies, evidence, and parent/child state. The same test also runs in
   the ordinary Go test suite; fixture tests cover invalid planning documents.
-- `make docs-check`: compare maintained high-risk documentation with current
-  Makefile/Compose profiles, Preview Genesis lifecycle, compiler runtime
-  identity, enrichment stages, and the Etherscan action allowlist. Validate local
+- `make docs-check`: validate local
   Markdown file links, reference links and heading anchors across repository
   documentation, including new untracked topic files. Fenced examples and
   inline code are excluded; remote URLs are not fetched.
@@ -65,9 +65,7 @@
   fixture module with the unchanged repository configuration and pinned pgx.
   Assert exact diagnostics for forbidden imports and raw execution, plus allowed
   tests, generated sources, migration/partition paths, typed sqlc access and
-  unrelated same-name methods. File-length fixtures check 2,499/2,500/2,501 lines
-  in production and test files, with comments, blank lines and optional final
-  newlines, plus the generated-file exemption. Tagged fixtures verify
+  unrelated same-name methods. Tagged fixtures verify
   integration-tag coverage.
   This regression runs as part of `make golangci-lint`, including the CI lint job;
   it requires the tool installed by `make install-lint-tools`.
@@ -98,7 +96,7 @@
   regenerate affected artifacts through their maintained generators and run
   `make preview-contracts-check` to verify source and artifact consistency.
 - `make format` / `make format-check`: write formatting / check without writing,
-  using Forge for Solidity and locked Oxfmt 0.70.0 from the root pnpm workspace. The root configuration covers
+  using Forge for Solidity and locked Oxfmt from the root pnpm workspace. The root configuration covers
   `.js`, `.mjs`, `.cjs`, `.yaml`, `.yml`, and `.md`, including hidden workflow
   and script directories. The existing frontend scope runs separately, using
   its own configuration. Root `pnpm run format` and `pnpm run format:check`
@@ -117,13 +115,12 @@
   Markdown preserves prose wrapping and leaves fenced code untouched. Both
   configurations retain two spaces, double quotes, semicolons, 100 columns,
   LF and trailing commas. Root formatting enables import sorting; frontend
-  import order and the other sorting options remain unchanged. Tooling-policy regressions cover
-  selection, exclusions, read-only failure, parse errors, and idempotence.
+  import order and the other sorting options remain unchanged.
 - `make preview-lint`: run Oxlint on all scripts under `preview/`, including
   contract generators and tests. Unused imports and variables fail with
   `eslint(no-unused-vars)`. Both `make lint` and root `pnpm run lint` include this gate.
 - `make web-lint`: run TypeScript project checking, pinned Oxlint 1.85.0, and
-  Oxfmt 0.70.0 format checking. Type-aware lint uses pinned `oxlint-tsgolint`
+  Oxfmt format checking. Type-aware lint uses pinned `oxlint-tsgolint`
   7.0.2005 and rejects `@deprecated` references through
   `typescript/no-deprecated`, including aliased imports, types, methods and
   test code. Oxlint checks hand-written `src` TS/TSX for unused code, hook
@@ -139,11 +136,7 @@
   `web/.oxfmtrc.json` excludes generated API types, lockfiles, distributions,
   dependencies, browser reports, and Go files. Formatting uses two spaces,
   double quotes, semicolons, 100 columns, LF, and trailing commas without import,
-  Tailwind-class, or package-key sorting. `make web-test` includes executable
-  tooling-policy regressions for limits, exclusions, hooks, deprecated symbols,
-  and idempotence. Deprecated-symbol fixtures exercise installed React types,
-  aliased imports, DOM methods, and references into ignored generated modules;
-  unrelated non-deprecated declarations with the same name remain valid.
+  Tailwind-class, or package-key sorting.
 - `make test`: Go and frontend unit tests.
   Browser ABI regressions include the published Solidity 0.5.3 ERC1820Registry
   ABI and unmodified native Standard JSON ABI output from official solc-js

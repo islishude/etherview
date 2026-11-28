@@ -98,7 +98,7 @@ fail-closed cleanup requirements remain mandatory.
   Sandbox, transport, cache, runtime, and nested upstream diagnostics remain
   stable redacted system failures.
 - Explicit Sourcify source import uses `POST
-/api/v1/contracts/{address}/verification/sourcify` with `contract:verify`
+  /api/v1/contracts/{address}/verification/sourcify` with `contract:verify`
   authorization and a required decimal-string `chain_id` selecting the source
   chain on Sourcify. This positive uint64 may differ from the deployment's chain:
   only source lookup uses it. The local target remains the same address on the

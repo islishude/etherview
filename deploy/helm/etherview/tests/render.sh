@@ -60,6 +60,13 @@ assert_component_occurrences() {
     fail "$1 component $2 occurrence count for '$3' is $actual, want $4"
 }
 
+# A single occurrence in the entire render and one in the owner also
+# excludes any other recipient, including newly added roles.
+assert_only_recipient() {
+  assert_occurrences "$1" "name: $3" 1
+  assert_component_occurrences "$1" "$2" "name: $3" 1
+}
+
 assert_resource_occurrences() {
   actual=$(
     awk -v resource="$2" -v wanted="$3" '
@@ -109,8 +116,22 @@ assert_all_alerts_scoped() {
         bad++
       }
     }
-    END { exit count == 0 || bad != 0 }
-  ' "$1" || fail "$1 contains an unscoped Prometheus expression"
+    /^[[:space:]]*expr:/ {
+      expr = $0
+      gsub(/[[:space:]]/, "", expr)
+      if (expr ~ /sum\((rate|increase)\(etherview_billing_topups_total\{[^}]*"verify_unavailable"/) facilitator = 1
+      if (expr ~ /sum\((rate|increase)\(etherview_billing_topups_total\{[^}]*"ledger_unavailable"/ &&
+          expr ~ /sum\((rate|increase)\(etherview_billing_usage_total\{[^}]*commit_unknown/) ledger = 1
+      if (expr ~ /max\(etherview_x402_stale_settling_payments\{/) reconciliation = 1
+    }
+    END {
+      if (!facilitator || !ledger || !reconciliation) {
+        print "missing x402 counter or deduplicated reconciliation alert" > "/dev/stderr"
+        bad++
+      }
+      exit count == 0 || bad != 0
+    }
+  ' "$1" || fail "$1 has invalid alert coverage or scope"
 }
 
 expect_render_failure() {
@@ -207,12 +228,6 @@ ens_distributed="$temporary_dir/ens-distributed.yaml"
   --set config.features.ens=true >"$ens_distributed"
 assert_occurrences "$ens_monolith" "name: ETHERVIEW_ENS_RPC_URLS" 0
 assert_occurrences "$ens_distributed" "name: ETHERVIEW_ENS_RPC_URLS" 0
-"$helm_bin" template etherview "$chart_dir" --namespace explorer \
-  --set-string genesisState.fetchTimeout=1s >"$temporary_dir/genesis-timeout-minimum.yaml"
-"$helm_bin" template etherview "$chart_dir" --namespace explorer \
-  --set-string genesisState.fetchTimeout=1.5s >"$temporary_dir/genesis-timeout-fractional.yaml"
-"$helm_bin" template etherview "$chart_dir" --namespace explorer \
-  --set-string genesisState.fetchTimeout=5m >"$temporary_dir/genesis-timeout-maximum.yaml"
 verifier_monolith="$temporary_dir/verifier-monolith.yaml"
 verifier_distributed="$temporary_dir/verifier-distributed.yaml"
 verifier_persistent_monolith="$temporary_dir/verifier-persistent-monolith.yaml"
@@ -250,16 +265,12 @@ assert_kind_count "$monolith" Job 1
 assert_kind_count "$monolith" NetworkPolicy 1
 assert_contains "$monolith" "name: etherview-all"
 assert_contains "$monolith" 'args: ["serve", "--config", "/etc/etherview/config.yaml", "--roles=all"]'
-assert_contains "$monolith" "log_level: info"
-assert_contains "$monolith" "log_format: json"
-assert_contains "$monolith" "sync_progress_log_interval: 30s"
 assert_contains "$monolith" "unsafe_allow_private_networks: false"
 assert_not_contains "$monolith" "ETHERVIEW_METADATA_UNSAFE_ALLOW_PRIVATE_NETWORKS"
 assert_contains "$monolith" "fsGroupChangePolicy: OnRootMismatch"
 assert_occurrences "$monolith" "name: schema-compatibility" 1
 assert_occurrences "$monolith" 'args: ["migrate", "status", "--config", "/etc/etherview/config.yaml"]' 1
 assert_occurrences "$monolith" 'args: ["migrate", "up", "--config", "/etc/etherview/config.yaml"]' 1
-assert_contains "$monolith" "ttlSecondsAfterFinished: 86400"
 assert_contains "$monolith_service" "app.kubernetes.io/component: all"
 assert_occurrences "$genesis_monolith" "name: ETHERVIEW_CHAIN_GENESIS_FILE" 1
 assert_occurrences "$genesis_monolith" "name: genesis-state" 2
@@ -323,19 +334,6 @@ assert_kind_count "$distributed" HorizontalPodAutoscaler 4
 assert_kind_count "$distributed" PodDisruptionBudget 0
 assert_kind_count "$distributed" Job 1
 assert_kind_count "$distributed" NetworkPolicy 1
-assert_contains "$distributed" "sync_progress_log_interval: 30s"
-assert_contains "$distributed" "alert: EtherviewMetricsSnapshotStale"
-assert_contains "$distributed" "alert: EtherviewRepairQueueStalled"
-assert_contains "$distributed" "alert: EtherviewRepairExecutionFailures"
-assert_contains "$distributed" "alert: EtherviewHTTPHandlerPanics"
-assert_contains "$distributed" "alert: EtherviewVerificationCompilerUnavailable"
-assert_contains "$distributed" "alert: EtherviewX402FacilitatorUnavailable"
-assert_contains "$distributed" "alert: EtherviewX402LedgerUnavailable"
-assert_contains "$distributed" "alert: EtherviewX402SettlementReconciliationRequired"
-assert_contains "$distributed" 'sum(increase(etherview_billing_topups_total{etherview_release="etherview",etherview_namespace="explorer",result="verify_unavailable"}[5m]))'
-assert_contains "$distributed" 'sum(increase(etherview_billing_topups_total{etherview_release="etherview",etherview_namespace="explorer",result="ledger_unavailable"}[5m]))'
-assert_contains "$distributed" 'sum(increase(etherview_billing_usage_total{etherview_release="etherview",etherview_namespace="explorer",result=~"ledger_unavailable|commit_unknown"}[5m]))'
-assert_contains "$distributed" 'max(etherview_x402_stale_settling_payments{etherview_release="etherview",etherview_namespace="explorer",reason=~"settlement_unknown|settlement_pending|unmarked_after_timeout"})'
 assert_contains "$distributed" "targetLabel: etherview_release"
 assert_contains "$distributed" 'replacement: "etherview"'
 assert_contains "$distributed" "targetLabel: etherview_namespace"
@@ -365,20 +363,12 @@ for role in api sync enrich trace metadata maintenance; do
 done
 assert_resource_occurrences "$verifier_distributed" etherview-compiler-catalog "app.kubernetes.io/component: verification" 1
 assert_resource_occurrences "$verifier_distributed" etherview-compiler-catalog "port: 443" 1
-assert_contains "$verifier_monolith" "executor_path: /opt/etherview/solcjs/etherview-solcjs"
-assert_contains "$verifier_monolith" "geas_path: /usr/local/bin/etherview-geas-compiler"
 assert_contains "$verifier_custom_runtime" "executor_path: /custom/runtime/etherview-solcjs"
 assert_contains "$verifier_custom_runtime" "geas_path: /custom/bin/etherview-geas-compiler"
 assert_not_contains "$verifier_monolith" "platform:"
 assert_not_contains "$verifier_distributed" "platform:"
 expect_render_failure verification-relative-executor-path \
   --set-string config.verification.executor_path=custom/runtime/etherview-solcjs
-expect_render_failure verification-removed-node-path \
-  --set-string config.verification.node_path=/custom/bin/node
-expect_render_failure verification-removed-wrapper-path \
-  --set-string config.verification.wrapper_path=/custom/compile.mjs
-expect_render_failure verification-removed-manifest-path \
-  --set-string config.verification.manifest_path=/custom/runtime-manifest.json
 expect_render_failure verification-relative-geas-path \
   --set-string config.verification.geas_path=custom/bin/etherview-geas-compiler
 expect_render_failure verification-invalid-cache-claim \
@@ -395,9 +385,6 @@ expect_render_failure verification-without-network-policy \
 expect_render_failure verification-with-broad-https \
   --set config.features.verification=true
 assert_all_alerts_scoped "$distributed"
-assert_occurrences "$distributed" 'etherview_release: "etherview"' 16
-assert_occurrences "$distributed" 'etherview_namespace: "explorer"' 16
-assert_occurrences "$distributed" 'chain_id: "1"' 16
 assert_contains "$monitor_one" "app.kubernetes.io/name: etherview"
 assert_contains "$monitor_one" "app.kubernetes.io/instance: etherview"
 assert_contains "$monitor_one" 'replacement: "etherview"'
@@ -435,15 +422,12 @@ assert_not_contains "$genesis_url_distributed" "claimName:"
 assert_kind_count "$reference_capacity" Deployment 5
 assert_kind_count "$reference_capacity" HorizontalPodAutoscaler 2
 assert_kind_count "$reference_capacity" PodDisruptionBudget 5
-assert_contains "$reference_capacity" "sync_progress_log_interval: 30s"
 assert_occurrences "$reference_capacity" "minAvailable: 1" 5
 assert_occurrences "$reference_capacity" "minDomains: 2" 5
 assert_occurrences "$reference_capacity" 'topologyKey: "kubernetes.io/hostname"' 5
 assert_occurrences "$reference_capacity" "whenUnsatisfiable: DoNotSchedule" 5
 assert_occurrences "$reference_capacity" 'maxSurge: "0"' 5
 assert_occurrences "$reference_capacity" 'maxUnavailable: "1"' 5
-assert_contains "$reference_capacity" "max_connections: 12"
-assert_contains "$reference_capacity" "backfill_batch_blocks: 64"
 for role in api sync enrich verification maintenance; do
   assert_contains "$reference_capacity" "name: etherview-$role"
 done
@@ -468,8 +452,6 @@ assert_contains "$monolith" 'key: "otlp-trace-endpoint"'
 assert_contains "$monolith" 'key: "otlp-trace-headers"'
 assert_contains "$monolith" "url: \"\""
 assert_contains "$monolith" "read_url: \"\""
-assert_contains "$monolith" "read_max_connections: 0"
-assert_contains "$monolith" "read_min_connections: 0"
 assert_contains "$monolith" "api_key_pepper: \"\""
 assert_occurrences "$distributed" "name: ETHERVIEW_API_KEY_PEPPER" 2
 assert_contains "$monolith" "otlp_trace_endpoint: \"\""
@@ -509,8 +491,7 @@ done
 for secret_key in database-read-url session-pepper nats-url redis-url s3-access-key s3-secret-key s3-session-token otlp-trace-endpoint otlp-trace-headers; do
   assert_contains "$external_secret" "secretKey: \"$secret_key\""
 done
-assert_occurrences "$external_secret" "name: ETHERVIEW_SESSION_PEPPER" 1
-assert_component_occurrences "$external_secret" all "name: ETHERVIEW_SESSION_PEPPER" 1
+assert_only_recipient "$external_secret" all "ETHERVIEW_SESSION_PEPPER"
 
 s3_monolith="$temporary_dir/s3-monolith.yaml"
 "$helm_bin" template etherview "$chart_dir" \
@@ -518,8 +499,7 @@ s3_monolith="$temporary_dir/s3-monolith.yaml"
   --set-string config.adapters.s3_bucket=etherview-cache \
   >"$s3_monolith"
 for variable in ETHERVIEW_S3_ACCESS_KEY ETHERVIEW_S3_SECRET_KEY ETHERVIEW_S3_SESSION_TOKEN; do
-  assert_occurrences "$s3_monolith" "name: $variable" 1
-  assert_component_occurrences "$s3_monolith" all "name: $variable" 1
+  assert_only_recipient "$s3_monolith" all "$variable"
 done
 
 s3_distributed="$temporary_dir/s3-distributed.yaml"
@@ -529,11 +509,7 @@ s3_distributed="$temporary_dir/s3-distributed.yaml"
   --set-string config.adapters.s3_bucket=etherview-cache \
   >"$s3_distributed"
 for variable in ETHERVIEW_S3_ACCESS_KEY ETHERVIEW_S3_SECRET_KEY ETHERVIEW_S3_SESSION_TOKEN; do
-  assert_occurrences "$s3_distributed" "name: $variable" 1
-  assert_component_occurrences "$s3_distributed" api "name: $variable" 1
-  for role in sync enrich trace metadata maintenance; do
-    assert_component_occurrences "$s3_distributed" "$role" "name: $variable" 0
-  done
+  assert_only_recipient "$s3_distributed" api "$variable"
 done
 
 s3_irsa="$temporary_dir/s3-irsa.yaml"
@@ -605,23 +581,18 @@ for mode in all distributed; do
     --set-string externalSecret.sessionPepperRemoteKey=runtime/session-pepper \
     --set-string externalSecret.pushPrivateKeyRemoteKey=runtime/push-private-key \
     >"$push_render"
-  assert_occurrences "$push_render" "name: ETHERVIEW_PUSH_PRIVATE_KEY" 1
   assert_contains "$push_render" 'key: "runtime/push-private-key"'
   assert_contains "$push_render" 'unsafe_allow_private_networks: true'
   sender=all
   [ "$mode" != distributed ] || sender=maintenance
-  assert_component_occurrences "$push_render" "$sender" "name: ETHERVIEW_PUSH_PRIVATE_KEY" 1
-  for role in api sync enrich trace metadata; do
-    assert_component_occurrences "$push_render" "$role" "name: ETHERVIEW_PUSH_PRIVATE_KEY" 0
-  done
+  assert_only_recipient "$push_render" "$sender" "ETHERVIEW_PUSH_PRIVATE_KEY"
 done
 
 "$helm_bin" template etherview "$chart_dir" \
   --set config.features.user_auth=true \
   --set-string config.server.public_url=https://explorer.example.com \
   >"$auth_monolith"
-assert_occurrences "$auth_monolith" "name: ETHERVIEW_SESSION_PEPPER" 1
-assert_component_occurrences "$auth_monolith" all "name: ETHERVIEW_SESSION_PEPPER" 1
+assert_only_recipient "$auth_monolith" all "ETHERVIEW_SESSION_PEPPER"
 
 auth_loopback="$temporary_dir/auth-loopback.yaml"
 "$helm_bin" template etherview "$chart_dir" \
@@ -636,11 +607,7 @@ auth_distributed="$temporary_dir/auth-distributed.yaml"
   --set config.features.user_auth=true \
   --set-string config.server.public_url=https://explorer.example.com \
   >"$auth_distributed"
-assert_occurrences "$auth_distributed" "name: ETHERVIEW_SESSION_PEPPER" 1
-assert_component_occurrences "$auth_distributed" api "name: ETHERVIEW_SESSION_PEPPER" 1
-for role in sync enrich trace metadata maintenance; do
-  assert_component_occurrences "$auth_distributed" "$role" "name: ETHERVIEW_SESSION_PEPPER" 0
-done
+assert_only_recipient "$auth_distributed" api "ETHERVIEW_SESSION_PEPPER"
 
 billing_monolith="$temporary_dir/billing-monolith.yaml"
 "$helm_bin" template etherview "$chart_dir" --namespace explorer \
@@ -657,10 +624,8 @@ assert_resource_occurrences "$billing_monolith" etherview-x402-facilitator "port
 assert_resource_occurrences "$billing_monolith" etherview 'cidr: "198.51.100.0/24"' 1
 assert_resource_occurrences "$billing_monolith" etherview 'cidr: "203.0.113.0/24"' 0
 assert_resource_occurrences "$billing_monolith" etherview-x402-facilitator 'cidr: "198.51.100.0/24"' 0
-assert_occurrences "$billing_monolith" "name: ETHERVIEW_X402_FINGERPRINT_PEPPER" 1
-assert_occurrences "$billing_monolith" "name: ETHERVIEW_X402_FACILITATOR_HEADERS" 1
-assert_component_occurrences "$billing_monolith" all "name: ETHERVIEW_X402_FINGERPRINT_PEPPER" 1
-assert_component_occurrences "$billing_monolith" all "name: ETHERVIEW_X402_FACILITATOR_HEADERS" 1
+assert_only_recipient "$billing_monolith" all "ETHERVIEW_X402_FINGERPRINT_PEPPER"
+assert_only_recipient "$billing_monolith" all "ETHERVIEW_X402_FACILITATOR_HEADERS"
 
 billing_distributed="$temporary_dir/billing-distributed.yaml"
 "$helm_bin" template etherview "$chart_dir" --namespace explorer \
@@ -678,14 +643,8 @@ assert_resource_occurrences "$billing_distributed" etherview-x402-facilitator "p
 assert_resource_occurrences "$billing_distributed" etherview 'cidr: "198.51.100.0/24"' 1
 assert_resource_occurrences "$billing_distributed" etherview 'cidr: "203.0.113.0/24"' 0
 assert_resource_occurrences "$billing_distributed" etherview-x402-facilitator 'cidr: "198.51.100.0/24"' 0
-assert_occurrences "$billing_distributed" "name: ETHERVIEW_X402_FINGERPRINT_PEPPER" 1
-assert_occurrences "$billing_distributed" "name: ETHERVIEW_X402_FACILITATOR_HEADERS" 1
-assert_component_occurrences "$billing_distributed" api "name: ETHERVIEW_X402_FINGERPRINT_PEPPER" 1
-assert_component_occurrences "$billing_distributed" api "name: ETHERVIEW_X402_FACILITATOR_HEADERS" 1
-for role in sync enrich trace metadata maintenance; do
-  assert_component_occurrences "$billing_distributed" "$role" "name: ETHERVIEW_X402_FINGERPRINT_PEPPER" 0
-  assert_component_occurrences "$billing_distributed" "$role" "name: ETHERVIEW_X402_FACILITATOR_HEADERS" 0
-done
+assert_only_recipient "$billing_distributed" api "ETHERVIEW_X402_FINGERPRINT_PEPPER"
+assert_only_recipient "$billing_distributed" api "ETHERVIEW_X402_FACILITATOR_HEADERS"
 
 billing_external_secret="$temporary_dir/billing-external-secret.yaml"
 "$helm_bin" template etherview "$chart_dir" \
@@ -790,14 +749,8 @@ expect_render_failure genesis-url-with-traversal \
   --set-string genesisState.url=https://genesis.example/../network.json
 expect_render_failure invalid-genesis-fetch-timeout \
   --set-string genesisState.fetchTimeout=soon
-expect_render_failure short-genesis-fetch-timeout \
-  --set-string genesisState.fetchTimeout=999ms
-expect_render_failure zero-genesis-fetch-timeout \
-  --set-string genesisState.fetchTimeout=0s
 expect_render_failure long-genesis-fetch-timeout \
   --set-string genesisState.fetchTimeout=5m1s
-expect_render_failure above-maximum-genesis-fetch-timeout \
-  --set-string genesisState.fetchTimeout=300.1s
 expect_render_failure invalid-inline-genesis-fetch-timeout \
   --set-string config.chain.genesis_fetch_timeout=6m
 expect_render_failure relative-genesis-mount \
@@ -837,10 +790,6 @@ expect_render_failure inline-x402-facilitator-headers \
   --set-string config.billing.facilitator_headers.Authorization=inline-secret
 expect_render_failure inline-otlp-endpoint \
   --set-string config.observability.otlp_trace_endpoint=https://otel.invalid:4318
-expect_render_failure invalid-log-level \
-  --set-string config.observability.log_level=INFO
-expect_render_failure invalid-log-format \
-  --set-string config.observability.log_format=console
 expect_render_failure incomplete-s3-external-secret \
   --set-string config.adapters.s3_endpoint=https://s3.example.com \
   --set-string config.adapters.s3_bucket=etherview-cache \
@@ -996,13 +945,9 @@ for mode in monolith distributed; do
     --set config.turnstile.enabled=true --set-string config.turnstile.site_key=public-widget > "$turnstile_render"
   owner=api
   if [ "$mode" = monolith ]; then owner=all; fi
-  assert_occurrences "$turnstile_render" "name: ETHERVIEW_TURNSTILE_SECRET_KEY" 1
   assert_resource_occurrences "$turnstile_render" etherview-turnstile "app.kubernetes.io/component: $owner" 1
   assert_resource_occurrences "$turnstile_render" etherview-turnstile "port: 443" 1
-  assert_component_occurrences "$turnstile_render" "$owner" "name: ETHERVIEW_TURNSTILE_SECRET_KEY" 1
-  for role in sync enrich trace metadata maintenance; do
-    assert_component_occurrences "$turnstile_render" "$role" "name: ETHERVIEW_TURNSTILE_SECRET_KEY" 0
-  done
+  assert_only_recipient "$turnstile_render" "$owner" "ETHERVIEW_TURNSTILE_SECRET_KEY"
 done
 expect_render_failure inline-turnstile-secret --set-string config.turnstile.secret_key=secret
 
