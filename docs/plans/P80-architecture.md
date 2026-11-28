@@ -11,22 +11,44 @@ The [development guide](../development.md) routes changes to source contracts.
 
 ## Work Items
 
-| ID | Status | Depends on | Deliverable | Verification |
-| --- | --- | --- | --- | --- |
-| P80-T01 | in_progress | P00 | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation | Typed row conversions, package regressions and source/lint gates |
-| P80-T02 | in_progress | P00 | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences | Production import graph, boundary tests and affected build gates |
-| P80-T03 | in_progress | P00 | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
+| ID      | Status      | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
+| ------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| P80-T01 | in_progress | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
+| P80-T02 | in_progress | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
+| P80-T03 | in_progress | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
 
-## Review queue
+## Consolidation inventory
 
-| Surface | Owner and investigation |
-| --- | --- |
-| Billing and storage | Four generated rows now share the charge model. Audit typed unsigned SQL parameters separately from nullable values and untrusted decimal text. |
-| Execution state | NFT observation and contract probes now use the RPC classifier; holder invalid-opcode and DeFi code-only rules have distinct outcomes. |
-| Public API | Etherscan wraps the infallible geth address formatter with an error return. Keep raw address decoding and receipt success checks at their current boundaries. Compare stored receipt projections across both readers. |
-| Identity and configuration | Compare prefix validation in auth, billing and HTTP. Check facilitator header policy at config admission and HTTP dispatch. |
-| UI and state | Inspect route, component, query and generated-client imports for cycles and repeated browser policies. |
-| Runtime and tooling | Inspect role wiring, retry/observability ownership and existing automated checks before extending them. |
+The [code dependency and ownership map](../architecture/overview.md#code-dependencies-and-state-ownership)
+routes future changes. The decisions below explain which implementations share
+a contract and where consumers require different behavior.
+
+| Surface                              | Canonical implementation                                                                                                                                                             | Differences retained after review                                                                                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Billing, SQL and data access         | Four generated billing rows convert to one charge model. Typed unsigned bindings use the dbaccess codec. A configured reader binds its chain at construction.                        | Raw decimal input, SQL NULL and arbitrary-precision balances have distinct validation contracts. Watch start heights compare as complete SQL values.                      |
+| RPC, receipts and domain queries     | ethrpc owns revert/capability classification and address formatting. chainbundle validates stored receipt projections. catalog owns token unavailability and activity cursor hashes. | Individual receipts can validate continuity only within that receipt. Whole blocks supply the first log index. Holder and DeFi probes have different evidence thresholds. |
+| API, authorization and configuration | Stored key prefixes share the auth validator. Config admission and wire dispatch share reserved-header and loopback predicates.                                                      | Bearer parsing has its own case contract. Browser wallet HTTP has a narrower host allowlist. Application and standalone facilitator credentials have separate scopes.     |
+| Browser, design and state            | Shared pagination, presentation labels, log formatting and verification inputs have one owner each. The push panel and session lifetime share locked subscription operations.        | Lifetime cleanup loads on session end. The generated client retains a type-only cycle. Asset budgets check which code reaches the initial route.                          |
+| Runtime, errors and telemetry        | Components parse roles. Events classifies persisted halt codes for sync, publication and metrics.                                                                                    | Production registration and the independent component manifest check each other. Retryable errors, fatal readiness and bounded metric labels have separate outcomes.      |
+| Toolchain                            | The compiler build stages and signs a complete executable before atomic publication. Native delegation-clearing evidence passes through the production processor.                    | The two runtime topologies exercise identical public behavior. Their databases and fixtures are isolated.                                                                 |
+| ABI and parser policies              | Exact verified calldata and constructor checks go directly through abicalldata. The generated SQL row carries the native field types into its domain mapping.                        | Constructor and function decoding have different resource budgets. Metadata validates PostgreSQL-compatible JSON text, including its NUL restriction.                     |
+
+## Optimization queue
+
+- **Architecture decision pending — ABI registry ownership.** Four catalog readers
+  use the in-process enrich registry for logs, traces, calldata and reverts. A
+  forwarding interface would keep this dependency. A neutral decoding package
+  could remove it, but Diamond routing, ERC-1155 batch parsing and worker
+  selector projection also use its private parser. Before moving it, agree on
+  the operations those consumers need, then pin fork identity, ambiguity,
+  per-candidate work sharing and distinct limits in a common corpus. The
+  decision affects package ownership and can proceed independently of P80's
+  completed migrations.
+- **Local SQL row mappings.** Billing, address activity and the Etherscan
+  transaction/log/token projections now consume typed rows directly. When
+  another reader changes, remove positional temporaries within that projection
+  and test its NULL, integrity-error and snapshot behavior. A shared positional
+  mapper would reintroduce the coupling removed here.
 
 ## Acceptance
 
