@@ -380,6 +380,62 @@ func TestDecodeReceiptRejectsAmbiguousAndNonCanonicalFields(t *testing.T) {
 	}
 }
 
+func TestStoredReceiptLogIndexContext(t *testing.T) {
+	t.Parallel()
+	bundle, err := testfixture.New(testfixture.Options{
+		Number: 1, TransactionTypes: []uint8{0, 0}, LogsPerTransaction: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := bundle.Block.Transactions()[1]
+	raw := bundle.RawReceipts[1]
+	read := func(raw json.RawMessage) (*types.Receipt, error) {
+		return chainbundle.DecodeStoredReceiptWithBaseFee(raw, tx, bundle.Block.Hash(), 1, 1, bundle.Block.BaseFee())
+	}
+	receipt, err := read(raw)
+	if err != nil || receipt.Logs[0].Index != 2 || receipt.Logs[1].Index != 3 {
+		t.Fatalf("standalone projection lost block-wide indices: %v, %v", receipt, err)
+	}
+	if _, _, _, err := chainbundle.DecodeStoredReceiptWithHeader(raw, tx, bundle.Block.Header(), 1, 0); err == nil {
+		t.Fatal("accepted a receipt that disagrees with the supplied starting index")
+	}
+	// An explicit null that shadows the index when encoding/json matches
+	// fields case-insensitively is still a missing index, including at zero.
+	shadowed := bytes.Replace(bundle.RawReceipts[0], []byte(`"logIndex":"0x0"`), []byte(`"logIndex":"0x0","logindex":null`), 1)
+	if _, err := chainbundle.DecodeStoredReceipt(shadowed, bundle.Block.Transactions()[0], bundle.Block.Hash(), 1, 0); err == nil {
+		t.Fatal("accepted null first log index")
+	}
+	for _, tc := range []struct {
+		name     string
+		position int
+		index    json.RawMessage
+	}{
+		{"missing first index", 0, nil},
+		{"nonconsecutive second index", 1, json.RawMessage(`"0x4"`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := mutateObject(t, raw, func(fields map[string]json.RawMessage) {
+				var logs []json.RawMessage
+				if err := json.Unmarshal(fields["logs"], &logs); err != nil {
+					t.Fatal(err)
+				}
+				logs[tc.position] = mutateObject(t, logs[tc.position], func(log map[string]json.RawMessage) {
+					if tc.index == nil {
+						delete(log, "logIndex")
+					} else {
+						log["logIndex"] = tc.index
+					}
+				})
+				fields["logs"] = mustJSON(t, logs)
+			})
+			if _, err := read(invalid); err == nil {
+				t.Fatal("accepted invalid log index")
+			}
+		})
+	}
+}
+
 func TestReceiptExecutionDerivedFieldsAreAuthenticated(t *testing.T) {
 	t.Parallel()
 	ordinary, err := testfixture.New(testfixture.Options{
@@ -614,13 +670,12 @@ func TestReceiptEffectiveGasPriceIsAuthenticatedForTransactionTypesZeroThroughFo
 				)
 			}
 
-			standalone, _, _, err := chainbundle.DecodeStoredReceipt(
+			standalone, err := chainbundle.DecodeStoredReceipt(
 				poisoned[index],
 				transaction,
 				bundle.Block.Hash(),
 				bundle.Block.NumberU64(),
 				uint64(index),
-				0,
 			)
 			switch transaction.Type() {
 			case types.LegacyTxType, types.AccessListTxType:
@@ -831,12 +886,11 @@ func TestStoredLegacyReceiptAndEmptyWithdrawalsCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := chainbundle.DecodeStoredReceipt(
+	if _, err := chainbundle.DecodeStoredReceipt(
 		legacyReceipt,
 		decoded.Block.Transactions()[0],
 		decoded.Block.Hash(),
 		decoded.Block.NumberU64(),
-		0,
 		0,
 	); err != nil {
 		t.Fatalf("DecodeStoredReceipt() rejected an ordinary legacy row: %v", err)
@@ -919,12 +973,11 @@ func TestStoredLegacyContractCreationStillRequiresContractAddress(t *testing.T) 
 	); err != nil {
 		t.Fatalf("WithStoredReceipts() rejected a failed legacy creation: %v", err)
 	}
-	if _, _, _, err := chainbundle.DecodeStoredReceipt(
+	if _, err := chainbundle.DecodeStoredReceipt(
 		failedReceipt,
 		failedBlock.Block.Transactions()[0],
 		failedBlock.Block.Hash(),
 		failedBlock.Block.NumberU64(),
-		0,
 		0,
 	); err != nil {
 		t.Fatalf("DecodeStoredReceipt() rejected a failed legacy creation: %v", err)

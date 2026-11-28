@@ -10,10 +10,10 @@ import (
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/jsonstrict"
 )
 
 type storedBlockContext struct {
@@ -72,14 +72,9 @@ func decodeStoredReceipt(
 	if !blockNumber.IsUint64() || transactionIndex < 0 {
 		return nil, errors.New("stored receipt inclusion exceeds supported range")
 	}
-	firstLogIndex, err := storedReceiptFirstLogIndex(raw)
-	if err != nil {
-		return nil, err
-	}
-	receipt, _, _, err := chainbundle.DecodeStoredReceipt(
-		raw, transaction, blockHash, blockNumber.Uint64(), uint64(transactionIndex), firstLogIndex,
+	return chainbundle.DecodeStoredReceipt(
+		raw, transaction, blockHash, blockNumber.Uint64(), uint64(transactionIndex),
 	)
-	return receipt, err
 }
 
 func decodeStoredReceiptWithBlockContext(
@@ -93,20 +88,14 @@ func decodeStoredReceiptWithBlockContext(
 	if transaction == nil || !blockNumber.IsUint64() || transactionIndex < 0 {
 		return nil, errors.New("stored receipt inclusion exceeds supported range")
 	}
-	firstLogIndex, err := storedReceiptFirstLogIndex(raw)
-	if err != nil {
-		return nil, err
-	}
-	receipt, _, _, err := chainbundle.DecodeStoredReceiptWithBaseFee(
+	return chainbundle.DecodeStoredReceiptWithBaseFee(
 		raw,
 		transaction,
 		blockHash,
 		blockNumber.Uint64(),
 		uint64(transactionIndex),
-		firstLogIndex,
 		baseFee,
 	)
-	return receipt, err
 }
 
 func decodeStoredLog(
@@ -133,7 +122,7 @@ func decodeStandaloneReceipt(
 		return nil, false, errors.New("stored receipt inclusion exceeds supported range")
 	}
 	var receipt types.Receipt
-	if err := decodeRawObject(raw, &receipt); err != nil {
+	if err := jsonstrict.DecodeSingle(raw, &receipt); err != nil {
 		return nil, false, err
 	}
 	if receipt.TxHash != transactionHash || receipt.BlockHash != blockHash ||
@@ -142,30 +131,12 @@ func decodeStandaloneReceipt(
 		return nil, false, errors.New("stored receipt raw identity does not match indexed row")
 	}
 	var fields map[string]json.RawMessage
-	if err := decodeRawObject(raw, &fields); err != nil {
+	if err := jsonstrict.DecodeSingle(raw, &fields); err != nil {
 		return nil, false, err
 	}
 	statusRaw := strings.TrimSpace(string(fields["status"]))
 	statusPresent := statusRaw != "" && !strings.EqualFold(statusRaw, "null")
 	return &receipt, statusPresent, nil
-}
-
-func storedReceiptFirstLogIndex(raw json.RawMessage) (uint64, error) {
-	var projection struct {
-		Logs []struct {
-			Index *hexutil.Uint64 `json:"logIndex"`
-		} `json:"logs"`
-	}
-	if err := decodeRawObject(raw, &projection); err != nil {
-		return 0, err
-	}
-	if len(projection.Logs) == 0 {
-		return 0, nil
-	}
-	if projection.Logs[0].Index == nil {
-		return 0, errors.New("stored receipt first log index is null")
-	}
-	return uint64(*projection.Logs[0].Index), nil
 }
 
 func decimalBig(value *big.Int) (string, error) {

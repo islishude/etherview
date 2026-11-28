@@ -18,6 +18,7 @@ import (
 	"github.com/islishude/etherview/internal/contractartifact"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/jsonstrict"
 )
 
 type verifiedContractRecord struct {
@@ -261,7 +262,7 @@ type contractSettings struct {
 
 func sourceSettings(raw []byte) (contractSettings, error) {
 	var object map[string]json.RawMessage
-	if err := decodeRawObject(raw, &object); err != nil {
+	if err := jsonstrict.DecodeSingle(raw, &object); err != nil {
 		return contractSettings{}, fmt.Errorf("decode verified contract settings: %w", err)
 	}
 	result := contractSettings{optimized: "0", runs: "0"}
@@ -279,7 +280,7 @@ func sourceSettings(raw []byte) (contractSettings, error) {
 			Enabled bool            `json:"enabled"`
 			Runs    json.RawMessage `json:"runs"`
 		}
-		if err := decodeRawObject(optimizerRaw, &optimizer); err != nil {
+		if err := jsonstrict.DecodeSingle(optimizerRaw, &optimizer); err != nil {
 			return contractSettings{}, fmt.Errorf("decode optimizer settings: %w", err)
 		}
 		if optimizer.Enabled {

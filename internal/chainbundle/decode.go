@@ -409,33 +409,6 @@ func DecodeReceipt(
 	)
 }
 
-// DecodeStoredReceipt accepts the one legacy persisted-row omission supported
-// by WithStoredReceipts. Without an authenticated block context, legacy and
-// access-list gas prices are verified from the transaction, while type 2-4
-// EffectiveGasPrice is deliberately cleared instead of exposing an
-// unauthenticated receipt field.
-func DecodeStoredReceipt(
-	raw json.RawMessage,
-	transaction *types.Transaction,
-	blockHash common.Hash,
-	blockNumber uint64,
-	transactionIndex uint64,
-	nextLogIndex uint64,
-) (*types.Receipt, []json.RawMessage, uint64, error) {
-	if transaction == nil {
-		return nil, nil, nextLogIndex, validation("receipt.transaction", "must not be nil")
-	}
-	return decodeSingleReceipt(
-		raw,
-		transaction,
-		blockHash,
-		blockNumber,
-		transactionIndex,
-		nextLogIndex,
-		receiptDecodeOptions{legacyStoredShape: true},
-	)
-}
-
 // DecodeStoredReceiptWithBlock authenticates a stored receipt's effective gas
 // price against a validated go-ethereum block context. Legacy omission remains
 // readable and is filled from the transaction and block.
@@ -497,37 +470,6 @@ func DecodeStoredReceiptWithHeader(
 		nextLogIndex,
 		receiptDecodeOptions{
 			baseFee:                       newBigOrNil(header.BaseFee),
-			effectiveGasPriceContextKnown: true,
-			legacyStoredShape:             true,
-		},
-	)
-}
-
-// DecodeStoredReceiptWithBaseFee authenticates a stored receipt's effective
-// gas price from the exact normalized block identity and base-fee projection.
-// It is the narrow read-side equivalent of DecodeStoredReceiptWithHeader for
-// callers that do not need to transfer or reconstruct a complete header.
-func DecodeStoredReceiptWithBaseFee(
-	raw json.RawMessage,
-	transaction *types.Transaction,
-	blockHash common.Hash,
-	blockNumber uint64,
-	transactionIndex uint64,
-	nextLogIndex uint64,
-	baseFee *big.Int,
-) (*types.Receipt, []json.RawMessage, uint64, error) {
-	if transaction == nil {
-		return nil, nil, nextLogIndex, validation("receipt.transaction", "must not be nil")
-	}
-	return decodeSingleReceipt(
-		raw,
-		transaction,
-		blockHash,
-		blockNumber,
-		transactionIndex,
-		nextLogIndex,
-		receiptDecodeOptions{
-			baseFee:                       newBigOrNil(baseFee),
 			effectiveGasPriceContextKnown: true,
 			legacyStoredShape:             true,
 		},

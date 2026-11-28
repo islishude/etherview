@@ -908,14 +908,6 @@ func checksumOrderInversion(t *testing.T) (string, string) {
 	return "", ""
 }
 
-func TestDecodeRawObjectRejectsTrailingJSON(t *testing.T) {
-	t.Parallel()
-	var destination map[string]any
-	if err := decodeRawObject([]byte(`{"ok":true}{"second":true}`), &destination); err == nil {
-		t.Fatal("trailing JSON was accepted")
-	}
-}
-
 func testReader(t *testing.T, db *fakeSQLConn, options Options) *PostgresReader {
 	t.Helper()
 	reader, err := NewPostgresReader(db, options)

@@ -2,32 +2,13 @@ package etherscan
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/jsonstrict"
 )
-
-func decodeRawObject(raw []byte, destination any) error {
-	if len(raw) == 0 || destination == nil {
-		return errors.New("raw JSON and destination are required")
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	if err := decoder.Decode(destination); err != nil {
-		return err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return errors.New("raw JSON contains multiple values")
-		}
-		return err
-	}
-	return nil
-}
 
 func parseAddressParameter(raw, name string) (common.Address, []byte, error) {
 	address, err := ethrpc.ParseAddress(strings.TrimSpace(raw))
@@ -61,7 +42,7 @@ func addressFromBytes(raw []byte) (common.Address, error) {
 
 func compactJSON(raw []byte) (string, error) {
 	var value any
-	if err := decodeRawObject(raw, &value); err != nil {
+	if err := jsonstrict.DecodeSingle(raw, &value); err != nil {
 		return "", err
 	}
 	encoded, err := json.Marshal(value)

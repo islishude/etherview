@@ -37,6 +37,25 @@ type Limits struct {
 	SafeIntegersOnly bool
 }
 
+// DecodeSingle decodes one JSON value using encoding/json field and number semantics.
+func DecodeSingle(raw []byte, destination any) error {
+	if len(raw) == 0 || destination == nil {
+		return errors.New("raw JSON and destination are required")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("raw JSON contains multiple values")
+		}
+		return err
+	}
+	return nil
+}
+
 // Validate accepts exactly one JSON value, rejects duplicate object keys, and
 // applies explicit depth and node budgets. When SafeIntegersOnly is set, every
 // number must be a canonical decimal integer within JavaScript's exact integer

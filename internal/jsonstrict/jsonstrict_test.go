@@ -149,3 +149,11 @@ func TestValidateDepthAndNodeDefaultsRemainBounded(t *testing.T) {
 		t.Fatalf("large Validate() error = %v, want %v", err, ErrTooManyNodes)
 	}
 }
+
+func TestDecodeSingleRejectsTrailingJSON(t *testing.T) {
+	t.Parallel()
+	var destination map[string]any
+	if err := DecodeSingle([]byte(`{"ok":true}{"second":true}`), &destination); err == nil {
+		t.Fatal("trailing JSON was accepted")
+	}
+}

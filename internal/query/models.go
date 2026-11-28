@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"math/big"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/jsonstrict"
 )
 
 type blockRecord struct {
@@ -179,7 +179,7 @@ func decodeStoredWithdrawals(
 		return nil, errors.New("stored block withdrawals presence is invalid")
 	}
 	var projected []storedWithdrawalProjection
-	if err := decodeRawObject(raw, &projected); err != nil {
+	if err := jsonstrict.DecodeSingle(raw, &projected); err != nil {
 		return nil, fmt.Errorf("decode normalized block withdrawals: %w", err)
 	}
 	if !*present {
@@ -318,17 +318,13 @@ func (r *PostgresReader) transactionModel(
 		}
 	}
 
-	firstLogIndex, err := receiptFirstLogIndex(receiptJSON)
-	if err != nil {
-		return gen.Transaction{}, fmt.Errorf("decode receipt raw JSON: %w", err)
-	}
 	blockBaseFee, err := parseBlockBaseFee(blockBaseFeeText)
 	if err != nil {
 		return gen.Transaction{}, fmt.Errorf("decode transaction block base fee: %w", err)
 	}
-	receipt, _, _, err := chainbundle.DecodeStoredReceiptWithBaseFee(
+	receipt, err := chainbundle.DecodeStoredReceiptWithBaseFee(
 		receiptJSON, wire, blockHash, blockNumber, uint64(transactionIndex),
-		firstLogIndex, blockBaseFee,
+		blockBaseFee,
 	)
 	if err != nil {
 		return gen.Transaction{}, fmt.Errorf("decode receipt raw JSON: %w", err)
@@ -400,46 +396,10 @@ func ptrQuantity(value string) *gen.Quantity {
 	return &quantity
 }
 
-func decodeRawObject(raw []byte, destination any) error {
-	if len(raw) == 0 || destination == nil {
-		return errors.New("raw JSON and destination are required")
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	if err := decoder.Decode(destination); err != nil {
-		return err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return errors.New("raw JSON contains multiple values")
-		}
-		return err
-	}
-	return nil
-}
-
 func transactionTypePresent(raw []byte) bool {
 	var fields map[string]json.RawMessage
 	return json.Unmarshal(raw, &fields) == nil && len(fields["type"]) != 0 &&
 		!strings.EqualFold(strings.TrimSpace(string(fields["type"])), "null")
-}
-
-func receiptFirstLogIndex(raw []byte) (uint64, error) {
-	var projection struct {
-		Logs []struct {
-			Index *hexutil.Uint64 `json:"logIndex"`
-		} `json:"logs"`
-	}
-	if err := decodeRawObject(raw, &projection); err != nil {
-		return 0, err
-	}
-	if len(projection.Logs) == 0 {
-		return 0, nil
-	}
-	if projection.Logs[0].Index == nil {
-		return 0, errors.New("stored receipt first log index is null")
-	}
-	return uint64(*projection.Logs[0].Index), nil
 }
 
 func quantityTime(value uint64) (time.Time, error) {
