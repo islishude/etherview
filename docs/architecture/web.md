@@ -20,6 +20,10 @@ loaded by their feature routes, preventing one language from silently acquiring
 a different key layout. The pinned Oxlint and Oxfmt gates
 are part of `web-lint`: TypeScript checking is followed by hooks, unused code,
 classic cyclomatic complexity, function/file size, and formatting checks.
+Oxlint checks static import cycles and prevents shared components from importing
+route modules. Vite checks the resolved JavaScript and TypeScript dependencies
+under `src/` in each production application and worker build, including lazy
+imports. Type-only imports disappear before this runtime check.
 Transaction orchestration is separate from calldata, overview, logs, trace,
 and secondary panels; contract proxy facts are separate from tab orchestration.
 Wallet operation callbacks retain the same session fences in an internal Hook.
