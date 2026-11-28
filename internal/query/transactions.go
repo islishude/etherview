@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -80,10 +79,10 @@ func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string,
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.QueryListTransactionsWithMethodFirstRow
 	if encodedCursor == "" {
-		rows, err = queries.QueryListTransactionsWithMethodFirst(ctx, chain, numericUint64(cursor.SnapshotNumber), int32(limit+1))
+		rows, err = queries.QueryListTransactionsWithMethodFirst(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), int32(limit+1))
 	} else {
 		var page []dbgen.QueryListTransactionsWithMethodRow
-		page, err = queries.QueryListTransactionsWithMethod(ctx, dbgen.QueryListTransactionsWithMethodParams{ChainID: chain, MaxBlockNumber: numericUint64(cursor.BeforeBlockNumber), TxIndex: int64(cursor.BeforeTxIndex), Limit: int32(limit + 1)})
+		page, err = queries.QueryListTransactionsWithMethod(ctx, dbgen.QueryListTransactionsWithMethodParams{ChainID: chain, MaxBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), TxIndex: int64(cursor.BeforeTxIndex), Limit: int32(limit + 1)})
 		rows = make([]dbgen.QueryListTransactionsWithMethodFirstRow, len(page))
 		for index, row := range page {
 			rows[index] = dbgen.QueryListTransactionsWithMethodFirstRow(row)
@@ -245,14 +244,8 @@ func (r *PostgresReader) validateTransactionCursor(ctx context.Context, tx pgx.T
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(cursor.SnapshotNumber, 10)); err != nil {
-			return err
-		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(cursor.BeforeBlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
+		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeBlockNumber)
 		if cursor.BeforeTxIndex > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}

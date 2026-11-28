@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/consensus"
@@ -30,7 +29,7 @@ func (p *RequestsProcessor) Process(ctx context.Context, job Job) (StageResult, 
 	if err != nil {
 		return StageResult{}, err
 	}
-	number, _ := consensusNumeric(strconv.FormatUint(job.BlockNumber, 10))
+	number := dbaccess.NumericFromUint64(job.BlockNumber)
 	raw, err := dbgen.New(p.DB).GetRawBlockByIdentity(ctx, chain, number, job.BlockHash[:])
 	if err != nil {
 		return StageResult{}, err

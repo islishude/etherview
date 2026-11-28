@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/chainbundle"
@@ -39,7 +38,7 @@ func (p *ConsensusProcessor) Process(ctx context.Context, job Job) (StageResult,
 	if err != nil {
 		return StageResult{}, err
 	}
-	number, _ := consensusNumeric(strconv.FormatUint(job.BlockNumber, 10))
+	number := dbaccess.NumericFromUint64(job.BlockNumber)
 	raw, err := dbgen.New(p.DB).GetRawBlockByIdentity(ctx, chain, number, job.BlockHash[:])
 	if err != nil {
 		return StageResult{}, err
@@ -92,7 +91,7 @@ func (p *ConsensusProcessor) Process(ctx context.Context, job Job) (StageResult,
 		if err != nil {
 			return StageResult{}, err
 		}
-		slot, _ := consensusNumeric(strconv.FormatUint(observation.Slot, 10))
+		slot := dbaccess.NumericFromUint64(observation.Slot)
 		n, err = q.ConsensusWriteObservation(ctx, dbgen.ConsensusWriteObservationParams{ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:], Slot: slot, Observation: encoded, DurableJobID: jobID, JobGeneration: generation})
 		if err != nil {
 			return StageResult{}, err

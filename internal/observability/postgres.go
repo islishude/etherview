@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"math/big"
 	"time"
 
 	"github.com/islishude/etherview/internal/billing"
@@ -43,7 +42,7 @@ func NewPostgresMetricSource(db dbaccess.Database, chainID uint64) (*PostgresMet
 		return nil, errors.New("PostgreSQL metric source chain ID is zero")
 	}
 	return &PostgresMetricSource{
-		db: db, chainID: pgtype.Numeric{Int: new(big.Int).SetUint64(chainID), Valid: true},
+		db: db, chainID: dbaccess.NumericFromUint64(chainID),
 	}, nil
 }
 

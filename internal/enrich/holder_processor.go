@@ -148,10 +148,7 @@ func (processor *PostgresHolderProcessor) readInputs(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).HolderSourcePrerequisites(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		if err != nil {
 			return err
@@ -182,10 +179,7 @@ func (processor *PostgresHolderProcessor) readInputs(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(processor.db).HolderAffectedTokens(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -236,10 +230,7 @@ func (processor *PostgresHolderProcessor) readTokenInput(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).HolderTokenIdentity(ctx, queryValue0, token[:], queryValue1)
 		if err != nil {
 			return err
@@ -263,10 +254,7 @@ func (processor *PostgresHolderProcessor) readTokenInput(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			queryRow, err := dbgen.New(processor.db).HolderPreviousSnapshot(ctx, queryValue0, token[:], queryValue1)
 			if err != nil {
 				return err
@@ -300,10 +288,7 @@ func (processor *PostgresHolderProcessor) readTokenInput(
 				if err := queryValue1.Scan(previousBlock); err != nil {
 					return err
 				}
-				var queryValue2 pgtype.Numeric
-				if err := queryValue2.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-					return err
-				}
+				queryValue2 := dbaccess.NumericFromUint64(job.BlockNumber)
 				queryRow, err := dbgen.New(processor.db).HolderHasUnreconciledEvents(ctx, dbgen.HolderHasUnreconciledEventsParams{ChainID: queryValue0, TokenAddress: token[:], PreviousBlock: queryValue1, BlockNumber: queryValue2})
 				if err != nil {
 					return err
@@ -488,10 +473,7 @@ func persistHolderReconciliations(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).HolderDeleteBlockOutput(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}(); err != nil {
 		return StageResult{}, fmt.Errorf("delete holder replay output: %w", err)
@@ -503,14 +485,8 @@ func persistHolderReconciliations(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
-			var queryValue2 pgtype.Numeric
-			if err := queryValue2.Scan(strconv.FormatUint(reconciliation.holderCount, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
+			queryValue2 := dbaccess.NumericFromUint64(reconciliation.holderCount)
 			var queryValue3 pgtype.Numeric
 			if err := queryValue3.Scan(reconciliation.totalSupply.String()); err != nil {
 				return err
@@ -529,10 +505,7 @@ func persistHolderReconciliations(
 				if err := queryValue0.Scan(job.ChainID); err != nil {
 					return err
 				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-					return err
-				}
+				queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 				var queryValue2 pgtype.Numeric
 				if err := queryValue2.Scan(balance.balance.String()); err != nil {
 					return err

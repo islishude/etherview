@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -42,14 +43,8 @@ func (repository *PostgresRepository) requestVerificationProxyReplayTx(
 	// direct/current proxy replays; expanding historical associations here
 	// would turn one verification into unbounded fixed-block RPC fanout.
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(strconv.FormatUint(job.RequestV2.Target.ChainID, 10)); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(blockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue0 := dbaccess.NumericFromUint64(job.RequestV2.Target.ChainID)
+		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
 		var queryValue2 pgtype.UUID
 		if err := queryValue2.Scan(job.ID); err != nil {
 			return err

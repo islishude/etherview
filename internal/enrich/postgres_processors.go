@@ -85,10 +85,7 @@ func (processor *PostgresTokenProcessor) processTokenTx(ctx context.Context, tx 
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichLegacyTokenLogs(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -203,10 +200,7 @@ func (processor *PostgresTokenProcessor) tokenBlockCanonical(ctx context.Context
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichLegacyTokenCanonical(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		if err != nil {
 			return err
@@ -225,10 +219,7 @@ func (processor *PostgresTokenProcessor) collectTokenEvidence(ctx context.Contex
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(processor.db).EnrichLegacyTokenLogs(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -294,10 +285,7 @@ func (processor *PostgresTokenProcessor) persistDetectedTokenBlockTx(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichLegacyTokenLogs(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -441,10 +429,7 @@ func persistTokenContract(ctx context.Context, tx pgx.Tx, job Job, address commo
 				return err
 			}
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichLegacyUpsertTokenContract(ctx, dbgen.EnrichLegacyUpsertTokenContractParams{ChainID: queryValue0, Address: address[:], CodeHash: detection.CodeHash[:], Standard: string(detection.Standard), Confidence: string(detection.Confidence), Name: name, Symbol: symbol, Decimals: decimals, TotalSupply: queryValue1, MetadataState: string(detection.MetadataState), ObservedBlockNumber: queryValue2, ObservedBlockHash: job.BlockHash[:]})
 	}(); err != nil {
 		return fmt.Errorf("persist detected token contract: %w", err)
@@ -483,10 +468,7 @@ func detectedToken(ctx context.Context, tx pgx.Tx, job Job, address common.Addre
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichLegacyDetectedToken(ctx, queryValue0, address[:], queryValue1)
 		if err != nil {
 			return err
@@ -544,10 +526,7 @@ func persistTokenEvent(ctx context.Context, tx pgx.Tx, job Job, transactionHash,
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if event.LogIndex > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}
@@ -599,10 +578,7 @@ func persistTokenEvent(ctx context.Context, tx pgx.Tx, job Job, transactionHash,
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			if event.LogIndex > 9223372036854775807 {
 				return errors.New("invalid stored query value")
 			}
@@ -773,10 +749,7 @@ func (processor *PostgresStatsProcessor) processStatsTx(ctx context.Context, tx 
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		var queryValue2 pgtype.Numeric
 		if err := queryValue2.Scan(gasUsed.String()); err != nil {
 			return err
@@ -888,10 +861,7 @@ func readStatsReceiptFacts(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichLegacyStatsReceiptSource(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -981,10 +951,7 @@ func lockCanonicalBlock(ctx context.Context, tx pgx.Tx, job Job) (bool, error) {
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichLegacyLockCanonicalBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		if err != nil {
 			return err
@@ -1021,10 +988,7 @@ func commitStageResult(ctx context.Context, tx pgx.Tx, job Job, result StageResu
 		if err := queryValue1.Scan(strconv.FormatInt(int64(derivedJournalSequence), 10)); err != nil {
 			return 0, err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichLegacyUpsertDerivedJournal(ctx, dbgen.EnrichLegacyUpsertDerivedJournalParams{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: job.Stage.String(), Sequence: queryValue1, Payload: []byte(string(journal)), Number: queryValue2})
 	}()
 	if err != nil {
@@ -1069,10 +1033,7 @@ func persistStageResultTx(ctx context.Context, tx pgx.Tx, job Job, result StageR
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}
@@ -1111,10 +1072,7 @@ func readStatsSource(ctx context.Context, tx pgx.Tx, job Job) (statsSource, erro
 	if err := queryValue0.Scan(job.ChainID); err != nil {
 		return statsSource{}, err
 	}
-	var queryValue1 pgtype.Numeric
-	if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-		return statsSource{}, err
-	}
+	queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 	queryRow, err := dbgen.New(tx).EnrichLegacyBlockStatsSource(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	if err != nil {
 		return statsSource{}, err

@@ -46,7 +46,7 @@ func (s *ConsensusDiscovery) Run(ctx context.Context) error {
 	}
 }
 func (s *ConsensusDiscovery) tick(ctx context.Context) error {
-	chain, _ := consensusNumeric(strconv.FormatUint(s.Config.Chain.ID, 10))
+	chain := dbaccess.NumericFromUint64(s.Config.Chain.ID)
 	q := dbgen.New(s.DB)
 	for _, stage := range []StageID{ConsensusStage, BlobStage, RequestsStage} {
 		if stage == BlobStage && !s.Config.Consensus.Blobs.Enabled {
@@ -136,7 +136,7 @@ func (s *ConsensusDiscovery) observe(ctx context.Context) ([]byte, []byte, error
 	if err != nil {
 		return nil, nil, err
 	}
-	chain, _ := consensusNumeric(strconv.FormatUint(s.Config.Chain.ID, 10))
+	chain := dbaccess.NumericFromUint64(s.Config.Chain.ID)
 	raw, err := dbgen.New(s.DB).ConsensusHeadSource(ctx, chain)
 	if err != nil {
 		return nil, nil, err

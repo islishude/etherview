@@ -8,6 +8,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/chaininput"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
 )
@@ -233,7 +234,7 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 func (c *Collector) EnsureSource(ctx context.Context) (int64, error) {
 	targetChain, _ := unsignedNumeric(c.manifest.TargetChainID)
 	sourceChain, _ := unsignedNumeric(c.manifest.SourceChainID)
-	return c.repo.CreateSource(ctx, dbgen.CreateENSSyncSourceParams{TargetChainID: targetChain, SourceChainID: sourceChain, GenesisHash: c.manifest.Genesis.Bytes(), PolicyDigest: c.manifest.Policy.Bytes(), ManifestDigest: c.digest.Bytes(), StartNumber: numeric(c.manifest.Start), StartHash: c.manifest.StartHash.Bytes()})
+	return c.repo.CreateSource(ctx, dbgen.CreateENSSyncSourceParams{TargetChainID: targetChain, SourceChainID: sourceChain, GenesisHash: c.manifest.Genesis.Bytes(), PolicyDigest: c.manifest.Policy.Bytes(), ManifestDigest: c.digest.Bytes(), StartNumber: dbaccess.NumericFromUint64(c.manifest.Start), StartHash: c.manifest.StartHash.Bytes()})
 }
 
 func (c *Collector) storedDeployment(ctx context.Context, d Deployment, target *types.Header) (verifiedDeployment, error) {
@@ -246,7 +247,7 @@ func (c *Collector) storedDeployment(ctx context.Context, d Deployment, target *
 	}
 	chain, _ := unsignedNumeric(c.manifest.SourceChainID)
 	for _, header := range []*types.Header{block.Header, target} {
-		input, err := chaininput.Open(ctx, c.repo.db, chain, numeric(header.Number.Uint64()), header.Hash(), "ens-deployment-"+c.digest.Hex())
+		input, err := chaininput.Open(ctx, c.repo.db, chain, dbaccess.NumericFromUint64(header.Number.Uint64()), header.Hash(), "ens-deployment-"+c.digest.Hex())
 		if err != nil {
 			return verifiedDeployment{}, err
 		}

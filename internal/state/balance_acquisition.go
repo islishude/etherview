@@ -99,9 +99,7 @@ func (d *BalanceDemand) submit(ctx context.Context, ref CanonicalRef, missing []
 	if err := chain.Scan(d.Store.ChainID); err != nil {
 		return err
 	}
-	if err := number.Scan(strconv.FormatUint(ref.Number, 10)); err != nil {
-		return err
-	}
+	number = dbaccess.NumericFromUint64(ref.Number)
 	return dbaccess.WithTransaction(ctx, d.Store.DB, func(q *dbgen.Queries) error {
 		if err := q.BalanceDemandLock(ctx, d.Store.ChainID); err != nil {
 			return err

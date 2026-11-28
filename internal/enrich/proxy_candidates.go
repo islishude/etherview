@@ -29,10 +29,7 @@ func (processor *PostgresProxyProcessor) loadCandidates(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichLegacyProxyCanonical(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		if err != nil {
 			return err
@@ -167,10 +164,7 @@ func (processor *PostgresProxyProcessor) loadTransactionCandidates(ctx context.C
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(processor.db).EnrichInlineLoadTransactionCandidatesStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -210,10 +204,7 @@ func (processor *PostgresProxyProcessor) loadReceiptCandidates(ctx context.Conte
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(processor.db).EnrichInlineLoadReceiptCandidatesStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -280,10 +271,7 @@ func (processor *PostgresProxyProcessor) loadLogCandidates(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(processor.db).EnrichInlineLoadLogCandidatesStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -401,10 +389,7 @@ func (processor *PostgresProxyProcessor) loadTraceCandidates(ctx context.Context
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if TraceStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -466,10 +451,7 @@ func (processor *PostgresProxyProcessor) loadStateDiffCandidates(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if StateDiffStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -510,10 +492,7 @@ func (processor *PostgresProxyProcessor) loadReplayCandidates(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -629,10 +608,7 @@ func (processor *PostgresProxyProcessor) loadProxyArtifact(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichInlineLoadProxyArtifactStatement1(ctx, dbgen.EnrichInlineLoadProxyArtifactStatement1Params{ChainID: queryValue0, Address: address[:], CodeHash: hash[:], MaxValidFromBlock: queryValue1})
 		if err != nil {
 			return err
@@ -676,10 +652,7 @@ func (processor *PostgresProxyProcessor) hasVerifiedDiamondLoupeABI(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichInlineHasVerifiedDiamondLoupeABIStatement1(ctx, queryValue0, address[:], queryValue1)
 		if err != nil {
 			return err
@@ -705,10 +678,7 @@ func (processor *PostgresProxyProcessor) authenticateCloneCreation(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if TraceStage.Version > 2147483647 {
 			return errors.New("invalid stored query value")
 		}
@@ -744,10 +714,7 @@ func (processor *PostgresProxyProcessor) proxyOrBeaconHistory(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichInlineProxyOrBeaconHistoryStatement1(ctx, queryValue0, address[:], queryValue1)
 		if err != nil {
 			return err
@@ -769,10 +736,7 @@ func (processor *PostgresProxyProcessor) hasCanonicalCodeHistory(ctx context.Con
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichInlineHasCanonicalCodeHistoryStatement1(ctx, queryValue0, address[:], queryValue1)
 		if err != nil {
 			return err

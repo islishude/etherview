@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
@@ -16,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
@@ -80,10 +80,7 @@ func loadEffectiveTransactionExecutions(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if StateDiffStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -384,10 +381,7 @@ func resolveTransactionStartCode(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichInlineResolveTransactionStartCodeStatement1(ctx, dbgen.EnrichInlineResolveTransactionStartCodeStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Address: address[:]})
 	}()
 	if err != nil {
@@ -438,10 +432,7 @@ func resolveTransactionStartCode(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			queryRow, err := dbgen.New(tx).EnrichInlineResolveTransactionStartCodeStatement2(ctx, queryValue0, address[:], queryValue1)
 			if err != nil {
 				return err
@@ -471,10 +462,7 @@ func resolveTransactionStartCode(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineResolveTransactionStartCodeStatement3(ctx, queryValue0, address[:], queryValue1)
 		if err != nil {
 			return err
@@ -545,10 +533,7 @@ func persistEffectiveTransactionExecutions(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichInlinePersistEffectiveTransactionExecutionsStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}(); err != nil {
 		return fmt.Errorf("clear effective transaction execution identities: %w", err)
@@ -571,10 +556,7 @@ func persistEffectiveTransactionExecutions(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			if execution.transactionIndex > 9223372036854775807 {
 				return errors.New("invalid stored query value")
 			}

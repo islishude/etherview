@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -46,10 +45,7 @@ func NewBytecodeDBWorker(repository *PostgresRepository, client *BytecodeDBClien
 	if repository == nil || client == nil || compiler == nil || options.ChainID == 0 || options.MaxConcurrency < 1 || options.MaxConcurrency > 16 || options.RequestInterval <= 0 || options.Cooldown <= 0 || options.MaxInputBytes <= 0 {
 		return nil, errors.New("invalid bytecode database worker configuration")
 	}
-	var chain pgtype.Numeric
-	if err := chain.Scan(strconv.FormatUint(options.ChainID, 10)); err != nil {
-		return nil, err
-	}
+	chain := dbaccess.NumericFromUint64(options.ChainID)
 	return &BytecodeDBWorker{repository: repository, client: client, compiler: compiler, options: options, chain: chain, service: client.Identity()}, nil
 }
 func (w *BytecodeDBWorker) Name() string { return w.options.Name }

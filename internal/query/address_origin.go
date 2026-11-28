@@ -110,12 +110,12 @@ func (r *PostgresReader) AddressOrigin(
 	}
 	queries := dbgen.New(r.db).WithTx(tx)
 	if accountType == gen.AddressSummaryTypeContract {
-		row, queryErr := queries.QueryFirstContractOrigin(ctx, chain, numericUint64(referenceNumber), address.Bytes())
+		row, queryErr := queries.QueryFirstContractOrigin(ctx, chain, dbaccess.NumericFromUint64(referenceNumber), address.Bytes())
 		err = queryErr
 		candidateBlock, sourceBytes, transactionHashBytes = row.BlockNumber, row.SourceAddress, row.TransactionHash
 		originKind = string(gen.ContractCreation)
 	} else {
-		row, queryErr := queries.QueryFirstFundingOrigin(ctx, chain, numericUint64(referenceNumber), address.Bytes())
+		row, queryErr := queries.QueryFirstFundingOrigin(ctx, chain, dbaccess.NumericFromUint64(referenceNumber), address.Bytes())
 		err = queryErr
 		candidateBlock, sourceBytes, transactionHashBytes, originKind, blockHashBytes = row.BlockNumber, row.SourceAddress, row.TransactionHash, row.OriginKind, row.BlockHash
 		if row.WithdrawalIndex != nil {

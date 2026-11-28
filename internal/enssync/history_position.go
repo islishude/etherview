@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
 )
@@ -26,7 +27,7 @@ type historyPosition struct {
 }
 
 func (h *historyPosition) state(ctx context.Context, kind, key string) (map[string]any, error) {
-	raw, e := h.q.ReadENSHistoryState(ctx, dbgen.ReadENSHistoryStateParams{SourceID: h.source, Kind: kind, Key: key, AtNumber: numeric(h.number), AtLog: h.index})
+	raw, e := h.q.ReadENSHistoryState(ctx, dbgen.ReadENSHistoryStateParams{SourceID: h.source, Kind: kind, Key: key, AtNumber: dbaccess.NumericFromUint64(h.number), AtLog: h.index})
 	if errors.Is(e, pgx.ErrNoRows) {
 		return map[string]any{}, nil
 	}
@@ -44,7 +45,7 @@ func (h *historyPosition) states(ctx context.Context, kind, prefix, field, value
 		return nil, ErrCollectionLimit
 	}
 	h.budget--
-	rows, e := h.q.ListENSHistoryStates(ctx, dbgen.ListENSHistoryStatesParams{SourceID: h.source, Kind: kind, KeyPrefix: prefix, Field: field, Value: value, AtNumber: numeric(h.number), AtLog: h.index, RowLimit: 65})
+	rows, e := h.q.ListENSHistoryStates(ctx, dbgen.ListENSHistoryStatesParams{SourceID: h.source, Kind: kind, KeyPrefix: prefix, Field: field, Value: value, AtNumber: dbaccess.NumericFromUint64(h.number), AtLog: h.index, RowLimit: 65})
 	if len(rows) > 64 {
 		return nil, ErrCollectionLimit
 	}

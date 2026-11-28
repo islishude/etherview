@@ -59,9 +59,7 @@ func NewPostgresLedger(
 	}
 	return &PostgresLedger{
 		db: db, chainID: chainID,
-		chainNumeric: pgtype.Numeric{
-			Int: new(big.Int).SetUint64(chainID), Valid: true,
-		},
+		chainNumeric:   dbaccess.NumericFromUint64(chainID),
 		reservationTTL: reservationTTL,
 	}, nil
 }

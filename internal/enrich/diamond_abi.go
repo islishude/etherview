@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -60,10 +61,7 @@ func resolveDiamondABIRoute(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineResolveDiamondABIRouteStatement1(ctx, queryValue0, observation.target[:], queryValue1)
 		if err != nil {
 			return err
@@ -114,10 +112,7 @@ func resolveDiamondABIRoute(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryValue2, err := strconv.ParseInt(strconv.FormatUint(observation.transactionIndex, 10), 10, 64)
 		if err != nil {
 			return err
@@ -196,10 +191,7 @@ func resolveDiamondABIRoute(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineResolveDiamondABIRouteStatement5(ctx, dbgen.EnrichInlineResolveDiamondABIRouteStatement5Params{ChainID: queryValue0, DiamondAddress: observation.target[:], Selector: selector[:], MaxBlockNumber: queryValue1})
 		if err != nil {
 			return err
@@ -261,10 +253,7 @@ func loadDiamondFacetCodeHash(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineLoadDiamondFacetCodeHashStatement1(ctx, dbgen.EnrichInlineLoadDiamondFacetCodeHashStatement1Params{ChainID: queryValue0, DiamondAddress: diamond[:], MaxBlockNumber: queryValue1, FacetAddress: facet[:]})
 		if err != nil {
 			return err
@@ -372,10 +361,7 @@ func loadDiamondAuxiliaryABIBindings(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if ProxyStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}

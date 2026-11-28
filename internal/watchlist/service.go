@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"math/big"
 	"strconv"
 	"strings"
 	"unicode"
@@ -47,7 +46,7 @@ func New(db dbaccess.Database, chainID uint64, options ...PushOptions) (*Service
 	if len(options) > 0 {
 		push = options[0]
 	}
-	return &Service{push: push, db: db, chain: strconv.FormatUint(chainID, 10), numeric: pgtype.Numeric{Int: new(big.Int).SetUint64(chainID), Valid: true}}, nil
+	return &Service{push: push, db: db, chain: strconv.FormatUint(chainID, 10), numeric: dbaccess.NumericFromUint64(chainID)}, nil
 }
 func uid(s string) (pgtype.UUID, error) {
 	id, err := uuid.Parse(s)

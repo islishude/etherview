@@ -342,10 +342,7 @@ func loadExactConstructorRegistry(
 		if err := queryValue0.Scan(chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(blockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
 		queryRow, err := dbgen.New(tx).CatalogExactConstructorArtifact(ctx, dbgen.CatalogExactConstructorArtifactParams{ChainID: queryValue0, MaxValidFromBlock: queryValue1, BlockHash: blockHash, Address: address[:]})
 		if err != nil {
 			return err

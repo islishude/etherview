@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/islishude/etherview/internal/ensread"
 	"sort"
 	"strconv"
@@ -100,14 +101,8 @@ func (r *PostgresReader) validateBlockCursor(ctx context.Context, tx pgx.Tx, cur
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(cursor.SnapshotNumber, 10)); err != nil {
-			return err
-		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(cursor.BeforeNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
+		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeNumber)
 		queryRow, err := dbgen.New(tx).ValidateBlockCursor(ctx, dbgen.ValidateBlockCursorParams{ChainID: queryValue0, SnapshotNumber: queryValue1, SnapshotHash: snapshotHash.Bytes(), BoundaryNumber: queryValue2, BoundaryHash: beforeHash.Bytes()})
 		if err != nil {
 			return err
@@ -188,10 +183,7 @@ func (r *PostgresReader) searchHash(
 			if err := queryValue0.Scan(r.chainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(userOperations.end, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(userOperations.end)
 			queryRow, err := dbgen.New(queryer).ERC4337SearchUserOperation(ctx, dbgen.ERC4337SearchUserOperationParams{ChainID: queryValue0, ConfigurationDigest: r.userOperationDigest, UserOpHash: hash[:], SnapshotNumber: queryValue1})
 			if err != nil {
 				return err
@@ -234,10 +226,7 @@ func (r *PostgresReader) searchBlockNumber(
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(height, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(height)
 		queryRow, err := dbgen.New(queryer).QuerySearchBlockNumber(ctx, queryValue0, queryValue1, generation)
 		if err != nil {
 			return err
@@ -298,10 +287,7 @@ func (r *PostgresReader) searchText(
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(snapshotNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(snapshotNumber)
 		if limit < -2147483648 || limit > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -377,10 +363,7 @@ func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cu
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(cursor.SnapshotNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
 		queryRow, err := dbgen.New(tx).ValidateSearchCursor(ctx, dbgen.ValidateSearchCursorParams{ChainID: queryValue0, Number: queryValue1, BlockHash: hash.Bytes(), MinGeneration: cursor.Generation})
 		if err != nil {
 			return err
@@ -405,14 +388,8 @@ func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cu
 			return fmt.Errorf("%w: UserOperation snapshot hash is invalid", ErrInvalidCursor)
 		}
 		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(strconv.FormatUint(r.userOperationStart, 10)); err != nil {
-				return err
-			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(cursor.UserOperationSnapshotEnd, 10)); err != nil {
-				return err
-			}
+			queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
+			queryValue1 := dbaccess.NumericFromUint64(cursor.UserOperationSnapshotEnd)
 			var queryValue2 pgtype.Numeric
 			if err := queryValue2.Scan(r.chainID); err != nil {
 				return err

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +37,7 @@ func New(db dbaccess.Database, o Options) (*Reader, error) {
 	if db == nil || o.ChainID == 0 || o.Policy == (common.Hash{}) || o.MaxBatch < 1 || o.MaxBatch > 100 || o.SnapshotTTL < time.Minute || o.SnapshotTTL > 24*time.Hour {
 		return nil, errors.New("invalid ENS reader options")
 	}
-	return &Reader{db: db, options: o, chain: pgtype.Numeric{Int: new(big.Int).SetUint64(o.ChainID), Valid: true}}, nil
+	return &Reader{db: db, options: o, chain: dbaccess.NumericFromUint64(o.ChainID)}, nil
 }
 
 type snapshotToken struct {

@@ -171,7 +171,7 @@ func (c *Collector) recordHistory(ctx context.Context, q *dbgen.Queries, source 
 	if e != nil || len(raw) > 65536 {
 		return ErrCollectionLimit
 	}
-	if e = q.PutENSHistoryEvent(ctx, dbgen.PutENSHistoryEventParams{SourceID: source, BlockHash: log.BlockHash.Bytes(), LogIndex: int64(log.Index), BlockNumber: numeric(log.BlockNumber), EventName: event.RawName, Action: action, Fields: raw}); e != nil {
+	if e = q.PutENSHistoryEvent(ctx, dbgen.PutENSHistoryEventParams{SourceID: source, BlockHash: log.BlockHash.Bytes(), LogIndex: int64(log.Index), BlockNumber: dbaccess.NumericFromUint64(log.BlockNumber), EventName: event.RawName, Action: action, Fields: raw}); e != nil {
 		return e
 	}
 	nodes, pending, e := c.historySubjects(ctx, q, source, d, log, at, event.RawName, values)

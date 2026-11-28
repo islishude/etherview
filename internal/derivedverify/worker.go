@@ -454,10 +454,7 @@ func (worker *Worker) recordAttempt(
 		if err := queryValue1.Scan(lease.ChainID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(trace.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(trace.BlockNumber)
 		var queryValue3 pgtype.UUID
 		if err := queryValue3.Scan(lease.CompilationID); err != nil {
 			return err

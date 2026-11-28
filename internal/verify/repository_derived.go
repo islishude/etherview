@@ -342,10 +342,7 @@ func (repository *PostgresRepository) CompleteDerived(
 		if err := queryValue0.Scan(evidence.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(evidence.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(evidence.BlockNumber)
 		queryRow, err := dbgen.New(tx).DerivedVerifyExistingPublication(ctx, dbgen.DerivedVerifyExistingPublicationParams{ChainID: queryValue0, Address: evidence.CreatedAddress, CodeHash: evidence.RuntimeCodeHash, ValidFromBlock: queryValue1})
 		if err != nil {
 			return err
@@ -487,10 +484,7 @@ func enqueueDerivedTargetTx(
 		if err := queryValue1.Scan(evidence.ChainID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(evidence.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(evidence.BlockNumber)
 		return dbgen.New(tx).DerivedVerifyEnqueueHistoricalScan(ctx, dbgen.DerivedVerifyEnqueueHistoricalScanParams{CompilationID: queryValue0, ChainID: queryValue1, CreatorAddress: evidence.CreatedAddress, CreatorCodeHash: evidence.RuntimeCodeHash, CursorBlockNumber: queryValue2, ValidToBlock: pgtype.Numeric{}})
 	}(); err != nil {
 		return fmt.Errorf("enqueue transitive derived verification: %w", err)
@@ -527,10 +521,7 @@ func (repository *PostgresRepository) recordDerivedMatchTx(
 		if err := queryValue1.Scan(evidence.ChainID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(evidence.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(evidence.BlockNumber)
 		var queryValue3 pgtype.UUID
 		if err := queryValue3.Scan(compilationID); err != nil {
 			return err
@@ -558,10 +549,7 @@ func loadDerivedPublicationEvidence(
 		if err := queryValue0.Scan(identity.CompilationID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(identity.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(identity.BlockNumber)
 		queryRow, err := dbgen.New(tx).DerivedVerifyPublicationEvidence(ctx, dbgen.DerivedVerifyPublicationEvidenceParams{ID: queryValue0, BlockNumber: queryValue1, BlockHash: identity.BlockHash, TransactionHash: identity.Transaction, TracePath: identity.TracePath})
 		if err != nil {
 			return err

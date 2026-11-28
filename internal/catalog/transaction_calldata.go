@@ -192,10 +192,7 @@ func loadVerifiedAddressSelectorSelection(
 		if err := queryValue0.Scan(chainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(blockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
 		if maxVerifiedAddressSelectorCandidates+1 < -2147483648 || maxVerifiedAddressSelectorCandidates+1 > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}

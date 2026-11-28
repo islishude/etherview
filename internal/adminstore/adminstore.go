@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -62,7 +61,7 @@ func New(db dbaccess.Database, chainID uint64) (*Repository, error) {
 	}
 	return &Repository{
 		db: db, chainID: strconv.FormatUint(chainID, 10),
-		numericChainID: pgtype.Numeric{Int: new(big.Int).SetUint64(chainID), Valid: true},
+		numericChainID: dbaccess.NumericFromUint64(chainID),
 	}, nil
 }
 
@@ -150,14 +149,8 @@ func (r *Repository) EnqueueRepair(ctx context.Context, request RepairRequest) (
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(request.FromBlock, 10)); err != nil {
-			return err
-		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(request.ToBlock, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(request.FromBlock)
+		queryValue2 := dbaccess.NumericFromUint64(request.ToBlock)
 		queryRow, err := dbgen.New(r.db).AdminWriteEnqueueRepairStatement1(ctx, dbgen.AdminWriteEnqueueRepairStatement1Params{ChainID: queryValue0, Operation: request.Operation, Stage: request.Stage, FromBlock: queryValue1, ToBlock: queryValue2, AllowFinalized: request.AllowFinalized, Reason: request.Reason})
 		if err != nil {
 			return err

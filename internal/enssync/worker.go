@@ -182,7 +182,7 @@ func (w *Worker) Step(ctx context.Context) (worked bool, failure error) {
 	} else {
 		hash := common.BytesToHash(job.TargetHash)
 		chain, _ := unsignedNumeric(w.options.Manifest.SourceChainID)
-		inputs, e = chaininput.Open(ctx, w.repo.db, chain, numeric(target), hash, "ens-resolution-"+w.digest.Hex())
+		inputs, e = chaininput.Open(ctx, w.repo.db, chain, dbaccess.NumericFromUint64(target), hash, "ens-resolution-"+w.digest.Hex())
 		if e != nil {
 			return true, e
 		}

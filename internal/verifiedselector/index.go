@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -39,10 +39,7 @@ func Persist(ctx context.Context, tx pgx.Tx, identity Identity, abiJSON []byte) 
 		if err := queryValue1.Scan(identity.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(identity.ValidFromBlock, 10)); err != nil {
-			return 0, err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(identity.ValidFromBlock)
 		if len(selectors) < -2147483648 || len(selectors) > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}

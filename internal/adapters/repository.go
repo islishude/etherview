@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"time"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -56,7 +55,7 @@ func newRepository(db dbaccess.Database, chainID uint64) (repository, error) {
 	if chainID == 0 {
 		return repository{}, errors.New("adapter chain ID must be greater than zero")
 	}
-	return repository{db: db, chain: chainID, chainID: uint64Numeric(chainID)}, nil
+	return repository{db: db, chain: chainID, chainID: dbaccess.NumericFromUint64(chainID)}, nil
 }
 
 func (r repository) fresh(
@@ -104,11 +103,6 @@ func (r repository) failure(
 			ExpiresAt: timestamptz(expiresAt),
 		})
 	})
-}
-
-func uint64Numeric(value uint64) pgtype.Numeric {
-	integer := new(big.Int).SetUint64(value)
-	return pgtype.Numeric{Int: integer, Valid: true}
 }
 
 func timestamptz(value time.Time) pgtype.Timestamptz {

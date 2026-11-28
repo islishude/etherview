@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"github.com/islishude/etherview/internal/consensus"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type BeaconCollector struct {
@@ -31,10 +29,7 @@ func (c *BeaconCollector) Run(ctx context.Context) error {
 }
 func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 	q := dbgen.New(c.DB)
-	var chain pgtype.Numeric
-	if err := chain.Scan(strconv.FormatUint(c.ChainID, 10)); err != nil {
-		return false, err
-	}
+	chain := dbaccess.NumericFromUint64(c.ChainID)
 	job, err := q.BlockInputClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain, []string{"consensus", "requests", "blob"})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

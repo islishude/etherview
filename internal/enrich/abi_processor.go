@@ -137,10 +137,7 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichInlineProcessTxStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}(); err != nil {
 		return StageResult{}, fmt.Errorf("clear ABI decodings: %w", err)
@@ -150,10 +147,7 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichInlineProcessTxStatement2(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}(); err != nil {
 		return StageResult{}, fmt.Errorf("clear ABI bindings: %w", err)
@@ -364,10 +358,7 @@ func loadABIConstructors(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservat
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichInlineLoadABIConstructorsStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -486,10 +477,7 @@ func loadABILogs(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, err
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if TraceStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -582,10 +570,7 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if TraceStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -734,10 +719,7 @@ func resolveABICodeIdentity(ctx context.Context, tx pgx.Tx, job Job, address com
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineResolveABICodeIdentityStatement1(ctx, queryValue0, address[:], queryValue1)
 		if err != nil {
 			return err
@@ -859,10 +841,7 @@ func loadSameCodeABIBinding(
 		if err := queryValue0.Scan(target.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(target.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(target.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineLoadSameCodeABIBindingStatement1(ctx, dbgen.EnrichInlineLoadSameCodeABIBindingStatement1Params{ChainID: queryValue0, CodeHash: target.CodeHash[:], Address: target.Address[:], MinValidFromBlock: queryValue1})
 		if err != nil {
 			return err
@@ -906,10 +885,7 @@ func loadVerifiedABIBinding(
 		if err := queryValue0.Scan(target.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(target.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(target.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineLoadVerifiedABIBindingStatement1(ctx, dbgen.EnrichInlineLoadVerifiedABIBindingStatement1Params{ChainID: queryValue0, Address: sourceAddress[:], CodeHash: sourceCodeHash[:], MaxValidFromBlock: queryValue1})
 		if err != nil {
 			return err
@@ -952,10 +928,7 @@ func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target ABIIdentity, cod
 		if err := queryValue0.Scan(target.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(target.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(target.BlockNumber)
 		if ProxyStage.Version > 2147483647 {
 			return errors.New("invalid stored query value")
 		}
@@ -1017,10 +990,7 @@ func loadProxyCodeHashABIBinding(
 		if err := queryValue0.Scan(target.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(target.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(target.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichInlineLoadSameCodeABIBindingStatement1(ctx, dbgen.EnrichInlineLoadSameCodeABIBindingStatement1Params{ChainID: queryValue0, CodeHash: implementationCodeHash[:], Address: implementationAddress[:], MinValidFromBlock: queryValue1})
 		if err != nil {
 			return err
@@ -1246,20 +1216,14 @@ func persistABIBinding(ctx context.Context, tx pgx.Tx, candidate persistedABIBin
 		if err := queryValue0.Scan(identity.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(candidate.binding.ValidFromBlock, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(candidate.binding.ValidFromBlock)
 		var queryValue2 pgtype.Numeric
 		if validTo != nil {
 			if err := queryValue2.Scan(*validTo); err != nil {
 				return err
 			}
 		}
-		var queryValue3 pgtype.Numeric
-		if err := queryValue3.Scan(strconv.FormatUint(identity.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue3 := dbaccess.NumericFromUint64(identity.BlockNumber)
 		return dbgen.New(tx).EnrichInlinePersistABIBindingStatement1(ctx, dbgen.EnrichInlinePersistABIBindingStatement1Params{ChainID: queryValue0, Address: identity.Address[:], CodeHash: identity.CodeHash[:], Source: string(candidate.binding.Source), Confidence: string(candidate.binding.Source.Confidence()), Abi: candidate.abi, ValidFromBlock: queryValue1, ValidToBlock: queryValue2, BlockNumber: queryValue3, BlockHash: identity.BlockHash[:], SourceAddress: candidate.binding.SourceAddress[:], SourceCodeHash: candidate.binding.SourceCodeHash[:], SelectorScope: candidate.binding.SelectorScope[:]})
 	}(); err != nil {
 		return fmt.Errorf("persist ABI binding: %w", err)
@@ -1365,10 +1329,7 @@ func persistABIDecoding(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichInlinePersistABIDecodingStatement1(ctx, dbgen.EnrichInlinePersistABIDecodingStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], ObjectKind: observation.objectKind, TransactionHash: observation.transactionHash[:], ObjectIndex: observation.objectIndex, TargetAddress: identity.Address[:], TargetCodeHash: identity.CodeHash[:], AbiKind: string(result.Kind), Status: string(result.Status), Signature: signature, Source: source, Confidence: confidence, SourceAddress: sourceAddress, SourceCodeHash: sourceCodeHash, EventDefinition: eventDefinition, Arguments: arguments, Candidates: candidates, Warning: result.Warning, ReturnStatus: string(decoded.returnStatus), ReturnArguments: returnArguments, DecodingKind: string(result.Kind)})
 	}(); err != nil {
 		return fmt.Errorf("persist ABI decoding: %w", err)

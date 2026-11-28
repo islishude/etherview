@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"math"
-	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -53,7 +52,6 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 func numeric(s string) pgtype.Numeric          { var n pgtype.Numeric; _ = n.Scan(s); return n }
-func number(n uint64) pgtype.Numeric           { return numeric(strconv.FormatUint(n, 10)) }
 func sourceID(m Manifest, d Deployment) string { return m.Digest() + ":" + d.ID }
 func failureCode(e error) string {
 	if errors.Is(e, deficontract.ErrUnsupported) {
@@ -197,7 +195,7 @@ func (w *Worker) advanceRun(ctx context.Context, d Deployment, source, lease str
 					break
 				}
 				candidates = append(candidates, found...)
-				advance.ScanNumber = number(log.BlockNumber)
+				advance.ScanNumber = dbaccess.NumericFromUint64(log.BlockNumber)
 				advance.ScanIndex = int64(log.Index)
 			}
 			if len(logs) <= 200 {
@@ -336,7 +334,7 @@ func (w *Worker) publishBatch(ctx context.Context, d Deployment, source, lease s
 
 func (w *Worker) startRun(ctx context.Context, d Deployment, source, lease string, chain pgtype.Numeric) error {
 	q := dbgen.New(w.DB)
-	block, e := q.LatestDeFiBlock(ctx, w.Manifest.Genesis[:], chain, number(d.Start))
+	block, e := q.LatestDeFiBlock(ctx, w.Manifest.Genesis[:], chain, dbaccess.NumericFromUint64(d.Start))
 	if errors.Is(e, pgx.ErrNoRows) {
 		// Core history may still be synchronizing. This is not an adapter failure.
 		_, err := q.ReleaseDeFiSource(ctx, 30, source, &lease)
@@ -345,10 +343,10 @@ func (w *Worker) startRun(ctx context.Context, d Deployment, source, lease strin
 	if e != nil {
 		return e
 	}
-	if _, e = q.DeFiCanonicalBlock(ctx, chain, number(d.Start), d.StartHash[:]); e != nil {
+	if _, e = q.DeFiCanonicalBlock(ctx, chain, dbaccess.NumericFromUint64(d.Start), d.StartHash[:]); e != nil {
 		return deficontract.ErrUnsupported
 	}
-	input := dbgen.InsertDeFiRunParams{ID: uuid.NewString(), SourceID: source, BlockNumber: numeric(block.Number), BlockHash: block.BlockHash, Attachment: block.UpdatedAt, CoverageStart: number(d.Start), ScanNumber: number(d.Start), ScanIndex: -1, State: "instruments"}
+	input := dbgen.InsertDeFiRunParams{ID: uuid.NewString(), SourceID: source, BlockNumber: numeric(block.Number), BlockHash: block.BlockHash, Attachment: block.UpdatedAt, CoverageStart: dbaccess.NumericFromUint64(d.Start), ScanNumber: dbaccess.NumericFromUint64(d.Start), ScanIndex: -1, State: "instruments"}
 	pubs, err := q.ListDeFiPublications(ctx, []string{}, []string{source})
 	if err != nil {
 		return err
@@ -374,7 +372,7 @@ func (w *Worker) startRun(ctx context.Context, d Deployment, source, lease strin
 		input.ScanNumber = previous.BlockNumber
 		input.ScanIndex = math.MaxInt64
 		if d.Protocol == deficontract.Curve {
-			input.ScanNumber = number(d.Start)
+			input.ScanNumber = dbaccess.NumericFromUint64(d.Start)
 			input.ScanIndex = -1
 		}
 		if d.Protocol == deficontract.UniswapV2 {

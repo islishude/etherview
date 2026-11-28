@@ -435,10 +435,7 @@ func clearStageReplayStateTx(ctx context.Context, tx pgx.Tx, job Job) error {
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			return dbgen.New(tx).EnrichClearABIReplayOutputs(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		}(); err != nil {
 			return fmt.Errorf("clear replayed ABI output: %w", err)
@@ -450,10 +447,7 @@ func clearStageReplayStateTx(ctx context.Context, tx pgx.Tx, job Job) error {
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			queryRow, err := dbgen.New(tx).ERC4337RemoveBlockCoverage(ctx, queryValue0, queryValue1, job.BlockHash[:])
 			if err != nil {
 				return err
@@ -468,10 +462,7 @@ func clearStageReplayStateTx(ctx context.Context, tx pgx.Tx, job Job) error {
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			return dbgen.New(tx).ERC4337ClearReplayOutputs(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		}(); err != nil {
 			return fmt.Errorf("clear replayed UserOperation output: %w", err)

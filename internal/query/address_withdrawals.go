@@ -78,10 +78,10 @@ func (r *PostgresReader) AddressWithdrawals(
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.ListAddressWithdrawalsFirstRow
 	if encodedCursor == "" {
-		rows, err = queries.ListAddressWithdrawalsFirst(ctx, dbgen.ListAddressWithdrawalsFirstParams{ChainID: chain, Address: address.Bytes(), MaxBlockNumber: numericUint64(cursor.SnapshotNumber), Limit: int32(limit + 1)})
+		rows, err = queries.ListAddressWithdrawalsFirst(ctx, dbgen.ListAddressWithdrawalsFirstParams{ChainID: chain, Address: address.Bytes(), MaxBlockNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), Limit: int32(limit + 1)})
 	} else {
 		var page []dbgen.ListAddressWithdrawalsAfterRow
-		page, err = queries.ListAddressWithdrawalsAfter(ctx, dbgen.ListAddressWithdrawalsAfterParams{ChainID: chain, Address: address.Bytes(), MaxBlockNumber: numericUint64(cursor.SnapshotNumber), MaxWithdrawalIndex: numericUint64(cursor.BeforeIndex), Limit: int32(limit + 1)})
+		page, err = queries.ListAddressWithdrawalsAfter(ctx, dbgen.ListAddressWithdrawalsAfterParams{ChainID: chain, Address: address.Bytes(), MaxBlockNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), MaxWithdrawalIndex: dbaccess.NumericFromUint64(cursor.BeforeIndex), Limit: int32(limit + 1)})
 		rows = make([]dbgen.ListAddressWithdrawalsFirstRow, len(page))
 		for index, row := range page {
 			rows[index] = dbgen.ListAddressWithdrawalsFirstRow(row)
@@ -196,18 +196,9 @@ func (r *PostgresReader) validateAddressWithdrawalCursor(
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(cursor.SnapshotNumber, 10)); err != nil {
-			return err
-		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(cursor.BeforeIndex, 10)); err != nil {
-			return err
-		}
-		var queryValue3 pgtype.Numeric
-		if err := queryValue3.Scan(strconv.FormatUint(cursor.BeforeBlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
+		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeIndex)
+		queryValue3 := dbaccess.NumericFromUint64(cursor.BeforeBlockNumber)
 		queryRow, err := dbgen.New(tx).ValidateAddressWithdrawalCursor(ctx, dbgen.ValidateAddressWithdrawalCursorParams{ChainID: queryValue0, SnapshotNumber: queryValue1, SnapshotHash: snapshotHash.Bytes(), Address: address.Bytes(), BeforeIndex: queryValue2, BeforeNumber: queryValue3, BeforeHash: beforeHash.Bytes()})
 		if err != nil {
 			return err

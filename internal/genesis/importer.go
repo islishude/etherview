@@ -621,10 +621,7 @@ func (importer *Importer) importOnceUsing(
 			if err := queryValue1.Scan(account.Balance.String()); err != nil {
 				return err
 			}
-			var queryValue2 pgtype.Numeric
-			if err := queryValue2.Scan(strconv.FormatUint(account.Nonce, 10)); err != nil {
-				return err
-			}
+			queryValue2 := dbaccess.NumericFromUint64(account.Nonce)
 			return dbgen.New(tx).GenesisWriteImportOnceUsingStatement5(ctx, dbgen.GenesisWriteImportOnceUsingStatement5Params{ChainID: queryValue0, Address: accountAddress[:], BlockHash: blockHash, Balance: queryValue1, Nonce: queryValue2, CodeHash: codeHash[:], Code: code, StorageRoot: storageHash[:]})
 		}(); err != nil {
 			return common.Hash{}, common.Hash{}, fmt.Errorf("persist genesis account: %w", err)

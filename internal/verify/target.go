@@ -5,14 +5,13 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 var ErrTargetUnavailable = errors.New("canonical verification target is unavailable")
@@ -27,10 +26,7 @@ func ResolveTarget(ctx context.Context, db dbgen.DBTX, chain uint64, address str
 		maximum = defaultCompilerInputBytes
 	}
 	address = strings.ToLower(common.HexToAddress(address).Hex())
-	var chainID pgtype.Numeric
-	if err := chainID.Scan(strconv.FormatUint(chain, 10)); err != nil {
-		return VerificationTarget{}, err
-	}
+	chainID := dbaccess.NumericFromUint64(chain)
 	row, err := dbgen.New(db).VerifyResolveTarget(ctx, common.HexToAddress(address).Bytes(), chainID, address)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return VerificationTarget{}, ErrTargetUnavailable

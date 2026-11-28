@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -249,10 +249,7 @@ func persistUUPSImplementationProbe(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		var queryValue2 pgtype.UUID
 		if err := queryValue2.Scan(result.target.verificationJobID); err != nil {
 			return 0, err

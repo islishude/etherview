@@ -81,14 +81,14 @@ func (r *PostgresReader) AddressTransactions(
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.QueryListTransactionsWithMethodFirstRow
 	if encodedCursor == "" {
-		page, queryErr := queries.QueryListAddressTransactionsFirst(ctx, dbgen.QueryListAddressTransactionsFirstParams{ChainID: chain, MaxBlockNumber: numericUint64(cursor.SnapshotNumber), AddressHex: normalizedAddress, Limit: int32(limit + 1)})
+		page, queryErr := queries.QueryListAddressTransactionsFirst(ctx, dbgen.QueryListAddressTransactionsFirstParams{ChainID: chain, MaxBlockNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), AddressHex: normalizedAddress, Limit: int32(limit + 1)})
 		err = queryErr
 		rows = make([]dbgen.QueryListTransactionsWithMethodFirstRow, len(page))
 		for index, row := range page {
 			rows[index] = dbgen.QueryListTransactionsWithMethodFirstRow(row)
 		}
 	} else {
-		page, queryErr := queries.QueryListAddressTransactions(ctx, dbgen.QueryListAddressTransactionsParams{ChainID: chain, MaxBlockNumber: numericUint64(cursor.BeforeBlockNumber), MaxTxIndex: int64(cursor.BeforeTxIndex), AddressHex: normalizedAddress, Limit: int32(limit + 1)})
+		page, queryErr := queries.QueryListAddressTransactions(ctx, dbgen.QueryListAddressTransactionsParams{ChainID: chain, MaxBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), MaxTxIndex: int64(cursor.BeforeTxIndex), AddressHex: normalizedAddress, Limit: int32(limit + 1)})
 		err = queryErr
 		rows = make([]dbgen.QueryListTransactionsWithMethodFirstRow, len(page))
 		for index, row := range page {

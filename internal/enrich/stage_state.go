@@ -2,7 +2,6 @@ package enrich
 
 import (
 	"context"
-	"strconv"
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chaininput"
@@ -34,9 +33,7 @@ func openStageState(ctx context.Context, db dbaccess.Database, pool *ethrpc.Pool
 	if err := chain.Scan(job.ChainID); err != nil {
 		return stageState{}, err
 	}
-	if err := height.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-		return stageState{}, err
-	}
+	height = dbaccess.NumericFromUint64(job.BlockNumber)
 	session, err := chaininput.Open(ctx, db, chain, height, job.BlockHash, job.Stage.String())
 	return stageState{stageStateCaller: session, session: session}, err
 }

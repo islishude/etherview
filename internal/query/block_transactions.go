@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -70,10 +69,7 @@ func (r *PostgresReader) BlockTransactions(
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(blockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
 		if limit+1 < -2147483648 || limit+1 > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -171,10 +167,7 @@ func (r *PostgresReader) resolveBlockTransactionTarget(
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(number, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(number)
 		queryRow, err := dbgen.New(tx).GetBlockTransactionTargetByNumber(ctx, queryValue0, queryValue1)
 		if err != nil {
 			return err
@@ -222,10 +215,7 @@ func (r *PostgresReader) validateBlockTransactionCursor(
 		if err := queryValue0.Scan(r.chainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(blockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
 		queryRow, err := dbgen.New(tx).ValidateBlockTransactionCursor(ctx, queryValue0, queryValue1, blockHash.Bytes())
 		if err != nil {
 			return err

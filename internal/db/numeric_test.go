@@ -1,11 +1,37 @@
 package dbaccess
 
 import (
+	"math"
 	"math/big"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+func TestNumericFromUint64RoundTripsBothPostgresFormats(t *testing.T) {
+	t.Parallel()
+	for _, n := range []uint64{0, 10000, 100000000, 1<<53 + 1, 1 << 63, math.MaxUint64} {
+		raw := strconv.FormatUint(n, 10)
+		value := NumericFromUint64(n)
+		codec := pgtype.NumericCodec{}
+		for _, format := range []int16{pgtype.TextFormatCode, pgtype.BinaryFormatCode} {
+			plan := codec.PlanEncode(nil, pgtype.NumericOID, format, value)
+			wire, err := plan.Encode(value, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded pgtype.Numeric
+			if err := codec.PlanScan(nil, pgtype.NumericOID, format, &decoded).Scan(wire, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			text, err := NumericText(decoded)
+			if err != nil || !text.Valid || text.String != raw {
+				t.Fatalf("%s format %d: got %+v, %v", raw, format, text, err)
+			}
+		}
+	}
+}
 
 func TestNumericTextPreservesPrecisionAndNull(t *testing.T) {
 	t.Parallel()

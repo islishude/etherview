@@ -146,10 +146,7 @@ func (reconciler *TokenReconciler) cachedERC20Balances(
 		if err := queryValue0.Scan(chainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(reference.Number, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(reference.Number)
 		return dbgen.New(reconciler.db).StateERC20BalanceObservations(ctx, dbgen.StateERC20BalanceObservationsParams{ChainID: queryValue0, OwnerAddress: owner.Bytes(), BlockNumber: queryValue1, BlockHash: reference.Hash.Bytes(), TokenAddresses: tokenAddresses})
 	}()
 	if err != nil {
@@ -276,10 +273,7 @@ func insertERC20Balance(
 		if err := queryValue0.Scan(chainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(reference.Number, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(reference.Number)
 		var queryValue2 pgtype.Numeric
 		if err := queryValue2.Scan(observation.Balance); err != nil {
 			return 0, err

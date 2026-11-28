@@ -16,6 +16,7 @@ import (
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
@@ -237,10 +238,7 @@ func carryForwardProxyGeneration(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return errors.New("invalid stored query value")
 		}
@@ -369,10 +367,7 @@ func (processor *PostgresProxyProcessor) persistProxyDetectionEvidence(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}
@@ -411,10 +406,7 @@ func (processor *PostgresProxyProcessor) persistProxyDetectionSummary(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}
@@ -490,10 +482,7 @@ func persistProxyCodeObservation(ctx context.Context, tx pgx.Tx, job Job, observ
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichLegacyUpsertProxyCodeObservation(ctx, dbgen.EnrichLegacyUpsertProxyCodeObservationParams{ChainID: queryValue0, Address: observation.address[:], BlockNumber: queryValue1, BlockHash: job.BlockHash[:], CodeHash: observation.codeHash[:], Code: observation.code})
 	}()
 	if err != nil {
@@ -573,10 +562,7 @@ func (processor *PostgresProxyProcessor) persistProxyObservation(ctx context.Con
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}
@@ -700,10 +686,7 @@ func (processor *PostgresProxyProcessor) persistBeaconObservation(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}
@@ -734,10 +717,7 @@ func persistProxyUpgradeEvent(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryValue2, err := strconv.ParseInt(strconv.FormatUint(event.index, 10), 10, 64)
 		if err != nil {
 			return 0, err
@@ -768,18 +748,12 @@ func persistProxyInitializationEvent(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryValue2, err := strconv.ParseInt(strconv.FormatUint(event.index, 10), 10, 64)
 		if err != nil {
 			return 0, err
 		}
-		var queryValue3 pgtype.Numeric
-		if err := queryValue3.Scan(strconv.FormatUint(event.version, 10)); err != nil {
-			return 0, err
-		}
+		queryValue3 := dbaccess.NumericFromUint64(event.version)
 		if job.Stage.Version > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}

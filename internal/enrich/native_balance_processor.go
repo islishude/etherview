@@ -47,9 +47,7 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 	if err := chain.Scan(job.ChainID); err != nil {
 		return StageResult{}, Permanent(err)
 	}
-	if err := number.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-		return StageResult{}, Permanent(err)
-	}
+	number = dbaccess.NumericFromUint64(job.BlockNumber)
 	q := dbgen.New(p.db)
 	raw, err := q.GetRawBlockByIdentity(ctx, chain, number, job.BlockHash[:])
 	if err != nil {

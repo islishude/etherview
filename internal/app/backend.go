@@ -157,10 +157,7 @@ func (b *Backend) adminDerivedVerification(
 	var count int
 	var requestedAt time.Time
 	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(strconv.FormatUint(cfg.Chain.ID, 10)); err != nil {
-			return err
-		}
+		queryValue0 := dbaccess.NumericFromUint64(cfg.Chain.ID)
 		queryRow, err := dbgen.New(db).DerivedVerifyRequestBackfill(ctx, queryValue0, addressBytes, strings.TrimSpace(*reason))
 		if err != nil {
 			return err
@@ -423,10 +420,7 @@ func validateMaintenanceOperationStage(operation, stage string) error {
 func finalizedHeight(ctx context.Context, db *pgxpool.Pool, chainID uint64) (uint64, bool, error) {
 	var raw pgtype.Text
 	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(strconv.FormatUint(chainID, 10)); err != nil {
-			return err
-		}
+		queryValue0 := dbaccess.NumericFromUint64(chainID)
 		queryRow, err := dbgen.New(db).GetFinalizedHeight(ctx, queryValue0)
 		if err != nil {
 			return err

@@ -186,10 +186,7 @@ func (source *PostgresImageSource) NFTImageCurrent(
 		if err := queryValue1.Scan(tokenID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(selection.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(selection.BlockNumber)
 		queryRow, err := dbgen.New(source.db).MetadataCurrentNFTImage(ctx, dbgen.MetadataCurrentNFTImageParams{ChainID: queryValue0, TokenAddress: addressBytes, TokenID: queryValue1, ObservedBlockNumber: queryValue2, ObservedBlockHash: mustHashBytes(selection.BlockHash), Document: []byte(selection.URI)})
 		if err != nil {
 			return err

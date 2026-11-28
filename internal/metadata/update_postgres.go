@@ -11,6 +11,7 @@ import (
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
@@ -92,10 +93,7 @@ func (repository *PostgresRepository) RecordNFTUpdate(ctx context.Context, obser
 		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(observation.Candidate.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
 		var queryValue2 pgtype.Numeric
 		if fromTokenID != nil {
 			if err := queryValue2.Scan(*fromTokenID); err != nil {
@@ -133,10 +131,7 @@ func (repository *PostgresRepository) RecordNFTUpdate(ctx context.Context, obser
 		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(observation.Candidate.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
 		queryRow, err := dbgen.New(repository.db).MetadataExistingNFTUpdateObservation(ctx, dbgen.MetadataExistingNFTUpdateObservationParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: mustHashBytes(observation.Candidate.BlockHash), LogIndex: int64(observation.Candidate.LogIndex)})
 		if err != nil {
 			return err
@@ -179,10 +174,7 @@ func (repository *PostgresRepository) RecordNFTUpdate(ctx context.Context, obser
 		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(observation.Candidate.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
 		queryRow, err := dbgen.New(repository.db).MetadataCanonicalObservation(ctx, queryValue0, queryValue1, mustHashBytes(observation.Candidate.BlockHash))
 		if err != nil {
 			return err

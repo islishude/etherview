@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -263,9 +262,7 @@ func loadTraceInput(ctx context.Context, db dbaccess.Database, job Job, kind str
 	if err := chain.Scan(job.ChainID); err != nil {
 		return nil, err
 	}
-	if err := height.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-		return nil, err
-	}
+	height = dbaccess.NumericFromUint64(job.BlockNumber)
 	_, generation, err := durableJobGeneration(job)
 	if err != nil {
 		return nil, err

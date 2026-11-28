@@ -461,10 +461,7 @@ func (reconciler *TokenReconciler) cachedOwner(
 		if err := queryValue1.Scan(tokenID.String()); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(reference.Number, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(reference.Number)
 		queryRow, err := dbgen.New(reconciler.db).StateERC721OwnerObservation(ctx, dbgen.StateERC721OwnerObservationParams{ChainID: queryValue0, TokenAddress: contractBytes, TokenID: queryValue1, BlockNumber: queryValue2, BlockHash: hashBytes})
 		if err != nil {
 			return err
@@ -598,10 +595,7 @@ func insertOwnerObservation(
 		if err := queryValue1.Scan(tokenID.String()); err != nil {
 			return 0, err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(reference.Number, 10)); err != nil {
-			return 0, err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(reference.Number)
 		return dbgen.New(executor).StateWriteInsertOwnerObservationStatement1(ctx, dbgen.StateWriteInsertOwnerObservationStatement1Params{ChainID: queryValue0, TokenAddress: contractBytes, TokenID: queryValue1, BlockNumber: queryValue2, BlockHash: hashBytes, State: state, OwnerAddress: ownerBytes})
 	}()
 	if err != nil {
@@ -642,10 +636,7 @@ func insertERC1155Balance(
 		if err := queryValue1.Scan(tokenID.String()); err != nil {
 			return 0, err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(reference.Number, 10)); err != nil {
-			return 0, err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(reference.Number)
 		var queryValue3 pgtype.Numeric
 		if err := queryValue3.Scan(observation.Balance); err != nil {
 			return 0, err

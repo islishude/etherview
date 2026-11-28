@@ -95,10 +95,7 @@ func (repository *PostgresRepository) EnqueueNFT(ctx context.Context, request NF
 		if err := queryValue0.Scan(request.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(request.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(request.BlockNumber)
 		queryRow, err := dbgen.New(tx).MetadataCanonicalObservation(ctx, queryValue0, queryValue1, blockHash)
 		if err != nil {
 			return err
@@ -139,10 +136,7 @@ func (repository *PostgresRepository) EnqueueNFT(ctx context.Context, request NF
 		if err := queryValue1.Scan(request.TokenID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(request.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(request.BlockNumber)
 		queryRow, err := dbgen.New(tx).MetadataWriteInsertMetadataResource(ctx, dbgen.MetadataWriteInsertMetadataResourceParams{ChainID: queryValue0, ResourceKey: request.resourceKey(), SourceUri: request.SourceURI, TokenAddress: address, TokenID: queryValue1, ObservedBlockNumber: queryValue2, ObservedBlockHash: blockHash})
 		if err != nil {
 			return err
@@ -429,10 +423,7 @@ func (repository *PostgresRepository) Retry(ctx context.Context, lease Lease, co
 			if err := queryValue0.Scan(lease.Request.ChainID); err != nil {
 				return 0, err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(lease.Request.BlockNumber, 10)); err != nil {
-				return 0, err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(lease.Request.BlockNumber)
 			if lease.Attempt > 2147483647 {
 				return 0, errors.New("invalid stored query value")
 			}
@@ -485,10 +476,7 @@ func queryCurrent(ctx context.Context, queryer queryRower, request NFTRequest) (
 		if err := queryValue1.Scan(request.TokenID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(request.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(request.BlockNumber)
 		queryRow, err := dbgen.New(queryer).MetadataCurrentMetadataResource(ctx, dbgen.MetadataCurrentMetadataResourceParams{ChainID: queryValue0, ResourceKey: request.resourceKey(), TokenAddress: address, TokenID: queryValue1, ObservedBlockNumber: queryValue2, IdentityHash: hash, SourceUri: request.SourceURI})
 		if err != nil {
 			return err
@@ -515,10 +503,7 @@ func lockCurrent(ctx context.Context, tx pgx.Tx, request NFTRequest) (Current, e
 		if err := queryValue1.Scan(request.TokenID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(request.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(request.BlockNumber)
 		queryRow, err := dbgen.New(tx).MetadataLockMetadataResource(ctx, dbgen.MetadataLockMetadataResourceParams{ChainID: queryValue0, ResourceKey: request.resourceKey(), TokenAddress: address, TokenID: queryValue1, ObservedBlockNumber: queryValue2, ObservedBlockHash: hash, SourceUri: request.SourceURI})
 		if err != nil {
 			return err
@@ -541,10 +526,7 @@ func lockCurrent(ctx context.Context, tx pgx.Tx, request NFTRequest) (Current, e
 		if err := queryValue0.Scan(request.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(request.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(request.BlockNumber)
 		queryRow, err := dbgen.New(tx).MetadataCanonicalObservation(ctx, queryValue0, queryValue1, hash)
 		if err != nil {
 			return err
@@ -618,10 +600,7 @@ func finishLocked(ctx context.Context, tx pgx.Tx, lease Lease, outcome Outcome, 
 			if err := queryValue1.Scan(lease.Request.ChainID); err != nil {
 				return 0, err
 			}
-			var queryValue2 pgtype.Numeric
-			if err := queryValue2.Scan(strconv.FormatUint(lease.Request.BlockNumber, 10)); err != nil {
-				return 0, err
-			}
+			queryValue2 := dbaccess.NumericFromUint64(lease.Request.BlockNumber)
 			return dbgen.New(tx).MetadataWriteFinishMetadataResource(ctx, dbgen.MetadataWriteFinishMetadataResourceParams{State: string(outcome.State), ResolvedUri: resolvedURI, MediaType: mediaType, ContentHash: contentHash, Document: document, ContentSize: contentSize, AttemptCount: int32(lease.Attempt), LastErrorCode: errorCode, LastError: errorText, ChainID: queryValue1, ResourceKey: lease.Request.resourceKey(), IdentityHash: mustHashBytes(lease.Request.BlockHash), SourceUri: lease.Request.SourceURI, ObservedBlockNumber: queryValue2})
 		}()
 		if err != nil {

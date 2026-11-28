@@ -45,7 +45,7 @@ func NewPrepaidLedger(db dbaccess.Database, options PrepaidOptions) (*PrepaidLed
 	}
 	return &PrepaidLedger{
 		db: db, chainID: options.ChainID,
-		chainNumeric: pgtype.Numeric{Int: new(big.Int).SetUint64(options.ChainID), Valid: true},
+		chainNumeric: dbaccess.NumericFromUint64(options.ChainID),
 
 		topupTTL: options.TopupTTL, usageTTL: options.UsageTTL,
 	}, nil

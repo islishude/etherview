@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -131,10 +132,7 @@ func persistDiamondCutRecord(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return 0, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryValue2, err := strconv.ParseInt(strconv.FormatUint(record.transactionIndex, 10), 10, 64)
 		if err != nil {
 			return 0, err
@@ -280,10 +278,7 @@ func loadAndReplayDiamondHistory(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -370,10 +365,7 @@ func diamondHistoryCoverageComplete(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return errors.New("invalid stored query value")
 		}
@@ -463,10 +455,7 @@ func persistDiamondDetectionSnapshot(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return errors.New("invalid stored query value")
 		}

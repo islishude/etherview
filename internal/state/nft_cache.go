@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/catalog"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -41,9 +41,7 @@ func (reconciler *TokenReconciler) cachedNFTBalances(
 	if err := chain.Scan(chainID); err != nil {
 		return nil, err
 	}
-	if err := block.Scan(strconv.FormatUint(reference.Number, 10)); err != nil {
-		return nil, err
-	}
+	block = dbaccess.NumericFromUint64(reference.Number)
 	requests := make(map[catalogStandard]*nftCacheRequest, 2)
 	indices := make(map[nftCandidateKey]int, len(candidates))
 	for index, candidate := range candidates {

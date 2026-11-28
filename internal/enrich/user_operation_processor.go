@@ -232,7 +232,7 @@ func persistUserOperation(
 		return err
 	}
 	params := dbgen.ERC4337InsertUserOperationParams{
-		ChainID: chain, ConfigurationDigest: digest, BlockNumber: userOperationNumeric(new(big.Int).SetUint64(job.BlockNumber)), BlockHash: job.BlockHash[:],
+		ChainID: chain, ConfigurationDigest: digest, BlockNumber: dbaccess.NumericFromUint64(job.BlockNumber), BlockHash: job.BlockHash[:],
 		TransactionHash: operation.TransactionHash[:], TransactionIndex: int64(operation.TransactionIndex), OperationIndex: int64(operation.OperationIndex), EventLogIndex: int64(operation.EventLogIndex), UserOpHash: operation.Hash[:],
 		EntryPoint: operation.EntryPoint[:], EntryPointVersion: string(operation.Version), Sender: operation.Request.Sender[:],
 		Nonce: userOperationNumeric(operation.Request.Nonce), NonceKey: userOperationNumeric(nonceKey), NonceSequence: userOperationNumeric(nonceSequence),
@@ -255,10 +255,7 @@ func persistUserOperation(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			return dbgen.New(tx).ERC4337InsertUserOperationParticipant(ctx, dbgen.ERC4337InsertUserOperationParticipantParams{ChainID: queryValue0, ConfigurationDigest: digest, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: operation.TransactionHash[:], OperationIndex: int64(operation.OperationIndex), Address: participant.address[:], Role: participant.role})
 		}(); err != nil {
 			return fmt.Errorf("persist UserOperation participant: %w", err)
@@ -283,10 +280,7 @@ func persistUserOperationEvent(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).ERC4337InsertUserOperationEvent(ctx, dbgen.ERC4337InsertUserOperationEventParams{ChainID: queryValue0, ConfigurationDigest: digest, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: operation.TransactionHash[:], OperationIndex: int64(operation.OperationIndex), LogIndex: int64(event.LogIndex), EventKind: string(event.Kind), Sender: event.Sender[:], Nonce: optionalBigString(event.Nonce), RelatedAddress: addressBytes(event.RelatedAddress), Paymaster: addressBytes(event.Paymaster), RawData: nonNilBytes(event.RawData), Reason: event.Reason, PanicCode: optionalBigString(event.PanicCode)})
 	}()
 	if err != nil {

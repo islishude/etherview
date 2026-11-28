@@ -387,10 +387,7 @@ func (dispatcher *OutboxDispatcher) processCanonical(ctx context.Context, tx pgx
 		if err := queryValue0.Scan(message.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(message.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(message.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichLegacyCanonicalBlock(ctx, queryValue0, queryValue1, message.BlockHash[:])
 		if err != nil {
 			return err
@@ -442,10 +439,7 @@ func (*OutboxDispatcher) processOrphan(ctx context.Context, tx pgx.Tx, message o
 		if err := queryValue0.Scan(message.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(message.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(message.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichLegacyCanonicalBlock(ctx, queryValue0, queryValue1, message.BlockHash[:])
 		if err != nil {
 			return err

@@ -47,9 +47,7 @@ func (r *Reader) accountInput(ctx context.Context, ref CanonicalRef, op string, 
 	if err := chain.Scan(d.Store.ChainID); err != nil {
 		return accountInput{}, err
 	}
-	if err := height.Scan(strconv.FormatUint(ref.Number, 10)); err != nil {
-		return accountInput{}, err
-	}
+	height = dbaccess.NumericFromUint64(ref.Number)
 	if arg == nil {
 		arg = []byte{}
 	}

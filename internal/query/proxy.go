@@ -296,7 +296,7 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 			rows, analysisErr := queries.GetCWIAImplementationAnalyses(
 				ctx, dbgen.GetCWIAImplementationAnalysesParams{
 					ImplementationAddress: implementation.Bytes(),
-					SnapshotNumber:        numericUint64(snapshotNumber), ChainID: chainID,
+					SnapshotNumber:        dbaccess.NumericFromUint64(snapshotNumber), ChainID: chainID,
 					ImplementationCodeHash: codeHash,
 				},
 			)
@@ -350,9 +350,9 @@ func (r *PostgresReader) ProxyUpgrades(
 		result.Coverage = coverage
 		rows, err := queries.ListProxyUpgradeHistory(ctx, dbgen.ListProxyUpgradeHistoryParams{
 			ChainID: chainID, PageLimit: int32(limit + 1),
-			SnapshotNumber: numericUint64(cursor.SnapshotNumber),
+			SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber),
 			ProxyAddress:   address.Bytes(), HasBoundary: encodedCursor != "",
-			BeforeBlockNumber: numericUint64(cursor.BeforeBlockNumber),
+			BeforeBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber),
 			BeforeEventOrder:  cursor.BeforeEventOrder,
 			BeforeSourceRank:  cursor.BeforeSourceRank,
 		})
@@ -426,9 +426,9 @@ func (r *PostgresReader) ProxyInitializations(
 		result.Coverage = coverage
 		rows, err := queries.ListProxyInitializationHistory(ctx, dbgen.ListProxyInitializationHistoryParams{
 			ChainID: chainID, PageLimit: int32(limit + 1), ProxyAddress: address.Bytes(),
-			SnapshotNumber:    numericUint64(cursor.SnapshotNumber),
+			SnapshotNumber:    dbaccess.NumericFromUint64(cursor.SnapshotNumber),
 			HasBoundary:       encodedCursor != "",
-			BeforeBlockNumber: numericUint64(cursor.BeforeBlockNumber),
+			BeforeBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber),
 			BeforeLogIndex:    cursor.BeforeLogIndex,
 		})
 		if err != nil {
@@ -504,7 +504,7 @@ func (r *PostgresReader) DiamondCuts(
 		}
 		coverage, coverageErr := queries.GetDiamondCutHistoryCoverage(
 			ctx, dbgen.GetDiamondCutHistoryCoverageParams{
-				ChainID: chainID, SnapshotNumber: numericUint64(cursor.SnapshotNumber),
+				ChainID: chainID, SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber),
 				SnapshotHash:   common.HexToHash(cursor.SnapshotHash).Bytes(),
 				DiamondAddress: address.Bytes(),
 			},
@@ -526,9 +526,9 @@ func (r *PostgresReader) DiamondCuts(
 		}
 		rows, queryErr := queries.ListDiamondCutHistory(ctx, dbgen.ListDiamondCutHistoryParams{
 			ChainID: chainID, DiamondAddress: address.Bytes(),
-			SnapshotNumber:    numericUint64(cursor.SnapshotNumber),
+			SnapshotNumber:    dbaccess.NumericFromUint64(cursor.SnapshotNumber),
 			HasBoundary:       encodedCursor != "",
-			BeforeBlockNumber: numericUint64(cursor.BeforeBlockNumber),
+			BeforeBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber),
 			BeforeLogIndex:    cursor.BeforeLogIndex, PageLimit: int32(limit + 1),
 		})
 		if queryErr != nil {
@@ -579,10 +579,6 @@ func (r *PostgresReader) chainNumeric() (pgtype.Numeric, error) {
 		return pgtype.Numeric{}, errors.New("query reader chain ID is invalid")
 	}
 	return pgtype.Numeric{Int: value, Valid: true}, nil
-}
-
-func numericUint64(value uint64) pgtype.Numeric {
-	return pgtype.Numeric{Int: new(big.Int).SetUint64(value), Valid: true}
 }
 
 func (r *PostgresReader) withProxyReadTransaction(
@@ -672,7 +668,7 @@ func (r *PostgresReader) prepareProxyHistorySnapshot(
 		return ErrInvalidCursor
 	}
 	canonical, err := queries.ValidateProxyAPISnapshot(ctx, dbgen.ValidateProxyAPISnapshotParams{
-		ChainID: chainID, SnapshotNumber: numericUint64(cursor.SnapshotNumber),
+		ChainID: chainID, SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber),
 		SnapshotHash: hash.Bytes(), DurableJobID: cursor.DurableJobID,
 		JobGeneration: cursor.JobGeneration, HistoryEpoch: cursor.HistoryEpoch,
 	})
@@ -696,7 +692,7 @@ func loadProxyHistoryCoverage(
 ) (ProxyHistoryCoverage, error) {
 	hash, _ := ethrpc.ParseHash(cursor.SnapshotHash)
 	row, err := queries.GetProxyHistoryCoverage(ctx, dbgen.GetProxyHistoryCoverageParams{
-		ChainID: chainID, SnapshotNumber: numericUint64(cursor.SnapshotNumber),
+		ChainID: chainID, SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber),
 		SnapshotHash: hash.Bytes(), ProxyAddress: address.Bytes(), HistoryKind: historyKind,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

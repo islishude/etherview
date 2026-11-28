@@ -132,7 +132,7 @@ func putHeader(ctx context.Context, q *dbgen.Queries, source int64, h *types.Hea
 	if h.Time > 253402300799 {
 		return ErrSourceIdentity
 	}
-	n, e := q.PutENSSyncBlock(ctx, dbgen.PutENSSyncBlockParams{SourceID: source, Number: numeric(h.Number.Uint64()), Hash: h.Hash().Bytes(), ParentHash: h.ParentHash.Bytes(), BlockTime: stamp(time.Unix(int64(h.Time), 0)), Canonical: true})
+	n, e := q.PutENSSyncBlock(ctx, dbgen.PutENSSyncBlockParams{SourceID: source, Number: dbaccess.NumericFromUint64(h.Number.Uint64()), Hash: h.Hash().Bytes(), ParentHash: h.ParentHash.Bytes(), BlockTime: stamp(time.Unix(int64(h.Time), 0)), Canonical: true})
 	if e != nil {
 		return e
 	}
@@ -152,7 +152,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 		}
 		chain, _ := unsignedNumeric(c.manifest.SourceChainID)
 		{
-			tip, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), numeric(target.Number.Uint64()))
+			tip, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(target.Number.Uint64()))
 			if errors.Is(e, pgx.ErrNoRows) {
 				return ErrCoverageGap
 			}
@@ -163,7 +163,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 				return ErrFenceLost
 			}
 			for _, b := range blocks {
-				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), numeric(b.Header.Number.Uint64()))
+				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(b.Header.Number.Uint64()))
 				if e != nil {
 					return ErrFenceLost
 				}
@@ -172,7 +172,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 				}
 			}
 			for _, d := range deployments {
-				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), numeric(d.Deployment.Number))
+				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(d.Deployment.Number))
 				if e != nil || !bytes.Equal(row.Hash, d.Deployment.Hash.Bytes()) {
 					return ErrFenceLost
 				}
@@ -225,7 +225,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 			if e = c.projectBlock(ctx, q, source, b, &progress.ProjectionRevision); e != nil {
 				return e
 			}
-			if e = q.SaveENSSyncScan(ctx, dbgen.SaveENSSyncScanParams{SourceID: source, BlockNumber: numeric(b.Header.Number.Uint64()), BlockHash: b.Header.Hash().Bytes(), CoreCanonicalAt: b.Attachment}); e != nil {
+			if e = q.SaveENSSyncScan(ctx, dbgen.SaveENSSyncScanParams{SourceID: source, BlockNumber: dbaccess.NumericFromUint64(b.Header.Number.Uint64()), BlockHash: b.Header.Hash().Bytes(), CoreCanonicalAt: b.Attachment}); e != nil {
 				return e
 			}
 			n, e = q.AdvanceENSSyncCoverage(ctx, source, b.Header.Hash().Bytes(), progress.Revision)

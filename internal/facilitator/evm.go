@@ -18,8 +18,8 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 )
 
@@ -185,7 +185,7 @@ func (c *chainClient) WriteContract(ctx context.Context, address string, raw []b
 	if err = c.guard(ctx); err != nil {
 		return "", err
 	}
-	count, err := c.queries.FacilitatorSaveSigned(ctx, dbgen.FacilitatorSaveSignedParams{AuthorizationID: id, Nonce: pgtype.Numeric{Int: new(big.Int).SetUint64(nonce), Valid: true}, RawTransaction: encoded, TransactionHash: signed.Hash().Bytes()})
+	count, err := c.queries.FacilitatorSaveSigned(ctx, dbgen.FacilitatorSaveSignedParams{AuthorizationID: id, Nonce: dbaccess.NumericFromUint64(nonce), RawTransaction: encoded, TransactionHash: signed.Hash().Bytes()})
 	if err != nil || count != 1 {
 		return "", errors.New("journal_write_failed")
 	}

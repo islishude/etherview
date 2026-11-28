@@ -255,10 +255,7 @@ func (r *PostgresReader) status(
 		var coveredNumber string
 		var coveredHash []byte
 		err = func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(strconv.FormatUint(r.userOperationStart, 10)); err != nil {
-				return err
-			}
+			queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
 			var queryValue1 pgtype.Numeric
 			if err := queryValue1.Scan(r.chainID); err != nil {
 				return err
@@ -356,10 +353,10 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 	queries := dbgen.New(r.db).WithTx(tx)
 	var rows []dbgen.QueryListBlocksFirstRow
 	if encodedCursor == "" {
-		rows, err = queries.QueryListBlocksFirst(ctx, chain, numericUint64(snapshot.SnapshotNumber), int32(limit+1))
+		rows, err = queries.QueryListBlocksFirst(ctx, chain, dbaccess.NumericFromUint64(snapshot.SnapshotNumber), int32(limit+1))
 	} else {
 		var page []dbgen.QueryListBlocksRow
-		page, err = queries.QueryListBlocks(ctx, chain, numericUint64(snapshot.BeforeNumber), int32(limit+1))
+		page, err = queries.QueryListBlocks(ctx, chain, dbaccess.NumericFromUint64(snapshot.BeforeNumber), int32(limit+1))
 		rows = make([]dbgen.QueryListBlocksFirstRow, len(page))
 		for index, row := range page {
 			rows[index] = dbgen.QueryListBlocksFirstRow(row)
@@ -441,7 +438,7 @@ func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Bloc
 		if err != nil {
 			return gen.Block{}, err
 		}
-		row, err := queries.QueryBlockByNumber(ctx, chain, numericUint64(height))
+		row, err := queries.QueryBlockByNumber(ctx, chain, dbaccess.NumericFromUint64(height))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return gen.Block{}, publicquery.ErrNotFound
 		}

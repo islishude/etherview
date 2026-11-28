@@ -189,10 +189,7 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichLegacyTraceCanonical(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		if err != nil {
 			return err
@@ -209,9 +206,7 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 	if err := chain.Scan(job.ChainID); err != nil {
 		return nil, false, err
 	}
-	if err := number.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-		return nil, false, err
-	}
+	number = dbaccess.NumericFromUint64(job.BlockNumber)
 	rows, err := dbgen.New(processor.db).EnrichLegacyTraceTransactions(ctx, chain, number, job.BlockHash[:])
 	if err != nil {
 		return nil, false, fmt.Errorf("query trace transactions: %w", err)
@@ -256,10 +251,7 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if StateDiffStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
@@ -546,10 +538,7 @@ func (processor *TraceRPCProcessor) persistTx(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			return dbgen.New(tx).EnrichLegacyDeleteTraceLogAttributions(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		}(); err != nil {
 			return StageResult{}, fmt.Errorf("clear previous trace log attribution: %w", err)
@@ -559,10 +548,7 @@ func (processor *TraceRPCProcessor) persistTx(
 			if err := queryValue0.Scan(job.ChainID); err != nil {
 				return err
 			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 			return dbgen.New(tx).EnrichLegacyDeleteTraceBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		}(); err != nil {
 			return StageResult{}, fmt.Errorf("clear previous normalized trace: %w", err)
@@ -685,10 +671,7 @@ func persistTraceFrame(ctx context.Context, tx pgx.Tx, job Job, transaction trac
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if transaction.index > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}
@@ -739,10 +722,7 @@ func loadTraceLogAttributions(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(tx).EnrichLegacyTraceReceiptLogs(ctx, dbgen.EnrichLegacyTraceReceiptLogsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TxHash: transaction.hash[:]})
 	}()
 	if err != nil {
@@ -857,10 +837,7 @@ func persistTraceLogAttribution(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if attribution.logIndex > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}

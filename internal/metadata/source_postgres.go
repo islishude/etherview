@@ -86,10 +86,7 @@ func (repository *PostgresRepository) NFTSourceCanonical(ctx context.Context, ca
 		if err := queryValue0.Scan(candidate.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(candidate.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(candidate.BlockNumber)
 		queryRow, err := dbgen.New(repository.db).MetadataCanonicalObservation(ctx, queryValue0, queryValue1, mustHashBytes(candidate.BlockHash))
 		if err != nil {
 			return err
@@ -125,10 +122,7 @@ func (repository *PostgresRepository) RecordNFTSource(ctx context.Context, obser
 		if err := queryValue1.Scan(observation.Candidate.TokenID); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(observation.Candidate.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
 		queryRow, err := dbgen.New(repository.db).MetadataWriteInsertNFTSource(ctx, dbgen.MetadataWriteInsertNFTSourceParams{ChainID: queryValue0, TokenAddress: address, TokenID: queryValue1, BlockNumber: queryValue2, BlockHash: hash, Standard: string(observation.Candidate.Standard), State: string(observation.State), SourceUri: nullableString(observation.SourceURI), ErrorCode: nullableString(observation.ErrorCode)})
 		if err != nil {
 			return err
@@ -211,8 +205,6 @@ func (repository *PostgresRepository) OpenSourceInputs(ctx context.Context, cand
 	if err := chain.Scan(candidate.ChainID); err != nil {
 		return nil, err
 	}
-	if err := height.Scan(strconv.FormatUint(candidate.BlockNumber, 10)); err != nil {
-		return nil, err
-	}
+	height = dbaccess.NumericFromUint64(candidate.BlockNumber)
 	return chaininput.Open(ctx, repository.db, chain, height, candidate.BlockHash, "nft-source@1")
 }

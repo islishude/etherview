@@ -399,10 +399,7 @@ func (processor *StateDiffRPCProcessor) transactions(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(processor.db).EnrichLegacyTraceCanonical(ctx, queryValue0, queryValue1, job.BlockHash[:])
 		if err != nil {
 			return err
@@ -420,10 +417,7 @@ func (processor *StateDiffRPCProcessor) transactions(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return nil, err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		return dbgen.New(processor.db).EnrichLegacyStateDiffTransactions(ctx, queryValue0, queryValue1, job.BlockHash[:])
 	}()
 	if err != nil {
@@ -1050,10 +1044,7 @@ func (processor *StateDiffRPCProcessor) persist(
 				if err := queryValue0.Scan(job.ChainID); err != nil {
 					return err
 				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-					return err
-				}
+				queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 				return dbgen.New(tx).EnrichLegacyDeleteStateDiffBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
 			}(); err != nil {
 				return StageResult{}, fmt.Errorf("clear previous transaction state differences: %w", err)
@@ -1063,10 +1054,7 @@ func (processor *StateDiffRPCProcessor) persist(
 				if err := queryValue0.Scan(job.ChainID); err != nil {
 					return err
 				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-					return err
-				}
+				queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 				return dbgen.New(tx).EnrichLegacyDeleteEIP7702AuthorizationsBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
 			}(); err != nil {
 				return StageResult{}, fmt.Errorf("clear previous EIP-7702 authorizations: %w", err)
@@ -1076,10 +1064,7 @@ func (processor *StateDiffRPCProcessor) persist(
 				if err := queryValue0.Scan(job.ChainID); err != nil {
 					return err
 				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-					return err
-				}
+				queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 				return dbgen.New(tx).EnrichLegacyDeleteExecutionCodeResolutionsBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
 			}(); err != nil {
 				return StageResult{}, fmt.Errorf("clear previous execution-code resolutions: %w", err)
@@ -1094,10 +1079,7 @@ func (processor *StateDiffRPCProcessor) persist(
 					if err := queryValue0.Scan(job.ChainID); err != nil {
 						return err
 					}
-					var queryValue1 pgtype.Numeric
-					if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-						return err
-					}
+					queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 					if transaction.index > 9223372036854775807 {
 						return errors.New("invalid stored query value")
 					}
@@ -1160,10 +1142,7 @@ func persistEIP7702Authorization(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if transaction.index > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}
@@ -1174,10 +1153,7 @@ func persistEIP7702Authorization(
 		if err := queryValue4.Scan(result.authorization.ChainID.ToBig().String()); err != nil {
 			return err
 		}
-		var queryValue5 pgtype.Numeric
-		if err := queryValue5.Scan(strconv.FormatUint(uint64(result.authorization.Nonce), 10)); err != nil {
-			return err
-		}
+		queryValue5 := dbaccess.NumericFromUint64(uint64(result.authorization.Nonce))
 		return dbgen.New(tx).EnrichLegacyInsertEIP7702Authorization(ctx, dbgen.EnrichLegacyInsertEIP7702AuthorizationParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: transaction.hash[:], TransactionIndex: int64(transaction.index), AuthorizationIndex: int64(result.index), AuthorizationChainID: queryValue4, AuthorizationNonce: queryValue5, DelegateAddress: result.authorization.Address[:], Yparity: int16(result.authorization.V), R: r[:], S: s[:], Authority: authority, SignatureStatus: result.signatureStatus, ApplicationStatus: result.applicationStatus, SkipReason: reason})
 	}(); err != nil {
 		return fmt.Errorf("persist EIP-7702 authorization: %w", err)
@@ -1202,10 +1178,7 @@ func persistExecutionCodeResolution(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if transaction.index > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -35,9 +34,7 @@ func (s PostgresNativeBalances) Read(ctx context.Context, ref CanonicalRef, addr
 	if err := chain.Scan(s.ChainID); err != nil {
 		return nil, err
 	}
-	if err := number.Scan(strconv.FormatUint(ref.Number, 10)); err != nil {
-		return nil, err
-	}
+	number = dbaccess.NumericFromUint64(ref.Number)
 	requested := make([][]byte, len(addresses))
 	for i, a := range addresses {
 		requested[i] = a.Bytes()
@@ -64,9 +61,7 @@ func (s PostgresNativeBalances) Save(ctx context.Context, ref CanonicalRef, valu
 	if err := chain.Scan(s.ChainID); err != nil {
 		return err
 	}
-	if err := number.Scan(strconv.FormatUint(ref.Number, 10)); err != nil {
-		return err
-	}
+	number = dbaccess.NumericFromUint64(ref.Number)
 	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err

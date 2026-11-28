@@ -102,7 +102,7 @@ func (r *PostgresReader) UserOperations(
 	if err != nil {
 		return publicquery.UserOperationPage{}, err
 	}
-	rows, err := dbgen.New(r.db).WithTx(tx).ERC4337ListUserOperations(ctx, dbgen.ERC4337ListUserOperationsParams{ChainID: chain, ConfigurationDigest: r.userOperationDigest, IndexStart: numericUint64(cursor.IndexStart), SnapshotNumber: numericUint64(cursor.SnapshotNumber), HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), BeforeBlockNumber: numericUint64(cursor.BeforeBlockNumber), BeforeTransactionIndex: int64(cursor.BeforeTransactionIndex), BeforeOperationIndex: int64(cursor.BeforeOperationIndex), BeforeUserOpHash: cursorBoundaryHash(cursor.BeforeUserOpHash)})
+	rows, err := dbgen.New(r.db).WithTx(tx).ERC4337ListUserOperations(ctx, dbgen.ERC4337ListUserOperationsParams{ChainID: chain, ConfigurationDigest: r.userOperationDigest, IndexStart: dbaccess.NumericFromUint64(cursor.IndexStart), SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), BeforeBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), BeforeTransactionIndex: int64(cursor.BeforeTransactionIndex), BeforeOperationIndex: int64(cursor.BeforeOperationIndex), BeforeUserOpHash: cursorBoundaryHash(cursor.BeforeUserOpHash)})
 	if err != nil {
 		return publicquery.UserOperationPage{}, fmt.Errorf("query UserOperations: %w", err)
 	}
@@ -145,7 +145,7 @@ func (r *PostgresReader) AddressUserOperations(
 	if err != nil {
 		return publicquery.UserOperationPage{}, err
 	}
-	rows, err := dbgen.New(r.db).WithTx(tx).ERC4337ListAddressUserOperations(ctx, dbgen.ERC4337ListAddressUserOperationsParams{ChainID: chain, ConfigurationDigest: r.userOperationDigest, IndexStart: numericUint64(cursor.IndexStart), SnapshotNumber: numericUint64(cursor.SnapshotNumber), HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), BeforeBlockNumber: numericUint64(cursor.BeforeBlockNumber), BeforeTransactionIndex: int64(cursor.BeforeTransactionIndex), BeforeOperationIndex: int64(cursor.BeforeOperationIndex), BeforeUserOpHash: cursorBoundaryHash(cursor.BeforeUserOpHash), Address: address.Bytes()})
+	rows, err := dbgen.New(r.db).WithTx(tx).ERC4337ListAddressUserOperations(ctx, dbgen.ERC4337ListAddressUserOperationsParams{ChainID: chain, ConfigurationDigest: r.userOperationDigest, IndexStart: dbaccess.NumericFromUint64(cursor.IndexStart), SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), BeforeBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), BeforeTransactionIndex: int64(cursor.BeforeTransactionIndex), BeforeOperationIndex: int64(cursor.BeforeOperationIndex), BeforeUserOpHash: cursorBoundaryHash(cursor.BeforeUserOpHash), Address: address.Bytes()})
 	if err != nil {
 		return publicquery.UserOperationPage{}, fmt.Errorf("query address UserOperations: %w", err)
 	}
@@ -215,7 +215,7 @@ func (r *PostgresReader) TransactionUserOperations(
 	if err != nil {
 		return publicquery.UserOperationPage{}, err
 	}
-	rows, err := dbgen.New(r.db).WithTx(tx).ERC4337ListTransactionUserOperations(ctx, dbgen.ERC4337ListTransactionUserOperationsParams{ChainID: chain, ConfigurationDigest: r.userOperationDigest, IndexStart: numericUint64(cursor.IndexStart), SnapshotNumber: numericUint64(cursor.SnapshotNumber), HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), TransactionHash: hash[:], AfterOperationIndex: int64(cursor.AfterOperationIndex)})
+	rows, err := dbgen.New(r.db).WithTx(tx).ERC4337ListTransactionUserOperations(ctx, dbgen.ERC4337ListTransactionUserOperationsParams{ChainID: chain, ConfigurationDigest: r.userOperationDigest, IndexStart: dbaccess.NumericFromUint64(cursor.IndexStart), SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), TransactionHash: hash[:], AfterOperationIndex: int64(cursor.AfterOperationIndex)})
 	if err != nil {
 		return publicquery.UserOperationPage{}, fmt.Errorf("query transaction UserOperations: %w", err)
 	}
@@ -343,7 +343,7 @@ func (r *PostgresReader) prepareUserOperationCursor(
 	if err != nil {
 		return userOperationCursor{}, err
 	}
-	valid, err := dbgen.New(tx).NativeTransferValidateSnapshot(ctx, chain, numericUint64(cursor.SnapshotNumber), snapshotHash[:])
+	valid, err := dbgen.New(tx).NativeTransferValidateSnapshot(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), snapshotHash[:])
 	if err != nil {
 		return userOperationCursor{}, err
 	}
@@ -682,10 +682,7 @@ func (r *PostgresReader) currentUserOperationSnapshot(ctx context.Context, tx pg
 	var number string
 	var hash []byte
 	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(strconv.FormatUint(r.userOperationStart, 10)); err != nil {
-			return err
-		}
+		queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(r.chainID); err != nil {
 			return err

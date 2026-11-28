@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -32,7 +31,7 @@ func NewPostgresRepository(db dbaccess.Database, chainID uint64) (*PostgresRepos
 	}
 	return &PostgresRepository{
 		db: db, chainID: chainID,
-		numeric: pgtype.Numeric{Int: new(big.Int).SetUint64(chainID), Valid: true},
+		numeric: dbaccess.NumericFromUint64(chainID),
 	}, nil
 }
 

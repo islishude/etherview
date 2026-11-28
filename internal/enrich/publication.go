@@ -242,10 +242,7 @@ func persistPublishedStageResultTx(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return errors.New("invalid stored query value")
 		}
@@ -284,10 +281,7 @@ func persistPublishedJournalTx(
 		if err := queryValue1.Scan(strconv.FormatInt(int64(derivedJournalSequence), 10)); err != nil {
 			return err
 		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue2 := dbaccess.NumericFromUint64(job.BlockNumber)
 		queryRow, err := dbgen.New(tx).EnrichLegacyUpsertPublishedDerivedJournal(ctx, dbgen.EnrichLegacyUpsertPublishedDerivedJournalParams{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: job.Stage.String(), Sequence: queryValue1, Payload: []byte(string(journal)), Number: queryValue2, DurableJobID: new(identity.jobID), JobGeneration: new(identity.generation)})
 		if err != nil {
 			return err
@@ -330,10 +324,7 @@ func persistDurablePublicationTx(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatUint(job.BlockNumber, 10)); err != nil {
-			return err
-		}
+		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
 		if job.Stage.Version > 2147483647 {
 			return errors.New("invalid stored query value")
 		}

@@ -366,14 +366,8 @@ func (repository *PostgresRepository) CompleteV2(
 		blockHash, _ := decodeFixedHex(job.RequestV2.Target.AtBlockHash, 32)
 		var actualRuntime []byte
 		runtimeErr := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(strconv.FormatUint(job.RequestV2.Target.ChainID, 10)); err != nil {
-				return err
-			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(strconv.FormatUint(publicationBlockNumber, 10)); err != nil {
-				return err
-			}
+			queryValue0 := dbaccess.NumericFromUint64(job.RequestV2.Target.ChainID)
+			queryValue1 := dbaccess.NumericFromUint64(publicationBlockNumber)
 			queryRow, err := dbgen.New(tx).VerifyInlineCompleteV2Statement1(ctx, dbgen.VerifyInlineCompleteV2Statement1Params{ChainID: queryValue0, Address: publicationAddress, BlockNumber: queryValue1, BlockHash: blockHash, CodeHash: publicationCodeHash})
 			if err != nil {
 				return err
@@ -436,14 +430,8 @@ func (repository *PostgresRepository) CompleteV2(
 			blockHash, _ := decodeFixedHex(job.RequestV2.Target.AtBlockHash, 32)
 			var epochStartText string
 			if err := func() error {
-				var queryValue0 pgtype.Numeric
-				if err := queryValue0.Scan(strconv.FormatUint(job.RequestV2.Target.ChainID, 10)); err != nil {
-					return err
-				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(strconv.FormatUint(publicationBlockNumber, 10)); err != nil {
-					return err
-				}
+				queryValue0 := dbaccess.NumericFromUint64(job.RequestV2.Target.ChainID)
+				queryValue1 := dbaccess.NumericFromUint64(publicationBlockNumber)
 				queryRow, err := dbgen.New(tx).DerivedVerifyCreatorCodeEpochStart(ctx, dbgen.DerivedVerifyCreatorCodeEpochStartParams{ChainID: queryValue0, Address: publicationAddress, CodeHash: publicationCodeHash, BlockNumber: queryValue1, BlockHash: blockHash})
 				if err != nil {
 					return err
@@ -462,14 +450,8 @@ func (repository *PostgresRepository) CompleteV2(
 				if err := queryValue0.Scan(compilationID); err != nil {
 					return err
 				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(strconv.FormatUint(job.RequestV2.Target.ChainID, 10)); err != nil {
-					return err
-				}
-				var queryValue2 pgtype.Numeric
-				if err := queryValue2.Scan(strconv.FormatUint(epochStart, 10)); err != nil {
-					return err
-				}
+				queryValue1 := dbaccess.NumericFromUint64(job.RequestV2.Target.ChainID)
+				queryValue2 := dbaccess.NumericFromUint64(epochStart)
 				return dbgen.New(tx).DerivedVerifyEnqueueHistoricalScan(ctx, dbgen.DerivedVerifyEnqueueHistoricalScanParams{CompilationID: queryValue0, ChainID: queryValue1, CreatorAddress: publicationAddress, CreatorCodeHash: publicationCodeHash, CursorBlockNumber: queryValue2, ValidToBlock: pgtype.Numeric{}})
 			}(); err != nil {
 				return fmt.Errorf("enqueue historical derived verification: %w", err)
@@ -553,10 +535,7 @@ func (repository *PostgresRepository) publishVerifiedContractTx(
 		return err
 	}
 	if job.RequestV2.BytecodeDB != nil {
-		var chain pgtype.Numeric
-		if err := chain.Scan(strconv.FormatUint(job.RequestV2.Target.ChainID, 10)); err != nil {
-			return err
-		}
+		chain := dbaccess.NumericFromUint64(job.RequestV2.Target.ChainID)
 		exists, err := dbgen.New(tx).BytecodeDBHasPublication(ctx, dbgen.BytecodeDBHasPublicationParams{ChainID: chain, Address: publication.Address, CodeHash: publication.CodeHash, BlockHash: common.FromHex(job.RequestV2.Target.AtBlockHash)})
 		if err != nil {
 			return err
@@ -986,10 +965,7 @@ func canonicalV2Target(ctx context.Context, tx pgx.Tx, target *VerificationTarge
 			return 0, ErrTargetNotCanonical
 		}
 		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(strconv.FormatUint(target.ChainID, 10)); err != nil {
-				return err
-			}
+			queryValue0 := dbaccess.NumericFromUint64(target.ChainID)
 			queryRow, err := dbgen.New(tx).VerifyLegacyVerificationCanonicalGenesisTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalGenesisTargetParams{ChainID: queryValue0, Address: address, CodeHash: codeHash, BlockHash: blockHash, Code: runtime})
 			if err != nil {
 				return err
@@ -1000,10 +976,7 @@ func canonicalV2Target(ctx context.Context, tx pgx.Tx, target *VerificationTarge
 			return 0, err
 		}
 	} else if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(strconv.FormatUint(target.ChainID, 10)); err != nil {
-			return err
-		}
+		queryValue0 := dbaccess.NumericFromUint64(target.ChainID)
 		queryRow, err := dbgen.New(tx).VerifyLegacyVerificationCanonicalTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalTargetParams{ChainID: queryValue0, Address: address, CodeHash: codeHash, BlockHash: blockHash})
 		if err != nil {
 			return err

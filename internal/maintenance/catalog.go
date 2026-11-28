@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"math/big"
 	"strings"
 	"time"
 
@@ -60,13 +59,13 @@ func (cleaner *PostgresCatalogCleaner) Sweep(
 		if !locked {
 			return nil
 		}
-		minimum, err := queries.PruneSearchCatalog(ctx, uint64MaintenanceNumeric(chainID), retentionGenerations)
+		minimum, err := queries.PruneSearchCatalog(ctx, dbaccess.NumericFromUint64(chainID), retentionGenerations)
 		if err != nil {
 			return err
 		}
 		deleted, err := queries.DeleteExpiredAdapterObservations(
 			ctx,
-			uint64MaintenanceNumeric(chainID),
+			dbaccess.NumericFromUint64(chainID),
 			pgtype.Timestamptz{Time: now.UTC(), Valid: true},
 			int32(deleteBatch),
 		)
@@ -74,11 +73,11 @@ func (cleaner *PostgresCatalogCleaner) Sweep(
 			return err
 		}
 		expiredBefore := pgtype.Timestamptz{Time: now.UTC(), Valid: true}
-		effectiveDeleted, err := queries.DeleteExpiredENSEffectivePublications(ctx, uint64MaintenanceNumeric(chainID), expiredBefore, int32(deleteBatch))
+		effectiveDeleted, err := queries.DeleteExpiredENSEffectivePublications(ctx, dbaccess.NumericFromUint64(chainID), expiredBefore, int32(deleteBatch))
 		if err != nil {
 			return err
 		}
-		observationsDeleted, err := queries.DeleteExpiredENSSyncObservations(ctx, uint64MaintenanceNumeric(chainID), expiredBefore, int32(deleteBatch))
+		observationsDeleted, err := queries.DeleteExpiredENSSyncObservations(ctx, dbaccess.NumericFromUint64(chainID), expiredBefore, int32(deleteBatch))
 		if err != nil {
 			return err
 		}
@@ -207,8 +206,4 @@ func (housekeeper *CatalogHousekeeper) Run(ctx context.Context) error {
 			}
 		}
 	}
-}
-
-func uint64MaintenanceNumeric(value uint64) pgtype.Numeric {
-	return pgtype.Numeric{Int: new(big.Int).SetUint64(value), Valid: true}
 }

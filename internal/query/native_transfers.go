@@ -85,7 +85,7 @@ func (r *PostgresReader) NativeTransfers(ctx context.Context, request publicquer
 		if err != nil {
 			return page, publicquery.ErrInvalidCursor
 		}
-		valid, err := q.NativeTransferValidateSnapshot(ctx, chain, numericUint64(cursor.SnapshotNumber), snapshotHash[:])
+		valid, err := q.NativeTransferValidateSnapshot(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), snapshotHash[:])
 		if err != nil {
 			return page, err
 		}
@@ -93,12 +93,12 @@ func (r *PostgresReader) NativeTransfers(ctx context.Context, request publicquer
 			return page, publicquery.ErrInvalidCursor
 		}
 	}
-	startText, err := q.NativeTransferActivation(ctx, chain, numericUint64(r.startBlock), numericUint64(cursor.SnapshotNumber))
+	startText, err := q.NativeTransferActivation(ctx, chain, dbaccess.NumericFromUint64(r.startBlock), dbaccess.NumericFromUint64(cursor.SnapshotNumber))
 	if err != nil {
 		return page, err
 	}
 	if request.TransactionHash != "" {
-		block, err := q.NativeTransferTransactionBlock(ctx, chain, hash, numericUint64(cursor.SnapshotNumber))
+		block, err := q.NativeTransferTransactionBlock(ctx, chain, hash, dbaccess.NumericFromUint64(cursor.SnapshotNumber))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return page, publicquery.ErrNotFound
 		}
@@ -140,7 +140,7 @@ func (r *PostgresReader) NativeTransfers(ctx context.Context, request publicquer
 		return page, publicquery.ErrInvalidCursor
 	}
 	cursor.Revision, page.Browsing = status.Revision, status
-	rows, err := q.NativeTransferList(ctx, dbgen.NativeTransferListParams{ChainID: chain, StartNumber: numericUint64(start), SnapshotNumber: numericUint64(end), ByTransaction: hash != nil, TransactionHash: hash, ByAddress: address != nil, Address: address, HasCursor: request.Cursor != "", BeforeBlock: numericUint64(cursor.BeforeBlock), BeforeTransaction: cursor.BeforeTransaction, BeforeLog: cursor.BeforeLog, PageLimit: int32(request.Limit + 1)})
+	rows, err := q.NativeTransferList(ctx, dbgen.NativeTransferListParams{ChainID: chain, StartNumber: dbaccess.NumericFromUint64(start), SnapshotNumber: dbaccess.NumericFromUint64(end), ByTransaction: hash != nil, TransactionHash: hash, ByAddress: address != nil, Address: address, HasCursor: request.Cursor != "", BeforeBlock: dbaccess.NumericFromUint64(cursor.BeforeBlock), BeforeTransaction: cursor.BeforeTransaction, BeforeLog: cursor.BeforeLog, PageLimit: int32(request.Limit + 1)})
 	if err != nil {
 		return page, err
 	}

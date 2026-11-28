@@ -28,9 +28,6 @@ type verifiedDeployment struct {
 	Document   []byte
 }
 
-func numeric(number uint64) pgtype.Numeric {
-	return pgtype.Numeric{Int: new(big.Int).SetUint64(number), Valid: true}
-}
 func stamp(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
 func uintNumber(n pgtype.Numeric) (uint64, error) {
 	text, err := dbaccess.NumericText(n)
@@ -76,7 +73,7 @@ func (r *Repository) collectionTarget(ctx context.Context, m Manifest, progress 
 func (r *Repository) localBlock(ctx context.Context, m Manifest, number uint64, limit int) (collectedBlock, error) {
 	var block collectedBlock
 	chain, _ := unsignedNumeric(m.SourceChainID)
-	row, err := dbgen.New(r.db).GetENSSyncCoreBlock(ctx, chain, m.Genesis.Bytes(), numeric(number))
+	row, err := dbgen.New(r.db).GetENSSyncCoreBlock(ctx, chain, m.Genesis.Bytes(), dbaccess.NumericFromUint64(number))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return block, ErrCoverageGap
 	}
@@ -95,7 +92,7 @@ func (r *Repository) localBlock(ctx context.Context, m Manifest, number uint64, 
 			addresses = append(addresses, d.Address.Bytes())
 		}
 	}
-	logs, err := dbgen.New(r.db).ListENSSyncCoreLogs(ctx, dbgen.ListENSSyncCoreLogsParams{ChainID: chain, Number: numeric(number), BlockHash: header.Hash().Bytes(), Addresses: addresses, AllEmitters: m.hasV2(), RowLimit: int32(limit + 1)})
+	logs, err := dbgen.New(r.db).ListENSSyncCoreLogs(ctx, dbgen.ListENSSyncCoreLogsParams{ChainID: chain, Number: dbaccess.NumericFromUint64(number), BlockHash: header.Hash().Bytes(), Addresses: addresses, AllEmitters: m.hasV2(), RowLimit: int32(limit + 1)})
 	if err != nil {
 		return block, ErrStorage
 	}
@@ -119,7 +116,7 @@ func (r *Repository) localDeployment(ctx context.Context, m Manifest, d Deployme
 	chain, _ := unsignedNumeric(m.SourceChainID)
 	// Deployment identity may precede the indexed range. It is usable only when
 	// exact core history and authenticated code evidence are actually present.
-	row, err := dbgen.New(r.db).GetENSSyncCoreBlock(ctx, chain, m.Genesis.Bytes(), numeric(d.Number))
+	row, err := dbgen.New(r.db).GetENSSyncCoreBlock(ctx, chain, m.Genesis.Bytes(), dbaccess.NumericFromUint64(d.Number))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, ErrCoverageGap
 	}
