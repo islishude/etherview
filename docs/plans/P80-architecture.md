@@ -85,3 +85,10 @@ None.
   full Go tests and the direct/transitive dependency gates passed.
   Exact facet and signature matching admit a genuine zero-selector function
   and exclude selectorless declarations. Registry dispatch retains receive and fallback.
+- P80-T05. Independent review followed the numeric, JSON, URL, compiler,
+  polling and browser callers through their error paths. Strict EVM word and
+  uint64 boundaries, PostgreSQL NUL handling, wake/deadline selection and
+  transaction-path checks have executable regressions. The dependency fixture
+  failed before the import rule and passed afterward. The full quality gate and
+  managed PostgreSQL race suite passed. A separate database run exercised both
+  derived-verification workers after their final migration.
