@@ -128,6 +128,7 @@ func TestValidateAcceptsSurrogatePairsAndEscapedSurrogateText(t *testing.T) {
 	for _, input := range []string{
 		`{"value":"\ud83d\ude80"}`,
 		`{"value":"\\ud800"}`,
+		`{"value":"\u0000"}`,
 	} {
 		if err := Validate([]byte(input), Limits{}); err != nil {
 			t.Fatalf("Validate(%s): %v", input, err)

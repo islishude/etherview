@@ -61,7 +61,7 @@ func DecodeSingle(raw []byte, destination any) error {
 // number must be a canonical decimal integer within JavaScript's exact integer
 // range.
 func Validate(data []byte, limits Limits) error {
-	if !utf8.Valid(data) || !validUTF16Escapes(data) {
+	if validateStringEncoding(data, false) != nil {
 		return ErrSyntax
 	}
 	if limits.MaxDepth <= 0 {
@@ -91,10 +91,19 @@ func Validate(data []byte, limits Limits) error {
 	return ErrTrailingData
 }
 
+// ValidatePostgresText checks the string encoding that PostgreSQL jsonb requires.
+// Callers separately decode the JSON and enforce document and number limits.
+func ValidatePostgresText(data []byte) error {
+	return validateStringEncoding(data, true)
+}
+
 // encoding/json replaces unpaired UTF-16 surrogate escapes with U+FFFD.
 // Reject them on the wire so distinct hostile inputs cannot normalize into the
 // same typed value or fingerprint.
-func validUTF16Escapes(data []byte) bool {
+func validateStringEncoding(data []byte, rejectNUL bool) error {
+	if !utf8.Valid(data) {
+		return errors.New("is not valid UTF-8")
+	}
 	inString := false
 	for index := 0; index < len(data); index++ {
 		switch data[index] {
@@ -112,6 +121,9 @@ func validUTF16Escapes(data []byte) bool {
 			if !ok {
 				continue
 			}
+			if rejectNUL && code == 0 {
+				return errors.New("contains a PostgreSQL-incompatible NUL escape")
+			}
 			index += 4
 			if !utf16.IsSurrogate(rune(code)) {
 				continue
@@ -120,16 +132,16 @@ func validUTF16Escapes(data []byte) bool {
 				index+6 >= len(data) ||
 				data[index+1] != '\\' ||
 				data[index+2] != 'u' {
-				return false
+				return errors.New("contains an unpaired UTF-16 surrogate")
 			}
 			low, ok := parseHexWord(data[index+3 : index+7])
 			if !ok || low < 0xdc00 || low > 0xdfff {
-				return false
+				return errors.New("contains an unpaired UTF-16 surrogate")
 			}
 			index += 6
 		}
 	}
-	return true
+	return nil
 }
 
 func parseHexWord(value []byte) (uint16, bool) {

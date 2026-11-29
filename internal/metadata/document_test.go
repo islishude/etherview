@@ -43,6 +43,7 @@ func TestValidateDocumentRejectsValuesPostgresJSONBCannotStore(t *testing.T) {
 	}{
 		{name: "invalid UTF-8", document: []byte{'{', '"', 'x', '"', ':', '"', 0xff, '"', '}'}, wantError: "valid UTF-8"},
 		{name: "NUL escape", document: []byte(`{"x":"\u0000"}`), wantError: "NUL escape"},
+		{name: "literal escape text", document: []byte(`{"x":"\\u0000"}`)},
 		{name: "unpaired high surrogate", document: []byte(`{"x":"\ud800"}`), wantError: "unpaired"},
 		{name: "unpaired low surrogate", document: []byte(`{"x":"\udc00"}`), wantError: "unpaired"},
 		{name: "oversized exponent", document: []byte(`{"x":1e1001}`), wantError: "exponent"},
