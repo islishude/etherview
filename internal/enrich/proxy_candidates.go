@@ -573,6 +573,7 @@ func probeUUPSReplayTargets(
 	}
 	cache := make(map[probeKey]uupsImplementationProbeResult)
 	results := make([]uupsImplementationProbeResult, 0, len(targets))
+	var pending pendingInputs
 	for _, target := range targets {
 		if err := target.validate(); err != nil {
 			return nil, Permanent(err)
@@ -586,11 +587,17 @@ func probeUUPSReplayTargets(
 		result, err := probeUUPSImplementationAtBlock(
 			ctx, caller, job, target, maxCodeBytes,
 		)
+		if pending.deferPending(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		cache[key] = result
 		results = append(results, result)
+	}
+	if pending.err != nil {
+		return nil, pending.err
 	}
 	return results, nil
 }

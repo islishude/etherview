@@ -246,18 +246,26 @@ func (c *Collector) storedDeployment(ctx context.Context, d Deployment, target *
 		return verifiedDeployment{}, ErrSourceIdentity
 	}
 	chain, _ := unsignedNumeric(c.manifest.SourceChainID)
+	var pending error
 	for _, header := range []*types.Header{block.Header, target} {
 		input, err := chaininput.Open(ctx, c.repo.db, chain, dbaccess.NumericFromUint64(header.Number.Uint64()), header.Hash(), "ens-deployment-"+c.digest.Hex())
 		if err != nil {
 			return verifiedDeployment{}, err
 		}
 		err = (rpcSession{endpoint: input}).verifyCode(ctx, d, header.Hash())
+		if errors.Is(input.Err(), chaininput.ErrPending) {
+			pending = chaininput.ErrPending
+			continue
+		}
 		if input.Err() != nil {
 			return verifiedDeployment{}, input.Err()
 		}
 		if err != nil {
 			return verifiedDeployment{}, err
 		}
+	}
+	if pending != nil {
+		return verifiedDeployment{}, pending
 	}
 	return verifiedDeployment{Deployment: d, Header: block.Header}, nil
 }

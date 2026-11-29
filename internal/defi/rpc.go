@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/chaininput"
 	"github.com/islishude/etherview/internal/deficontract"
 )
 
@@ -48,6 +49,9 @@ func (s *State) call(ctx context.Context, address common.Address, signature stri
 	s.Calls++
 	var result string
 	if e := s.RPC.CallContext(ctx, &result, "eth_call", map[string]any{"to": address, "data": hexutil.Bytes(input), "gas": hexutil.Uint64(2_000_000)}, rpc.BlockNumberOrHashWithHash(s.Hash, true)); e != nil {
+		if errors.Is(e, chaininput.ErrPending) {
+			return nil, chaininput.ErrPending
+		}
 		var rpcError rpc.Error
 		if errors.As(e, &rpcError) && rpcError.ErrorCode() == 3 {
 			return nil, errReverted
@@ -124,29 +128,46 @@ func (s *State) address(ctx context.Context, a common.Address, sig string, args 
 	return addressWord(data, 0)
 }
 func (s *State) Verify(ctx context.Context, d Deployment) error {
+	var pending error
 	for _, c := range d.Contracts {
-		if e := s.code(ctx, c.Address, c.CodeHash); e != nil {
-			return e
+		err := s.verifyContract(ctx, c)
+		if errors.Is(err, chaininput.ErrPending) {
+			pending = chaininput.ErrPending
+			continue
 		}
-		if c.Implementation != (common.Address{}) {
-			var raw string
-			if s.RPC.CallContext(ctx, &raw, "eth_getStorageAt", c.Address, c.ImplementationSlot, rpc.BlockNumberOrHashWithHash(s.Hash, true)) != nil {
-				return deficontract.ErrUnavailable
-			}
-			decoded, e := hexutil.Decode(raw)
-			if e != nil || len(decoded) != 32 || new(big.Int).SetBytes(decoded).BitLen() > 160 || common.BytesToAddress(decoded) != c.Implementation {
-				return deficontract.ErrUnsupported
-			}
-			if e = s.code(ctx, c.Implementation, c.ImplementationCodeHash); e != nil {
-				return e
-			}
+		if err != nil {
+			return err
 		}
 	}
-	return nil
+	return pending
+}
+
+func (s *State) verifyContract(ctx context.Context, c Contract) error {
+	if err := s.code(ctx, c.Address, c.CodeHash); err != nil {
+		return err
+	}
+	if c.Implementation == (common.Address{}) {
+		return nil
+	}
+	var raw string
+	err := s.RPC.CallContext(ctx, &raw, "eth_getStorageAt", c.Address, c.ImplementationSlot, rpc.BlockNumberOrHashWithHash(s.Hash, true))
+	if errors.Is(err, chaininput.ErrPending) {
+		return chaininput.ErrPending
+	}
+	if err != nil {
+		return deficontract.ErrUnavailable
+	}
+	decoded, err := hexutil.Decode(raw)
+	if err != nil || len(decoded) != 32 || new(big.Int).SetBytes(decoded).BitLen() > 160 || common.BytesToAddress(decoded) != c.Implementation {
+		return deficontract.ErrUnsupported
+	}
+	return s.code(ctx, c.Implementation, c.ImplementationCodeHash)
 }
 func (s *State) code(ctx context.Context, a common.Address, hash common.Hash) error {
 	var raw string
-	if s.RPC.CallContext(ctx, &raw, "eth_getCode", a, rpc.BlockNumberOrHashWithHash(s.Hash, true)) != nil {
+	if err := s.RPC.CallContext(ctx, &raw, "eth_getCode", a, rpc.BlockNumberOrHashWithHash(s.Hash, true)); errors.Is(err, chaininput.ErrPending) {
+		return chaininput.ErrPending
+	} else if err != nil {
 		return deficontract.ErrUnavailable
 	}
 	if len(raw) > 2+49152*2 {

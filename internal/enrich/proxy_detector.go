@@ -939,6 +939,7 @@ func RunProxyDetectors(
 	}
 	outcomes := make([]ProxyDetection, 0, len(detectors))
 	seen := make(map[string]struct{}, len(detectors))
+	var pending pendingInputs
 	for _, detector := range detectors {
 		if detector == nil || detector.ID() == "" || detector.Version() == "" {
 			return ProxyDetectionResolution{}, errors.New("proxy detector registration is invalid")
@@ -952,6 +953,9 @@ func RunProxyDetectors(
 			continue
 		}
 		outcome, err := detector.Detect(ctx, detectionContext)
+		if pending.deferPending(err) {
+			continue
+		}
 		if err != nil {
 			if required, ok := errors.AsType[*requiredProxyObservationError](err); ok {
 				return ProxyDetectionResolution{}, required.cause
@@ -977,6 +981,9 @@ func RunProxyDetectors(
 		outcome.BlockHash = detectionContext.BlockHash()
 		populateProxyTargets(outcome)
 		outcomes = append(outcomes, *outcome)
+	}
+	if pending.err != nil {
+		return ProxyDetectionResolution{}, pending.err
 	}
 	return ResolveProxyDetections(outcomes)
 }

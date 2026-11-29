@@ -973,3 +973,30 @@ func TestRPCProxyDetectorKeepsBeaconTransportFailureRetryable(t *testing.T) {
 		t.Fatalf("transport error=%#v, want retryable unclassified error", err)
 	}
 }
+
+func TestProxyCandidatesSubmitAllIndependentSlotsWhilePending(t *testing.T) {
+	slots := make(map[common.Address][]common.Hash)
+	caller := tokenRPCCallerFunc(func(_ context.Context, method string, params []any, out any) error {
+		switch method {
+		case "eth_getCode":
+			*out.(*hexutil.Bytes) = []byte{0x60, 0x01}
+			return nil
+		case "eth_getStorageAt":
+			a := params[0].(common.Address)
+			slots[a] = append(slots[a], params[1].(common.Hash))
+			return errInputPending
+		}
+		return fmt.Errorf("unexpected method %s", method)
+	})
+	candidates := []proxyCandidate{{address: testAddress(1)}, {address: testAddress(2)}}
+	detector := rpcProxyDetector{caller: caller, limits: ProxyLimits{MaxCodeBytes: 4096}}
+	results, err := detector.detectBlock(t.Context(), Job{ChainID: "1", BlockNumber: 1, BlockHash: uintWord(1)}, candidates)
+	if !errors.Is(err, errInputPending) || results != nil {
+		t.Fatalf("results = %v, err = %v", results, err)
+	}
+	for _, c := range candidates {
+		if !reflect.DeepEqual(slots[c.address], []common.Hash{EIP1967ImplementationSlot, EIP1967BeaconSlot, EIP1967AdminSlot}) {
+			t.Fatalf("slots for %s = %v", c.address, slots[c.address])
+		}
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chaininput"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enssync"
 	"github.com/islishude/etherview/internal/store"
@@ -250,4 +251,23 @@ func TestENSCollectorConcurrentCursor(t *testing.T) {
 		}
 	}
 	assertRowCount(t, t.Context(), f.db, `SELECT count(*) FROM ens_sync_events`, 5)
+}
+
+func TestStoredENSDeploymentProbesSubmitBothBlockHashes(t *testing.T) {
+	f := newENSCollectorFixture(t)
+	repo, err := enssync.NewRepository(f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{StoredInputs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Step(t.Context(), true)
+	if !errors.Is(err, chaininput.ErrPending) || result.Scanned != 0 {
+		t.Fatalf("step=%+v err=%v", result, err)
+	}
+	for _, block := range []chainbundle.Bundle{f.genesis, f.original} {
+		assertRowCount(t, t.Context(), f.db, `SELECT count(*) FROM stage_state_inputs s JOIN state_input_groups g ON g.id=s.group_id WHERE g.block_hash=$1 AND s.outcome=''`, len(f.manifest.Deployments), block.Block.Hash().Bytes())
+	}
 }

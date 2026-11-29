@@ -189,14 +189,21 @@ func (detector *PoolTokenDetector) DetectBlock(ctx context.Context, job Job, evi
 		return nil, err
 	}
 	results := make(map[common.Address]TokenDetection, len(addresses))
+	var pending pendingInputs
 	for _, address := range addresses {
 		result, detectErr := blockDetector.Detect(ctx, TokenDetectionRequest{
 			Job: job, Address: address, Evidence: evidence[address],
 		})
+		if pending.deferPending(detectErr) {
+			continue
+		}
 		if detectErr != nil {
 			return nil, endpoint.check(detectErr)
 		}
 		results[address] = result
+	}
+	if pending.err != nil {
+		return nil, endpoint.check(pending.err)
 	}
 	return results, endpoint.check(nil)
 }
@@ -295,15 +302,16 @@ func (detector *RPCTokenDetector) probe(
 	blockReference rpc.BlockNumberOrHash,
 ) (tokenProbeResults, error) {
 	var probes tokenProbeResults
+	var pending pendingInputs
 	var err error
-	if probes.erc721, err = detector.supportsInterface(ctx, address, blockReference, [4]byte{0x80, 0xac, 0x58, 0xcd}); err != nil {
+	if probes.erc721, err = detector.supportsInterface(ctx, address, blockReference, [4]byte{0x80, 0xac, 0x58, 0xcd}); err != nil && !pending.deferPending(err) {
 		return tokenProbeResults{}, err
 	}
-	if probes.erc1155, err = detector.supportsInterface(ctx, address, blockReference, [4]byte{0xd9, 0xb6, 0x7a, 0x26}); err != nil {
+	if probes.erc1155, err = detector.supportsInterface(ctx, address, blockReference, [4]byte{0xd9, 0xb6, 0x7a, 0x26}); err != nil && !pending.deferPending(err) {
 		return tokenProbeResults{}, err
 	}
 	name, supported, err := detector.call(ctx, address, blockReference, "name")
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return tokenProbeResults{}, err
 	}
 	if supported {
@@ -312,7 +320,7 @@ func (detector *RPCTokenDetector) probe(
 		}
 	}
 	symbol, supported, err := detector.call(ctx, address, blockReference, "symbol")
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return tokenProbeResults{}, err
 	}
 	if supported {
@@ -321,7 +329,7 @@ func (detector *RPCTokenDetector) probe(
 		}
 	}
 	decimals, supported, err := detector.call(ctx, address, blockReference, "decimals")
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return tokenProbeResults{}, err
 	}
 	if supported {
@@ -331,7 +339,7 @@ func (detector *RPCTokenDetector) probe(
 		}
 	}
 	totalSupply, supported, err := detector.call(ctx, address, blockReference, "totalSupply")
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return tokenProbeResults{}, err
 	}
 	if supported {
@@ -340,7 +348,7 @@ func (detector *RPCTokenDetector) probe(
 			probes.totalSupply, probes.totalSupplyOK = &parsed, true
 		}
 	}
-	return probes, nil
+	return probes, pending.err
 }
 
 func (detector *RPCTokenDetector) supportsInterface(

@@ -119,7 +119,7 @@ func (w *Worker) Step(ctx context.Context, d Deployment) (resultErr error) {
 		}
 		state.RPC = inputs
 		defer func() {
-			if err := inputs.Err(); err != nil {
+			if err := inputs.Err(); err != nil && (!errors.Is(err, chaininput.ErrPending) || resultErr == nil || errors.Is(resultErr, deficontract.ErrUnavailable)) {
 				resultErr = err
 			}
 		}()

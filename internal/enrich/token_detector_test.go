@@ -622,3 +622,19 @@ func storedERC20Transfer(job Job, contract, from, to common.Address, transaction
 	)
 	return []any{int64(logIndex), transactionHash[:], contract[:], []byte(raw)}
 }
+
+func TestTokenProbeSubmitsIndependentCallsWhileInputPending(t *testing.T) {
+	calls := 0
+	caller := tokenRPCCallerFunc(func(context.Context, string, []any, any) error {
+		calls++
+		return errInputPending
+	})
+	detector, err := NewRPCTokenDetector(caller, TokenProbeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = detector.probe(t.Context(), testAddress(1), rpc.BlockNumberOrHashWithHash(uintWord(1), true))
+	if !errors.Is(err, errInputPending) || calls != 6 {
+		t.Fatalf("calls = %d, err = %v", calls, err)
+	}
+}

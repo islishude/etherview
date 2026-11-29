@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -12,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chaininput"
 	ensresolver "github.com/islishude/etherview/internal/ens"
 )
 
@@ -54,6 +56,9 @@ func (s rpcSession) verifyIdentity(ctx context.Context, m Manifest) error {
 func (s rpcSession) code(ctx context.Context, address common.Address, hash common.Hash) ([]byte, error) {
 	var code hexutil.Bytes
 	if err := s.endpoint.CallContext(ctx, &code, "eth_getCode", address, gethrpc.BlockNumberOrHashWithHash(hash, true)); err != nil {
+		if errors.Is(err, chaininput.ErrPending) {
+			return nil, chaininput.ErrPending
+		}
 		return nil, ErrRPCUnavailable
 	}
 	if len(code) == 0 || len(code) > 65536 {
@@ -88,6 +93,9 @@ func (s rpcSession) verifyCode(ctx context.Context, d Deployment, hash common.Ha
 		var slot hexutil.Bytes
 		key := common.HexToHash("0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc")
 		if err := s.endpoint.CallContext(ctx, &slot, "eth_getStorageAt", d.Address, key, gethrpc.BlockNumberOrHashWithHash(hash, true)); err != nil {
+			if errors.Is(err, chaininput.ErrPending) {
+				return chaininput.ErrPending
+			}
 			return ErrRPCUnavailable
 		}
 		if len(slot) != 32 || !bytes.Equal(slot[:12], make([]byte, 12)) || common.BytesToAddress(slot) != d.Implementation {

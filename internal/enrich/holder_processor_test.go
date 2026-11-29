@@ -2,7 +2,9 @@ package enrich
 
 import (
 	"context"
+	"errors"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 
@@ -112,5 +114,24 @@ func TestReconcileHolderTokenRequiresExactSupplyAgreement(t *testing.T) {
 	fixture.mu.Unlock()
 	if calls != 7 {
 		t.Fatalf("RPC calls=%d, want 7", calls)
+	}
+}
+
+type pendingHolderCaller struct {
+	tokenRPCCallerFunc
+	batches []int
+}
+
+func (c *pendingHolderCaller) BatchCallContext(_ context.Context, items []rpc.BatchElem) error {
+	c.batches = append(c.batches, len(items))
+	return errInputPending
+}
+
+func TestHolderSubmitsRemainingBalanceBatchesWhileSupplyPending(t *testing.T) {
+	caller := &pendingHolderCaller{tokenRPCCallerFunc: func(context.Context, string, []any, any) error { return errInputPending }}
+	input := holderTokenInput{token: testAddress(1), holders: make([]common.Address, holderRPCBatchSize+1)}
+	result, err := reconcileHolderToken(t.Context(), caller, Job{BlockHash: uintWord(1)}, input)
+	if !errors.Is(err, errInputPending) || result.state != "" || !slices.Equal(caller.batches, []int{holderRPCBatchSize, 1}) {
+		t.Fatalf("state=%q batches=%v err=%v", result.state, caller.batches, err)
 	}
 }

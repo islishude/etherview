@@ -192,12 +192,18 @@ func (w *Worker) Step(ctx context.Context) (worked bool, failure error) {
 				continue
 			}
 			e = session.verifyCode(ctx, deployment, hash)
-			if inputs.Err() != nil {
-				return true, w.deferInputs(ctx, job, inputs.Err())
+			if errors.Is(e, chaininput.ErrPending) {
+				continue
+			}
+			if issue := inputs.Err(); issue != nil && !errors.Is(issue, chaininput.ErrPending) {
+				return true, issue
 			}
 			if e != nil {
 				return true, w.retry(ctx, job, ensresolver.CodeSourceIdentity)
 			}
+		}
+		if issue := inputs.Err(); issue != nil {
+			return true, w.deferInputs(ctx, job, issue)
 		}
 		endpoint = inputs
 		endpointName, e = inputs.Endpoint(ctx)

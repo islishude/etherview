@@ -100,8 +100,12 @@ func (processor *PostgresHolderProcessor) Process(ctx context.Context, job Job) 
 		if acquireErr != nil {
 			return StageResult{}, acquireErr
 		}
+		var pending pendingInputs
 		for _, input := range inputs {
 			reconciliation, reconcileErr := reconcileHolderToken(ctx, endpoint, job, input)
+			if pending.deferPending(reconcileErr) {
+				continue
+			}
 			if reconcileErr != nil {
 				if _, tokenUnavailable := errors.AsType[holderTokenUnavailableError](reconcileErr); tokenUnavailable {
 					reconciliations = append(reconciliations, holderTokenReconciliation{
@@ -113,6 +117,9 @@ func (processor *PostgresHolderProcessor) Process(ctx context.Context, job Job) 
 				return StageResult{}, endpoint.check(reconcileErr)
 			}
 			reconciliations = append(reconciliations, reconciliation)
+		}
+		if pending.err != nil {
+			return StageResult{}, endpoint.check(pending.err)
 		}
 		if err := endpoint.check(nil); err != nil {
 			return StageResult{}, err
@@ -356,8 +363,9 @@ func reconcileHolderToken(
 	input holderTokenInput,
 ) (holderTokenReconciliation, error) {
 	block := rpc.BlockNumberOrHashWithHash(job.BlockHash, true)
+	var pending pendingInputs
 	totalSupply, err := callHolderUint256(ctx, endpoint, input.token, erc20TotalSupplySelector, block)
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return holderTokenReconciliation{}, err
 	}
 	balances := make([]holderBalance, 0, len(input.holders))
@@ -369,8 +377,14 @@ func reconcileHolderToken(
 	for start := 0; start < len(input.holders); start += holderRPCBatchSize {
 		end := min(start+holderRPCBatchSize, len(input.holders))
 		batch, err := callHolderBalanceBatch(ctx, endpoint, input.token, input.holders[start:end], block)
+		if pending.deferPending(err) {
+			continue
+		}
 		if err != nil {
 			return holderTokenReconciliation{}, err
+		}
+		if pending.err != nil {
+			continue
 		}
 		for _, balance := range batch {
 			balances = append(balances, balance)
@@ -390,6 +404,9 @@ func reconcileHolderToken(
 				count++
 			}
 		}
+	}
+	if pending.err != nil {
+		return holderTokenReconciliation{}, pending.err
 	}
 	state := "complete"
 	// Mint/burn logs do not account for constructor or genesis allocations.

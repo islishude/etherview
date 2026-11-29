@@ -3,11 +3,13 @@ package defi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/islishude/etherview/internal/chaininput"
 	"github.com/islishude/etherview/internal/deficontract"
 )
 
@@ -22,6 +24,7 @@ var transferTopic = crypto.Keccak256Hash([]byte("Transfer(address,address,uint25
 // Instruments enumerates at most twenty factory or registry entries per step.
 func Instruments(ctx context.Context, s *State, d Deployment, offset uint64) ([]Instrument, uint64, bool, error) {
 	items := []Instrument{}
+	var pending error
 	switch d.Protocol {
 	case deficontract.UniswapV3, deficontract.UniswapV4:
 		return []Instrument{{Address: d.Address("position_manager"), Kind: "liquidity-nft"}}, 1, true, nil
@@ -54,6 +57,10 @@ func Instruments(ctx context.Context, s *State, d Deployment, offset uint64) ([]
 				return nil, offset, false, e
 			}
 			tokens, e := s.call(ctx, d.Address("data_provider"), "getReserveTokensAddresses(address)", addrWord(reserve))
+			if errors.Is(e, chaininput.ErrPending) {
+				pending = e
+				continue
+			}
 			if e != nil {
 				return nil, offset, false, e
 			}
@@ -73,6 +80,9 @@ func Instruments(ctx context.Context, s *State, d Deployment, offset uint64) ([]
 					items = append(items, item)
 				}
 			}
+		}
+		if pending != nil {
+			return nil, offset, false, pending
 		}
 		return items, end, end >= count.Uint64(), nil
 	case deficontract.UniswapV2, deficontract.Curve:
@@ -99,12 +109,20 @@ func Instruments(ctx context.Context, s *State, d Deployment, offset uint64) ([]
 				break
 			}
 			pool, e := s.address(ctx, root, itemSig, uintWord(new(big.Int).SetUint64(i)))
+			if errors.Is(e, chaininput.ErrPending) {
+				pending = e
+				continue
+			}
 			if e != nil {
 				return nil, offset, false, e
 			}
 			token := pool
 			if d.Protocol == deficontract.Curve {
 				token, e = s.address(ctx, root, "get_lp_token(address)", addrWord(pool))
+				if errors.Is(e, chaininput.ErrPending) {
+					pending = e
+					continue
+				}
 				if e != nil {
 					return nil, offset, false, e
 				}
@@ -119,6 +137,9 @@ func Instruments(ctx context.Context, s *State, d Deployment, offset uint64) ([]
 				}
 			}
 			items = append(items, item)
+		}
+		if pending != nil {
+			return nil, offset, false, pending
 		}
 		return items, end, end >= count.Uint64(), nil
 	}

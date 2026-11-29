@@ -266,10 +266,11 @@ func (processor *PostgresProxyProcessor) Process(ctx context.Context, job Job) (
 			return processor.authenticateCloneCreation(ctx, job, address, runtime)
 		},
 	}
+	var pending pendingInputs
 	uupsResults, err := probeUUPSReplayTargets(
 		ctx, endpoint, job, uupsTargets, processor.limits.MaxCodeBytes,
 	)
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return StageResult{}, endpoint.check(err)
 	}
 	for _, result := range uupsResults {
@@ -286,7 +287,7 @@ func (processor *PostgresProxyProcessor) Process(ctx context.Context, job Job) (
 		}
 	}
 	detections, err := detector.detectBlock(ctx, job, proxyCandidates)
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return StageResult{}, endpoint.check(err)
 	}
 	for _, detection := range detections {
@@ -296,10 +297,10 @@ func (processor *PostgresProxyProcessor) Process(ctx context.Context, job Job) (
 		}
 	}
 	beacons, err := detector.detectBeaconBlock(ctx, job, beaconCandidates)
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return StageResult{}, endpoint.check(err)
 	}
-	if err := endpoint.check(nil); err != nil {
+	if err := endpoint.check(pending.err); err != nil {
 		return StageResult{}, err
 	}
 	return processor.persist(ctx, job, detections, beacons, uupsResults, events, "complete")

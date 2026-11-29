@@ -29,6 +29,7 @@ func (detector rpcProxyDetector) detectBlock(ctx context.Context, job Job, candi
 		detector.memo = &proxyDetectionRPCMemo{}
 	}
 	result := make([]proxyDetection, 0, len(candidates))
+	var pending pendingInputs
 	for _, candidate := range candidates {
 		started := time.Now()
 		detectionContext, err := newProxyDetectionContext(
@@ -49,6 +50,9 @@ func (detector rpcProxyDetector) detectBlock(ctx context.Context, job Job, candi
 			detectors = append(detectors, newSafeProxyDetector())
 		}
 		resolved, err := RunProxyDetectors(ctx, detectionContext, detectors)
+		if pending.deferPending(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -73,6 +77,9 @@ func (detector rpcProxyDetector) detectBlock(ctx context.Context, job Job, candi
 			}
 		}
 		result = append(result, detection)
+	}
+	if pending.err != nil {
+		return nil, pending.err
 	}
 	return result, nil
 }
@@ -133,17 +140,21 @@ func (detector rpcProxyDetector) recognizeStandard(
 		}
 		return detection, nil
 	}
+	var pending pendingInputs
 	implementationWord, err := detector.getStorage(ctx, candidate.address, EIP1967ImplementationSlot)
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return proxyDetection{}, err
 	}
 	beaconWord, err := detector.getStorage(ctx, candidate.address, EIP1967BeaconSlot)
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return proxyDetection{}, err
 	}
 	adminWord, err := detector.getStorage(ctx, candidate.address, EIP1967AdminSlot)
-	if err != nil {
+	if err != nil && !pending.deferPending(err) {
 		return proxyDetection{}, err
+	}
+	if pending.err != nil {
+		return proxyDetection{}, pending.err
 	}
 	implementationSlot, implementationSlotValid := strictStorageAddress(implementationWord)
 	beaconSlot, beaconSlotValid := strictStorageAddress(beaconWord)
@@ -400,6 +411,7 @@ func (detector rpcProxyDetector) detectBeaconBlock(
 		detector.memo = &proxyDetectionRPCMemo{}
 	}
 	result := make([]beaconDetection, 0, len(candidates))
+	var pending pendingInputs
 	for _, candidate := range candidates {
 		detectionContext, err := newProxyDetectionContext(job.ChainID, candidate.address, job.BlockNumber, job.BlockHash, ProxyDetectionBulk, detector.caller, detector.limits.MaxCodeBytes, detector.memo)
 		if err != nil {
@@ -407,10 +419,16 @@ func (detector rpcProxyDetector) detectBeaconBlock(
 		}
 		detector.detectionContext = detectionContext
 		detection, err := detector.detectBeacon(ctx, candidate)
+		if pending.deferPending(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		result = append(result, detection)
+	}
+	if pending.err != nil {
+		return nil, pending.err
 	}
 	return result, nil
 }
