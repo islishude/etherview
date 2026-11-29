@@ -566,10 +566,10 @@ func (catalog *Postgres) readTransactionTrace(ctx context.Context, chainID strin
 		return TransactionTrace{}, traceIdentity{}, fmt.Errorf("query normalized transaction trace: %w", err)
 	}
 
-	persisted := make([]scannedTraceFrame, 0)
+	persisted := make([]storedTraceFrame, 0)
 	traceDataBytes := 0
 	for _, storedRow := range rows {
-		frame, scanErr := catalog.scanTraceFrame(dbgen.CatalogTransactionTraceRow(storedRow))
+		frame, scanErr := catalog.projectTraceFrame(storedRow)
 		if scanErr != nil {
 			return TransactionTrace{}, traceIdentity{}, fmt.Errorf("scan normalized trace frame: %w", scanErr)
 		}
@@ -583,7 +583,7 @@ func (catalog *Postgres) readTransactionTrace(ctx context.Context, chainID strin
 		}
 	}
 
-	slices.SortFunc(persisted, func(left, right scannedTraceFrame) int {
+	slices.SortFunc(persisted, func(left, right storedTraceFrame) int {
 		return compareTracePaths(left.frame.Path, right.frame.Path)
 	})
 	frames := make([]TraceFrame, len(persisted))
@@ -594,13 +594,13 @@ func (catalog *Postgres) readTransactionTrace(ctx context.Context, chainID strin
 			return TransactionTrace{}, traceIdentity{}, ErrCorruptData
 		}
 		if item.frame.Depth == 0 {
-			if item.pathText != "" || item.parentText.Valid {
+			if item.pathText != "" || item.parentText != nil {
 				return TransactionTrace{}, traceIdentity{}, ErrCorruptData
 			}
 			rootCount++
 		} else {
 			expectedParent := tracePathText(item.frame.Path[:len(item.frame.Path)-1])
-			if !item.parentText.Valid || item.parentText.String != expectedParent {
+			if item.parentText == nil || *item.parentText != expectedParent {
 				return TransactionTrace{}, traceIdentity{}, ErrCorruptData
 			}
 			if _, exists := knownPaths[expectedParent]; !exists {
@@ -722,162 +722,105 @@ func (catalog *Postgres) logTraceCacheBypass(ctx context.Context, message string
 	}
 }
 
-type scannedTraceFrame struct {
+type storedTraceFrame struct {
 	frame      TraceFrame
 	pathText   string
-	parentText pgtype.Text
+	parentText *string
 	dataBytes  int
 }
 
-func (catalog *Postgres) scanTraceFrame(row dbgen.CatalogTransactionTraceRow) (scannedTraceFrame, error) {
-	var (
-		result                              scannedTraceFrame
-		depth                               int64
-		from, to, created, input, output    []byte
-		executionAddress, executionCodeHash []byte
-		value, gas, gasUsed, traceError     pgtype.Text
-		executionResolution                 string
-		directReverted                      bool
-	)
-	if err := func() error {
-		result.pathText = row.TracePath
-		var queryValue1 pgtype.Text
-		if row.ParentPath != nil {
-			queryValue1 = pgtype.Text{String: *row.ParentPath, Valid: true}
-		}
-		result.parentText = queryValue1
-		depth = int64(row.Depth)
-		result.frame.CallType = row.CallType
-		from = row.FromAddress
-		to = row.ToAddress
-		created = row.CreatedAddress
-		if numericValue, err := dbaccess.NumericText(row.Value); err != nil {
-			return err
-		} else {
-			value = numericValue
-		}
-		if value, err := dbaccess.NumericText(row.Gas); err != nil {
-			return err
-		} else {
-			gas = value
-		}
-		if value, err := dbaccess.NumericText(row.GasUsed); err != nil {
-			return err
-		} else {
-			gasUsed = value
-		}
-		input = row.Input
-		output = row.Output
-		var queryValue13 pgtype.Text
-		if row.Error != nil {
-			queryValue13 = pgtype.Text{String: *row.Error, Valid: true}
-		}
-		traceError = queryValue13
-		directReverted = row.DirectReverted
-		result.frame.Reverted = row.Reverted
-		executionAddress = row.ExecutionAddress
-		executionCodeHash = row.ExecutionCodeHash
-		executionResolution = row.ExecutionResolution
-		return nil
-	}(); err != nil {
-		return scannedTraceFrame{}, err
-	}
-	if depth < 0 || depth > 128 || len(result.pathText) > catalog.options.MaxTextBytes ||
-		result.frame.CallType == "" || len(result.frame.CallType) > 128 {
-		return scannedTraceFrame{}, ErrCorruptData
-	}
-	if result.parentText.Valid && len(result.parentText.String) > catalog.options.MaxTextBytes {
-		return scannedTraceFrame{}, ErrLimitExceeded
-	}
-	path, err := parseTracePath(result.pathText)
+func (catalog *Postgres) projectTraceFrame(row dbgen.CatalogTransactionTraceRow) (storedTraceFrame, error) {
+	value, err := dbaccess.NumericText(row.Value)
 	if err != nil {
-		return scannedTraceFrame{}, err
+		return storedTraceFrame{}, err
+	}
+	gas, err := dbaccess.NumericText(row.Gas)
+	if err != nil {
+		return storedTraceFrame{}, err
+	}
+	gasUsed, err := dbaccess.NumericText(row.GasUsed)
+	if err != nil {
+		return storedTraceFrame{}, err
+	}
+	if row.Depth < 0 || row.Depth > 128 || len(row.TracePath) > catalog.options.MaxTextBytes ||
+		row.CallType == "" || len(row.CallType) > 128 {
+		return storedTraceFrame{}, ErrCorruptData
+	}
+	if row.ParentPath != nil && len(*row.ParentPath) > catalog.options.MaxTextBytes {
+		return storedTraceFrame{}, ErrLimitExceeded
+	}
+	path, err := parseTracePath(row.TracePath)
+	if err != nil {
+		return storedTraceFrame{}, err
 	}
 	parentPath := []uint32{}
-	if result.parentText.Valid {
-		parentPath, err = parseTracePath(result.parentText.String)
+	if row.ParentPath != nil {
+		parentPath, err = parseTracePath(*row.ParentPath)
 		if err != nil {
-			return scannedTraceFrame{}, err
+			return storedTraceFrame{}, err
 		}
 	}
-	result.frame.Path, result.frame.ParentPath, result.frame.Depth = path, parentPath, uint32(depth)
-	result.frame.DirectReverted = directReverted
-	if directReverted && !result.frame.Reverted {
-		return scannedTraceFrame{}, ErrCorruptData
+	if row.DirectReverted && !row.Reverted {
+		return storedTraceFrame{}, ErrCorruptData
 	}
-	if result.frame.From, err = optionalChecksumAddress(from); err != nil {
-		return scannedTraceFrame{}, err
+	frame := TraceFrame{
+		Path: path, ParentPath: parentPath, Depth: uint32(row.Depth),
+		CallType: row.CallType, DirectReverted: row.DirectReverted,
+		Reverted: row.Reverted, Error: row.Error,
 	}
-	if result.frame.To, err = optionalChecksumAddress(to); err != nil {
-		return scannedTraceFrame{}, err
+	if frame.From, err = optionalChecksumAddress(row.FromAddress); err != nil {
+		return storedTraceFrame{}, err
 	}
-	if result.frame.CreatedAddress, err = optionalChecksumAddress(created); err != nil {
-		return scannedTraceFrame{}, err
+	if frame.To, err = optionalChecksumAddress(row.ToAddress); err != nil {
+		return storedTraceFrame{}, err
 	}
-	contextAddress := result.frame.To
+	if frame.CreatedAddress, err = optionalChecksumAddress(row.CreatedAddress); err != nil {
+		return storedTraceFrame{}, err
+	}
+	contextAddress := frame.To
 	if contextAddress == nil {
-		contextAddress = result.frame.CreatedAddress
+		contextAddress = frame.CreatedAddress
 	}
 	if contextAddress == nil {
-		contextAddress = result.frame.From
+		contextAddress = frame.From
 	}
 	if contextAddress != nil {
-		execution := &TraceExecution{ContextAddress: *contextAddress, Resolution: executionResolution}
-		if len(executionAddress) != 0 {
-			value, addressErr := optionalChecksumAddress(executionAddress)
-			if addressErr != nil || value == nil {
-				return scannedTraceFrame{}, ErrCorruptData
-			}
-			execution.Address = *value
+		frame.Execution, err = projectTraceExecution(*contextAddress, row.ExecutionAddress, row.ExecutionCodeHash, row.ExecutionResolution)
+		if err != nil {
+			return storedTraceFrame{}, err
 		}
-		if len(executionCodeHash) != 0 {
-			value, hashErr := lowerHex(executionCodeHash)
-			if hashErr != nil {
-				return scannedTraceFrame{}, ErrCorruptData
-			}
-			execution.CodeHash = value
-		}
-		if !validTraceExecution(execution) {
-			return scannedTraceFrame{}, ErrCorruptData
-		}
-		result.frame.Execution = execution
 	}
 	for _, optional := range []struct {
 		source      pgtype.Text
 		destination **string
 	}{
-		{value, &result.frame.Value},
-		{gas, &result.frame.Gas},
-		{gasUsed, &result.frame.GasUsed},
+		{value, &frame.Value},
+		{gas, &frame.Gas},
+		{gasUsed, &frame.GasUsed},
 	} {
-		source, destination := optional.source, optional.destination
+		source := optional.source
 		if source.Valid {
 			if !canonicalUint256(source.String) {
-				return scannedTraceFrame{}, ErrCorruptData
+				return storedTraceFrame{}, ErrCorruptData
 			}
-			copy := source.String
-			*destination = &copy
+			*optional.destination = &source.String
 		}
 	}
-	if input != nil {
-		encoded := "0x" + hex.EncodeToString(input)
-		result.frame.Input = &encoded
+	if len(row.Input) > catalog.options.MaxTraceDataBytes-len(row.Output) {
+		return storedTraceFrame{}, ErrLimitExceeded
 	}
-	if output != nil {
-		encoded := "0x" + hex.EncodeToString(output)
-		result.frame.Output = &encoded
+	if row.Error != nil && len(*row.Error) > catalog.options.MaxTextBytes {
+		return storedTraceFrame{}, ErrLimitExceeded
 	}
-	result.dataBytes = len(input) + len(output)
-	if result.dataBytes < 0 || result.dataBytes > catalog.options.MaxTraceDataBytes {
-		return scannedTraceFrame{}, ErrLimitExceeded
+	if row.Input != nil {
+		encoded := "0x" + hex.EncodeToString(row.Input)
+		frame.Input = &encoded
 	}
-	if traceError.Valid {
-		if len(traceError.String) > catalog.options.MaxTextBytes {
-			return scannedTraceFrame{}, ErrLimitExceeded
-		}
-		result.frame.Error = &traceError.String
+	if row.Output != nil {
+		encoded := "0x" + hex.EncodeToString(row.Output)
+		frame.Output = &encoded
 	}
-	return result, nil
+	return storedTraceFrame{frame: frame, pathText: row.TracePath, parentText: row.ParentPath, dataBytes: len(row.Input) + len(row.Output)}, nil
 }
 
 func tracePathText(path []uint32) string {

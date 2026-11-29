@@ -356,6 +356,11 @@ func (state *integrationEtherscanState) IsCanonical(ctx context.Context, number,
 
 func markTraceStageComplete(t *testing.T, ctx context.Context, db *pgxpool.Pool, block chainbundle.Bundle) {
 	t.Helper()
+	publishTraceFixture(t, ctx, db, block, traceStageCallTracerResponse(t, block.Block.Transactions()[0]), enrich.ReplaySource{})
+}
+
+func publishTraceFixture(t *testing.T, ctx context.Context, db *pgxpool.Pool, block chainbundle.Bundle, response json.RawMessage, replay enrich.ReplaySource) {
+	t.Helper()
 	reference := mustBlockRef(t, block)
 	if _, err := db.Exec(ctx, `
 		UPDATE transactional_outbox
@@ -375,7 +380,7 @@ func markTraceStageComplete(t *testing.T, ctx context.Context, db *pgxpool.Pool,
 	}
 	service := &traceStageService{
 		blockHash: block.Block.Hash(), hashes: hashes,
-		raw: traceStageCallTracerResponse(t, block.Block.Transactions()[0]),
+		raw: response,
 	}
 	client := newIntegrationRPCClient(t, "debug", service)
 	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
@@ -397,7 +402,7 @@ func markTraceStageComplete(t *testing.T, ctx context.Context, db *pgxpool.Pool,
 		t.Fatal(err)
 	}
 	if _, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
-		Stage: enrich.TraceStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number,
+		Stage: enrich.TraceStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number, Replay: replay,
 	}); err != nil {
 		t.Fatal(err)
 	}

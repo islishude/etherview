@@ -34,7 +34,7 @@ a contract and where consumers require different behavior.
 | Toolchain                            | The compiler build stages and signs a complete executable before atomic publication. Native delegation-clearing evidence passes through the production processor.                    | The two runtime topologies exercise identical public behavior. Their databases and fixtures are isolated.                                                                 |
 | ABI and parser policies              | Exact verified calldata and constructor checks go directly through abicalldata. The generated SQL row carries the native field types into its domain mapping.                        | Constructor and function decoding have different resource budgets. Metadata validates PostgreSQL-compatible JSON text, including its NUL restriction.                     |
 
-## Optimization queue
+## Completed optimizations
 
 - **Local SQL row mappings.** Billing, address activity and the Etherscan
   transaction, log and token transfer projections consume typed rows directly.
@@ -42,8 +42,10 @@ a contract and where consumers require different behavior.
   the nullable display metadata rules and validate their own row identities.
   Catalog transaction resource pages read the resolved inclusion, published stage
   and item rows in one snapshot. Transaction and address logs share a typed log
-  projection. The remaining trace frame mapping needs its own integrity-error
-  and snapshot regressions.
+  projection. Full traces and transaction failures project typed frame rows
+  through one mapper. Cached and stored frames share execution identity
+  validation. A PostgreSQL replay between publication lookup and frame retrieval
+  verifies that one response reads a single generation.
 
 ## Acceptance
 

@@ -88,11 +88,11 @@ func (catalog *Postgres) TransactionFailure(
 	if err != nil {
 		return TransactionFailure{}, fmt.Errorf("read transaction failure root: %w", err)
 	}
-	root, err := catalog.scanTraceFrame(dbgen.CatalogTransactionTraceRow(rootRow))
+	root, err := catalog.projectTraceFrame(dbgen.CatalogTransactionTraceRow(rootRow))
 	if err != nil {
 		return TransactionFailure{}, err
 	}
-	if root.pathText != "" || root.parentText.Valid || root.frame.Depth != 0 ||
+	if root.pathText != "" || root.parentText != nil || root.frame.Depth != 0 ||
 		!root.frame.DirectReverted || !root.frame.Reverted || root.frame.Error == nil ||
 		strings.TrimSpace(*root.frame.Error) == "" {
 		return TransactionFailure{}, ErrCorruptData

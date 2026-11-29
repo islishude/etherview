@@ -549,7 +549,8 @@ func TestTransactionTraceSortsAndValidatesNormalizedTree(t *testing.T) {
 		)},
 	}
 	steps = append(steps, emptyTraceABISteps()...)
-	catalog, backend := openCatalog(t, steps...)
+	// Each of the three frames contributes two bytes at the aggregate limit.
+	catalog, backend := openCatalogWithOptions(t, Options{MaxTraceDataBytes: 6}, steps...)
 	trace, err := catalog.TransactionTrace(context.Background(), "1", "0x"+strings.Repeat("bb", 32))
 	if err != nil || len(trace.Frames) != 3 || trace.Frames[1].Path[0] != 2 || trace.Frames[2].Path[0] != 10 {
 		t.Fatalf("trace=%+v err=%v", trace, err)
@@ -560,6 +561,18 @@ func TestTransactionTraceSortsAndValidatesNormalizedTree(t *testing.T) {
 	}
 	if trace.TransactionHash != "0x"+strings.Repeat("bb", 32) || !bytes.Equal(txHash, bytesOf(0xbb, 32)) {
 		t.Fatalf("transaction hash=%s", trace.TransactionHash)
+	}
+	assertCatalogConsumed(t, backend)
+}
+
+func TestTransactionTraceRejectsAggregateByteOverflow(t *testing.T) {
+	steps := append(traceIdentitySteps(1), catalogQueryStep{
+		contains: "FROM normalized_traces",
+		rows:     catalogRows(18, traceRow("", nil, 0, "CALL"), traceRow("0", "", 1, "CALL")),
+	})
+	reader, backend := openCatalogWithOptions(t, Options{MaxTraceDataBytes: 3}, steps...)
+	if _, err := reader.TransactionTrace(t.Context(), "1", "0x"+strings.Repeat("bb", 32)); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("two two-byte frames with three-byte limit: %v", err)
 	}
 	assertCatalogConsumed(t, backend)
 }

@@ -452,38 +452,16 @@ func (catalog *Postgres) attachTraceExecutions(
 	}
 
 	byPath := make(map[string]*TraceExecution)
-	for _, storedRow := range rows {
-		var path, resolution string
-		var contextAddress, executionAddress, codeHash []byte
-		{
-			path = storedRow.TracePath
-			contextAddress = storedRow.ToAddress
-			executionAddress = storedRow.ExecutionAddress
-			codeHash = storedRow.ExecutionCodeHash
-			resolution = storedRow.ExecutionResolution
-		}
-		context, err := optionalChecksumAddress(contextAddress)
-		if err != nil || context == nil {
+	for _, row := range rows {
+		contextAddress, err := checksumAddressBytes(row.ToAddress)
+		if err != nil {
 			return ErrCorruptData
 		}
-		item := &TraceExecution{ContextAddress: *context, Resolution: resolution}
-		if len(executionAddress) != 0 {
-			address, err := optionalChecksumAddress(executionAddress)
-			if err != nil || address == nil {
-				return ErrCorruptData
-			}
-			item.Address = *address
+		item, err := projectTraceExecution(contextAddress, row.ExecutionAddress, row.ExecutionCodeHash, row.ExecutionResolution)
+		if err != nil {
+			return err
 		}
-		if len(codeHash) != 0 {
-			item.CodeHash, err = lowerHex(codeHash)
-			if err != nil {
-				return ErrCorruptData
-			}
-		}
-		if !validTraceExecution(item) {
-			return ErrCorruptData
-		}
-		byPath[path] = item
+		byPath[row.TracePath] = item
 	}
 
 	for index := range trace.Frames {
@@ -495,6 +473,27 @@ func (catalog *Postgres) attachTraceExecutions(
 		trace.Frames[index].Execution = item
 	}
 	return nil
+}
+
+func projectTraceExecution(contextAddress string, address, codeHash []byte, resolution string) (*TraceExecution, error) {
+	execution := &TraceExecution{ContextAddress: contextAddress, Resolution: resolution}
+	var err error
+	if len(address) != 0 {
+		execution.Address, err = checksumAddressBytes(address)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(codeHash) != 0 {
+		execution.CodeHash, err = lowerHex(codeHash)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !validTraceExecution(execution) {
+		return nil, ErrCorruptData
+	}
+	return execution, nil
 }
 
 func validTraceExecution(value *TraceExecution) bool {
