@@ -10,7 +10,7 @@ import (
 )
 
 func (h *Handler) addressLogRequest(w http.ResponseWriter, r *http.Request) (catalog.AddressLogRequest, bool) {
-	address, limit, cursor, ok := h.addressActivityPage(w, r)
+	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
 	if !ok {
 		return catalog.AddressLogRequest{}, false
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 func (h *Handler) addressTransactions(w http.ResponseWriter, r *http.Request) {
-	address, limit, cursor, ok := h.addressActivityPage(w, r)
+	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -30,7 +30,7 @@ func (h *Handler) addressTransactions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) addressWithdrawals(w http.ResponseWriter, r *http.Request) {
-	address, limit, cursor, ok := h.addressActivityPage(w, r)
+	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -51,7 +51,7 @@ func (h *Handler) addressWithdrawals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) addressInternalTransactions(w http.ResponseWriter, r *http.Request) {
-	address, limit, cursor, ok := h.addressActivityPage(w, r)
+	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -98,7 +98,7 @@ func (h *Handler) addressNFTTransfers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) addressTokenTransfers(w http.ResponseWriter, r *http.Request, nft bool) {
-	address, limit, cursor, ok := h.addressActivityPage(w, r)
+	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -143,21 +143,6 @@ func (h *Handler) addressTokenTransfers(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, gen.AddressTokenTransferListResponse{
 		Data: items, Meta: h.catalogPageMeta(r, page.NextCursor, page.Snapshot),
 	})
-}
-
-func (h *Handler) addressActivityPage(
-	w http.ResponseWriter,
-	r *http.Request,
-) (string, int, string, bool) {
-	address, ok := parseAddressPath(w, r)
-	if !ok {
-		return "", 0, "", false
-	}
-	limit, cursor, ok := parseCatalogPage(w, r)
-	if !ok {
-		return "", 0, "", false
-	}
-	return address, limit, cursor, true
 }
 
 func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
