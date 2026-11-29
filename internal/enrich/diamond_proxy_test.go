@@ -1,8 +1,11 @@
 package enrich
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -542,4 +545,19 @@ func FuzzDiamondLoupeOutputNeverPanics(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, _ = unpackDiamondOutput[[]diamondFacetRow]("facets", data)
 	})
+}
+
+func TestDiamondBatchSubmitsAllPendingInputs(t *testing.T) {
+	inputs := make([]int, DiamondMaxBatchConcurrency+1)
+	var submitted atomic.Int32
+	_, err := mapDiamondBatch(t.Context(), inputs, func(ctx context.Context, _ int) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		submitted.Add(1)
+		return 0, exactStateRPCError(ctx, "eth_call", errInputPending)
+	})
+	if !errors.Is(err, errInputPending) || int(submitted.Load()) != len(inputs) {
+		t.Fatalf("submitted %d of %d inputs, batch error = %v", submitted.Load(), len(inputs), err)
+	}
 }

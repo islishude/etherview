@@ -17,6 +17,9 @@ func exactStateRPCError(ctx context.Context, method string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
+	if errors.Is(err, errInputPending) {
+		return errInputPending
+	}
 	if ethrpc.IsMethodNotFound(err) {
 		return Unavailable(fmt.Errorf("%s with an EIP-1898 block hash is unavailable", method))
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	gethabi "github.com/ethereum/go-ethereum/accounts/abi"
@@ -577,11 +578,17 @@ func mapDiamondBatch[Input, Output any](
 	call func(context.Context, Input) (Output, error),
 ) ([]Output, error) {
 	results := make([]Output, len(inputs))
+	var pending atomic.Bool
 	group, groupContext := errgroup.WithContext(ctx)
 	group.SetLimit(DiamondMaxBatchConcurrency)
 	for index, input := range inputs {
 		group.Go(func() error {
 			result, err := call(groupContext, input)
+			// Let sibling probes submit their durable input requests before the stage retries.
+			if errors.Is(err, errInputPending) {
+				pending.Store(true)
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -591,6 +598,9 @@ func mapDiamondBatch[Input, Output any](
 	}
 	if err := group.Wait(); err != nil {
 		return nil, err
+	}
+	if pending.Load() {
+		return nil, errInputPending
 	}
 	return results, nil
 }
