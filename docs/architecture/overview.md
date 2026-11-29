@@ -88,13 +88,13 @@ flowchart LR
 
 ### Shared rules at module boundaries
 
-| When changing | Implementation and caller responsibilities |
-| --- | --- |
-| Decimal input | `internal/decimal` owns canonical unsigned text, exact uint64 and EVM word parsing. Each caller selects its width, zero policy and business error. A PostgreSQL NUMERIC(78,0) field can exceed uint256. Query diagnostics, permissive compatibility inputs and hexadecimal RPC quantities retain their own contracts. |
-| Worker waiting | `internal/polling` owns a single cancellable delay or wake. The caller owns its wake channel, backoff, jitter, lease and cancellation result. Periodic heartbeats, reusable timers and compiler teardown retain their distinct lifecycles. |
-| Compiler subprocesses | `verify.runCompilerProcess` applies the platform's cancellation and termination policy for solc-js, Geas and Vyper. Each executor owns its arguments, environment, working directory, identity verification and output interpretation. |
-| JSON and URL inputs | `jsonstrict` checks text encoding for strict JSON and PostgreSQL-bound metadata. Metadata adds its document limits and PostgreSQL NUL constraint. `netpolicy` checks individual URL segments for fetch adapters. Operator URL configuration retains its recursive decoding policy. |
-| Browser state and navigation | The i18n module owns stage labels. The push worker validates transaction navigation both when receiving a summary and when handling a stored notification. Preview browser suites share Chromium host mapping and certificate-key pinning. |
+| When changing                | Implementation and caller responsibilities                                                                                                                                                                                                                                                                            |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Decimal input                | `internal/decimal` owns canonical unsigned text, exact uint64 and EVM word parsing. Each caller selects its width, zero policy and business error. A PostgreSQL NUMERIC(78,0) field can exceed uint256. Query diagnostics, permissive compatibility inputs and hexadecimal RPC quantities retain their own contracts. |
+| Worker waiting               | `internal/polling` owns a single cancellable delay or wake. The caller owns its wake channel, backoff, jitter, lease and cancellation result. Periodic heartbeats, reusable timers and compiler teardown retain their distinct lifecycles.                                                                            |
+| Compiler subprocesses        | `verify.runCompilerProcess` applies the platform's cancellation and termination policy for solc-js, Geas and Vyper. Each executor owns its arguments, environment, working directory, identity verification and output interpretation.                                                                                |
+| JSON and URL inputs          | `jsonstrict` checks text encoding for strict JSON and PostgreSQL-bound metadata. Metadata adds its document limits and PostgreSQL NUL constraint. `netpolicy` checks individual URL segments for fetch adapters. Operator URL configuration retains its recursive decoding policy.                                    |
+| Browser state and navigation | The i18n module owns stage labels. The push worker validates transaction navigation both when receiving a summary and when handling a stored notification. Preview browser suites share Chromium host mapping and certificate-key pinning.                                                                            |
 
 Depguard keeps the numeric and polling packages independent of the application's
 storage, runtime and transport modules. The [lint gate](../testing/quality.md#commands)

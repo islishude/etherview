@@ -11,13 +11,13 @@ The [development guide](../development.md) routes changes to source contracts.
 
 ## Work Items
 
-| ID      | Status | Depends on | Deliverable                                                                                                                         | Verification                                                                      |
-| ------- | ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| P80-T01 | done   | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                  |
-| P80-T02 | done   | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                  |
-| P80-T03 | done   | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration |
-| P80-T04 | done   | P80-T02    | Extract the fork-bound ABI decoder and migrate all readers, workers and selector indexing                                           | Decoder corpus, caller regressions, PostgreSQL and dependency checks              |
-| P80-T05 | in_progress | P80-T04 | Reconcile remaining duplicated production rules across the explorer, browser and verification adapters | Compare caller contracts, run focused regressions and verify the relevant build and dependency gates |
+| ID      | Status      | Depends on | Deliverable                                                                                                                         | Verification                                                                                         |
+| ------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| P80-T01 | done        | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                                     |
+| P80-T02 | done        | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                                     |
+| P80-T03 | done        | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration                    |
+| P80-T04 | done        | P80-T02    | Extract the fork-bound ABI decoder and migrate all readers, workers and selector indexing                                           | Decoder corpus, caller regressions, PostgreSQL and dependency checks                                 |
+| P80-T05 | in_progress | P80-T04    | Reconcile remaining duplicated production rules across the explorer, browser and verification adapters                              | Compare caller contracts, run focused regressions and verify the relevant build and dependency gates |
 
 ## Consolidation inventory
 
@@ -37,10 +37,10 @@ a contract and where consumers require different behavior.
 
 ## Review queue
 
-| Decision | Evidence and next action |
-| --- | --- |
+| Decision                                  | Evidence and next action                                                                                                                                                                                                                                                                      |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Compatibility of existing quantity inputs | The HTTP `canonicalQuantity` and Etherscan `parseCanonicalDecimal` readers accept some signed text through `big.Int.SetString`. Strict parsing changes the input accepted by these paths. Before tightening admission, decide the public compatibility policy and pin the affected endpoints. |
-| Retained independent implementations | The standalone genesis verification image builds from its own tool directory. Its command lifecycle stays local. PostgreSQL NUMERIC precision, full EVM word range, RPC hexadecimal quantities and 63-bit event IDs each keep their field constraints. |
+| Retained independent implementations      | The standalone genesis verification image builds from its own tool directory. Its command lifecycle stays local. PostgreSQL NUMERIC precision, full EVM word range, RPC hexadecimal quantities and 63-bit event IDs each keep their field constraints.                                        |
 
 ## Completed optimizations
 
