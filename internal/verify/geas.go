@@ -283,36 +283,16 @@ func (compiler *GeasCompiler) run(
 	}
 	stdout, stderr := newLimitedBuffer(maximumOutput), newLimitedBuffer(1<<20)
 	command.Stdout, command.Stderr = stdout, stderr
-	configureCompilerProcess(command)
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return os.ErrProcessDone
-		}
-		return killCompilerProcessGroup(command.Process)
-	}
-	command.WaitDelay = 2 * time.Second
-	runErr := command.Run()
-	lingering := !compilerProcessGroupTerminated(command.Process)
-	if lingering {
-		_ = killCompilerProcessGroup(command.Process)
-		deadline := time.Now().Add(2 * time.Second)
-		for !compilerProcessGroupTerminated(command.Process) && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
-		if !compilerProcessGroupTerminated(command.Process) {
-			_ = cleanup()
-			return nil, ErrCompilerCleanup
-		}
-	}
-	if cleanupErr := cleanup(); cleanupErr != nil {
-		return nil, cleanupErr
+	runErr := runCompilerProcess(command)
+	if cleanupErr := cleanup(); cleanupErr != nil || errors.Is(runErr, ErrCompilerCleanup) {
+		return nil, ErrCompilerCleanup
 	}
 	current, identityErr := validateGeasHelper(compiler.Path)
 	if identityErr != nil || current != expected {
 		compiler.markUnavailable()
 		return nil, errors.New("geas helper identity changed")
 	}
-	if runErr != nil || lingering {
+	if runErr != nil {
 		if errors.Is(runErr, exec.ErrWaitDelay) {
 			return nil, ErrCompilerCleanup
 		}

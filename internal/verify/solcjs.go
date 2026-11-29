@@ -354,32 +354,11 @@ func (compiler *SolcJSCompiler) run(
 	}
 	stdout, stderr := newLimitedBuffer(maxOutput), newLimitedBuffer(1<<20)
 	command.Stdout, command.Stderr = stdout, stderr
-	configureCompilerProcess(command)
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return os.ErrProcessDone
-		}
-		return killCompilerProcessGroup(command.Process)
+	runErr := runCompilerProcess(command)
+	if cleanupErr := cleanup(); cleanupErr != nil || errors.Is(runErr, ErrCompilerCleanup) {
+		return nil, ErrCompilerCleanup
 	}
-	command.WaitDelay = 2 * time.Second
-	runErr := command.Run()
-	lingering := !compilerProcessGroupTerminated(command.Process)
-	if lingering {
-		_ = killCompilerProcessGroup(command.Process)
-		deadline := time.Now().Add(2 * time.Second)
-		for !compilerProcessGroupTerminated(command.Process) && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
-		if !compilerProcessGroupTerminated(command.Process) {
-			_ = cleanup()
-			return nil, ErrCompilerCleanup
-		}
-	}
-	cleanupErr := cleanup()
-	if cleanupErr != nil {
-		return nil, cleanupErr
-	}
-	if runErr != nil || lingering {
+	if runErr != nil {
 		if errors.Is(runErr, exec.ErrWaitDelay) {
 			return nil, ErrCompilerCleanup
 		}
