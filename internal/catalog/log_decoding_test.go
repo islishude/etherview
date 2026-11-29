@@ -6,21 +6,21 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/abicontract"
 	"github.com/islishude/etherview/internal/abidecode"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
 func TestPublicPersistedLogDecodingPreservesIndexedHashAndExactSource(t *testing.T) {
 	t.Parallel()
 	address := common.HexToAddress("0x1111111111111111111111111111111111111111")
 	codeHash := common.HexToHash("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-	decoded, found, err := publicPersistedLogDecoding(persistedLogDecoding{
-		status:        pgtype.Text{String: "decoded", Valid: true},
-		signature:     pgtype.Text{String: "Changed(string)", Valid: true},
-		source:        pgtype.Text{String: "verified", Valid: true},
-		confidence:    pgtype.Text{String: "verified", Valid: true},
-		arguments:     []byte(`[{"name":"value","type":"string","indexed":true,"hashed":true,"value":"0x01"}]`),
-		candidates:    []byte(`["Changed(string)"]`),
-		targetAddress: address[:], targetCodeHash: codeHash[:],
+	decoded, found, err := publicPersistedLogDecoding(dbgen.CatalogTransactionLogsRow{
+		Status:        new("decoded"),
+		Signature:     new("Changed(string)"),
+		Source:        new("verified"),
+		Confidence:    new("verified"),
+		Arguments:     []byte(`[{"name":"value","type":"string","indexed":true,"hashed":true,"value":"0x01"}]`),
+		Candidates:    []byte(`["Changed(string)"]`),
+		TargetAddress: address[:], TargetCodeHash: codeHash[:],
 	})
 	if err != nil || !found || decoded.EventName != "Changed" || len(decoded.Arguments) != 1 ||
 		!decoded.Arguments[0].Hashed || decoded.ABISource == nil ||

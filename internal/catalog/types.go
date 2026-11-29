@@ -571,17 +571,15 @@ type TransactionLogAttribution struct {
 	ExecutionAddress string
 }
 
-type TransactionLogPage struct {
+type transactionResourcePage[T any] struct {
 	Identity   TransactionResourceIdentity
-	Items      []TransactionLog
+	Items      []T
 	NextCursor string
 }
 
-type TransactionTokenEventPage struct {
-	Identity   TransactionResourceIdentity
-	Items      []TokenEvent
-	NextCursor string
-}
+type TransactionLogPage transactionResourcePage[TransactionLog]
+
+type TransactionTokenEventPage transactionResourcePage[TokenEvent]
 
 type TransactionInternalTransaction struct {
 	Path           []uint32
@@ -593,11 +591,7 @@ type TransactionInternalTransaction struct {
 	Value          string
 }
 
-type TransactionInternalTransactionPage struct {
-	Identity   TransactionResourceIdentity
-	Items      []TransactionInternalTransaction
-	NextCursor string
-}
+type TransactionInternalTransactionPage transactionResourcePage[TransactionInternalTransaction]
 
 type TransactionStateChange struct {
 	Address    string
@@ -607,11 +601,7 @@ type TransactionStateChange struct {
 	After      *string
 }
 
-type TransactionStateChangePage struct {
-	Identity   TransactionResourceIdentity
-	Items      []TransactionStateChange
-	NextCursor string
-}
+type TransactionStateChangePage transactionResourcePage[TransactionStateChange]
 
 type EIP7702Authorization struct {
 	Index             string

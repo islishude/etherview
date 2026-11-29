@@ -19,20 +19,6 @@ import (
 
 const maxReadTimeLogABICandidates = 16
 
-type persistedLogDecoding struct {
-	status         pgtype.Text
-	signature      pgtype.Text
-	source         pgtype.Text
-	confidence     pgtype.Text
-	arguments      []byte
-	candidates     []byte
-	warning        pgtype.Text
-	targetAddress  []byte
-	targetCodeHash []byte
-	sourceAddress  []byte
-	sourceCodeHash []byte
-}
-
 type logABICandidate struct {
 	abi           []byte
 	source        abicontract.Source
@@ -55,14 +41,14 @@ func resolveTransactionLogDecodingBudget(
 	address common.Address,
 	topics []common.Hash,
 	data []byte,
-	persisted persistedLogDecoding,
+	row dbgen.CatalogTransactionLogsRow,
 	budget *logReadBudget,
 ) (TransactionLogDecoding, error) {
-	stored, hasStored, err := publicPersistedLogDecoding(persisted)
+	stored, hasStored, err := publicPersistedLogDecoding(row)
 	if err != nil {
 		return TransactionLogDecoding{}, err
 	}
-	if hasStored && !bytes.Equal(persisted.targetAddress, address[:]) {
+	if hasStored && !bytes.Equal(row.TargetAddress, address[:]) {
 		hasStored = false
 	}
 	if hasStored && (stored.Confidence == "verified" || stored.Confidence == "high") {
@@ -217,13 +203,20 @@ func loadLogABICandidatesForCodeHash(
 	return identity, candidates, nil
 }
 
-func publicPersistedLogDecoding(value persistedLogDecoding) (TransactionLogDecoding, bool, error) {
-	if !value.status.Valid {
+func publicPersistedLogDecoding(row dbgen.CatalogTransactionLogsRow) (TransactionLogDecoding, bool, error) {
+	if row.Status == nil {
 		return TransactionLogDecoding{}, false, nil
 	}
-	result := emptyLogDecoding(value.status.String, value.warning.String)
-	result.Signature = value.signature.String
-	result.Confidence = value.confidence.String
+	result := emptyLogDecoding(*row.Status, "")
+	if row.Warning != nil {
+		result.Warning = *row.Warning
+	}
+	if row.Signature != nil {
+		result.Signature = *row.Signature
+	}
+	if row.Confidence != nil {
+		result.Confidence = *row.Confidence
+	}
 	if result.Signature != "" {
 		if open := len(result.Signature) - 1; open > 0 {
 			for open >= 0 && result.Signature[open] != '(' {
@@ -234,31 +227,31 @@ func publicPersistedLogDecoding(value persistedLogDecoding) (TransactionLogDecod
 			}
 		}
 	}
-	if len(value.arguments) > 0 && !json.Valid(value.arguments) {
+	if len(row.Arguments) > 0 && !json.Valid(row.Arguments) {
 		return TransactionLogDecoding{}, false, ErrCorruptData
 	}
-	if len(value.candidates) > 0 && !json.Valid(value.candidates) {
+	if len(row.Candidates) > 0 && !json.Valid(row.Candidates) {
 		return TransactionLogDecoding{}, false, ErrCorruptData
 	}
-	if len(value.arguments) > 0 {
-		if err := json.Unmarshal(value.arguments, &result.Arguments); err != nil {
+	if len(row.Arguments) > 0 {
+		if err := json.Unmarshal(row.Arguments, &result.Arguments); err != nil {
 			return TransactionLogDecoding{}, false, ErrCorruptData
 		}
 	}
-	if len(value.candidates) > 0 {
-		if err := json.Unmarshal(value.candidates, &result.Candidates); err != nil {
+	if len(row.Candidates) > 0 {
+		if err := json.Unmarshal(row.Candidates, &result.Candidates); err != nil {
 			return TransactionLogDecoding{}, false, ErrCorruptData
 		}
 	}
-	if value.source.Valid {
-		kind := mapStoredABISource(value.source.String)
+	if row.Source != nil {
+		kind := mapStoredABISource(*row.Source)
 		if kind == "" {
 			return TransactionLogDecoding{}, false, ErrCorruptData
 		}
 		result.ABISource = &ABISource{Kind: kind}
-		sourceAddress, sourceCodeHash := value.sourceAddress, value.sourceCodeHash
+		sourceAddress, sourceCodeHash := row.SourceAddress, row.SourceCodeHash
 		if len(sourceAddress) == 0 && kind != "proxy_implementation" {
-			sourceAddress, sourceCodeHash = value.targetAddress, value.targetCodeHash
+			sourceAddress, sourceCodeHash = row.TargetAddress, row.TargetCodeHash
 		}
 		if len(sourceAddress) != common.AddressLength || len(sourceCodeHash) != common.HashLength {
 			return TransactionLogDecoding{}, false, ErrCorruptData

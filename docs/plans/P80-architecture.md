@@ -40,8 +40,10 @@ a contract and where consumers require different behavior.
   transaction, log and token transfer projections consume typed rows directly.
   Etherscan token information and ERC-20/ERC-721 holding candidates now share
   the nullable display metadata rules and validate their own row identities.
-  Remaining candidates include catalog transaction resources and trace frames.
-  Migrate each with its own integrity-error and snapshot regressions.
+  Catalog transaction resource pages read the resolved inclusion, published stage
+  and item rows in one snapshot. Transaction and address logs share a typed log
+  projection. The remaining trace frame mapping needs its own integrity-error
+  and snapshot regressions.
 
 ## Acceptance
 
