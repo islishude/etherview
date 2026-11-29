@@ -26,8 +26,7 @@ self.addEventListener("push", (event) => {
     !data.tag.startsWith("etherview:") ||
     data.tag.length > 300 ||
     !("path" in data) ||
-    typeof data.path !== "string" ||
-    !/^\/tx\/0x[0-9a-fA-F]{64}$/.test(data.path) ||
+    !isTransactionPath(data.path) ||
     !("expires" in data) ||
     typeof data.expires !== "number" ||
     !Number.isSafeInteger(data.expires) ||
@@ -47,7 +46,7 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const path = event.notification.data?.path;
-  if (typeof path !== "string" || !/^\/tx\/0x[0-9a-fA-F]{64}$/.test(path)) return;
+  if (!isTransactionPath(path)) return;
   event.waitUntil(
     (async () => {
       const url = new URL(path, self.location.origin).href;
@@ -81,3 +80,7 @@ self.addEventListener("notificationclick", (event) => {
     })(),
   );
 });
+
+function isTransactionPath(value: unknown): value is string {
+  return typeof value === "string" && /^\/tx\/0x[0-9a-fA-F]{64}$/.test(value);
+}
