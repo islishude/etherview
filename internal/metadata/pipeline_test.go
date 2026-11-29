@@ -11,6 +11,8 @@ import (
 	"github.com/islishude/etherview/internal/ethrpc"
 )
 
+var maximumUint256 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+
 func TestNFTRequestValidationAndIdempotency(t *testing.T) {
 	t.Parallel()
 	request := validNFTRequest(t)

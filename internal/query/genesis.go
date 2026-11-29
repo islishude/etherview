@@ -5,13 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/jackc/pgx/v5"
 )
@@ -141,10 +141,10 @@ func genesisAccountModel(row dbgen.ListGenesisAccountsRow) (gen.GenesisAccount, 
 		len(row.StorageRoot) != 32 || len(row.BlockHash) != 32 {
 		return gen.GenesisAccount{}, errors.New("stored genesis account identity is invalid")
 	}
-	if err := validateUint256Decimal(row.Balance); err != nil {
+	if !decimal.ValidUint256(row.Balance) {
 		return gen.GenesisAccount{}, errors.New("stored genesis account balance is invalid")
 	}
-	if err := validateUint256Decimal(row.Nonce); err != nil {
+	if !decimal.ValidUint256(row.Nonce) {
 		return gen.GenesisAccount{}, errors.New("stored genesis account nonce is invalid")
 	}
 	kind := gen.GenesisAccountTypeEoa
@@ -157,22 +157,6 @@ func genesisAccountModel(row dbgen.ListGenesisAccountsRow) (gen.GenesisAccount, 
 		StorageRoot: "0x" + hex.EncodeToString(row.StorageRoot),
 		BlockHash:   "0x" + hex.EncodeToString(row.BlockHash),
 	}, nil
-}
-
-func validateUint256Decimal(value string) error {
-	if value == "" || (len(value) > 1 && value[0] == '0') {
-		return errors.New("non-canonical decimal")
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return errors.New("non-decimal quantity")
-		}
-	}
-	integer, ok := new(big.Int).SetString(value, 10)
-	if !ok || integer.Sign() < 0 || integer.BitLen() > 256 {
-		return errors.New("quantity exceeds uint256")
-	}
-	return nil
 }
 
 func controlledGenesisCode(value *string, fallback string) string {

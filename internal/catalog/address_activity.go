@@ -11,6 +11,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
@@ -151,8 +152,8 @@ func (catalog *Postgres) resolveAddressInternalCursor(
 	var cursor addressInternalCursor
 	if decodeCursor(request.Cursor, &cursor) != nil || cursor.Version != cursorVersion ||
 		cursor.Kind != "internal" || cursor.ChainID != request.ChainID ||
-		cursor.Address != normalizedAddress || !canonicalUint256(cursor.BlockNumber) ||
-		!canonicalUint256(cursor.TransactionIndex) || len(cursor.TracePath) > catalog.options.MaxTextBytes {
+		cursor.Address != normalizedAddress || !decimal.ValidUint256(cursor.BlockNumber) ||
+		!decimal.ValidUint256(cursor.TransactionIndex) || len(cursor.TracePath) > catalog.options.MaxTextBytes {
 		return Snapshot{}, addressInternalCursor{}, false, ErrInvalidCursor
 	}
 	if _, err := parseTracePath(cursor.TracePath); err != nil {
@@ -202,7 +203,7 @@ func (catalog *Postgres) scanAddressInternalTransaction(row dbgen.CatalogAddress
 	if err != nil {
 		return AddressInternalTransaction{}, err
 	}
-	if !canonicalUint256(item.BlockNumber) || !canonicalUint256(item.TransactionIndex) ||
+	if !decimal.ValidUint256(item.BlockNumber) || !decimal.ValidUint256(item.TransactionIndex) ||
 		row.Depth <= 0 || row.Depth > 128 || item.CallType == "" || len(item.CallType) > 128 {
 		return AddressInternalTransaction{}, ErrCorruptData
 	}
@@ -238,7 +239,7 @@ func (catalog *Postgres) scanAddressInternalTransaction(row dbgen.CatalogAddress
 		{value, &item.Value}, {gas, &item.Gas}, {gasUsed, &item.GasUsed},
 	} {
 		if optional.source.Valid {
-			if !canonicalUint256(optional.source.String) {
+			if !decimal.ValidUint256(optional.source.String) {
 				return AddressInternalTransaction{}, ErrCorruptData
 			}
 			copy := optional.source.String
@@ -387,9 +388,9 @@ func (catalog *Postgres) resolveAddressTokenCursor(
 	var cursor addressTokenCursor
 	if decodeCursor(request.Cursor, &cursor) != nil || cursor.Version != cursorVersion ||
 		cursor.Kind != kind || cursor.ChainID != request.ChainID ||
-		cursor.Address != normalizedAddress || !canonicalUint256(cursor.BlockNumber) ||
-		!canonicalUint256(cursor.TransactionIndex) || !canonicalUint256(cursor.LogIndex) ||
-		!canonicalUint256(cursor.SubIndex) {
+		cursor.Address != normalizedAddress || !decimal.ValidUint256(cursor.BlockNumber) ||
+		!decimal.ValidUint256(cursor.TransactionIndex) || !decimal.ValidUint256(cursor.LogIndex) ||
+		!decimal.ValidUint256(cursor.SubIndex) {
 		return Snapshot{}, addressTokenCursor{}, false, ErrInvalidCursor
 	}
 	snapshot := Snapshot{
@@ -425,7 +426,7 @@ func (catalog *Postgres) scanAddressTokenTransfer(row dbgen.CatalogAddressTokenT
 	for _, value := range []string{
 		item.BlockNumber, item.TransactionIndex, item.LogIndex, item.SubIndex,
 	} {
-		if !canonicalUint256(value) {
+		if !decimal.ValidUint256(value) {
 			return AddressTokenTransfer{}, ErrCorruptData
 		}
 	}
@@ -465,13 +466,13 @@ func (catalog *Postgres) scanAddressTokenTransfer(row dbgen.CatalogAddressTokenT
 		return AddressTokenTransfer{}, ErrCorruptData
 	}
 	if tokenID.Valid {
-		if !canonicalUint256(tokenID.String) {
+		if !decimal.ValidUint256(tokenID.String) {
 			return AddressTokenTransfer{}, ErrCorruptData
 		}
 		item.TokenID = &tokenID.String
 	}
 	if amount.Valid {
-		if !canonicalUint256(amount.String) {
+		if !decimal.ValidUint256(amount.String) {
 			return AddressTokenTransfer{}, ErrCorruptData
 		}
 		item.Amount = &amount.String

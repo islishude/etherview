@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
@@ -104,7 +105,7 @@ func scanTransactionInternalTransaction(
 ) (TransactionInternalTransaction, error) {
 	item := TransactionInternalTransaction{CallType: row.CallType, Value: row.TraceValue}
 	if row.Depth <= 0 || row.Depth > 128 || item.CallType == "" || len(item.CallType) > 128 ||
-		!canonicalUint256(item.Value) || item.Value == "0" {
+		!decimal.ValidUint256(item.Value) || item.Value == "0" {
 		return TransactionInternalTransaction{}, ErrCorruptData
 	}
 	var err error
@@ -250,7 +251,7 @@ func (catalog *Postgres) beginTransactionResource(
 		return nil, transactionResourceResolution{}, fmt.Errorf("resolve transaction resource identity: %w", err)
 	}
 	blockHashText, err := lowerHex(inclusion.BlockHash)
-	if err != nil || !canonicalUint256(inclusion.InclusionBlockNumber) || inclusion.TxIndex < 0 {
+	if err != nil || !decimal.ValidUint256(inclusion.InclusionBlockNumber) || inclusion.TxIndex < 0 {
 		dbaccess.Rollback(ctx, tx) //nolint:errcheck
 		return nil, transactionResourceResolution{}, ErrCorruptData
 	}

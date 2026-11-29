@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 	"gopkg.in/yaml.v3"
 )
 
@@ -102,8 +103,7 @@ func networkID(network string) (*big.Int, bool) {
 		return nil, false
 	}
 	raw := strings.TrimPrefix(network, "eip155:")
-	n, ok := new(big.Int).SetString(raw, 10)
-	return n, ok && n.Sign() > 0 && n.BitLen() <= 256 && n.String() == raw
+	return decimal.ParsePositiveUint256(raw)
 }
 
 func validAddress(raw string) bool {

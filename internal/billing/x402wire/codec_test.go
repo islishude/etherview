@@ -25,6 +25,11 @@ const (
 	testTxHash    = "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 )
 
+var maxUint256 = func() *big.Int {
+	value := new(big.Int).Lsh(big.NewInt(1), 256)
+	return value.Sub(value, big.NewInt(1))
+}()
+
 func testRequirement(t *testing.T) Requirement {
 	t.Helper()
 	requirement, err := NewRequirement(RequirementOptions{

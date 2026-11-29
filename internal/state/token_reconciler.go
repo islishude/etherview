@@ -2,7 +2,6 @@ package state
 
 import (
 	"errors"
-	"math/big"
 
 	"github.com/islishude/etherview/internal/catalog"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -11,8 +10,6 @@ import (
 )
 
 const maxBalanceCandidates = 256
-
-var maximumUint256 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 
 // TokenReconciler turns bounded event-derived ERC-20 and NFT candidates into
 // exact observations at one canonical block hash. PostgreSQL retains immutable
@@ -47,8 +44,8 @@ func NewTokenReconciler(db dbaccess.Database, pool *ethrpc.Pool, canonical Canon
 }
 
 func validateTokenSnapshot(snapshot catalog.Snapshot) (CanonicalRef, string, error) {
-	chainID, err := parseUint256(snapshot.ChainID)
-	if err != nil || chainID.Sign() == 0 {
+	_, ok := decimal.ParsePositiveUint256(snapshot.ChainID)
+	if !ok {
 		return CanonicalRef{}, "", errors.New("invalid token state chain ID")
 	}
 	blockNumber, err := decimal.ParseUint64(snapshot.BlockNumber)
@@ -59,24 +56,5 @@ func validateTokenSnapshot(snapshot catalog.Snapshot) (CanonicalRef, string, err
 	if err != nil {
 		return CanonicalRef{}, "", errors.New("invalid token state block hash")
 	}
-	return CanonicalRef{Number: blockNumber, Hash: blockHash}, chainID.String(), nil
-}
-
-func parseUint256(value string) (*big.Int, error) {
-	if len(value) > 78 {
-		return nil, errors.New("uint256 is out of range")
-	}
-	if value == "" || len(value) > 1 && value[0] == '0' {
-		return nil, errors.New("uint256 is not canonical decimal")
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return nil, errors.New("uint256 contains a non-decimal digit")
-		}
-	}
-	parsed, ok := new(big.Int).SetString(value, 10)
-	if !ok || parsed.Sign() < 0 || parsed.Cmp(maximumUint256) > 0 {
-		return nil, errors.New("uint256 is out of range")
-	}
-	return parsed, nil
+	return CanonicalRef{Number: blockNumber, Hash: blockHash}, snapshot.ChainID, nil
 }

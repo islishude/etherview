@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/jackc/pgx/v5"
@@ -48,12 +49,7 @@ func historyNumber(s string) (pgtype.Numeric, error) {
 	if s == "" {
 		s = "0"
 	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return n, enscontract.ErrSnapshotInvalid
-		}
-	}
-	if len(s) > 78 || len(s) > 1 && s[0] == '0' {
+	if len(s) > 78 || !decimal.Canonical(s) {
 		return n, enscontract.ErrSnapshotInvalid
 	}
 	if e := n.Scan(s); e != nil {

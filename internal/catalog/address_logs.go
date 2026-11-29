@@ -16,6 +16,7 @@ import (
 	"github.com/islishude/etherview/internal/browsing"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/stagecontract"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -67,7 +68,7 @@ func (r AddressLogRequest) validate(directory bool) error {
 	if validateChainID(r.ChainID) != nil || r.Limit < 0 || r.Limit > 100 || len(r.EventSignature) > 4096 || len(r.Name) > 128 {
 		return ErrInvalidInput
 	}
-	if (r.FromBlock != "" && !canonicalUint256(r.FromBlock)) || (r.ToBlock != "" && !canonicalUint256(r.ToBlock)) || (r.FromBlock != "" && r.ToBlock != "" && compareUnsignedDecimal(r.FromBlock, r.ToBlock) > 0) {
+	if (r.FromBlock != "" && !decimal.ValidUint256(r.FromBlock)) || (r.ToBlock != "" && !decimal.ValidUint256(r.ToBlock)) || (r.FromBlock != "" && r.ToBlock != "" && compareUnsignedDecimal(r.FromBlock, r.ToBlock) > 0) {
 		return ErrInvalidInput
 	}
 	if r.EventID != "" {
@@ -121,7 +122,7 @@ func (catalog *Postgres) addressLogSnapshot(ctx context.Context, tx pgx.Tx, requ
 		}
 		cursor.Number, cursor.Hash, cursor.BeforeNumber = snapshot.BlockNumber, snapshot.BlockHash, snapshot.BlockNumber
 	} else {
-		if decodeCursor(request.Cursor, &cursor) != nil || cursor.Version != 3 || cursor.Kind != kind || cursor.Chain != request.ChainID || cursor.Address != address || cursor.Filter != filter || !canonicalUint256(cursor.BeforeNumber) || cursor.BeforeTx < 0 || cursor.BeforeLog < 0 || cursor.AfterID < 0 {
+		if decodeCursor(request.Cursor, &cursor) != nil || cursor.Version != 3 || cursor.Kind != kind || cursor.Chain != request.ChainID || cursor.Address != address || cursor.Filter != filter || !decimal.ValidUint256(cursor.BeforeNumber) || cursor.BeforeTx < 0 || cursor.BeforeLog < 0 || cursor.AfterID < 0 {
 			return snapshot, cursor, ErrInvalidCursor
 		}
 		snapshot = Snapshot{ChainID: request.ChainID, BlockNumber: cursor.Number, BlockHash: cursor.Hash}

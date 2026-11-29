@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/islishude/etherview/internal/billing/paymentoption"
+	"github.com/islishude/etherview/internal/decimal"
 	"math/big"
 	"net/http"
 	"regexp"
@@ -226,9 +227,7 @@ func validateReserveInput(input ReserveInput) error {
 	if input.ObservedAt.IsZero() {
 		return fmt.Errorf("%w: observed time is required", ErrInvalidInput)
 	}
-	amount, ok := new(big.Int).SetString(input.AmountAtomic, 10)
-	if !ok || amount.Sign() <= 0 || amount.Cmp(maximumUint256) > 0 ||
-		amount.String() != input.AmountAtomic {
+	if _, ok := decimal.ParsePositiveUint256(input.AmountAtomic); !ok {
 		return fmt.Errorf("%w: amount is not a canonical uint256", ErrInvalidInput)
 	}
 	if input.APIKeyPrefix != nil && !auth.ValidAPIKeyPrefix(*input.APIKeyPrefix) {

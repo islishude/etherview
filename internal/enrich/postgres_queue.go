@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -679,8 +678,7 @@ func validateChainID(chainID string) error {
 	if chainID == "" {
 		return errors.New("enrichment job chain ID is empty")
 	}
-	value, ok := new(big.Int).SetString(chainID, 10)
-	if !ok || value.Sign() < 0 || value.String() != chainID {
+	if !decimal.Canonical(chainID) {
 		return errors.New("enrichment job chain ID must be a canonical non-negative decimal integer")
 	}
 	if len(chainID) > 78 {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/derivedverify"
 	"github.com/islishude/etherview/internal/enrich"
 	ensresolver "github.com/islishude/etherview/internal/ens"
@@ -817,13 +818,8 @@ func boundedMetadataMethod(value string) string {
 }
 
 func boundedMetadataDecimal(value string) string {
-	if value == "" || len(value) > 78 {
+	if len(value) > 78 || !decimal.Canonical(value) {
 		return "unknown"
-	}
-	for index, character := range value {
-		if character < '0' || character > '9' || index == 0 && len(value) > 1 && character == '0' {
-			return "unknown"
-		}
 	}
 	return value
 }

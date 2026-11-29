@@ -16,6 +16,8 @@ import (
 	"github.com/islishude/etherview/internal/testpgx"
 )
 
+var maximumUint256 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+
 func TestERC20BalancesUseOneExactEndpointAndBlockHash(t *testing.T) {
 	t.Parallel()
 	reference := CanonicalRef{Number: 42, Hash: testStateHash(42)}

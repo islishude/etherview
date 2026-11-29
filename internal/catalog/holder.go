@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -88,8 +89,8 @@ func (catalog *Postgres) TokenHolders(
 		}
 		checksummedHolder, checksumErr := checksumAddressBytes(holder)
 		observedHash, hashErr := lowerHex(blockHash)
-		if checksumErr != nil || hashErr != nil || !canonicalUint256(balance) ||
-			!canonicalUint256(blockNumber) || confidence != NFTStateConfidenceRPCExact {
+		if checksumErr != nil || hashErr != nil || !decimal.ValidUint256(balance) ||
+			!decimal.ValidUint256(blockNumber) || confidence != NFTStateConfidenceRPCExact {
 			return TokenHolderPage{}, ErrCorruptData
 		}
 		items = append(items, TokenHolder{
@@ -178,7 +179,7 @@ func holderRequestSnapshot(
 	if err := decodeCursor(request.Cursor, &cursor); err != nil ||
 		cursor.Version != cursorVersion || cursor.ChainID != request.ChainID ||
 		cursor.TokenAddress != "0x"+hex.EncodeToString(tokenAddress) ||
-		!canonicalUint256(cursor.PublicationEpoch) {
+		!decimal.ValidUint256(cursor.PublicationEpoch) {
 		return Snapshot{}, nil, false, "", ErrInvalidCursor
 	}
 	after, err := decodeFixedHex(cursor.AfterAddress, 20)
@@ -224,7 +225,7 @@ func requireHolderCoverage(ctx context.Context, tx pgx.Tx, snapshot Snapshot) (s
 	}
 	want.Add(want, big.NewInt(1))
 	if configuredStart != "0" || covered != want.String() || tokenBlocks != want.String() ||
-		proxyBlocks != want.String() || !canonicalUint256(epoch) {
+		proxyBlocks != want.String() || !decimal.ValidUint256(epoch) {
 		return "", StageUnavailableError{
 			Stage: StageHolder, State: StageMissing,
 			BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
@@ -282,8 +283,8 @@ func readHolderSummary(
 		}
 	}
 	observedHash, err := lowerHex(blockHash)
-	if err != nil || !canonicalUint256(blockNumber) || !canonicalUint256(holderCount) ||
-		!canonicalUint256(totalSupply) || !canonicalUint256(balanceSum) || totalSupply != balanceSum {
+	if err != nil || !decimal.ValidUint256(blockNumber) || !decimal.ValidUint256(holderCount) ||
+		!decimal.ValidUint256(totalSupply) || !decimal.ValidUint256(balanceSum) || totalSupply != balanceSum {
 		return TokenHolderSummary{}, ErrCorruptData
 	}
 	return TokenHolderSummary{

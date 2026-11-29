@@ -12,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ethrpc"
 )
 
@@ -86,8 +87,7 @@ func (detection TokenDetection) validate() error {
 		return errors.New("token metadata text exceeds the persistence limit")
 	}
 	if detection.TotalSupply != nil {
-		value, ok := new(big.Int).SetString(*detection.TotalSupply, 10)
-		if !ok || value.Sign() < 0 || value.BitLen() > 256 || value.String() != *detection.TotalSupply {
+		if !decimal.ValidUint256(*detection.TotalSupply) {
 			return errors.New("token total supply is not a canonical uint256")
 		}
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"unicode"
 
@@ -68,8 +67,7 @@ func (source *PostgresImageSource) SelectNFTImage(ctx context.Context, address c
 	if err := validateDecimal(tokenID, "media token ID"); err != nil {
 		return NFTImageSelection{}, err
 	}
-	parsedTokenID, _ := new(big.Int).SetString(tokenID, 10)
-	if parsedTokenID.Cmp(maximumUint256) > 0 {
+	if !decimal.ValidUint256(tokenID) {
 		return NFTImageSelection{}, errors.New("media token ID exceeds uint256")
 	}
 

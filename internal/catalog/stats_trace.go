@@ -12,6 +12,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
@@ -125,7 +126,7 @@ func requireStageRange(ctx context.Context, tx pgx.Tx, chainID, fromBlock, toBlo
 	if err != nil {
 		return fmt.Errorf("check %s stage range: %w", stage, err)
 	}
-	if !canonicalUint256(blockNumber) {
+	if !decimal.ValidUint256(blockNumber) {
 		return ErrCorruptData
 	}
 	if len(blockHash) == 0 {
@@ -215,10 +216,10 @@ func scanBlockStat(row dbgen.CatalogBlockStatsRow) (BlockStat, error) {
 	}(); err != nil {
 		return BlockStat{}, err
 	}
-	if err := validateChainID(stat.ChainID); err != nil || !canonicalUint256(stat.BlockNumber) ||
-		!canonicalInt64(stat.TransactionCount) || !canonicalUint256(stat.GasUsed) || !canonicalUint256(stat.GasLimit) ||
-		!canonicalUint256(stat.BlockTimestamp) || !canonicalUint256(stat.TokenEventCount) ||
-		!canonicalUint256(stat.TokenTransferCount) || !canonicalUint256(stat.NFTTransferCount) {
+	if err := validateChainID(stat.ChainID); err != nil || !decimal.ValidUint256(stat.BlockNumber) ||
+		!canonicalInt64(stat.TransactionCount) || !decimal.ValidUint256(stat.GasUsed) || !decimal.ValidUint256(stat.GasLimit) ||
+		!decimal.ValidUint256(stat.BlockTimestamp) || !decimal.ValidUint256(stat.TokenEventCount) ||
+		!decimal.ValidUint256(stat.TokenTransferCount) || !decimal.ValidUint256(stat.NFTTransferCount) {
 		return BlockStat{}, ErrCorruptData
 	}
 	var err error
@@ -240,7 +241,7 @@ func scanBlockStat(row dbgen.CatalogBlockStatsRow) (BlockStat, error) {
 	} {
 		source, destination := optional.source, optional.destination
 		if source.Valid {
-			if !canonicalUint256(source.String) {
+			if !decimal.ValidUint256(source.String) {
 				return BlockStat{}, ErrCorruptData
 			}
 			value := source.String
@@ -321,7 +322,7 @@ func (catalog *Postgres) AggregateStats(ctx context.Context, request AggregateSt
 		result.BlobBurnedWei, result.TokenEventCount, result.TokenTransferCount,
 		result.NFTTransferCount,
 	} {
-		if !canonicalUint256(value) {
+		if !decimal.ValidUint256(value) {
 			return AggregateStats{}, ErrCorruptData
 		}
 	}
@@ -342,7 +343,7 @@ func canonicalFixedDecimal(value string, maximumScale int) bool {
 		return false
 	}
 	parts := strings.Split(value, ".")
-	if len(parts) > 2 || !canonicalUint256(parts[0]) {
+	if len(parts) > 2 || !decimal.ValidUint256(parts[0]) {
 		return false
 	}
 	if len(parts) == 1 {
@@ -473,7 +474,7 @@ func (catalog *Postgres) resolveTraceIdentity(ctx context.Context, tx pgx.Tx, ch
 	if err != nil {
 		return traceIdentity{}, nil, fmt.Errorf("resolve canonical transaction inclusion: %w", err)
 	}
-	if !canonicalUint256(blockNumber) || !canonicalInt64(transactionIndex) {
+	if !decimal.ValidUint256(blockNumber) || !canonicalInt64(transactionIndex) {
 		return traceIdentity{}, nil, ErrCorruptData
 	}
 	encodedBlockHash, err := lowerHex(blockHash)
@@ -677,7 +678,7 @@ func (catalog *Postgres) validateCachedTrace(identity traceIdentity, trace Trans
 			}
 		}
 		for _, quantity := range []*string{frame.Value, frame.Gas, frame.GasUsed} {
-			if quantity != nil && !canonicalUint256(*quantity) {
+			if quantity != nil && !decimal.ValidUint256(*quantity) {
 				return ErrCorruptData
 			}
 		}
@@ -800,7 +801,7 @@ func (catalog *Postgres) projectTraceFrame(row dbgen.CatalogTransactionTraceRow)
 	} {
 		source := optional.source
 		if source.Valid {
-			if !canonicalUint256(source.String) {
+			if !decimal.ValidUint256(source.String) {
 				return storedTraceFrame{}, ErrCorruptData
 			}
 			*optional.destination = &source.String

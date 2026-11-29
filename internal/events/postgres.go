@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"regexp"
 	"strconv"
 	"time"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -68,7 +68,8 @@ func NewPostgresStore(db dbaccess.Database, chainID string, options PostgresOpti
 	if db == nil {
 		return nil, errors.New("runtime event database is nil")
 	}
-	if !validChainID(chainID) {
+	chainInteger, ok := decimal.ParseUint256(chainID)
+	if !ok {
 		return nil, errors.New("runtime event chain ID is invalid")
 	}
 	limit := options.ReplayLimit
@@ -78,7 +79,6 @@ func NewPostgresStore(db dbaccess.Database, chainID string, options PostgresOpti
 	if limit > 4096 {
 		return nil, errors.New("runtime event replay limit exceeds 4096")
 	}
-	chainInteger, _ := new(big.Int).SetString(chainID, 10)
 	return &PostgresStore{
 		db: db, chainID: chainID,
 		chainNumeric: pgtype.Numeric{Int: chainInteger, Valid: true},
@@ -387,11 +387,6 @@ func validateSyncStatus(status SyncStatus) error {
 		return errors.New("sync safety halt cannot be ready")
 	}
 	return nil
-}
-
-func validChainID(value string) bool {
-	parsed, ok := new(big.Int).SetString(value, 10)
-	return ok && parsed.Sign() >= 0 && parsed.BitLen() <= 256 && parsed.String() == value
 }
 
 func nullableNumber(value uint64, known bool) *string {

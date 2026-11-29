@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/deficontract"
 )
 
@@ -115,8 +116,8 @@ func observeV2(ctx context.Context, s *State, d Deployment, c Candidate, p *defi
 	return nil
 }
 func tokenID(text string) (*big.Int, error) {
-	v, ok := new(big.Int).SetString(text, 10)
-	if !ok || !uintBits(v, 256) || v.String() != text {
+	v, ok := decimal.ParseUint256(text)
+	if !ok {
 		return nil, deficontract.ErrInput
 	}
 	return v, nil

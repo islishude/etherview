@@ -11,6 +11,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -577,13 +578,5 @@ func canonicalPositiveInteger(value string) bool {
 }
 
 func canonicalPositiveIntegerOrZero(value string) bool {
-	if value == "" || len(value) > 78 || len(value) > 1 && value[0] == '0' {
-		return false
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return false
-		}
-	}
-	return true
+	return len(value) <= 78 && decimal.Canonical(value)
 }

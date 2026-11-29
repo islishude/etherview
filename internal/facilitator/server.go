@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/jsonstrict"
 	"github.com/islishude/etherview/internal/x402settlement"
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -107,8 +108,7 @@ func (s *Service) decode(r *http.Request) (paymentRequest, *chainRuntime, string
 	if !bytes.Equal(accepted, requirements) {
 		return in, nil, "", "", bad
 	}
-	amount, ok := new(big.Int).SetString(req.Amount, 10)
-	if !ok || amount.Sign() <= 0 || amount.BitLen() > 256 || amount.String() != req.Amount {
+	if _, ok := decimal.ParsePositiveUint256(req.Amount); !ok {
 		return in, nil, "", "", bad
 	}
 	method, methodOK := defaultString(req.Extra, "assetTransferMethod", "eip3009")

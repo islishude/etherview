@@ -13,6 +13,7 @@ import (
 	"time"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
@@ -779,12 +780,12 @@ func (repository *Postgres) decodeStoredTransaction(
 		to = &value
 	}
 	for _, quantity := range []string{nonce, value, gas} {
-		if !canonicalDecimal(quantity) {
+		if !decimal.ValidUint256(quantity) {
 			return Transaction{}, fmt.Errorf("%w: invalid pending quantity", ErrCorruptData)
 		}
 	}
 	for _, quantity := range []pgtype.Text{gasPrice, maxFee, priorityFee, txType} {
-		if quantity.Valid && !canonicalDecimal(quantity.String) {
+		if quantity.Valid && !decimal.ValidUint256(quantity.String) {
 			return Transaction{}, fmt.Errorf("%w: invalid optional pending quantity", ErrCorruptData)
 		}
 	}
@@ -855,12 +856,12 @@ func validateSnapshotForStorage(snapshot Snapshot) error {
 			return fmt.Errorf("transaction %d: %w", index, err)
 		}
 		for _, quantity := range []string{transaction.Nonce, transaction.Value, transaction.Gas} {
-			if !canonicalDecimal(quantity) {
+			if !decimal.ValidUint256(quantity) {
 				return fmt.Errorf("transaction %d has an invalid quantity", index)
 			}
 		}
 		for _, quantity := range []*string{transaction.GasPrice, transaction.MaxFeePerGas, transaction.MaxPriorityFeePerGas, transaction.Type} {
-			if quantity != nil && !canonicalDecimal(*quantity) {
+			if quantity != nil && !decimal.ValidUint256(*quantity) {
 				return fmt.Errorf("transaction %d has an invalid optional quantity", index)
 			}
 		}

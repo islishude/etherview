@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/netpolicy"
 	x402 "github.com/x402-foundation/x402/go/v2"
 )
@@ -26,11 +27,6 @@ const (
 	DefaultMaxResponseBytes  int64 = 1 << 20
 	AbsoluteMaxResponseBytes int64 = 1 << 20
 )
-
-var maxUint256 = func() *big.Int {
-	value := new(big.Int).Lsh(big.NewInt(1), 256)
-	return value.Sub(value, big.NewInt(1))
-}()
 
 // Authorization is the normalized EIP-3009 authorization carried by an exact
 // EVM x402 payment. Decimal and hexadecimal fields are canonicalized.
@@ -325,19 +321,10 @@ func canonicalVariableHex(value string) (string, bool) {
 }
 
 func canonicalUint256(value string, positive bool) (string, bool) {
-	if value == "" || value == "0" && positive || len(value) > 1 && value[0] == '0' {
+	if !decimal.ValidUint256(value) || positive && value == "0" {
 		return "", false
 	}
-	for index := range len(value) {
-		if value[index] < '0' || value[index] > '9' {
-			return "", false
-		}
-	}
-	parsed := new(big.Int)
-	if _, ok := parsed.SetString(value, 10); !ok || parsed.Sign() < 0 || parsed.Cmp(maxUint256) > 0 {
-		return "", false
-	}
-	return parsed.String(), true
+	return value, true
 }
 
 func normalizeResource(resource resourceWire, phase Phase) (resourceWire, error) {

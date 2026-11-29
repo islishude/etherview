@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 func decodeActivity(raw []byte, address string) (watchActivity, error) {
@@ -15,7 +16,7 @@ func decodeActivity(raw []byte, address string) (watchActivity, error) {
 		return a, ErrUnavailable
 	}
 	for _, n := range []string{a.BlockNumber, a.Timestamp, a.TransactionIndex} {
-		if !validDecimal(n) {
+		if !decimal.ValidUint256(n) {
 			return a, ErrUnavailable
 		}
 	}
@@ -64,7 +65,7 @@ func decodeActivity(raw []byte, address string) (watchActivity, error) {
 		}
 		for _, p := range []*string{a.Amount, a.TokenId, a.LogIndex, a.SubIndex} {
 			if p != nil {
-				if !validDecimal(*p) {
+				if !decimal.ValidUint256(*p) {
 					return a, ErrUnavailable
 				}
 			}
@@ -89,10 +90,6 @@ func decodeActivity(raw []byte, address string) (watchActivity, error) {
 		return a, ErrUnavailable
 	}
 	return a, nil
-}
-func validDecimal(s string) bool {
-	n, ok := new(big.Int).SetString(s, 10)
-	return ok && n.Sign() >= 0 && n.BitLen() <= 256 && n.String() == s
 }
 
 type watchActivity struct {

@@ -14,19 +14,14 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const (
 	cursorVersion          = 1
 	tokenListCursorVersion = 2
 	maximumCursorBytes     = 4096
-	maximumDecimalDigits   = 78
 )
-
-var maximumUint256 = func() *big.Int {
-	maximum := new(big.Int).Lsh(big.NewInt(1), 256)
-	return maximum.Sub(maximum, big.NewInt(1))
-}()
 
 type tokenListCursor struct {
 	BeforeObservedBlockNumber string `json:"before_observed_block_number"`
@@ -161,36 +156,16 @@ func optionalChecksumAddress(value []byte) (*string, error) {
 	return &checksummed, nil
 }
 
-func canonicalUint256(value string) bool {
-	if !canonicalDecimal(value, maximumDecimalDigits) {
-		return false
-	}
-	parsed := new(big.Int)
-	if _, ok := parsed.SetString(value, 10); !ok {
-		return false
-	}
-	return parsed.Cmp(maximumUint256) <= 0
-}
-
 func canonicalDecimal(value string, maximumDigits int) bool {
-	if value == "" || len(value) > maximumDigits || len(value) > 1 && value[0] == '0' {
-		return false
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return false
-		}
-	}
-	return true
+	return len(value) <= maximumDigits && decimal.Canonical(value)
 }
 
 func decimalRangeSize(from, to string, maximum int) (int, error) {
-	if !canonicalUint256(from) || !canonicalUint256(to) {
+	left, fromOK := decimal.ParseUint256(from)
+	right, toOK := decimal.ParseUint256(to)
+	if !fromOK || !toOK {
 		return 0, ErrInvalidInput
 	}
-	left, right := new(big.Int), new(big.Int)
-	left.SetString(from, 10)
-	right.SetString(to, 10)
 	if right.Cmp(left) < 0 {
 		return 0, ErrInvalidInput
 	}

@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const (
@@ -32,8 +32,6 @@ const (
 	maxJSONNumberBytes    = 1024
 	maxJSONNumberExponent = 1000
 )
-
-var maximumUint256 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 
 type State string
 
@@ -65,8 +63,7 @@ func (request NFTRequest) Validate() error {
 	if err := validateDecimal(request.TokenID, "token ID"); err != nil {
 		return err
 	}
-	tokenID, _ := new(big.Int).SetString(request.TokenID, 10)
-	if tokenID.Cmp(maximumUint256) > 0 {
+	if !decimal.ValidUint256(request.TokenID) {
 		return errors.New("metadata token ID exceeds uint256")
 	}
 	if len(request.SourceURI) == 0 || len(request.SourceURI) > MaxSourceURIBytes {
@@ -202,8 +199,7 @@ func validateDecimal(value, name string) error {
 	if value == "" || len(value) > maximumDecimalDigits {
 		return fmt.Errorf("metadata %s must be a canonical non-negative decimal with at most %d digits", name, maximumDecimalDigits)
 	}
-	integer, ok := new(big.Int).SetString(value, 10)
-	if !ok || integer.Sign() < 0 || integer.String() != value {
+	if !decimal.Canonical(value) {
 		return fmt.Errorf("metadata %s must be a canonical non-negative decimal", name)
 	}
 	return nil

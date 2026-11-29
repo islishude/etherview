@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/islishude/etherview/internal/browsing"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/stagecontract"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -92,7 +93,7 @@ func (catalog *Postgres) beginRead(ctx context.Context) (pgx.Tx, error) {
 }
 
 func validateChainID(chainID string) error {
-	if !canonicalUint256(chainID) || chainID == "0" {
+	if !decimal.ValidUint256(chainID) || chainID == "0" {
 		return ErrInvalidInput
 	}
 	return nil
@@ -133,7 +134,7 @@ func readCanonicalSnapshot(ctx context.Context, tx pgx.Tx, chainID string) (Snap
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read canonical catalog snapshot: %w", err)
 	}
-	if !canonicalUint256(number) {
+	if !decimal.ValidUint256(number) {
 		return Snapshot{}, fmt.Errorf("%w: invalid canonical snapshot height", ErrCorruptData)
 	}
 	encodedHash, err := lowerHex(hash)
@@ -144,7 +145,7 @@ func readCanonicalSnapshot(ctx context.Context, tx pgx.Tx, chainID string) (Snap
 }
 
 func validateCanonicalSnapshot(ctx context.Context, tx pgx.Tx, snapshot Snapshot) error {
-	if err := validateChainID(snapshot.ChainID); err != nil || !canonicalUint256(snapshot.BlockNumber) {
+	if err := validateChainID(snapshot.ChainID); err != nil || !decimal.ValidUint256(snapshot.BlockNumber) {
 		return ErrInvalidCursor
 	}
 	hash, err := decodeFixedHex(snapshot.BlockHash, 32)

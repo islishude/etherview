@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/islishude/etherview/internal/auth"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const usagePersistenceTimeout = 5 * time.Second
@@ -53,7 +54,7 @@ func NewUsageDispatcher(options UsageDispatcherOptions) (*UsageDispatcher, error
 		if !validUsageOperation(operation) {
 			return nil, ErrInvalidInput
 		}
-		if _, ok := canonicalPositiveNumeric(amount); !ok {
+		if _, ok := decimal.ParsePositiveUint256(amount); !ok {
 			return nil, ErrInvalidInput
 		}
 		prices[operation] = amount

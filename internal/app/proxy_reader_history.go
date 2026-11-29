@@ -6,6 +6,7 @@ import (
 	"math/big"
 
 	"github.com/islishude/etherview/internal/api/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/query"
@@ -471,26 +472,13 @@ func proxyHash(value string) (gen.Hash, error) {
 }
 
 func proxyQuantity(value string) (gen.Quantity, error) {
-	if _, err := proxyQuantityInteger(value); err != nil {
-		return "", err
+	if !decimal.Canonical(value) {
+		return "", errors.New("quantity is not a canonical decimal")
+	}
+	if !decimal.ValidUint256(value) {
+		return "", errors.New("quantity exceeds uint256")
 	}
 	return gen.Quantity(value), nil
-}
-
-func proxyQuantityInteger(value string) (*big.Int, error) {
-	if value == "" || (len(value) > 1 && value[0] == '0') {
-		return nil, errors.New("quantity is not a canonical decimal")
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return nil, errors.New("quantity is not a canonical decimal")
-		}
-	}
-	integer, ok := new(big.Int).SetString(value, 10)
-	if !ok || integer.Sign() < 0 || integer.BitLen() > 256 {
-		return nil, errors.New("quantity exceeds uint256")
-	}
-	return integer, nil
 }
 
 func greaterProxyQuantity(left, right string) bool {

@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/islishude/etherview/internal/browsing"
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/stagecontract"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
@@ -408,7 +408,7 @@ func userOperationSummaryModel(row userOperationSummaryRow) (gen.UserOperationSu
 	}
 	quantities := []string{row.nonce, row.nonceKey, row.nonceSequence, row.actualGasCost, row.actualGasUsed}
 	for _, quantity := range quantities {
-		if !canonicalUint256(quantity) {
+		if !decimal.ValidUint256(quantity) {
 			return gen.UserOperationSummary{}, userOperationCursor{}, errors.New("stored UserOperation quantity is invalid")
 		}
 	}
@@ -529,7 +529,7 @@ func userOperationDetailModel(summary gen.UserOperationSummary, row userOperatio
 		row.callGasLimit, row.verificationGasLimit, row.preVerificationGas,
 		row.maxFeePerGas, row.maxPriorityFeePerGas,
 	} {
-		if !canonicalUint256(quantity) {
+		if !decimal.ValidUint256(quantity) {
 			return gen.UserOperationDetail{}, errors.New("stored UserOperation request quantity is invalid")
 		}
 	}
@@ -613,11 +613,6 @@ func decodeUserOperationRoles(raw []byte) ([]gen.UserOperationRole, error) {
 	return roles, nil
 }
 
-func canonicalUint256(value string) bool {
-	integer, ok := new(big.Int).SetString(value, 10)
-	return ok && integer.Sign() >= 0 && integer.BitLen() <= 256 && integer.String() == value
-}
-
 func optionalUserOperationAddress(value []byte) (*gen.Address, error) {
 	if len(value) == 0 {
 		return nil, nil
@@ -630,7 +625,7 @@ func optionalUserOperationAddress(value []byte) (*gen.Address, error) {
 }
 
 func optionalQuantity(value string) *gen.Quantity {
-	if value == "" || !canonicalUint256(value) {
+	if value == "" || !decimal.ValidUint256(value) {
 		return nil
 	}
 	quantity := gen.Quantity(value)

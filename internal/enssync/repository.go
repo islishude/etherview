@@ -5,7 +5,6 @@ package enssync
 import (
 	"context"
 	"errors"
-	"math/big"
 	"strconv"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -198,11 +198,8 @@ func readResult(row dbgen.ReadENSSyncCandidateRow, now time.Time) enscontract.Re
 }
 
 func unsignedNumeric(value string) (pgtype.Numeric, bool) {
-	if len(value) == 0 || len(value) > 78 {
-		return pgtype.Numeric{}, false
-	}
-	number, ok := new(big.Int).SetString(value, 10)
-	if !ok || number.Sign() < 0 || number.BitLen() > 256 || number.String() != value {
+	number, ok := decimal.ParseUint256(value)
+	if !ok {
 		return pgtype.Numeric{}, false
 	}
 	return pgtype.Numeric{Int: number, Valid: true}, true

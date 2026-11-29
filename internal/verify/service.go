@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	vyper "github.com/islishude/etherview/compiler/vyper"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 type ServiceErrorCode string
@@ -339,15 +340,7 @@ func validateProxyVerificationSubmission(request *SubmissionV2) error {
 }
 
 func validCanonicalProxyBlockNumber(value string) bool {
-	if value == "" || len(value) > 78 || len(value) > 1 && value[0] == '0' {
-		return false
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return false
-		}
-	}
-	return true
+	return len(value) <= 78 && decimal.Canonical(value)
 }
 
 func validPositiveProxyGeneration(value string) bool {

@@ -9,6 +9,7 @@ import (
 	"github.com/islishude/etherview/internal/catalog"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -60,8 +61,8 @@ func (reconciler *TokenReconciler) cachedNFTBalances(
 	}
 	results := make(map[int]catalog.NFTBalanceObservation, len(candidates))
 	store := func(standard catalogStandard, address []byte, tokenID string, balance catalog.NFTBalanceObservation) error {
-		id, err := parseUint256(tokenID)
-		if err != nil || len(address) != common.AddressLength {
+		id, ok := decimal.ParseUint256(tokenID)
+		if !ok || len(address) != common.AddressLength {
 			return errors.New("invalid cached NFT identity")
 		}
 		candidate := parsedNFTCandidate{standard: standard, address: common.BytesToAddress(address), tokenID: id}
@@ -111,7 +112,7 @@ func (reconciler *TokenReconciler) cachedNFTBalances(
 			return nil, fmt.Errorf("read exact ERC-1155 balance observations: %w", err)
 		}
 		for _, row := range rows {
-			if _, err := parseUint256(row.ObservationBalance); err != nil || row.Confidence != catalog.NFTStateConfidenceRPCExact {
+			if !decimal.ValidUint256(row.ObservationBalance) || row.Confidence != catalog.NFTStateConfidenceRPCExact {
 				return nil, errors.New("invalid ERC-1155 balance observation")
 			}
 			if err := store(standardERC1155, row.TokenAddress, row.ObservationTokenID, exactNFTBalance(row.ObservationBalance)); err != nil {

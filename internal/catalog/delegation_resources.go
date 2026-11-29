@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -77,7 +78,7 @@ func (catalog *Postgres) TransactionAuthorizations(
 			}
 			if index < 0 || len(delegate) != common.AddressLength || len(r) != common.HashLength ||
 				len(s) != common.HashLength || (len(authority) != 0 && len(authority) != common.AddressLength) ||
-				!canonicalUint256(item.ChainID) || !canonicalUint256(item.Nonce) ||
+				!decimal.ValidUint256(item.ChainID) || !decimal.ValidUint256(item.Nonce) ||
 				(item.YParity != 0 && item.YParity != 1) {
 				return TransactionAuthorizationPage{}, ErrCorruptData
 			}
@@ -138,8 +139,8 @@ func (catalog *Postgres) AddressDelegations(
 		if decodeCursor(request.Cursor, &boundary) != nil || boundary.Version != cursorVersion ||
 			boundary.Kind != "delegations" || boundary.ChainID != request.ChainID ||
 			boundary.Address != normalized || boundary.SnapshotNumber != snapshot.BlockNumber ||
-			boundary.SnapshotHash != snapshot.BlockHash || !canonicalUint256(boundary.BlockNumber) ||
-			!canonicalUint256(boundary.TransactionIndex) || !canonicalUint256(boundary.AuthorizationIndex) {
+			boundary.SnapshotHash != snapshot.BlockHash || !decimal.ValidUint256(boundary.BlockNumber) ||
+			!decimal.ValidUint256(boundary.TransactionIndex) || !decimal.ValidUint256(boundary.AuthorizationIndex) {
 			return DelegationHistoryPage{}, ErrInvalidCursor
 		}
 		hasBoundary = true
@@ -194,8 +195,8 @@ func (catalog *Postgres) AddressDelegations(
 			delegate = storedRow.DelegateAddress
 			previous = storedRow.PreviousDelegate
 		}
-		if !canonicalUint256(item.BlockNumber) || !canonicalUint256(item.TransactionIndex) ||
-			!canonicalUint256(item.AuthorizationIndex) || len(blockHash) != common.HashLength ||
+		if !decimal.ValidUint256(item.BlockNumber) || !decimal.ValidUint256(item.TransactionIndex) ||
+			!decimal.ValidUint256(item.AuthorizationIndex) || len(blockHash) != common.HashLength ||
 			len(transactionHash) != common.HashLength || len(delegate) != common.AddressLength ||
 			(len(previous) != 0 && len(previous) != common.AddressLength) {
 			return DelegationHistoryPage{}, ErrCorruptData

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"net/url"
 	"strconv"
@@ -120,8 +119,7 @@ func (reader *PostgresMetadataReader) NFTMetadata(
 	if err := validateDecimal(tokenID, "display token ID"); err != nil {
 		return NFTMetadata{}, err
 	}
-	parsedTokenID, _ := new(big.Int).SetString(tokenID, 10)
-	if parsedTokenID.Cmp(maximumUint256) > 0 {
+	if !decimal.ValidUint256(tokenID) {
 		return NFTMetadata{}, errors.New("metadata display token ID exceeds uint256")
 	}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -16,7 +17,7 @@ func completedSnapshot(chainID, number string, hash []byte, stage Stage, err err
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read completed catalog snapshot: %w", err)
 	}
-	if !canonicalUint256(number) || len(hash) != 32 {
+	if !decimal.ValidUint256(number) || len(hash) != 32 {
 		return Snapshot{}, ErrCorruptData
 	}
 	encoded, err := lowerHex(hash)

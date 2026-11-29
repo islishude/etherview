@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -143,7 +144,7 @@ func (catalog *Postgres) ERC20Balances(
 	}
 	items := make([]ERC20Balance, 0, len(candidates))
 	for index, observation := range observations {
-		if !canonicalUint256(observation.Balance) || observation.Confidence != NFTStateConfidenceRPCExact {
+		if !decimal.ValidUint256(observation.Balance) || observation.Confidence != NFTStateConfidenceRPCExact {
 			return ERC20BalancePage{}, ErrCorruptData
 		}
 		if observation.Balance == "0" {

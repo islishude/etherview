@@ -2,7 +2,6 @@ package state
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -70,16 +69,6 @@ func TestNFTBalancesBulkCachePreservesCandidateIdentityAndOrder(t *testing.T) {
 	}
 	if service.method != "" {
 		t.Fatalf("unexpected RPC: %s", service.method)
-	}
-}
-
-func TestParseUint256RejectsOversizedDecimal(t *testing.T) {
-	t.Parallel()
-	if _, err := parseUint256(strings.Repeat("1", 10000)); err == nil {
-		t.Fatal("oversized uint256 accepted")
-	}
-	if got, err := parseUint256(maximumUint256.String()); err != nil || got.Cmp(maximumUint256) != 0 {
-		t.Fatalf("uint256 maximum=%v error=%v", got, err)
 	}
 }
 

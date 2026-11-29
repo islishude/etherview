@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -13,7 +14,7 @@ import (
 )
 
 func (catalog *Postgres) NFTOwner(ctx context.Context, chainID, tokenAddressText, tokenID string) (NFTOwnership, error) {
-	if err := validateChainID(chainID); err != nil || !canonicalUint256(tokenID) {
+	if err := validateChainID(chainID); err != nil || !decimal.ValidUint256(tokenID) {
 		return NFTOwnership{}, ErrInvalidInput
 	}
 	tokenAddress, checksummedToken, err := checksumInputAddress(tokenAddressText)
@@ -97,7 +98,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 	} else {
 		var cursor nftBalanceCursor
 		if decodeErr := decodeCursor(request.Cursor, &cursor); decodeErr != nil || cursor.Version != cursorVersion ||
-			cursor.ChainID != request.ChainID || cursor.Owner != normalizedOwner || !canonicalUint256(cursor.TokenID) {
+			cursor.ChainID != request.ChainID || cursor.Owner != normalizedOwner || !decimal.ValidUint256(cursor.TokenID) {
 			return NFTBalancePage{}, ErrInvalidCursor
 		}
 		snapshot = Snapshot{ChainID: cursor.ChainID, BlockNumber: cursor.SnapshotNumber, BlockHash: cursor.SnapshotHash, Revision: cursor.Revision}
@@ -150,7 +151,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 			candidate.address = storedRow.TokenAddress
 			candidate.tokenID = storedRow.DTokenID
 		}
-		if len(candidate.address) != 20 || !canonicalUint256(candidate.tokenID) {
+		if len(candidate.address) != 20 || !decimal.ValidUint256(candidate.tokenID) {
 			return NFTBalancePage{}, ErrCorruptData
 		}
 		candidateRows = append(candidateRows, candidate)
@@ -202,7 +203,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 	items := make([]NFTBalance, 0, len(candidates))
 	for index, candidate := range candidates {
 		observation := observations[index]
-		if !canonicalUint256(observation.Balance) || observation.Confidence != NFTStateConfidenceRPCExact {
+		if !decimal.ValidUint256(observation.Balance) || observation.Confidence != NFTStateConfidenceRPCExact {
 			return NFTBalancePage{}, ErrCorruptData
 		}
 		if observation.Balance == "0" {

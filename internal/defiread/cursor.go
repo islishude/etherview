@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/deficontract"
 )
 
@@ -50,8 +51,8 @@ func encodeCursor(c cursor) (string, error) {
 	if key[1] == "" {
 		b.WriteByte(0)
 	} else {
-		n, ok := new(big.Int).SetString(key[1], 10)
-		if !ok || n.Sign() < 0 || n.BitLen() > 256 || n.String() != key[1] {
+		n, ok := decimal.ParseUint256(key[1])
+		if !ok {
 			return "", deficontract.ErrCursor
 		}
 		b.WriteByte(1)

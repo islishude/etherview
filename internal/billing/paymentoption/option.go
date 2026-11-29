@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const CreditDecimals = 6
@@ -32,13 +33,6 @@ type Option struct {
 	CreditRateDenominator    string   `yaml:"credit_rate_denominator" json:"credit_rate_denominator"`
 }
 
-func positive(value string) (*big.Int, bool) {
-	if len(value) == 0 || len(value) > 78 {
-		return nil, false
-	}
-	n, ok := new(big.Int).SetString(value, 10)
-	return n, ok && n.Sign() > 0 && n.BitLen() <= 256 && n.String() == value
-}
 func (o Option) Validate() error {
 	if !idPattern.MatchString(o.ID) || !networkPattern.MatchString(o.Network) || o.AssetDecimals == nil || len(o.Name) == 0 || len(o.Name) > 128 || strings.TrimSpace(o.Name) != o.Name {
 		return ErrInvalid
@@ -48,18 +42,18 @@ func (o Option) Validate() error {
 			return ErrInvalid
 		}
 	}
-	min, ok := positive(o.MinimumTopupAmountAtomic)
+	min, ok := decimal.ParsePositiveUint256(o.MinimumTopupAmountAtomic)
 	if !ok {
 		return ErrInvalid
 	}
-	max, ok := positive(o.MaximumTopupAmountAtomic)
+	max, ok := decimal.ParsePositiveUint256(o.MaximumTopupAmountAtomic)
 	if !ok || min.Cmp(max) > 0 {
 		return ErrInvalid
 	}
-	if _, ok = positive(o.CreditRateNumerator); !ok {
+	if _, ok = decimal.ParsePositiveUint256(o.CreditRateNumerator); !ok {
 		return ErrInvalid
 	}
-	if _, ok = positive(o.CreditRateDenominator); !ok {
+	if _, ok = decimal.ParsePositiveUint256(o.CreditRateDenominator); !ok {
 		return ErrInvalid
 	}
 	if len(o.AssetEIP712Name) > 128 || len(o.AssetEIP712Version) > 32 || strings.TrimSpace(o.AssetEIP712Name) != o.AssetEIP712Name || strings.TrimSpace(o.AssetEIP712Version) != o.AssetEIP712Version {
@@ -84,17 +78,17 @@ func (o Option) Credit(amount string) (string, error) {
 	if o.Validate() != nil {
 		return "", ErrInvalid
 	}
-	value, ok := positive(amount)
+	value, ok := decimal.ParsePositiveUint256(amount)
 	if !ok {
 		return "", ErrInvalid
 	}
-	min, _ := positive(o.MinimumTopupAmountAtomic)
-	max, _ := positive(o.MaximumTopupAmountAtomic)
+	min, _ := decimal.ParsePositiveUint256(o.MinimumTopupAmountAtomic)
+	max, _ := decimal.ParsePositiveUint256(o.MaximumTopupAmountAtomic)
 	if value.Cmp(min) < 0 || value.Cmp(max) > 0 {
 		return "", ErrInvalid
 	}
-	numerator, _ := positive(o.CreditRateNumerator)
-	denominator, _ := positive(o.CreditRateDenominator)
+	numerator, _ := decimal.ParsePositiveUint256(o.CreditRateNumerator)
+	denominator, _ := decimal.ParsePositiveUint256(o.CreditRateDenominator)
 	quotient, remainder := new(big.Int).QuoRem(new(big.Int).Mul(value, numerator), denominator, new(big.Int))
 	if remainder.Sign() != 0 || quotient.Sign() <= 0 || quotient.BitLen() > 256 {
 		return "", ErrInvalid

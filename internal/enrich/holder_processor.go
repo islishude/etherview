@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -343,8 +344,8 @@ func (processor *PostgresHolderProcessor) readTokenInput(
 			if err != nil {
 				return holderTokenInput{}, fmt.Errorf("read previous holder balance: %w", err)
 			}
-			balance, ok := new(big.Int).SetString(balanceText, 10)
-			if !ok || balance.Sign() < 0 || balance.BitLen() > 256 || balance.String() != balanceText {
+			balance, ok := decimal.ParseUint256(balanceText)
+			if !ok {
 				return holderTokenInput{}, Permanent(errors.New("previous holder balance is invalid"))
 			}
 			previousBalances[index] = balance

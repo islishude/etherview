@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const DefaultMaxResponseBytes int64 = 8 << 20
@@ -106,8 +108,8 @@ func EligibleIDs() []string {
 
 // Prices derives the complete price schedule. There is no free-query fallback.
 func Prices(base string) (map[string]string, error) {
-	value, ok := new(big.Int).SetString(base, 10)
-	if !ok || value.Sign() <= 0 || value.String() != base || value.BitLen() > 256 {
+	value, ok := decimal.ParsePositiveUint256(base)
+	if !ok {
 		return nil, fmt.Errorf("billing.base_price_atomic must be a canonical positive uint256")
 	}
 	prices := make(map[string]string)

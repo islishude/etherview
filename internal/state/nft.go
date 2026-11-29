@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"strconv"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -137,8 +138,8 @@ func (reconciler *TokenReconciler) Balances(
 		if err != nil {
 			return nil, fmt.Errorf("invalid NFT candidate address %d", index)
 		}
-		tokenID, err := parseUint256(candidate.TokenID)
-		if err != nil {
+		tokenID, ok := decimal.ParseUint256(candidate.TokenID)
+		if !ok {
 			return nil, fmt.Errorf("invalid NFT candidate token ID %d", index)
 		}
 		parsed[index] = parsedNFTCandidate{standard: standard, address: address, tokenID: tokenID}
@@ -239,8 +240,8 @@ func validateNFTRequest(
 	if err != nil {
 		return CanonicalRef{}, "", common.Address{}, nil, errors.New("invalid NFT contract address")
 	}
-	tokenID, err := parseUint256(tokenIDText)
-	if err != nil {
+	tokenID, ok := decimal.ParseUint256(tokenIDText)
+	if !ok {
 		return CanonicalRef{}, "", common.Address{}, nil, errors.New("invalid NFT token ID")
 	}
 	return reference, chainID, tokenAddress, tokenID, nil
@@ -621,7 +622,7 @@ func insertERC1155Balance(
 	reference CanonicalRef,
 	observation catalog.NFTBalanceObservation,
 ) error {
-	if _, err := parseUint256(observation.Balance); err != nil || observation.Confidence != catalog.NFTStateConfidenceRPCExact {
+	if !decimal.ValidUint256(observation.Balance) || observation.Confidence != catalog.NFTStateConfidenceRPCExact {
 		return errors.New("persist invalid ERC-1155 balance observation")
 	}
 	contractBytes := contract.Bytes()

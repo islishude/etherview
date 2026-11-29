@@ -15,6 +15,7 @@ import (
 	"github.com/islishude/etherview/internal/auth"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -111,7 +112,7 @@ func (ledger *PrepaidLedger) CreateTopupIntent(
 	input CreateTopupIntentInput,
 ) (TopupIntent, error) {
 	userID, err := parseUUID(input.UserID)
-	amount, ok := canonicalPositiveNumeric(input.AmountAtomic)
+	amount, ok := decimal.ParsePositiveUint256(input.AmountAtomic)
 	if err != nil || !ok || input.Payer == (common.Address{}) ||
 		input.ObservedAt.IsZero() {
 		return TopupIntent{}, ErrInvalidInput
@@ -124,7 +125,7 @@ func (ledger *PrepaidLedger) CreateTopupIntent(
 	if policyErr != nil {
 		return TopupIntent{}, ErrInvalidInput
 	}
-	creditValue, _ := canonicalPositiveNumeric(credit)
+	creditValue, _ := decimal.ParsePositiveUint256(credit)
 	if _, err := ledger.EnsureAccount(ctx, input.UserID, input.ObservedAt); err != nil {
 		return TopupIntent{}, err
 	}
@@ -553,7 +554,7 @@ func (ledger *PrepaidLedger) ReserveUsage(
 	input ReserveUsageInput,
 ) (UsageReservation, error) {
 	userID, err := parseUUID(input.UserID)
-	amount, ok := canonicalPositiveNumeric(input.AmountAtomic)
+	amount, ok := decimal.ParsePositiveUint256(input.AmountAtomic)
 	if err != nil || !ok || input.ObservedAt.IsZero() ||
 		(input.Method != http.MethodGet && input.Method != http.MethodPost) ||
 		!auth.ValidAPIKeyPrefix(input.APIKeyPrefix) || !validUsageOperation(input.Operation) {
@@ -737,7 +738,7 @@ func (ledger *PrepaidLedger) Adjust(
 	input AdjustmentInput,
 ) (Account, error) {
 	userID, err := parseUUID(input.UserID)
-	amount, ok := canonicalPositiveNumeric(input.AmountAtomic)
+	amount, ok := decimal.ParsePositiveUint256(input.AmountAtomic)
 	reason := strings.TrimSpace(input.Reason)
 	if err != nil || !ok || input.ObservedAt.IsZero() ||
 		(input.Direction != "credit" && input.Direction != "debit") ||
@@ -811,11 +812,6 @@ func (ledger *PrepaidLedger) Expire(
 		return ExpiryResult{}, fmt.Errorf("expire prepaid billing state: %w", err)
 	}
 	return result, nil
-}
-
-func canonicalPositiveNumeric(value string) (*big.Int, bool) {
-	parsed, ok := new(big.Int).SetString(value, 10)
-	return parsed, ok && parsed.Sign() > 0 && parsed.Cmp(maximumUint256) <= 0 && parsed.String() == value
 }
 
 func topupTransitionIDs(paymentID, owner, intentID string) (

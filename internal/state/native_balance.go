@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/jackc/pgx/v5"
@@ -48,7 +49,7 @@ func (s PostgresNativeBalances) Read(ctx context.Context, ref CanonicalRef, addr
 		if len(row.Address) != 20 {
 			return nil, ErrNativeBalanceIntegrity
 		}
-		if _, err := parseUint256(row.Balance); err != nil {
+		if !decimal.ValidUint256(row.Balance) {
 			return nil, ErrNativeBalanceIntegrity
 		}
 		values[common.BytesToAddress(row.Address)] = row.Balance
@@ -91,7 +92,7 @@ func saveNativeBalances(ctx context.Context, q *dbgen.Queries, chain, number pgt
 		source = &endpoint
 	}
 	for _, a := range addresses {
-		if _, err := parseUint256(values[a]); err != nil {
+		if !decimal.ValidUint256(values[a]) {
 			return ErrNativeBalanceIntegrity
 		}
 		var balance pgtype.Numeric
@@ -166,7 +167,7 @@ func (r *Reader) nativeStateBatch(ctx context.Context, ref CanonicalRef, address
 			return nil, ErrNativeBalanceIntegrity
 		}
 		value := quantityText(*results[i])
-		if _, err := parseUint256(value); err != nil {
+		if !decimal.ValidUint256(value) {
 			return nil, ErrNativeBalanceIntegrity
 		}
 		values[a] = value

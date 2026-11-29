@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"strconv"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -179,7 +180,7 @@ func (reconciler *TokenReconciler) cachedERC20Balances(
 		if _, duplicate := observations[address]; duplicate {
 			return nil, errors.New("duplicate cached ERC-20 balance observation")
 		}
-		if _, err := parseUint256(balance); err != nil || confidence != catalog.NFTStateConfidenceRPCExact {
+		if !decimal.ValidUint256(balance) || confidence != catalog.NFTStateConfidenceRPCExact {
 			return nil, errors.New("invalid cached ERC-20 balance observation")
 		}
 		observations[address] = catalog.ERC20BalanceObservation{Balance: balance, Confidence: confidence}
@@ -265,7 +266,7 @@ func insertERC20Balance(
 	reference CanonicalRef,
 	observation catalog.ERC20BalanceObservation,
 ) error {
-	if _, err := parseUint256(observation.Balance); err != nil || observation.Confidence != catalog.NFTStateConfidenceRPCExact {
+	if !decimal.ValidUint256(observation.Balance) || observation.Confidence != catalog.NFTStateConfidenceRPCExact {
 		return errors.New("persist invalid ERC-20 balance observation")
 	}
 	result, err := func() (int64, error) {

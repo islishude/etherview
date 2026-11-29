@@ -8,6 +8,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
@@ -88,7 +89,7 @@ func (catalog *Postgres) TokenContracts(ctx context.Context, request TokenListRe
 	} else {
 		var cursor tokenListCursor
 		if decodeErr := decodeCursor(request.Cursor, &cursor); decodeErr != nil || cursor.Version != tokenListCursorVersion || cursor.ChainID != request.ChainID ||
-			!canonicalUint256(cursor.BeforeObservedBlockNumber) || !canonicalUint256(cursor.SnapshotNumber) ||
+			!decimal.ValidUint256(cursor.BeforeObservedBlockNumber) || !decimal.ValidUint256(cursor.SnapshotNumber) ||
 			compareUnsignedDecimal(cursor.BeforeObservedBlockNumber, cursor.SnapshotNumber) > 0 {
 			return TokenPage{}, ErrInvalidCursor
 		}
@@ -211,7 +212,7 @@ func (catalog *Postgres) scanTokenContract(row dbgen.CatalogTokenContractsRow) (
 	}(); err != nil {
 		return TokenContract{}, err
 	}
-	if err := validateChainID(contract.ChainID); err != nil || !canonicalUint256(contract.ObservedBlockNumber) {
+	if err := validateChainID(contract.ChainID); err != nil || !decimal.ValidUint256(contract.ObservedBlockNumber) {
 		return TokenContract{}, ErrCorruptData
 	}
 	checksummed, err := checksumAddressBytes(address)
@@ -262,7 +263,7 @@ func (catalog *Postgres) scanTokenContract(row dbgen.CatalogTokenContractsRow) (
 		contract.Decimals = &value
 	}
 	if totalSupply.Valid {
-		if !canonicalUint256(totalSupply.String) {
+		if !decimal.ValidUint256(totalSupply.String) {
 			return TokenContract{}, ErrCorruptData
 		}
 		contract.TotalSupply = &totalSupply.String
@@ -299,7 +300,7 @@ func (catalog *Postgres) TokenEvents(ctx context.Context, request TokenEventRequ
 		var cursor tokenEventCursor
 		if decodeErr := decodeCursor(request.Cursor, &cursor); decodeErr != nil || cursor.Version != cursorVersion ||
 			cursor.ChainID != request.ChainID || cursor.TokenAddress != normalizedToken ||
-			!canonicalUint256(cursor.BlockNumber) || !canonicalInt64(cursor.LogIndex) || !canonicalInt32(cursor.SubIndex) {
+			!decimal.ValidUint256(cursor.BlockNumber) || !canonicalInt64(cursor.LogIndex) || !canonicalInt32(cursor.SubIndex) {
 			return TokenEventPage{}, ErrInvalidCursor
 		}
 		snapshot = Snapshot{ChainID: cursor.ChainID, BlockNumber: cursor.SnapshotNumber, BlockHash: cursor.SnapshotHash, Revision: cursor.Revision}
@@ -370,7 +371,7 @@ func scanTokenEvent(row dbgen.CatalogTransactionTokenEventsRow) (TokenEvent, err
 	if err != nil {
 		return TokenEvent{}, err
 	}
-	if err := validateChainID(event.ChainID); err != nil || !canonicalUint256(event.BlockNumber) ||
+	if err := validateChainID(event.ChainID); err != nil || !decimal.ValidUint256(event.BlockNumber) ||
 		!canonicalInt64(event.LogIndex) || !canonicalInt32(event.SubIndex) {
 		return TokenEvent{}, ErrCorruptData
 	}
@@ -408,13 +409,13 @@ func scanTokenEvent(row dbgen.CatalogTransactionTokenEventsRow) (TokenEvent, err
 		return TokenEvent{}, ErrCorruptData
 	}
 	if tokenID.Valid {
-		if !canonicalUint256(tokenID.String) {
+		if !decimal.ValidUint256(tokenID.String) {
 			return TokenEvent{}, ErrCorruptData
 		}
 		event.TokenID = &tokenID.String
 	}
 	if amount.Valid {
-		if !canonicalUint256(amount.String) {
+		if !decimal.ValidUint256(amount.String) {
 			return TokenEvent{}, ErrCorruptData
 		}
 		event.Amount = &amount.String

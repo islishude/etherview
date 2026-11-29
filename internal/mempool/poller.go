@@ -370,19 +370,6 @@ func optionalUint64Quantity(quantity *hexutil.Uint64) *string {
 	return &value
 }
 
-func canonicalDecimal(value string) bool {
-	if value == "" || len(value) > 78 || len(value) > 1 && value[0] == '0' {
-		return false
-	}
-	for _, digit := range value {
-		if digit < '0' || digit > '9' {
-			return false
-		}
-	}
-	parsed, ok := new(big.Int).SetString(value, 10)
-	return ok && parsed.Sign() >= 0 && parsed.BitLen() <= maximumUint256Bits
-}
-
 func boundedMessage(message string) string {
 	message = strings.TrimSpace(message)
 	if message == "" {

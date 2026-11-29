@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const maximumNFTUpdateRawBytes = 32 << 10
@@ -109,9 +110,9 @@ func (observation NFTUpdateObservation) validate() error {
 		if err := validateDecimal(observation.ToTokenID, "update to token ID"); err != nil {
 			return err
 		}
-		from, _ := new(big.Int).SetString(observation.FromTokenID, 10)
-		to, _ := new(big.Int).SetString(observation.ToTokenID, 10)
-		if from.Cmp(maximumUint256) > 0 || to.Cmp(maximumUint256) > 0 || from.Cmp(to) > 0 {
+		from, fromOK := decimal.ParseUint256(observation.FromTokenID)
+		to, toOK := decimal.ParseUint256(observation.ToTokenID)
+		if !fromOK || !toOK || from.Cmp(to) > 0 {
 			return errors.New("NFT metadata update token range is invalid")
 		}
 		if observation.Kind != NFTUpdateERC4906Batch && from.Cmp(to) != 0 {

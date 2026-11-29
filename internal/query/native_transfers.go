@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/islishude/etherview/internal/browsing"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/stagecontract"
@@ -189,8 +189,7 @@ func nativeTransferModel(row dbgen.NativeTransferListRow) (gen.NativeTransfer, e
 	if err != nil {
 		return gen.NativeTransfer{}, err
 	}
-	value, ok := new(big.Int).SetString(row.Amount, 10)
-	if !ok || value.String() != row.Amount || value.Sign() <= 0 || value.BitLen() > 256 {
+	if _, ok := decimal.ParsePositiveUint256(row.Amount); !ok {
 		return gen.NativeTransfer{}, errors.New("invalid native transfer amount")
 	}
 	return gen.NativeTransfer{BlockNumber: row.BlockNumber, BlockHash: common.BytesToHash(row.BlockHash).Hex(), TransactionHash: common.BytesToHash(row.TransactionHash).Hex(), TransactionIndex: strconv.FormatInt(row.TransactionIndex, 10), LogIndex: strconv.FormatInt(row.LogIndex, 10), From: common.BytesToAddress(row.FromAddress).Hex(), To: common.BytesToAddress(row.ToAddress).Hex(), Amount: row.Amount, Timestamp: date}, nil
