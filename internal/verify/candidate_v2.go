@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -172,7 +173,7 @@ func extractCandidatesV2WithInput(
 	}
 	originalNames := sortedKeys(original)
 	modifiedNames := sortedKeys(modified)
-	if !equalStrings(originalNames, modifiedNames) {
+	if !slices.Equal(originalNames, modifiedNames) {
 		return nil, errors.New("dual compilation changed the candidate set")
 	}
 	originalBases, err := compilerLinearizedBaseContracts(originalOutput)
@@ -183,7 +184,7 @@ func extractCandidatesV2WithInput(
 	if err != nil {
 		return nil, err
 	}
-	if !equalStringSlicesByKey(originalBases, modifiedBases) {
+	if !maps.EqualFunc(originalBases, modifiedBases, slices.Equal[[]string]) {
 		return nil, errors.New("dual compilation changed contract inheritance")
 	}
 	originalImmutables, err := compilerImmutableVariables(originalOutput)
@@ -348,19 +349,6 @@ func compilerLinearizedBaseContracts(output json.RawMessage) (map[string][]strin
 		result[definition.file+":"+definition.node.Name] = bases
 	}
 	return result, nil
-}
-
-func equalStringSlicesByKey(left, right map[string][]string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for key, values := range left {
-		other, exists := right[key]
-		if !exists || !equalStrings(values, other) {
-			return false
-		}
-	}
-	return true
 }
 
 func compilerImmutableVariables(output json.RawMessage) (map[string]map[string]string, error) {
@@ -862,16 +850,4 @@ func stringOrEmpty(value json.RawMessage) json.RawMessage {
 		return encoded
 	}
 	return json.RawMessage(`""`)
-}
-
-func equalStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }

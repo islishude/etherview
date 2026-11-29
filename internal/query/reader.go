@@ -2,6 +2,7 @@
 package query
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -194,7 +195,7 @@ func (r *PostgresReader) status(
 		return publicquery.StatusSnapshot{}, errors.New("core coverage and checkpoint presence differ")
 	}
 	if contiguousEnd.Valid {
-		if len(contiguousHash) != 32 || len(checkpointHash) != 32 || !equalBytes(contiguousHash, checkpointHash) {
+		if len(contiguousHash) != 32 || len(checkpointHash) != 32 || !bytes.Equal(contiguousHash, checkpointHash) {
 			return publicquery.StatusSnapshot{}, errors.New("core coverage and checkpoint identities differ")
 		}
 		indexed, err := parseDecimalUint64(contiguousEnd.String)
@@ -751,18 +752,6 @@ func decodeHashBytes(value []byte) (common.Hash, error) {
 		return common.Hash{}, fmt.Errorf("database hash has %d bytes, expected 32", len(value))
 	}
 	return common.BytesToHash(value), nil
-}
-
-func equalBytes(left, right []byte) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func (r *PostgresReader) currentCompleteness() gen.Completeness {

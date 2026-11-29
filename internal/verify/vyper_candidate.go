@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -111,7 +112,7 @@ func extractVyperCandidates(firstOutput, secondOutput json.RawMessage, version s
 		return nil, err
 	}
 	names := sortedKeys(first)
-	if !equalStrings(names, sortedKeys(second)) || len(names) != 1 {
+	if !slices.Equal(names, sortedKeys(second)) || len(names) != 1 {
 		return nil, errCompilerOutputMalformed
 	}
 	var result []CandidateArtifact

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -74,7 +75,7 @@ func TestDerivedJournalPayloadIsStableAndControlled(t *testing.T) {
 			}
 			if payload.Rollback.Operation != "set_canonical" || payload.Rollback.Canonical ||
 				payload.Replay.Operation != "set_canonical" || !payload.Replay.Canonical ||
-				!slicesEqual(payload.Rollback.Relations, test.relations) || !slicesEqual(payload.Replay.Relations, test.relations) {
+				!slices.Equal(payload.Rollback.Relations, test.relations) || !slices.Equal(payload.Replay.Relations, test.relations) {
 				t.Fatalf("payload transitions = %+v", payload)
 			}
 			for _, forbidden := range []string{"opcode", "raw_trace", "details", "rpc", "calldata"} {
@@ -152,16 +153,4 @@ func TestStatsJournalFailureRollsBackStageTransaction(t *testing.T) {
 		t.Fatalf("derived=%d stage=%d journal=%d commits=%d rollbacks=%d",
 			derivedWrites.Load(), stageWrites.Load(), journalWrites.Load(), commits.Load(), rollbacks.Load())
 	}
-}
-
-func slicesEqual(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }

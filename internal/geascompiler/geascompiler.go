@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -213,19 +214,7 @@ var _ fs.ReadFileFS = (*sourceFilesystem)(nil)
 
 func (response Response) Equal(other Response) bool {
 	return response.Schema == other.Schema && response.Successful == other.Successful &&
-		response.Bytecode == other.Bytecode && slicesEqual(response.Sources, other.Sources)
-}
-
-func slicesEqual(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
+		response.Bytecode == other.Bytecode && slices.Equal(response.Sources, other.Sources)
 }
 
 func (response Response) Validate(request Request) error {
