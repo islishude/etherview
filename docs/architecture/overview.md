@@ -40,6 +40,17 @@ on the writer. Verification workers own compiler execution; API processes admit
 and read jobs. Compiler catalogs, metadata sources and payment facilitators have
 separate bounded external-service contracts.
 
+### Companion executables and delivery surfaces
+
+| Entry point                  | Responsibility and direction of dependency                                                                                                                                                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cmd/etherview`              | CLI and deployment entry point for the explorer. Role builders assemble the same components for individual roles and `all`. Operator commands use the configured chain and database.                                                                        |
+| `cmd/x402facilitator`        | Separate payment service. Explorer billing calls its authenticated HTTP interface. The facilitator owns its settlement journal, network selection, payment-chain RPC and signer. See [accounts and billing](billing.md#standalone-multi-chain-facilitator). |
+| `compiler/`                  | Builds the solc-js and Python WASM executors and Geas helper used by verification workers. Compiler identity, input and output checks belong to [verification](verification.md#compiler-identity-and-isolation).                                            |
+| `deploy/` and `compose.yaml` | Production packaging, role configuration and service topology. The [runbook](../operations.md) owns operator procedures.                                                                                                                                    |
+| `preview/` and `e2e/`        | Preview owns its disposable chains and fixtures. E2E runners provision isolated databases or node topologies and exercise public behavior. The [testing guide](../testing.md) routes each property to its acceptance gate.                                  |
+| `tools/`                     | The standalone genesis verifier checks an operator artifact. The Safe manifest generator produces the fingerprint data consumed by enrichment. Neither runs in the explorer's request path.                                                                 |
+
 ## Code dependencies and state ownership
 
 An arrow in this graph means “imports”. The runtime graph above shows the
