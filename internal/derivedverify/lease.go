@@ -7,6 +7,30 @@ import (
 	"time"
 )
 
+type leasedWork[L any] interface {
+	claim(context.Context) (L, bool, error)
+	renew(context.Context, L) error
+	processLease(context.Context, *leaseHeartbeatGuard, L) error
+}
+
+func processOneLease[L any](ctx context.Context, duration time.Duration, observer Observer, worker leasedWork[L]) (bool, error) {
+	lease, found, err := worker.claim(ctx)
+	if err != nil || !found {
+		return found, err
+	}
+	err = runWithLeaseHeartbeat(
+		ctx, duration,
+		func(renewContext context.Context) error {
+			return worker.renew(renewContext, lease)
+		},
+		observer,
+		func(operationContext context.Context, guard *leaseHeartbeatGuard) error {
+			return worker.processLease(operationContext, guard, lease)
+		},
+	)
+	return true, err
+}
+
 type leaseHeartbeatGuard struct {
 	mu       sync.Mutex
 	lost     error

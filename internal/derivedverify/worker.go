@@ -78,8 +78,12 @@ func NewWorker(db dbaccess.Database, publisher Publisher, options Options) (*Wor
 func (worker *Worker) Name() string { return "factory-derived-verification-worker" }
 
 func (worker *Worker) Run(ctx context.Context) error {
+	return runWorker(ctx, worker.options.PollInterval, worker.ProcessOne)
+}
+
+func runWorker(ctx context.Context, interval time.Duration, processOne func(context.Context) (bool, error)) error {
 	for {
-		found, err := worker.ProcessOne(ctx)
+		found, err := processOne(ctx)
 		if err != nil && ctx.Err() == nil {
 			return err
 		}
@@ -87,7 +91,7 @@ func (worker *Worker) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if !found {
-			if err := polling.Delay(ctx, worker.options.PollInterval); err != nil {
+			if err := polling.Delay(ctx, interval); err != nil {
 				return err
 			}
 		}
@@ -122,21 +126,7 @@ type traceCandidate struct {
 }
 
 func (worker *Worker) ProcessOne(ctx context.Context) (bool, error) {
-	lease, found, err := worker.claim(ctx)
-	if err != nil || !found {
-		return found, err
-	}
-	err = runWithLeaseHeartbeat(
-		ctx, worker.options.LeaseDuration,
-		func(renewContext context.Context) error {
-			return worker.renew(renewContext, lease)
-		},
-		worker.options.Observer,
-		func(operationContext context.Context, guard *leaseHeartbeatGuard) error {
-			return worker.processLease(operationContext, guard, lease)
-		},
-	)
-	return true, err
+	return processOneLease(ctx, worker.options.LeaseDuration, worker.options.Observer, worker)
 }
 
 func (worker *Worker) processLease(

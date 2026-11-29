@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
-	"github.com/islishude/etherview/internal/polling"
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/google/uuid"
@@ -51,20 +50,7 @@ func NewForwardWorker(db dbaccess.Database, options ForwardOptions) (*ForwardWor
 func (worker *ForwardWorker) Name() string { return "factory-derived-forward-worker" }
 
 func (worker *ForwardWorker) Run(ctx context.Context) error {
-	for {
-		found, err := worker.ProcessOne(ctx)
-		if err != nil && ctx.Err() == nil {
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !found {
-			if err := polling.Delay(ctx, worker.options.PollInterval); err != nil {
-				return err
-			}
-		}
-	}
+	return runWorker(ctx, worker.options.PollInterval, worker.ProcessOne)
 }
 
 type forwardLease struct {
@@ -80,21 +66,7 @@ type forwardLease struct {
 }
 
 func (worker *ForwardWorker) ProcessOne(ctx context.Context) (bool, error) {
-	lease, found, err := worker.claim(ctx)
-	if err != nil || !found {
-		return found, err
-	}
-	err = runWithLeaseHeartbeat(
-		ctx, worker.options.LeaseDuration,
-		func(renewContext context.Context) error {
-			return worker.renew(renewContext, lease)
-		},
-		worker.options.Observer,
-		func(operationContext context.Context, guard *leaseHeartbeatGuard) error {
-			return worker.processLease(operationContext, guard, lease)
-		},
-	)
-	return true, err
+	return processOneLease(ctx, worker.options.LeaseDuration, worker.options.Observer, worker)
 }
 
 func (worker *ForwardWorker) processLease(
