@@ -1,6 +1,6 @@
 # P80 — Architecture consolidation
 
-Status: `in_progress`
+Status: `done`
 
 ## Outcome
 
@@ -11,13 +11,13 @@ The [development guide](../development.md) routes changes to source contracts.
 
 ## Work Items
 
-| ID      | Status      | Depends on | Deliverable                                                                                                                         | Verification                                                                                         |
-| ------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| P80-T01 | done        | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                                     |
-| P80-T02 | done        | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                                     |
-| P80-T03 | done        | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration                    |
-| P80-T04 | done        | P80-T02    | Extract the fork-bound ABI decoder and migrate all readers, workers and selector indexing                                           | Decoder corpus, caller regressions, PostgreSQL and dependency checks                                 |
-| P80-T05 | in_progress | P80-T04    | Reconcile remaining duplicated production rules across the explorer, browser and verification adapters                              | Compare caller contracts, run focused regressions and verify the relevant build and dependency gates |
+| ID      | Status | Depends on | Deliverable                                                                                                                         | Verification                                                                                         |
+| ------- | ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| P80-T01 | done   | P00        | Consolidate stored billing usage conversion, execution-revert classification and compatibility address presentation                 | Typed row conversions, package regressions and source/lint gates                                     |
+| P80-T02 | done   | P00        | Inspect remaining runtime, browser and tooling dependencies, migrate confirmed duplicate contracts and record retained differences  | Production import graph, boundary tests and affected build gates                                     |
+| P80-T03 | done   | P00        | Bind unsigned Go values to PostgreSQL NUMERIC through one exact codec across readers, workers and configuration-bound chain queries | Full-range codec regression, Go package checks and managed PostgreSQL integration                    |
+| P80-T04 | done   | P80-T02    | Extract the fork-bound ABI decoder and migrate all readers, workers and selector indexing                                           | Decoder corpus, caller regressions, PostgreSQL and dependency checks                                 |
+| P80-T05 | done   | P80-T04    | Reconcile remaining duplicated production rules across the explorer, browser and verification adapters                              | Compare caller contracts, run focused regressions and verify the relevant build and dependency gates |
 
 ## Consolidation inventory
 
@@ -92,3 +92,8 @@ None.
   failed before the import rule and passed afterward. The full quality gate and
   managed PostgreSQL race suite passed. A separate database run exercised both
   derived-verification workers after their final migration.
+  All 282 embedded Chromium cases passed. The final image passed fresh schema
+  migration, restart/reorg recovery and x402 settlement in both runtime layouts.
+  Hardhat, automatic source discovery and Vyper passed both layouts. Hardhat
+  and Vyper wrote matching topology results for the same image after cleanup.
+  These are local acceptance results. P70 retains the production release gates.
