@@ -1,4 +1,4 @@
-import type { Translate } from "@/i18n/labels";
+import { stageStateLabel } from "@/i18n/labels";
 import { Pagination } from "@/components/ui/pagination";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -177,7 +177,7 @@ function PendingSnapshotSummary({ meta, locale }: { meta: PendingMeta; locale: s
             variant="status"
             className={`availability ${meta.capability === "complete" ? "yes" : "no"}`}
           >
-            {pendingStateLabel(meta.capability, t)}
+            {stageStateLabel(meta.capability, t)}
           </Badge>
         </div>
         <dl className="pending-snapshot-grid">
@@ -361,21 +361,6 @@ function PendingUnavailablePanel({
       </div>
     </section>
   );
-}
-
-function pendingStateLabel(value: string, t: Translate): string {
-  switch (value) {
-    case "complete":
-      return t("stageState.complete");
-    case "pending":
-      return t("stageState.pending");
-    case "unavailable":
-      return t("stageState.unavailable");
-    case "failed":
-      return t("stageState.failed");
-    default:
-      return value;
-  }
 }
 
 function pendingUnavailableDetails(details: unknown): {
