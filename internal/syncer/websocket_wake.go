@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/islishude/etherview/internal/polling"
 )
 
 const (
@@ -145,7 +146,7 @@ func NewHeadWake(urls []string, options HeadWakeOptions) (*HeadWake, error) {
 		wake.jitter = boundedWakeJitter
 	}
 	if wake.wait == nil {
-		wake.wait = waitWakeRetry
+		wake.wait = polling.Delay
 	}
 	return wake, nil
 }
@@ -358,17 +359,6 @@ func boundedWakeJitter(base, maximum time.Duration) time.Duration {
 		return maximum
 	}
 	return delay
-}
-
-func waitWakeRetry(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 type coderWakeDialer struct{}

@@ -11,6 +11,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -167,7 +168,7 @@ func (housekeeper *CatalogHousekeeper) Run(ctx context.Context) error {
 	retry := housekeeper.options.RetryInterval
 	for {
 		if delay > 0 {
-			if err := waitForContext(ctx, delay); err != nil {
+			if err := polling.Delay(ctx, delay); err != nil {
 				return err
 			}
 		}

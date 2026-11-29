@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/islishude/etherview/internal/polling"
 )
 
 type catalogRefreshStore interface {
@@ -47,7 +49,7 @@ func (refresher *CatalogRefresher) Name() string {
 func (refresher *CatalogRefresher) Run(ctx context.Context) error {
 	for {
 		delay := refresher.refreshDelay(ctx)
-		if err := waitForContext(ctx, delay); err != nil {
+		if err := polling.Delay(ctx, delay); err != nil {
 			return err
 		}
 	}

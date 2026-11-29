@@ -12,6 +12,7 @@ import (
 	"github.com/islishude/etherview/internal/billing"
 	"github.com/islishude/etherview/internal/components"
 	"github.com/islishude/etherview/internal/config"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/islishude/etherview/internal/userauth"
 )
 
@@ -126,14 +127,7 @@ func waitForHousekeeping(ctx context.Context, delay time.Duration) error {
 	if delay <= 0 {
 		return nil
 	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return polling.Delay(ctx, delay)
 }
 
 func registerAuthBillingHousekeepers(

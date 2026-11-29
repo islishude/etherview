@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/polling"
 	pgx "github.com/jackc/pgx/v5"
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
@@ -423,12 +424,8 @@ func (importer *Importer) withRemoteSourceLock(
 			return fmt.Errorf("lock genesis remote source: %w", err)
 		}
 		if !locked {
-			timer := time.NewTimer(importer.pollInterval)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if err := polling.Delay(ctx, importer.pollInterval); err != nil {
+				return err
 			}
 		}
 	}

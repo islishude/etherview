@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/polling"
 )
 
 func transientRPCProbe(err error) bool {
@@ -28,12 +29,8 @@ func (*rpcRecovery) Name() string { return "rpc-recovery" }
 func (r *rpcRecovery) Run(ctx context.Context) error {
 	delay := 5 * time.Second
 	for {
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := polling.Delay(ctx, delay); err != nil {
+			return err
 		}
 		if err := r.runOnce(ctx); err != nil {
 			return err

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/nats-io/nats.go"
 )
 
@@ -159,7 +160,7 @@ func (wake *NATSWake) Run(ctx context.Context) error {
 		connection, err := wake.connect()
 		if err != nil {
 			wake.logFailure(ctx, "optional NATS connect failed; PostgreSQL polling remains active", err)
-			if err := waitOptional(ctx, wake.reconnectWait); err != nil {
+			if err := polling.Delay(ctx, wake.reconnectWait); err != nil {
 				return err
 			}
 			continue
@@ -233,16 +234,5 @@ func (wake *NATSWake) logFailure(ctx context.Context, message string, err error)
 			"event", "optional_adapter_degraded", "component", wake.Name(),
 			"adapter", "nats", "operation", operation, "fallback", "postgresql_poll",
 			"error_code", code, "error_type", fmt.Sprintf("%T", err))
-	}
-}
-
-func waitOptional(ctx context.Context, duration time.Duration) error {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
 }

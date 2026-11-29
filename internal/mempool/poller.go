@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/polling"
 )
 
 const maximumUint256Bits = 256
@@ -152,12 +153,8 @@ func (poller *Poller) Run(ctx context.Context) error {
 			)
 			poller.lastFailureCode = ""
 		}
-		timer := time.NewTimer(poller.options.PollInterval)
-		select {
-		case <-ctx.Done():
-			stopTimer(timer)
-			return ctx.Err()
-		case <-timer.C:
+		if err := polling.Delay(ctx, poller.options.PollInterval); err != nil {
+			return err
 		}
 	}
 }
@@ -404,14 +401,4 @@ func pollErrorCode(err error) string {
 		return cycleErr.code
 	}
 	return "storage_or_internal_failure"
-}
-
-func stopTimer(timer *time.Timer) {
-	if timer.Stop() {
-		return
-	}
-	select {
-	case <-timer.C:
-	default:
-	}
 }

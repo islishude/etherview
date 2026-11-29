@@ -14,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/chaininput"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/islishude/etherview/internal/stagecontract"
 )
 
@@ -368,7 +369,7 @@ func (worker *Worker) Run(ctx context.Context) error {
 			return err
 		}
 		if !found {
-			if err := waitContextOrWake(ctx, worker.options.PollInterval, worker.options.Wake); err != nil {
+			if err := polling.Wait(ctx, worker.options.PollInterval, worker.options.Wake); err != nil {
 				return err
 			}
 		}
@@ -625,17 +626,4 @@ func (worker *Worker) retryDelay(attempt uint32) time.Duration {
 		return worker.options.RetryMax
 	}
 	return delay
-}
-
-func waitContextOrWake(ctx context.Context, duration time.Duration, wake <-chan struct{}) error {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	case <-wake:
-		return nil
-	}
 }

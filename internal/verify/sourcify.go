@@ -18,6 +18,7 @@ import (
 
 	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/netpolicy"
+	"github.com/islishude/etherview/internal/polling"
 )
 
 const defaultSourcifyBaseURL = "https://sourcify.dev/server"
@@ -357,7 +358,7 @@ func (c *SourcifyClient) RunV2(
 				Successful:     job.ErrorCode == "" && sourcifyJobHasMatch(job.Contract),
 			}, nil
 		}
-		if err := waitForContext(ctx, c.pollInterval); err != nil {
+		if err := polling.Delay(ctx, c.pollInterval); err != nil {
 			return SourcifyWorkflowResult{}, err
 		}
 	}
@@ -468,7 +469,7 @@ func (c *SourcifyClient) retry(ctx context.Context, operation func() error) erro
 			return err
 		}
 		if attempt+1 < c.attempts {
-			if waitErr := waitForContext(ctx, c.pollInterval); waitErr != nil {
+			if waitErr := polling.Delay(ctx, c.pollInterval); waitErr != nil {
 				return waitErr
 			}
 		}

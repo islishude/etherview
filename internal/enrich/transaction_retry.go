@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -29,12 +30,8 @@ func retryAbortedQueueTransaction(ctx context.Context, transition func() error) 
 		// Jitter keeps concurrent replicas from retrying the same lock cycle in
 		// step. Neither a transaction nor a heartbeat guard survives this wait.
 		delay := (25 * time.Millisecond) << attempt
-		timer := time.NewTimer(delay + time.Duration(rand.Int64N(int64(delay))))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := polling.Delay(ctx, delay+time.Duration(rand.Int64N(int64(delay)))); err != nil {
+			return err
 		}
 	}
 	panic("unreachable queue transaction retry")

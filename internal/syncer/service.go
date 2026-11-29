@@ -18,6 +18,7 @@ import (
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/events"
 	"github.com/islishude/etherview/internal/indexer"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/islishude/etherview/internal/store"
 )
 
@@ -243,7 +244,7 @@ func (s *Service) runLive(ctx context.Context, backfillWake chan<- struct{}) err
 				"latest_block", strconv.FormatUint(s.latest.Load(), 10),
 				"error_code", cycleErrorCode(err), "error_type", fmt.Sprintf("%T", err))
 		}
-		if err := s.waitLive(ctx); err != nil {
+		if err := polling.Wait(ctx, s.pollInterval(), s.Wake); err != nil {
 			return err
 		}
 	}
@@ -270,7 +271,7 @@ func (s *Service) runBackfill(ctx context.Context, wake <-chan struct{}, owner s
 		if didWork && err == nil {
 			continue
 		}
-		if err := s.waitBackfill(ctx, wake); err != nil {
+		if err := polling.Wait(ctx, s.pollInterval(), wake); err != nil {
 			return err
 		}
 	}
@@ -865,42 +866,6 @@ func (s *Service) notifyBackfill(wake chan<- struct{}) {
 		default:
 			return
 		}
-	}
-}
-
-func (s *Service) waitLive(ctx context.Context) error {
-	timer := time.NewTimer(s.pollInterval())
-	defer stopTimer(timer)
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	case <-s.Wake:
-		return nil
-	}
-}
-
-func (s *Service) waitBackfill(ctx context.Context, wake <-chan struct{}) error {
-	timer := time.NewTimer(s.pollInterval())
-	defer stopTimer(timer)
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	case <-wake:
-		return nil
-	}
-}
-
-func stopTimer(timer *time.Timer) {
-	if timer.Stop() {
-		return
-	}
-	select {
-	case <-timer.C:
-	default:
 	}
 }
 

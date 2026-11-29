@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/polling"
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/google/uuid"
@@ -59,12 +60,8 @@ func (worker *ForwardWorker) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if !found {
-			timer := time.NewTimer(worker.options.PollInterval)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if err := polling.Delay(ctx, worker.options.PollInterval); err != nil {
+				return err
 			}
 		}
 	}

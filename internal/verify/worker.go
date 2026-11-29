@@ -12,6 +12,7 @@ import (
 	"time"
 
 	vyper "github.com/islishude/etherview/compiler/vyper"
+	"github.com/islishude/etherview/internal/polling"
 
 	"github.com/islishude/etherview/internal/geascompiler"
 )
@@ -125,14 +126,8 @@ func (worker *Worker) Run(ctx context.Context) error {
 			return err
 		}
 		if !found || leaseLost {
-			timer := time.NewTimer(worker.options.PollInterval)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-worker.options.Wake:
-				timer.Stop()
-			case <-timer.C:
+			if err := polling.Wait(ctx, worker.options.PollInterval, worker.options.Wake); err != nil {
+				return err
 			}
 		}
 	}
@@ -664,14 +659,7 @@ func (worker *Worker) waitForCompilerRetry(
 	_, err := runWithLeaseHeartbeat(
 		ctx, worker, lease,
 		func(operationContext context.Context) (struct{}, error) {
-			timer := time.NewTimer(delay)
-			defer timer.Stop()
-			select {
-			case <-operationContext.Done():
-				return struct{}{}, operationContext.Err()
-			case <-timer.C:
-				return struct{}{}, nil
-			}
+			return struct{}{}, polling.Delay(operationContext, delay)
 		},
 	)
 	return err
@@ -811,17 +799,6 @@ func (worker *Worker) observe(
 			Job: lease.Job, Result: result, Outcome: outcome, ErrorCode: code,
 			Duration: time.Since(lease.startedAt),
 		})
-	}
-}
-
-func waitForContext(ctx context.Context, duration time.Duration) error {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
 }
 

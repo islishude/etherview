@@ -9,6 +9,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/polling"
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -106,12 +107,8 @@ func (locker *PostgresCompilerCacheInstallLocker) acquire(
 			return conn, nil
 		}
 		conn.Release()
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		if err := polling.Delay(ctx, delay); err != nil {
+			return nil, err
 		}
 	}
 }

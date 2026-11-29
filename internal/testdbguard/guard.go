@@ -9,6 +9,7 @@ import (
 	"time"
 
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -207,12 +208,8 @@ func (g *Guard) finish(ctx context.Context) error {
 				return nil
 			}
 		}
-		timer := time.NewTimer(g.interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if err := polling.Delay(ctx, g.interval); err != nil {
 			return errors.New("deadlock guard: incomplete after cancellation")
-		case <-timer.C:
 		}
 	}
 }

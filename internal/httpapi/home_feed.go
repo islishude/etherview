@@ -12,6 +12,7 @@ import (
 
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/events"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/islishude/etherview/internal/publicquery"
 )
 
@@ -115,14 +116,8 @@ func (feed *HomeFeed) Run(ctx context.Context) error {
 			"error_type", fmt.Sprintf("%T", err),
 			"retry_in_ms", backoff.Milliseconds(),
 		)
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return ctx.Err()
-		case <-timer.C:
+		if err := polling.Delay(ctx, backoff); err != nil {
+			return err
 		}
 		backoff = min(backoff*2, feed.maximumBackoff)
 	}

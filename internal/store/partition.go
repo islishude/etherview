@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/polling"
 	pgx "github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -533,12 +534,8 @@ func lockPartitionTables(
 		if rollbackErr != nil {
 			return fmt.Errorf("release partial partition table locks: %w", rollbackErr)
 		}
-		timer := time.NewTimer(50 * time.Millisecond)
-		select {
-		case <-lockCtx.Done():
-			timer.Stop()
-			return fmt.Errorf("wait for partition table locks: %w", lockCtx.Err())
-		case <-timer.C:
+		if err := polling.Delay(lockCtx, 50*time.Millisecond); err != nil {
+			return fmt.Errorf("wait for partition table locks: %w", err)
 		}
 	}
 }

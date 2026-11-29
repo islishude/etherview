@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/islishude/etherview/internal/accelerator"
 	"github.com/islishude/etherview/internal/auth"
@@ -19,6 +18,7 @@ import (
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/mempool"
 	"github.com/islishude/etherview/internal/observability"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/islishude/etherview/internal/stagecontract"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/syncer"
@@ -153,10 +153,8 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		chainID := strconv.FormatUint(cfg.Chain.ID, 10)
 		identity, err := store.ReadChainIdentity(ctx, db, chainID)
 		for errors.Is(err, store.ErrChainUninitialized) {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(cfg.Runtime.PollInterval):
+			if waitErr := polling.Delay(ctx, cfg.Runtime.PollInterval); waitErr != nil {
+				return waitErr
 			}
 			identity, err = store.ReadChainIdentity(ctx, db, chainID)
 		}

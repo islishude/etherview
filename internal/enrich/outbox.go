@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/polling"
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -170,7 +171,7 @@ func (dispatcher *OutboxDispatcher) Run(ctx context.Context) error {
 			return err
 		}
 		if result.State == OutboxIdle {
-			if err := waitContextOrWake(ctx, dispatcher.options.PollInterval, dispatcher.options.Wake); err != nil {
+			if err := polling.Wait(ctx, dispatcher.options.PollInterval, dispatcher.options.Wake); err != nil {
 				return err
 			}
 		} else {

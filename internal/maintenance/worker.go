@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/islishude/etherview/internal/polling"
 )
 
 type WorkerOptions struct {
@@ -98,7 +100,7 @@ func (worker *Worker) Run(ctx context.Context) error {
 			return err
 		}
 		if !found {
-			if err := waitForContext(ctx, worker.options.PollInterval); err != nil {
+			if err := polling.Delay(ctx, worker.options.PollInterval); err != nil {
 				return err
 			}
 		}
@@ -206,16 +208,5 @@ func (worker *Worker) execute(ctx context.Context, lease Lease) (err error) {
 		return executor.Reindex(ctx, request)
 	default:
 		return fmt.Errorf("%w: unsupported operation %q", ErrInvalidRequest, request.Operation)
-	}
-}
-
-func waitForContext(ctx context.Context, duration time.Duration) error {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
 }

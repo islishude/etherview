@@ -13,6 +13,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/polling"
 	pgx "github.com/jackc/pgx/v5"
 )
 
@@ -81,12 +82,8 @@ func (worker *RollupWorker) Run(ctx context.Context) error {
 	delay := time.Duration(0)
 	for {
 		if delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if err := polling.Delay(ctx, delay); err != nil {
+				return err
 			}
 		}
 		result, err := worker.RunOnce(ctx)

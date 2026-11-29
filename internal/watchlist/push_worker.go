@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/polling"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -43,11 +44,8 @@ func (w *PushWorker) Run(ctx context.Context) error {
 		if e := w.lead(ctx); e != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "browser push temporarily unavailable", "error_code", "browser_push_unavailable")
 		}
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
+		if err := polling.Delay(ctx, time.Second); err != nil {
+			return err
 		}
 	}
 	return ctx.Err()
