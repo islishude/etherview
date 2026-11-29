@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +16,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const (
@@ -354,8 +355,8 @@ func (message *outboxMessage) decode() error {
 	if err != nil {
 		return fmt.Errorf("decode core outbox block hash: %w", err)
 	}
-	number, err := strconv.ParseUint(payload.BlockNumber, 10, 64)
-	if err != nil || strconv.FormatUint(number, 10) != payload.BlockNumber {
+	number, err := decimal.ParseUint64(payload.BlockNumber)
+	if err != nil {
 		return errors.New("decode core outbox block number: not a canonical uint64")
 	}
 	if !strings.EqualFold(message.MessageKey, hash.String()) {

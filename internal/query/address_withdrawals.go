@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -164,8 +164,8 @@ func (r *PostgresReader) AddressWithdrawals(
 }
 
 func canonicalUint64(value, field string) (uint64, error) {
-	parsed, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || strconv.FormatUint(parsed, 10) != value {
+	parsed, err := decimal.ParseUint64(value)
+	if err != nil {
 		return 0, fmt.Errorf("stored %s is malformed", field)
 	}
 	return parsed, nil

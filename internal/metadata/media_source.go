@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -15,6 +14,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 var (
@@ -146,8 +147,8 @@ func (source *PostgresImageSource) SelectNFTImage(ctx context.Context, address c
 		if len(uri) > MaxSourceURIBytes || strings.IndexFunc(uri, unicode.IsControl) >= 0 {
 			return NFTImageSelection{}, ErrMediaSourceUnsafe
 		}
-		height, err := strconv.ParseUint(blockNumber, 10, 64)
-		if err != nil || strconv.FormatUint(height, 10) != blockNumber {
+		height, err := decimal.ParseUint64(blockNumber)
+		if err != nil {
 			return NFTImageSelection{}, errors.New("select canonical NFT media: invalid block number")
 		}
 		if len(blockHash) != common.HashLength {

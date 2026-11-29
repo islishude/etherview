@@ -12,6 +12,7 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/maintenance"
 	"github.com/jackc/pgx/v5"
@@ -283,8 +284,8 @@ func normalizeLabelKey(kind, key string) (string, string, error) {
 			key = strings.ToLower(hash.String())
 			break
 		}
-		height, err := strconv.ParseUint(key, 10, 64)
-		if err != nil || strconv.FormatUint(height, 10) != key {
+		_, err := decimal.ParseUint64(key)
+		if err != nil {
 			return "", "", errors.New("block label key must be a canonical uint64 height or 32-byte hash")
 		}
 	}

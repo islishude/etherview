@@ -16,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chaininput"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ethrpc"
 )
 
@@ -357,8 +358,8 @@ func decodeSourceString(output []byte, maximum int) (string, bool) {
 }
 
 func parseSourceBlockNumber(value string) (uint64, error) {
-	parsed, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || strconv.FormatUint(parsed, 10) != value {
+	parsed, err := decimal.ParseUint64(value)
+	if err != nil {
 		return 0, errors.New("NFT metadata candidate block number is not a canonical uint64")
 	}
 	return parsed, nil

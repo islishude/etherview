@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -665,8 +666,8 @@ func decodePayload(payload []byte, maxAttempts int64) (NFTRequest, error) {
 	if err := decoder.Decode(&stored); err != nil {
 		return NFTRequest{}, err
 	}
-	blockNumber, err := strconv.ParseUint(stored.BlockNumber, 10, 64)
-	if err != nil || strconv.FormatUint(blockNumber, 10) != stored.BlockNumber {
+	blockNumber, err := decimal.ParseUint64(stored.BlockNumber)
+	if err != nil {
 		return NFTRequest{}, errors.New("metadata job block number is not a canonical uint64")
 	}
 	address, err := ethrpc.ParseAddress(stored.Token)

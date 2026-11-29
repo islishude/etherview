@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const defaultSourcifyBaseURL = "https://sourcify.dev/server"
@@ -474,8 +476,8 @@ func (c *SourcifyClient) retry(ctx context.Context, operation func() error) erro
 }
 
 func canonicalChainID(value string) bool {
-	parsed, err := strconv.ParseUint(value, 10, 64)
-	return err == nil && parsed > 0 && strconv.FormatUint(parsed, 10) == value
+	parsed, err := decimal.ParseUint64(value)
+	return err == nil && parsed > 0
 }
 
 func (c *SourcifyClient) Lookup(ctx context.Context, chainID uint64, address string) (SourcifyContract, error) {
@@ -1019,8 +1021,8 @@ func validContractIdentifier(value string) bool {
 }
 
 func canonicalUint64(value string) bool {
-	parsed, err := strconv.ParseUint(value, 10, 64)
-	return err == nil && strconv.FormatUint(parsed, 10) == value
+	_, err := decimal.ParseUint64(value)
+	return err == nil
 }
 
 func unsafeSourcifyPath(value string) bool {

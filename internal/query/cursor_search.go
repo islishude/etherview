@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ensread"
 	"sort"
-	"strconv"
 	"strings"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -423,7 +423,7 @@ func normalizeSearchResult(
 	case gen.SearchResultKindBlock:
 		if hash, err := ethrpc.ParseHash(key); err == nil {
 			key = strings.ToLower(hash.String())
-		} else if height, parseErr := parseDecimalUint64(key); parseErr != nil || strconv.FormatUint(height, 10) != key {
+		} else if _, parseErr := decimal.ParseUint64(key); parseErr != nil {
 			return gen.SearchResult{}, errors.New("database returned invalid block search key")
 		}
 	case gen.SearchResultKindTransaction, gen.SearchResultKindUserOperation:

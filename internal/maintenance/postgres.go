@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +15,8 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const (
@@ -85,12 +86,12 @@ type claimCandidate struct {
 }
 
 func (candidate claimCandidate) request() (Request, error) {
-	fromBlock, err := strconv.ParseUint(candidate.fromBlock, 10, 64)
-	if err != nil || strconv.FormatUint(fromBlock, 10) != candidate.fromBlock {
+	fromBlock, err := decimal.ParseUint64(candidate.fromBlock)
+	if err != nil {
 		return Request{}, fmt.Errorf("%w: from_block is not a canonical uint64", ErrInvalidRequest)
 	}
-	toBlock, err := strconv.ParseUint(candidate.toBlock, 10, 64)
-	if err != nil || strconv.FormatUint(toBlock, 10) != candidate.toBlock {
+	toBlock, err := decimal.ParseUint64(candidate.toBlock)
+	if err != nil {
 		return Request{}, fmt.Errorf("%w: to_block is not a canonical uint64", ErrInvalidRequest)
 	}
 	request := Request{
@@ -453,8 +454,8 @@ func finalizedViolation(request Request, finalized pgtype.Text) (error, error) {
 	if request.AllowFinalized || !finalized.Valid {
 		return nil, nil
 	}
-	height, err := strconv.ParseUint(finalized.String, 10, 64)
-	if err != nil || strconv.FormatUint(height, 10) != finalized.String {
+	height, err := decimal.ParseUint64(finalized.String)
+	if err != nil {
 		return nil, errors.New("stored finalized height is not a canonical uint64")
 	}
 	if request.FromBlock > height {

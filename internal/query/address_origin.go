@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
@@ -117,8 +117,8 @@ func (r *PostgresReader) AddressOrigin(
 		return gen.AddressOrigin{}, fmt.Errorf("query address origin: %w", err)
 	}
 	if !notFound {
-		coverageEnd, err = strconv.ParseUint(candidateBlock, 10, 64)
-		if err != nil || strconv.FormatUint(coverageEnd, 10) != candidateBlock ||
+		coverageEnd, err = decimal.ParseUint64(candidateBlock)
+		if err != nil ||
 			coverageEnd > referenceNumber {
 			return gen.AddressOrigin{}, errors.New("stored address origin block is malformed")
 		}
@@ -173,8 +173,7 @@ func (r *PostgresReader) AddressOrigin(
 		result.Kind = gen.AddressOriginKind(originKind)
 		result.BlockHash = &blockHash
 		if withdrawalIndex.Valid {
-			index, parseErr := parseDecimalUint64(withdrawalIndex.String)
-			if parseErr != nil || strconv.FormatUint(index, 10) != withdrawalIndex.String {
+			if _, parseErr := decimal.ParseUint64(withdrawalIndex.String); parseErr != nil {
 				return gen.AddressOrigin{}, errors.New("stored withdrawal origin index is malformed")
 			}
 			quantity := gen.Quantity(withdrawalIndex.String)

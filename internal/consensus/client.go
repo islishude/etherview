@@ -17,6 +17,7 @@ import (
 	beacontypes "github.com/ethereum/go-ethereum/beacon/types"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/config"
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 type Error struct {
@@ -346,8 +347,8 @@ func decodeBlock(raw json.RawMessage, header beacontypes.Header, root string, ne
 }
 
 func quantity(v string) (uint64, error) {
-	n, err := strconv.ParseUint(v, 10, 64)
-	if err != nil || strconv.FormatUint(n, 10) != v {
+	n, err := decimal.ParseUint64(v)
+	if err != nil {
 		return 0, failure("beacon_quantity")
 	}
 	return n, nil

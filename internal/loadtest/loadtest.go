@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 const (
@@ -340,26 +342,20 @@ func readRuntimeStatus(
 	if envelope.Data == nil || envelope.Data.Status == nil || envelope.Data.Status.CoreReady == nil || envelope.Data.Status.BackfillComplete == nil {
 		return runtimeStatus{}, errors.New("status readiness fields are missing")
 	}
-	var text string
-	if err := json.Unmarshal(envelope.Data.Status.Lag, &text); err != nil ||
-		text == "" || (len(text) > 1 && text[0] == '0') {
-		return runtimeStatus{
-			coreReady:        *envelope.Data.Status.CoreReady,
-			backfillComplete: *envelope.Data.Status.BackfillComplete,
-		}, errors.New("status lag is invalid")
-	}
-	lag, parseErr := strconv.ParseUint(text, 10, 64)
-	if parseErr != nil {
-		return runtimeStatus{
-			coreReady:        *envelope.Data.Status.CoreReady,
-			backfillComplete: *envelope.Data.Status.BackfillComplete,
-		}, errors.New("status lag is invalid")
-	}
-	return runtimeStatus{
-		lag:              lag,
+	status := runtimeStatus{
 		coreReady:        *envelope.Data.Status.CoreReady,
 		backfillComplete: *envelope.Data.Status.BackfillComplete,
-	}, nil
+	}
+	var text string
+	if err := json.Unmarshal(envelope.Data.Status.Lag, &text); err != nil {
+		return status, errors.New("status lag is invalid")
+	}
+	lag, err := decimal.ParseUint64(text)
+	if err != nil {
+		return status, errors.New("status lag is invalid")
+	}
+	status.lag = lag
+	return status, nil
 }
 
 func summarize(cfg Config, startedAt time.Time, elapsed time.Duration, samples []sample, status runtimeStatus) Report {

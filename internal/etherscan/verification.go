@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
@@ -589,8 +590,8 @@ func parseVerificationCompilerSettings(values url.Values, language verify.Langua
 		return settings, err
 	}
 	if runs != "" {
-		parsed, parseErr := strconv.ParseUint(runs, 10, 64)
-		if parseErr != nil || parsed > 1_000_000 || strconv.FormatUint(parsed, 10) != runs {
+		parsed, parseErr := decimal.ParseUint64(runs)
+		if parseErr != nil || parsed > 1_000_000 {
 			return settings, invalidParameter("runs must be between 0 and 1000000")
 		}
 		settings.runsSet, settings.runs = true, parsed

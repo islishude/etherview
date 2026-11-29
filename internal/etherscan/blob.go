@@ -5,27 +5,33 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/url"
-	"strconv"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 var ErrBlobUnavailable = errors.New("blob content unavailable")
 
 func validateBlobParameters(values url.Values) error {
-	raw := values.Get("index")
-	index, err := strconv.ParseUint(raw, 10, 64)
-	if !hashPattern.MatchString(values.Get("blockhash")) || err != nil || strconv.FormatUint(index, 10) != raw {
-		return invalidParameter("invalid blob blockhash or index")
-	}
-	return nil
+	_, err := parseBlobIndex(values)
+	return err
 }
+
+func parseBlobIndex(values url.Values) (uint64, error) {
+	index, err := decimal.ParseUint64(values.Get("index"))
+	if !hashPattern.MatchString(values.Get("blockhash")) || err != nil {
+		return 0, invalidParameter("invalid blob blockhash or index")
+	}
+	return index, nil
+}
+
 func (b *PostgresBackend) blobContent(ctx context.Context, values url.Values) (any, error) {
-	if err := validateBlobParameters(values); err != nil {
+	index, err := parseBlobIndex(values)
+	if err != nil {
 		return nil, err
 	}
 	if b.blobReader == nil {
 		return nil, ErrBlobUnavailable
 	}
-	index, _ := strconv.ParseUint(values.Get("index"), 10, 64)
 	data, err := b.blobReader.BlobContent(ctx, values.Get("blockhash"), index)
 	if err != nil {
 		return nil, ErrBlobUnavailable

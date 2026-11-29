@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/islishude/etherview/internal/api/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/publicquery"
 )
 
@@ -55,8 +56,8 @@ func (h *Handler) blockBlobs(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) blobContent(w http.ResponseWriter, r *http.Request) {
 	hash := r.PathValue("hash")
 	raw := r.PathValue("index")
-	index, err := strconv.ParseUint(raw, 10, 64)
-	if !hashPattern.MatchString(hash) || err != nil || strconv.FormatUint(index, 10) != raw {
+	index, err := decimal.ParseUint64(raw)
+	if !hashPattern.MatchString(hash) || err != nil {
 		h.handleReaderError(w, r, ErrInvalidInput)
 		return
 	}

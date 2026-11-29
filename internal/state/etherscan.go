@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -41,8 +42,8 @@ func (r *Reader) IsCanonical(ctx context.Context, blockNumber, blockHash string)
 	if r == nil || r.Canonical == nil {
 		return false, CapabilityError{Code: "not_configured"}
 	}
-	number, err := strconv.ParseUint(blockNumber, 10, 64)
-	if err != nil || strconv.FormatUint(number, 10) != blockNumber {
+	number, err := decimal.ParseUint64(blockNumber)
+	if err != nil {
 		return false, errors.New("invalid canonical state block number")
 	}
 	hash, err := ethrpc.ParseHash(blockHash)

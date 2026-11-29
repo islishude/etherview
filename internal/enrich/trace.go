@@ -11,6 +11,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+
+	"github.com/islishude/etherview/internal/decimal"
 )
 
 var ErrTraceLimit = errors.New("trace exceeds configured limit")
@@ -505,15 +507,9 @@ func parseTraceWireUint64(raw json.RawMessage) (uint64, error) {
 			}
 			return strconv.ParseUint(text[2:], 16, 64)
 		}
-		if text == "" || (len(text) > 1 && text[0] == '0') {
-			return 0, errors.New("trace identity decimal is not canonical")
-		}
-		return strconv.ParseUint(text, 10, 64)
+		return decimal.ParseUint64(text)
 	}
-	if strings.ContainsAny(trimmed, ".eE+-") || (len(trimmed) > 1 && trimmed[0] == '0') {
-		return 0, errors.New("trace identity number is not a canonical uint64")
-	}
-	return strconv.ParseUint(trimmed, 10, 64)
+	return decimal.ParseUint64(trimmed)
 }
 
 func (builder *traceBuilder) traceAPIFrame(wire traceAPIWire, path []uint32) (CallFrame, error) {

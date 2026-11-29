@@ -15,6 +15,7 @@ import (
 	"time"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
@@ -1213,8 +1214,8 @@ func decodeScannedJob(
 	if err != nil {
 		return Job{}, fmt.Errorf("decode durable job block hash: %w", err)
 	}
-	blockNumber, err := strconv.ParseUint(decoded.BlockNumber, 10, 64)
-	if err != nil || strconv.FormatUint(blockNumber, 10) != decoded.BlockNumber {
+	blockNumber, err := decimal.ParseUint64(decoded.BlockNumber)
+	if err != nil {
 		return Job{}, errors.New("decode durable job block number: not a canonical uint64")
 	}
 	job := Job{

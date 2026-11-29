@@ -3,10 +3,10 @@ package state
 import (
 	"errors"
 	"math/big"
-	"strconv"
 
 	"github.com/islishude/etherview/internal/catalog"
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/ethrpc"
 )
 
@@ -51,8 +51,8 @@ func validateTokenSnapshot(snapshot catalog.Snapshot) (CanonicalRef, string, err
 	if err != nil || chainID.Sign() == 0 {
 		return CanonicalRef{}, "", errors.New("invalid token state chain ID")
 	}
-	blockNumber, err := strconv.ParseUint(snapshot.BlockNumber, 10, 64)
-	if err != nil || strconv.FormatUint(blockNumber, 10) != snapshot.BlockNumber {
+	blockNumber, err := decimal.ParseUint64(snapshot.BlockNumber)
+	if err != nil {
 		return CanonicalRef{}, "", errors.New("invalid token state block number")
 	}
 	blockHash, err := ethrpc.ParseHash(snapshot.BlockHash)

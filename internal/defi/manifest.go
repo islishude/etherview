@@ -7,11 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"math/big"
 	"regexp"
 	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/deficontract"
 	"github.com/islishude/etherview/internal/jsonstrict"
 )
@@ -60,8 +60,8 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 	return m, m.Validate()
 }
 func (m Manifest) Validate() error {
-	chain, ok := new(big.Int).SetString(m.ChainID, 10)
-	if !ok || chain.Sign() <= 0 || chain.BitLen() > 64 || chain.String() != m.ChainID || m.Version != 1 || m.Genesis == (common.Hash{}) || len(m.Deployments) == 0 || len(m.Deployments) > 32 {
+	chain, err := decimal.ParseUint64(m.ChainID)
+	if err != nil || chain == 0 || m.Version != 1 || m.Genesis == (common.Hash{}) || len(m.Deployments) == 0 || len(m.Deployments) > 32 {
 		return deficontract.ErrInput
 	}
 	seen := map[string]bool{}

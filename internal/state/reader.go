@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -85,8 +86,8 @@ func (s PostgresCanonicalSource) Tip(ctx context.Context) (CanonicalRef, error) 
 	if err != nil {
 		return CanonicalRef{}, fmt.Errorf("query canonical state tip: %w", err)
 	}
-	height, err := strconv.ParseUint(number, 10, 64)
-	if err != nil || strconv.FormatUint(height, 10) != number {
+	height, err := decimal.ParseUint64(number)
+	if err != nil {
 		return CanonicalRef{}, fmt.Errorf("decode canonical state height %q", number)
 	}
 	hash, err := bytesHash(hashBytes)
@@ -354,7 +355,7 @@ func classifyCode(code hexutil.Bytes) (gen.AddressSummaryType, *string) {
 	return typeValue, &hash
 }
 
-func decimal(value hexutil.Big) string {
+func quantityText(value hexutil.Big) string {
 	return value.ToInt().String()
 }
 

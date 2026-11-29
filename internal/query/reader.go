@@ -18,6 +18,7 @@ import (
 	"github.com/islishude/etherview/internal/consensus"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/erc4337"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/publicquery"
@@ -715,15 +716,11 @@ func currentTraceCompleteness(indexed bool, state pgtype.Text) (gen.StageState, 
 }
 
 func parseDecimalUint64(value string) (uint64, error) {
-	if value == "" || (len(value) > 1 && value[0] == '0') {
+	number, err := decimal.ParseUint64(value)
+	if err == strconv.ErrSyntax {
 		return 0, fmt.Errorf("invalid canonical decimal quantity %q", value)
 	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return 0, fmt.Errorf("invalid canonical decimal quantity %q", value)
-		}
-	}
-	return strconv.ParseUint(value, 10, 64)
+	return number, err
 }
 
 func parseBlockNumber(value string) (uint64, error) {

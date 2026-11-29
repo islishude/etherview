@@ -2,11 +2,11 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/auth"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/verify"
 )
 
@@ -44,8 +44,8 @@ func (h *Handler) importSourcifyContractAuthorized(w http.ResponseWriter, r *htt
 }
 
 func (h *Handler) importSourcifyContractInput(w http.ResponseWriter, r *http.Request, address string, body *gen.SourcifySourceImportRequest) {
-	sourceChainID, err := strconv.ParseUint(body.ChainId, 10, 64)
-	if err != nil || sourceChainID == 0 || strconv.FormatUint(sourceChainID, 10) != body.ChainId {
+	sourceChainID, err := decimal.ParseUint64(body.ChainId)
+	if err != nil || sourceChainID == 0 {
 		writeError(w, r, http.StatusBadRequest, "invalid_verification_request", "source chain ID must be a positive canonical uint64 string", nil)
 		return
 	}

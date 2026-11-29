@@ -165,7 +165,7 @@ func (r *Reader) nativeStateBatch(ctx context.Context, ref CanonicalRef, address
 		if results[i] == nil {
 			return nil, ErrNativeBalanceIntegrity
 		}
-		value := decimal(*results[i])
+		value := quantityText(*results[i])
 		if _, err := parseUint256(value); err != nil {
 			return nil, ErrNativeBalanceIntegrity
 		}

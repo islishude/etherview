@@ -122,7 +122,7 @@ func (r *Reader) fetchAccount(ctx context.Context, ref CanonicalRef, op string, 
 		if e != nil {
 			return input, e
 		}
-		input.Balance, input.Nonce = values[0], decimal(nonce)
+		input.Balance, input.Nonce = values[0], quantityText(nonce)
 	case accountCode, accountDelegation:
 		err = endpoint.CallContext(ctx, &input.Code, "eth_getCode", address, selector)
 	case "tokenBatch@1":

@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
@@ -195,8 +196,8 @@ func (reader *PostgresMetadataReader) NFTMetadata(
 		return NFTMetadata{}, fmt.Errorf("select canonical NFT metadata display state: %w", err)
 	}
 
-	height, err := strconv.ParseUint(blockNumber, 10, 64)
-	if err != nil || strconv.FormatUint(height, 10) != blockNumber {
+	height, err := decimal.ParseUint64(blockNumber)
+	if err != nil {
 		return NFTMetadata{}, errors.New("select canonical NFT metadata display: invalid block number")
 	}
 	if len(blockHash) != common.HashLength {
@@ -224,8 +225,8 @@ func (reader *PostgresMetadataReader) NFTMetadata(
 		return NFTMetadata{}, errors.New("available NFT metadata display state has no content")
 	}
 	if contentBlockNumber.Valid {
-		contentHeight, parseErr := strconv.ParseUint(contentBlockNumber.String, 10, 64)
-		if parseErr != nil || strconv.FormatUint(contentHeight, 10) != contentBlockNumber.String || len(contentBlockHash) != common.HashLength {
+		contentHeight, parseErr := decimal.ParseUint64(contentBlockNumber.String)
+		if parseErr != nil || len(contentBlockHash) != common.HashLength {
 			return NFTMetadata{}, errors.New("select canonical NFT metadata display: invalid content identity")
 		}
 		contentObservation := NFTMetadataObservation{

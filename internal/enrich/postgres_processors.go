@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
@@ -667,8 +668,8 @@ func (processor *PostgresStatsProcessor) processStatsTx(ctx context.Context, tx 
 	if block.Number() == nil || !block.Number().IsUint64() || block.NumberU64() != job.BlockNumber {
 		return StageResult{}, Permanent(errors.New("stats block number mismatch"))
 	}
-	configuredStartNumber, err := strconv.ParseUint(configuredStart, 10, 64)
-	if err != nil || strconv.FormatUint(configuredStartNumber, 10) != configuredStart || job.BlockNumber < configuredStartNumber {
+	configuredStartNumber, err := decimal.ParseUint64(configuredStart)
+	if err != nil || job.BlockNumber < configuredStartNumber {
 		return StageResult{}, Permanent(errors.New("stats configured start is missing or inconsistent"))
 	}
 	if job.BlockNumber > configuredStartNumber {
