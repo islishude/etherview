@@ -35,6 +35,13 @@ a contract and where consumers require different behavior.
 | Toolchain                            | The compiler build stages and signs a complete executable before atomic publication. Native delegation-clearing evidence passes through the production processor.                    | The two runtime topologies exercise identical public behavior. Their databases and fixtures are isolated.                                                                 |
 | ABI and parser policies              | Exact verified calldata and constructor checks go directly through abicalldata. The generated SQL row carries the native field types into its domain mapping.                        | Constructor and function decoding have different resource budgets. Metadata validates PostgreSQL-compatible JSON text, including its NUL restriction.                     |
 
+## Review queue
+
+| Decision | Evidence and next action |
+| --- | --- |
+| Compatibility of existing quantity inputs | The HTTP `canonicalQuantity` and Etherscan `parseCanonicalDecimal` readers accept some signed text through `big.Int.SetString`. Strict parsing changes the input accepted by these paths. Before tightening admission, decide the public compatibility policy and pin the affected endpoints. |
+| Retained independent implementations | The standalone genesis verification image builds from its own tool directory. Its command lifecycle stays local. PostgreSQL NUMERIC precision, full EVM word range, RPC hexadecimal quantities and 63-bit event IDs each keep their field constraints. |
+
 ## Completed optimizations
 
 - **Local SQL row mappings.** Billing, address activity and the Etherscan

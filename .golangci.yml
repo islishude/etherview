@@ -49,6 +49,14 @@ linters:
               desc: database access must use native pgx and pgtype contracts
             - pkg: github.com/lib/pq$
               desc: database access must use native pgx and pgtype contracts
+        shared-parsing-and-polling:
+          files:
+            - "${base-path}/internal/decimal/**"
+            - "${base-path}/internal/polling/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/islishude/etherview/internal/
+              desc: shared numeric and polling rules are independent of application modules
         production-fixtures:
           files: ["!$test"]
           deny:
