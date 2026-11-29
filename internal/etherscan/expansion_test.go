@@ -344,3 +344,15 @@ func TestHoldingCandidateCapFailsClosed(t *testing.T) {
 		t.Fatalf("candidate-cap error=%v", err)
 	}
 }
+
+func TestHoldingCandidatesRejectSnapshotMismatch(t *testing.T) {
+	state := &fakeERC20HoldingState{}
+	db := fakeDatabase(t, completeCoreCoverageExpectation("0", "", "12"),
+		completedStageExpectation(tokenStage, "0", ""),
+		sqlExpectation{contains: "EtherscanCanonicalSnapshot", columns: fakeColumns(2), rows: [][]any{{"11", testHashBytes(3)}}})
+	backend := testPostgresBackend(t, db, PostgresOptions{ChainID: 1, ERC20State: state})
+	_, err := backend.addressTokenHoldings(context.Background(), url.Values{"address": {testSender}})
+	if err == nil || err.Error() != "holding snapshot and coverage tips differ" || state.snapshot.BlockHash != "" {
+		t.Fatalf("error=%v state snapshot=%+v", err, state.snapshot)
+	}
+}

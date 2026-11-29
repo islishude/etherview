@@ -37,10 +37,11 @@ a contract and where consumers require different behavior.
 ## Optimization queue
 
 - **Local SQL row mappings.** Billing, address activity and the Etherscan
-  transaction/log/token projections now consume typed rows directly. When
-  another reader changes, remove positional temporaries within that projection
-  and test its NULL, integrity-error and snapshot behavior. A shared positional
-  mapper would reintroduce the coupling removed here.
+  transaction, log and token transfer projections consume typed rows directly.
+  Etherscan token information and ERC-20/ERC-721 holding candidates now share
+  the nullable display metadata rules and validate their own row identities.
+  Remaining candidates include catalog transaction resources and trace frames.
+  Migrate each with its own integrity-error and snapshot regressions.
 
 ## Acceptance
 

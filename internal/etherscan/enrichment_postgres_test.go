@@ -556,3 +556,36 @@ func TestTokenStateActionsRequireFixedCanonicalProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenInformationNullableMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, standard               string
+		decimals                     any
+		supply, divisor, errContains string
+	}{
+		{"missing", "erc20", nil, "", "", ""},
+		{"zero", "erc20", int64(0), "", "0", ""},
+		{"NFT default", "erc721", nil, "", "0", ""},
+		{"invalid decimals", "erc20", int64(256), "", "", "stored token decimals are invalid"},
+		{"invalid stored supply", "erc20", nil, "-1", "", "stored token total supply is invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := canonicalTokenRow(tc.standard, tc.supply)
+			row[4], row[5], row[6] = nil, nil, tc.decimals
+			db := fakeDatabase(t, completeCoreCoverageExpectation("0", "", "12"),
+				completedStageExpectation(tokenStage, "0", ""), tokenContractExpectation(row))
+			backend := testPostgresBackend(t, db, PostgresOptions{ChainID: 1})
+			info, err := backend.tokenInformation(context.Background(), url.Values{"contractaddress": {testContract}})
+			if tc.errContains != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.errContains) || info != nil {
+					t.Fatalf("info=%+v error=%v", info, err)
+				}
+				return
+			}
+			want := tokenInfo{ContractAddress: testContract, TokenType: strings.ToUpper(tc.standard), Divisor: tc.divisor}
+			if err != nil || len(info) != 1 || info[0] != want {
+				t.Fatalf("info=%+v error=%v want=%+v", info, err, want)
+			}
+		})
+	}
+}

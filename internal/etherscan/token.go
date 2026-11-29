@@ -14,6 +14,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
@@ -253,97 +254,83 @@ func scanTokenTransfer(row dbgen.EtherscanTokenTransfersRow, expectedStandard, t
 	return item, nil
 }
 
-type storedTokenContract struct {
-	address, codeHash, observedHash []byte
-	standard, confidence            string
-	name, symbol, totalSupply       pgtype.Text
-	decimals                        pgtype.Int8
-	metadataState, observedBlock    string
+type tokenMetadata struct {
+	name, symbol, divisor string
 }
 
-func (b *PostgresBackend) canonicalTokenContract(
-	ctx context.Context,
-	queryer enrichmentQueryer,
-	addressBytes []byte,
-) (storedTokenContract, error) {
-	var token storedTokenContract
-	err := func() error {
-		queryRow, err := dbgen.New(queryer).EtherscanCanonicalTokenContract(ctx, dbaccess.NumericFromUint64(b.chainID), addressBytes)
-		if err != nil {
-			return err
+func readTokenMetadata(name, symbol *string, decimals *int32) (tokenMetadata, error) {
+	var meta tokenMetadata
+	if name != nil {
+		meta.name = *name
+	}
+	if symbol != nil {
+		meta.symbol = *symbol
+	}
+	if len(meta.name) > 1<<20 || len(meta.symbol) > 1<<20 {
+		return tokenMetadata{}, errors.New("stored token metadata is too large")
+	}
+	if decimals != nil {
+		if *decimals < 0 || *decimals > 255 {
+			return tokenMetadata{}, errors.New("stored token decimals are invalid")
 		}
-		token.address = queryRow.Address
-		token.codeHash = queryRow.CodeHash
-		token.standard = queryRow.Standard
-		token.confidence = queryRow.Confidence
-		var resultValue4 pgtype.Text
-		if queryRow.Name != nil {
-			resultValue4 = pgtype.Text{String: *queryRow.Name, Valid: true}
-		}
-		token.name = resultValue4
-		var resultValue6 pgtype.Text
-		if queryRow.Symbol != nil {
-			resultValue6 = pgtype.Text{String: *queryRow.Symbol, Valid: true}
-		}
-		token.symbol = resultValue6
-		var resultValue8 pgtype.Int8
-		if queryRow.Decimals != nil {
-			resultValue8 = pgtype.Int8{Int64: int64(*queryRow.Decimals), Valid: true}
-		}
-		token.decimals = resultValue8
-		resultValue10, err := dbaccess.NumericText(queryRow.TotalSupply)
-		if err != nil {
-			return err
-		}
-		token.totalSupply = resultValue10
-		token.metadataState = queryRow.MetadataState
-		token.observedBlock = queryRow.TokenObservedBlockNumber
-		token.observedHash = queryRow.ObservedBlockHash
-		return nil
-	}()
+		meta.divisor = strconv.FormatInt(int64(*decimals), 10)
+	}
+	return meta, nil
+}
+
+func (b *PostgresBackend) canonicalTokenInfo(ctx context.Context, queryer enrichmentQueryer, address common.Address) (tokenInfo, error) {
+	row, err := dbgen.New(queryer).EtherscanCanonicalTokenContract(ctx, dbaccess.NumericFromUint64(b.chainID), address.Bytes())
 	if errors.Is(err, pgx.ErrNoRows) {
-		return storedTokenContract{}, ErrNotFound
+		return tokenInfo{}, ErrNotFound
 	}
 	if err != nil {
-		return storedTokenContract{}, fmt.Errorf("query canonical token contract: %w", err)
+		return tokenInfo{}, fmt.Errorf("query canonical token contract: %w", err)
 	}
-	if !bytes.Equal(token.address, addressBytes) || len(token.codeHash) != 32 || len(token.observedHash) != 32 {
-		return storedTokenContract{}, errors.New("stored token contract identity is invalid")
+	supply, err := dbaccess.NumericText(row.TotalSupply)
+	if err != nil {
+		return tokenInfo{}, fmt.Errorf("query canonical token contract: %w", err)
 	}
-	if _, err := storedUint256(token.observedBlock, "token observation block"); err != nil {
-		return storedTokenContract{}, err
+	if !bytes.Equal(row.Address, address.Bytes()) || len(row.CodeHash) != 32 || len(row.ObservedBlockHash) != 32 {
+		return tokenInfo{}, errors.New("stored token contract identity is invalid")
 	}
-	switch token.standard {
+	if _, err := storedUint256(row.TokenObservedBlockNumber, "token observation block"); err != nil {
+		return tokenInfo{}, err
+	}
+	switch row.Standard {
 	case "erc20", "erc721", "erc1155", "unknown":
 	default:
-		return storedTokenContract{}, errors.New("stored token standard is invalid")
+		return tokenInfo{}, errors.New("stored token standard is invalid")
 	}
-	switch token.confidence {
+	switch row.Confidence {
 	case "verified", "high", "inferred", "guess":
 	default:
-		return storedTokenContract{}, errors.New("stored token confidence is invalid")
+		return tokenInfo{}, errors.New("stored token confidence is invalid")
 	}
-	switch token.metadataState {
+	switch row.MetadataState {
 	case "pending", "complete", "unavailable", "failed":
 	default:
-		return storedTokenContract{}, errors.New("stored token metadata state is invalid")
+		return tokenInfo{}, errors.New("stored token metadata state is invalid")
 	}
-	if token.name.Valid && len(token.name.String) > 1<<20 || token.symbol.Valid && len(token.symbol.String) > 1<<20 {
-		return storedTokenContract{}, errors.New("stored token metadata is too large")
+	meta, err := readTokenMetadata(row.Name, row.Symbol, row.Decimals)
+	if err != nil {
+		return tokenInfo{}, err
 	}
-	if token.decimals.Valid && (token.decimals.Int64 < 0 || token.decimals.Int64 > 255) {
-		return storedTokenContract{}, errors.New("stored token decimals are invalid")
-	}
-	if token.totalSupply.Valid {
-		if _, err := storedUint256(token.totalSupply.String, "token total supply"); err != nil {
-			return storedTokenContract{}, err
+	if supply.Valid {
+		if _, err := storedUint256(supply.String, "token total supply"); err != nil {
+			return tokenInfo{}, err
 		}
 	}
-	return token, nil
+	if row.Standard == "erc721" && row.Decimals == nil {
+		meta.divisor = "0"
+	}
+	return tokenInfo{
+		ContractAddress: address.Hex(), TokenType: strings.ToUpper(row.Standard),
+		TokenName: meta.name, Symbol: meta.symbol, Divisor: meta.divisor,
+	}, nil
 }
 
 func (b *PostgresBackend) tokenInformation(ctx context.Context, values url.Values) ([]tokenInfo, error) {
-	address, addressBytes, err := parseAddressParameter(values.Get("contractaddress"), "contractaddress")
+	address, _, err := parseAddressParameter(values.Get("contractaddress"), "contractaddress")
 	if err != nil {
 		return nil, err
 	}
@@ -355,28 +342,15 @@ func (b *PostgresBackend) tokenInformation(ctx context.Context, values url.Value
 	if _, err := b.requireCanonicalStageRange(ctx, tx, tokenStage, "0", nil, ErrTokenUnavailable); err != nil {
 		return nil, err
 	}
-	token, err := b.canonicalTokenContract(ctx, tx, addressBytes)
+	item, err := b.canonicalTokenInfo(ctx, tx, address)
 	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit token information snapshot: %w", err)
 	}
-	contractAddress := address.Hex()
-	item := tokenInfo{ContractAddress: contractAddress, TokenType: strings.ToUpper(token.standard)}
-	if token.name.Valid {
-		item.TokenName = token.name.String
-	}
-	if token.symbol.Valid {
-		item.Symbol = token.symbol.String
-	}
-	if token.decimals.Valid {
-		item.Divisor = strconv.FormatInt(token.decimals.Int64, 10)
-	} else if token.standard == "erc721" {
-		item.Divisor = "0"
-	}
-	if token.standard == "erc20" && b.state != nil {
-		if supply, stateErr := b.state.ERC20TotalSupply(ctx, contractAddress); stateErr == nil {
+	if item.TokenType == "ERC20" && b.state != nil {
+		if supply, stateErr := b.state.ERC20TotalSupply(ctx, item.ContractAddress); stateErr == nil {
 			if _, parseErr := parseCanonicalDecimal(supply); parseErr != nil {
 				return nil, ErrStateUnavailable
 			}
