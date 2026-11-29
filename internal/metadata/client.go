@@ -328,7 +328,7 @@ func (c *Client) resolveTarget(rawURL string) (resolvedMetadataTarget, error) {
 				parsed.Path = ""
 			}
 		}
-		if !cidPattern.MatchString(cid) || containsParentSegment(parsed.Path) {
+		if !cidPattern.MatchString(cid) || netpolicy.HasInvalidPathSegment(parsed.Path) {
 			return resolvedMetadataTarget{}, errors.New("invalid IPFS CID or path")
 		}
 		publicIPFSPath = path.Join("/ipfs", cid, parsed.Path)
@@ -353,7 +353,7 @@ func (c *Client) validateURL(parsed *url.URL) error {
 	if parsed.Scheme != "https" && (!c.policy.AllowHTTP || parsed.Scheme != "http") {
 		return errors.New("metadata URL scheme is not allowed")
 	}
-	if containsParentSegment(parsed.EscapedPath()) {
+	if netpolicy.HasInvalidPathSegment(parsed.EscapedPath()) {
 		return errors.New("metadata URL path cannot contain parent traversal")
 	}
 	return nil
@@ -499,16 +499,6 @@ func fetchErrorWithDiagnostic(failure *FetchError, diagnostic FetchDiagnostic) e
 
 func publicIP(ip net.IP) bool {
 	return netpolicy.PublicIP(ip)
-}
-
-func containsParentSegment(value string) bool {
-	for segment := range strings.SplitSeq(value, "/") {
-		decoded, err := url.PathUnescape(segment)
-		if err != nil || decoded == ".." {
-			return true
-		}
-	}
-	return false
 }
 
 func acceptHeader(kind Kind) string {

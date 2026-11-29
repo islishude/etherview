@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/islishude/etherview/internal/decimal"
+	"github.com/islishude/etherview/internal/netpolicy"
 )
 
 const defaultSourcifyBaseURL = "https://sourcify.dev/server"
@@ -247,7 +248,7 @@ func newSourcifyClient(
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
 		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || len(parsed.String()) > 4096 ||
 		(parsed.Scheme != "https" && (!unsafeAllowHTTP || parsed.Scheme != "http")) ||
-		unsafeSourcifyPath(parsed.EscapedPath()) {
+		netpolicy.HasInvalidPathSegment(parsed.EscapedPath()) {
 		return nil, errors.New("invalid Sourcify base URL")
 	}
 	timeout := options.Timeout
@@ -1023,14 +1024,4 @@ func validContractIdentifier(value string) bool {
 func canonicalUint64(value string) bool {
 	_, err := decimal.ParseUint64(value)
 	return err == nil
-}
-
-func unsafeSourcifyPath(value string) bool {
-	for segment := range strings.SplitSeq(value, "/") {
-		decoded, err := url.PathUnescape(segment)
-		if err != nil || decoded == ".." {
-			return true
-		}
-	}
-	return false
 }

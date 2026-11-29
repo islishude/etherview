@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/islishude/etherview/internal/netpolicy"
 )
 
 // BytecodeDBOptions bounds a search-only external source adapter.
@@ -50,7 +52,7 @@ func (e BytecodeDBError) Error() string { return "bytecode database " + e.Code }
 
 func NewBytecodeDBClient(options BytecodeDBOptions) (*BytecodeDBClient, error) {
 	base, err := url.Parse(options.BaseURL)
-	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.Opaque != "" || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || len(options.BaseURL) > 4096 || unsafeSourcifyPath(base.EscapedPath()) {
+	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.Opaque != "" || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || len(options.BaseURL) > 4096 || netpolicy.HasInvalidPathSegment(base.EscapedPath()) {
 		return nil, errors.New("invalid bytecode database base URL")
 	}
 	if options.Timeout < 100*time.Millisecond || options.Timeout > 2*time.Minute || options.MaxResponseBytes < 1 || options.MaxResponseBytes > 64<<20 || options.MaxInputBytes < 1 || options.MaxInputBytes > 64<<20 {
