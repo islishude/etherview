@@ -139,6 +139,10 @@ func NewSourceDiscoverer(repository NFTSourceRepository, pool *ethrpc.Pool, opti
 func (*SourceDiscoverer) Name() string { return "metadata-source-discovery" }
 
 func (discoverer *SourceDiscoverer) Run(ctx context.Context) error {
+	return runDiscovery(ctx, discoverer.options.PollInterval, discoverer.ProcessOnce)
+}
+
+func runDiscovery(ctx context.Context, interval time.Duration, processOnce func(context.Context) (bool, error)) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -147,14 +151,14 @@ func (discoverer *SourceDiscoverer) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-timer.C:
 		}
-		processed, err := discoverer.ProcessOnce(ctx)
+		processed, err := processOnce(ctx)
 		if err != nil {
 			return err
 		}
 		if processed {
 			timer.Reset(0)
 		} else {
-			timer.Reset(discoverer.options.PollInterval)
+			timer.Reset(interval)
 		}
 	}
 }

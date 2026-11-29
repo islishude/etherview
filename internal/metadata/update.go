@@ -163,24 +163,7 @@ func NewUpdateDiscoverer(repository NFTUpdateRepository, options UpdateDiscovere
 func (*UpdateDiscoverer) Name() string { return "metadata-update-discovery" }
 
 func (discoverer *UpdateDiscoverer) Run(ctx context.Context) error {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-		}
-		processed, err := discoverer.ProcessOnce(ctx)
-		if err != nil {
-			return err
-		}
-		if processed {
-			timer.Reset(0)
-		} else {
-			timer.Reset(discoverer.options.PollInterval)
-		}
-	}
+	return runDiscovery(ctx, discoverer.options.PollInterval, discoverer.ProcessOnce)
 }
 
 func (discoverer *UpdateDiscoverer) ProcessOnce(ctx context.Context) (bool, error) {
