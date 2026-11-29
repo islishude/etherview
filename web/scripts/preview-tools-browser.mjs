@@ -1,25 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash, X509Certificate } from "node:crypto";
+import { launchPreviewBrowser } from "./preview-browser.mjs";
 import fs from "node:fs";
-import { chromium, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
 const [binding, certificate, reportPath, artifacts, phase] = process.argv.slice(2);
 const report = JSON.parse(fs.readFileSync(reportPath));
-const fingerprint = createHash("sha256")
-  .update(
-    new X509Certificate(fs.readFileSync(certificate)).publicKey.export({
-      type: "spki",
-      format: "der",
-    }),
-  )
-  .digest("base64");
-const browser = await chromium.launch({
-  channel: process.env.PLAYWRIGHT_USE_BUNDLED === "1" ? undefined : "chrome",
-  args: [
-    "--host-resolver-rules=MAP *.etherview.localhost " + binding + ", EXCLUDE localhost",
-    "--ignore-certificate-errors-spki-list=" + fingerprint,
-    "--no-proxy-server",
-  ],
-});
+const browser = await launchPreviewBrowser(binding, certificate);
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext({

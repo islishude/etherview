@@ -1,26 +1,11 @@
 // Real Preview browser acceptance, invoked while the test-owned Compose stack is running.
 import assert from "node:assert/strict";
-import { createHash, X509Certificate } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { chromium } from "@playwright/test";
+import { launchPreviewBrowser } from "./preview-browser.mjs";
 import { privateKeyToAccount } from "viem/accounts";
 
 const [binding, certificate, artifacts] = process.argv.slice(2);
 assert(binding && certificate && artifacts);
-const spki = new X509Certificate(readFileSync(certificate)).publicKey.export({
-  type: "spki",
-  format: "der",
-});
-const fingerprint = createHash("sha256").update(spki).digest("base64");
-const browser = await chromium.launch({
-  channel: process.env.PLAYWRIGHT_USE_BUNDLED === "1" ? undefined : "chrome",
-  args: [
-    `--host-resolver-rules=MAP *.etherview.localhost ${binding}, EXCLUDE localhost`,
-    // Trust only this test's certificate key, not arbitrary HTTPS errors.
-    `--ignore-certificate-errors-spki-list=${fingerprint}`,
-    "--no-proxy-server",
-  ],
-});
+const browser = await launchPreviewBrowser(binding, certificate);
 try {
   const context = await browser.newContext();
   await context.tracing.start({ screenshots: true, snapshots: true });
