@@ -12,7 +12,7 @@ ADD --checksum=sha256:1ab8802cd11919914ee36ac57c6ca19b27a4b9b0a749f6fe2b9771f78f
 
 FROM release-${TARGETARCH} AS release
 
-FROM ghcr.io/foundry-rs/foundry:v1.10.0
+FROM ghcr.io/foundry-rs/foundry:v1.10.1
 
 USER root
 RUN --mount=type=bind,from=release,source=/foundry.tar.gz,target=/tmp/foundry.tar.gz \
