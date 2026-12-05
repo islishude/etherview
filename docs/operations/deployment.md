@@ -6,6 +6,7 @@
 - [Repository build dependencies](#repository-build-dependencies)
 - [Web branding at build time](#web-branding-at-build-time)
 - [Fresh database initialization](#fresh-database-initialization)
+- [PostgreSQL 18 to 19](#postgresql-18-to-19)
 - [API listener TLS](#api-listener-tls)
 - [Image license inventory](#image-license-inventory)
 - [Independent verification deployment](#independent-verification-deployment)
@@ -122,6 +123,22 @@ restarting roles. Reindex or resubmit required application data explicitly. Do n
 migration checksums or ledger rows to make an old database appear compatible.
 The migration command does not delete existing databases or Docker volumes,
 and no in-place upgrade, data conversion, or startup backfill is provided.
+
+## PostgreSQL 18 to 19
+
+The deployment Compose file uses PostgreSQL 19. For an existing deployment
+with the current Etherview schema on PostgreSQL 18, stop Etherview and any
+other database writers before taking the final backup. Keep the original
+cluster and volume for rollback. Use PostgreSQL's [major version upgrade
+procedure](https://www.postgresql.org/docs/19/upgrading.html) to restore or
+upgrade into a PostgreSQL 19 cluster, including database roles and grants.
+Changing the Compose image alone does not upgrade the data in `postgres-data`.
+
+Verify the restored database with `etherview migrate status` and check the
+expected chain identity and canonical tip before reopening writes. Move the
+writer and any read replicas to the upgraded cluster together. Keep the
+PostgreSQL 18 backup until acceptance is complete. If writes have resumed on
+PostgreSQL 19, reconcile those writes before switching back to PostgreSQL 18.
 
 ## API listener TLS
 

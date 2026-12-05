@@ -87,7 +87,7 @@
   the embedded browser gate retains native EventSource recovery acceptance.
 - `make solidity-format` / `make solidity-format-check`: format / check every
   Git-tracked `.sol` file with Forge's default style, including Hardhat, runtime
-  and Preview fixtures outside Foundry projects. Install Foundry 1.10.0 first;
+  and Preview fixtures outside Foundry projects. Install Foundry 1.10.1 first;
   `FORGE` can select its executable. Missing or mismatched versions fail clearly.
   Checks never rewrite sources. `make format`, `make format-check`, and
   `make lint` include the corresponding Solidity target, so `make check` also
@@ -119,7 +119,7 @@
 - `make preview-lint`: run Oxlint on all scripts under `preview/`, including
   contract generators and tests. Unused imports and variables fail with
   `eslint(no-unused-vars)`. Both `make lint` and root `pnpm run lint` include this gate.
-- `make web-lint`: run TypeScript project checking, pinned Oxlint 1.85.0, and
+- `make web-lint`: run TypeScript project checking, pinned Oxlint 1.95.0, and
   Oxfmt format checking. Type-aware lint uses pinned `oxlint-tsgolint`
   7.0.2005 and rejects `@deprecated` references through
   `typescript/no-deprecated`, including aliased imports, types, methods and

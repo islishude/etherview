@@ -16,7 +16,7 @@ services:
     stop_signal: SIGINT
 
   anvil-two:
-    image: ghcr.io/foundry-rs/foundry:v1.10.0
+    image: ghcr.io/foundry-rs/foundry:v1.10.1
     entrypoint: [sh, -ec]
     command:
       [

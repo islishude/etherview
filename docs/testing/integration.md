@@ -9,7 +9,7 @@
 
 - `make test-integration`: build the embedded SPA, then run real migrations and
   every integration-tagged Go test. When `INTEGRATION_DATABASE_URL` is empty,
-  the Go runner owns a fresh PostgreSQL 18 Compose project and removes its
+  the Go runner owns a fresh PostgreSQL 19 Compose project and removes its
   volume afterward. Supplying the variable uses that explicitly disposable
   external database instead. The owned database sets
   `max_locks_per_transaction=1024` for concurrent full-schema creation and

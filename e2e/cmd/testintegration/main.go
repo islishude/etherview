@@ -1,5 +1,5 @@
 // Command testintegration runs the integration-tagged Go suite against either
-// an explicitly supplied disposable database or a PostgreSQL 18 Compose
+// an explicitly supplied disposable database or a PostgreSQL 19 Compose
 // project that it creates and owns for the duration of the test.
 package main
 
@@ -70,7 +70,7 @@ func run(ctx context.Context, opts options) (result error) {
 			testcompose.UniqueProjectName("etherview-integration"),
 			"e2e/integration/compose.yaml",
 		)
-		fmt.Printf("test-integration: starting owned PostgreSQL 18 project %s\n", project.Name)
+		fmt.Printf("test-integration: starting owned PostgreSQL 19 project %s\n", project.Name)
 		if err := project.Up(ctx, "postgres"); err != nil {
 			return err
 		}

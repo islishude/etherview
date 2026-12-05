@@ -7,7 +7,7 @@
 
 ## RustFS trace-cache deployment
 
-The optional `accelerators` Compose profile uses `rustfs/rustfs:1.0.5` as
+The optional `accelerators` Compose profile uses `rustfs/rustfs:1.0.7` as
 `object-storage`. S3 listens on container port 9000 and the console on 9001;
 production Compose publishes neither port. RustFS runs as the image's default
 non-root user, with a new `rustfs-data` named volume. The `/health/ready` probe

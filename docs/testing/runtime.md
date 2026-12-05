@@ -27,7 +27,7 @@
   directory contains the pinned runtime, crypto wheel and manifest.
   It also validates the non-root-owned mode-0750 compiler cache seed directory
   used when Docker initializes the persistent named volume.
-- `make test-schema-e2e`: use Go orchestration to migrate a fresh PostgreSQL 18
+- `make test-schema-e2e`: use Go orchestration to migrate a fresh PostgreSQL 19
   volume with the production image and verify exact compatibility through
   `migrate status`. The domain baseline spans `0001_core` through
   `0020_chain_acquisition`, with one checksummed ledger entry per file. Integration
@@ -46,7 +46,7 @@
 - `make test-runtime-e2e`: rebuild the current working tree's production image
   and run the build-tagged Go E2E suite against the production Compose file in
   monolith and all-seven-application-role layouts. Each layout gets a
-  deterministic Prague chain from the default Foundry `v1.10.0` image and a
+  deterministic Prague chain from the default Foundry `v1.10.1` image and a
   fresh PostgreSQL volume. The Go harness derives deterministic temporary
   keys, funds them with `anvil_setBalance`, signs authorization tuples and raw
   type-4 transactions with go-ethereum, and deploys two delegate contracts; it
@@ -219,7 +219,7 @@ layouts. These checks do not close P70 capacity or external release gates.
 ## Runtime smoke verification fixture (development only)
 
 The runtime parity smoke target defaults `ETHERVIEW_RUNTIME_FIXTURE_IMAGE` to
-Foundry `v1.10.0` and starts anvil on the Prague hard fork as its deterministic
+Foundry `v1.10.1` and starts anvil on the Prague hard fork as its deterministic
 chain fixture source. Its Go harness generates temporary EIP-7702 keys and raw
 transactions, funds them through `anvil_setBalance`, and does not require host
 `cast` or reusable private keys. Do not rely on hardcoded chain, block, or

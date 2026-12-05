@@ -165,7 +165,7 @@ fs.writeFileSync(
   path.join(temp, "genesis.json"),
   JSON.stringify({ ...base, timestamp: "0x6553f100" }),
 );
-const anvilVersion = "1.10.0";
+const anvilVersion = "1.10.1";
 const anvilBuild = execFileSync(process.env.ANVIL || "anvil", ["--version"], { encoding: "utf8" });
 if (anvilBuild.split(/\r?\n/)[0] !== `anvil Version: ${anvilVersion}`)
   throw new Error(`Artifact generation requires Anvil ${anvilVersion}`);

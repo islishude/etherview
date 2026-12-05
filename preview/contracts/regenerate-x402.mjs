@@ -26,8 +26,8 @@ const sources = [
   },
 ];
 try {
-  if (!run("forge", ["--version"]).toString().includes("1.10.0"))
-    throw Error("forge 1.10.0 required");
+  if (!run("forge", ["--version"]).toString().includes("1.10.1"))
+    throw Error("forge 1.10.1 required");
   const result = {};
   for (const source of sources) {
     const checkout = path.join(dir, source.name);

@@ -17,7 +17,7 @@
   Override `BENCHTIME` with a Go benchmark duration or iteration count. These
   microbenchmarks compare implementation revisions; they are not a substitute
   for PostgreSQL or reference-capacity evidence.
-- `make benchmark-integration`: use the same owned PostgreSQL 18 lifecycle as
+- `make benchmark-integration`: use the same owned PostgreSQL 19 lifecycle as
   `make test-integration`, then benchmark idempotent core segment persistence
   plus block and transaction public projections at deterministic typical and
   large block cardinalities. It honors `INTEGRATION_DATABASE_URL` only for an
