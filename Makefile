@@ -35,7 +35,7 @@ GO_LICENSES_VERSION ?= v2.0.1
 GOLANGCI_LINT_VERSION ?= v2.15.0
 WEB_LICENSE_CHECKER_VERSION ?= 0.0.2
 MKCERT_VERSION ?= v1.4.4
-FOUNDRY_VERSION ?= 1.10.0
+FOUNDRY_VERSION ?= 1.10.1
 
 GENERATED_PATHS := internal/facilitator/contract.gen.go \
 	internal/verify/vyper_runtime_policy_generated.go \
@@ -282,7 +282,7 @@ test-race: web-build compiler-install
 test-workflow-scripts: test-dependency-updates pnpm-install
 	$(NODE) --test .github/scripts/workflow-scripts.test.mjs .github/scripts/production-evidence.test.mjs .github/scripts/make-targets.test.mjs .github/scripts/docs-links.test.mjs
 
-# Without INTEGRATION_DATABASE_URL the Go runner owns a fresh PostgreSQL 18
+# Without INTEGRATION_DATABASE_URL the Go runner owns a fresh PostgreSQL 19
 # Compose project. Supplying a URL remains useful for an explicitly disposable
 # external database.
 test-integration: web-build compiler-install

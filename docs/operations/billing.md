@@ -80,7 +80,7 @@ X402_LOCAL_TOPOLOGY=distributed make recreate-x402-local
 make stop-x402-local
 ```
 
-It uses Anvil, PostgreSQL 18, the production Etherview image, and separate
+It uses Anvil, PostgreSQL 19, the production Etherview image, and separate
 test-only contract/facilitator images. Its deterministic development keys and
 fixtures must never be used outside that environment.
 

@@ -26,6 +26,8 @@ import (
 //go:embed ens_ccip_fixture.hex
 var unavailableCCIPCreation string
 
+const runtimeENSParentName = "eth"
+
 // Transactions execute real pinned contracts on the SAME Anvil chain consumed
 // by core sync. There is no ENS header/log server or second chain identity.
 func (h *harness) enqueueENSFixture(ctx context.Context) enssync.Manifest {
@@ -62,7 +64,7 @@ func (h *harness) enqueueENSFixture(ctx context.Context) enssync.Manifest {
 		hash := h.sendRawTransaction(ctx, transaction, key)
 		h.ensTransactions = append(h.ensTransactions, hash)
 	}
-	m := enssync.Manifest{Registry: root.Address, UniversalResolver: universal.Address, TargetChainID: "1", SourceChainID: "1", Policy: crypto.Keccak256Hash([]byte("runtime-ensv2-policy")), Start: 1, ParentName: "eth", CoinType: "60", Roots: []enssync.RegistryRoot{{Address: root.Address, Name: ""}}}
+	m := enssync.Manifest{Registry: root.Address, UniversalResolver: universal.Address, TargetChainID: "1", SourceChainID: "1", Policy: crypto.Keccak256Hash([]byte("runtime-ensv2-policy")), Start: 1, ParentName: runtimeENSParentName, CoinType: "60", Roots: []enssync.RegistryRoot{{Address: root.Address, Name: ""}}}
 	for _, entry := range []struct {
 		contract ensfixture.Contract
 		profile  string

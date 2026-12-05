@@ -21,6 +21,12 @@ described in the [deployment guide](../../deploy/README.md#docker-compose).
 The project names and volume identities are unchanged; this file relocation
 does not require stopping, deleting or migrating either environment's data.
 
+Preview now runs PostgreSQL 19. To retain data from a PostgreSQL 18 Preview,
+follow the [major version upgrade procedure](../../docs/operations/deployment.md#postgresql-18-to-19)
+before starting the new image against that project. For disposable Preview
+state, the existing explicit `make stop-preview` reset also removes the chain
+and object-storage volumes. Review the state you intend to keep before using it.
+
 Startup reuses existing TLS files and runs `make preview-cert` if the certificate,
 private key, or public root CA is missing. This installs mkcert trust and generates an ignored
 `*.etherview.localhost` pair mounted read-only only into Caddy. The public app is

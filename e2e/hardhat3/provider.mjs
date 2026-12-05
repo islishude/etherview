@@ -10,7 +10,7 @@ const { Etherscan } = await import(
 
 const expectedVersions = {
   hardhat: "3.20.0",
-  "@nomicfoundation/hardhat-verify": "3.1.3",
+  "@nomicfoundation/hardhat-verify": "3.1.5",
 };
 
 for (const [dependency, expected] of Object.entries(expectedVersions)) {

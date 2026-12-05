@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 
 const (
 	foundryE2ETimeout             = 30 * time.Minute
+	foundryWatchInterval          = 5 * time.Second
 	foundryContract               = "src/FoundryVerification.sol:FoundryVerification"
 	foundryCompilerVersion        = "0.8.30+commit.73712a01"
 	foundryCatalogSource          = "https://binaries.soliditylang.org/emscripten-wasm32/list.json"
@@ -36,8 +38,8 @@ const (
 	foundryCompilerDigest         = "81475c98b6d2094a821fd9d7b6278556d8095ccc23e0b8a1029b1c08a89cd4b2"
 	foundryConstructorWord        = "000000000000000000000000000000000000000000000000000000000000002a"
 	foundryDerivedConstructorWord = "000000000000000000000000000000000000000000000000000000000000002b"
-	foundryVersion                = "1.10.0"
-	foundryRevision               = "083e22994195d6a7e3ad3104d0b57f478c9b9062"
+	foundryVersion                = "1.10.1"
+	foundryRevision               = "7c15a1dd0ca75f2b4d6d7961ac55aacbe5cf6378"
 )
 
 type foundryRuntime struct {
@@ -316,13 +318,20 @@ func runFoundryMode(
 
 	h.enterPhase("real Forge Standard JSON verification and POST watch")
 	verifierURL := fmt.Sprintf("http://%s:8080/v2/api?chainid=1", h.apiService)
-	verificationOutput := runFoundryCommand(t, ctx, h, "forge-verify", map[string]string{
+	// The first verification can download the catalog-pinned compiler. Keep
+	// Forge's polling within the same budget as the runtime publication checks.
+	watchCtx, cancelWatch := context.WithTimeout(ctx, waitTimeout)
+	defer cancelWatch()
+	verificationOutput := runFoundryCommand(t, watchCtx, h, "forge-verify", map[string]string{
 		"VERIFIER_API_KEY": apiKey,
 	},
 		"forge", "verify-contract", deployment.DeployedTo, foundryContract,
 		"--verifier", "custom", "--verifier-url", verifierURL,
 		"--chain", "1", "--watch", "--compiler-version", "v"+foundryCompilerVersion,
+		"--retries", strconv.Itoa(int(waitTimeout/foundryWatchInterval)),
+		"--delay", strconv.Itoa(int(foundryWatchInterval/time.Second)),
 		"--constructor-args", foundryConstructorWord)
+	cancelWatch()
 	for _, expected := range []string{
 		"Submitting verification for",
 		"Submitted contract for verification",

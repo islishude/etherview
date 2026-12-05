@@ -672,7 +672,7 @@ func (h *harness) assertOperationalLogs(ctx context.Context) {
 func runtimeEnvironment(root string, baseTimestamp uint64, userOperations bool) map[string]string {
 	return map[string]string{
 		"ETHERVIEW_IMAGE":                 valueOrDefault("IMAGE", "etherview:local"),
-		"ETHERVIEW_RUNTIME_FIXTURE_IMAGE": valueOrDefault("ETHERVIEW_RUNTIME_FIXTURE_IMAGE", "ghcr.io/foundry-rs/foundry:v1.10.0"),
+		"ETHERVIEW_RUNTIME_FIXTURE_IMAGE": valueOrDefault("ETHERVIEW_RUNTIME_FIXTURE_IMAGE", "ghcr.io/foundry-rs/foundry:v1.10.1"),
 		"ANVIL_ARGS": valueOrDefault(
 			"ANVIL_ARGS",
 			fmt.Sprintf(
@@ -1254,6 +1254,17 @@ func (h *harness) validateSSE(ctx context.Context) {
 }
 
 func (h *harness) captureDurable(ctx context.Context) durableSnapshot {
+	// The fixture's parent profile publishes independently of the migrated names.
+	// Require it before comparing the full set of current ENS publications.
+	waitFor(h.t, ctx, "ENS parent profile for durable parity", func() (bool, string, error) {
+		var published bool
+		err := h.db.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM ens_effective_publications
+			WHERE target_chain_id=1 AND direction='profile' AND name=$1 AND state='resolved'
+			AND ens_effective_publication_current(id)
+		)`, runtimeENSParentName).Scan(&published)
+		return published, fmt.Sprint(published), err
+	})
 	var snapshot durableSnapshot
 	err := h.db.QueryRow(ctx, `
 		SELECT
