@@ -128,11 +128,11 @@ all/split topologies. `node --test preview/reth/test.mjs` verifies persisted
 standard Permit2 nonce bitmaps and exact approval consumption across restart.
 Run generation, lint, schema, deployment, docs and plan gates for this change.
 P60-T27 uses a separate local acceptance facility using a pinned
-[Rustack](https://github.com/tyrchen/rustack) version or commit and two independent
+[Rustack image](https://github.com/islishude/rustack/pkgs/container/rustack) and two independent
 Anvil networks. It must not start or depend on Geth; existing Preview tests above
 retain their topology and do not substitute for T27 evidence. The facility is not
 part of the ordinary Preview gate. Run `make test-rustack-x402` to build the
-production image and pinned Rustack source, then execute both topologies.
+production image, pull `ghcr.io/islishude/rustack:v0.0.2` and execute both topologies.
 `make test-rustack-x402-prebuilt` runs the same checks with those images already
 loaded. The dedicated Go build tags are `runtimee2e,rustacke2e`.
 

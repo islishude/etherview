@@ -28,8 +28,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const rustackRevision = "ffc10378c64280a78bf6b73fff51612bbba0eb66"
-
 func TestRustackDualAnvil(t *testing.T) {
 	for _, mode := range []string{"monolith", "distributed"} {
 		if !t.Run(mode, func(t *testing.T) { runRustackMode(t, mode) }) {
@@ -137,7 +135,7 @@ func verifyRustackKMS(t *testing.T, endpoint string) (string, common.Address) {
 	client := kms.New(kms.Options{Region: "us-east-1", BaseEndpoint: aws.String(endpoint), Credentials: credentials.NewStaticCredentialsProvider("t27-local", "t27-local-only", "")})
 	created, err := client.CreateKey(t.Context(), &kms.CreateKeyInput{KeySpec: kmstypes.KeySpecEccSecgP256k1, KeyUsage: kmstypes.KeyUsageTypeSignVerify})
 	if err != nil {
-		t.Fatalf("Rustack %s CreateKey compatibility: %v", rustackRevision, err)
+		t.Fatalf("Rustack CreateKey compatibility: %v", err)
 	}
 	arn := aws.ToString(created.KeyMetadata.Arn)
 	pub, err := client.GetPublicKey(t.Context(), &kms.GetPublicKeyInput{KeyId: aws.String(arn)})
@@ -181,7 +179,7 @@ func verifyRustackKMS(t *testing.T, endpoint string) (string, common.Address) {
 		sig[64] = byte(v)
 		recovered, e := crypto.SigToPub(digest, sig)
 		if e == nil && crypto.PubkeyToAddress(*recovered) == address {
-			t.Logf("Rustack %s: SDK CreateKey/GetPublicKey/Sign DIGEST, SPKI and recovery passed", rustackRevision)
+			t.Log("Rustack SDK CreateKey/GetPublicKey/Sign DIGEST, SPKI and recovery passed")
 			return arn, address
 		}
 	}

@@ -1,7 +1,7 @@
 # P60-T27: dedicated KMS and dual-Anvil overlay; never starts Geth.
 services:
   rustack:
-    image: etherview-rustack:ffc10378c64280a78bf6b73fff51612bbba0eb66
+    image: ghcr.io/islishude/rustack:v0.0.2
     environment:
       SERVICES: kms
       GATEWAY_LISTEN: 0.0.0.0:4566

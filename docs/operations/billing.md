@@ -246,10 +246,8 @@ topology. Use local test credentials and test-scoped emulator endpoints; never
 apply emulator endpoint overrides to production facilitator processes.
 
 Run `make test-rustack-x402` for an isolated, disposable run in both role layouts.
-It builds Rustack from commit `ffc10378c64280a78bf6b73fff51612bbba0eb66`; the
-published 0.10.0 image lacks the required secp256k1 key support. Use
-`make test-rustack-x402-prebuilt` only after both the production image and
-`etherview-rustack:ffc10378c64280a78bf6b73fff51612bbba0eb66` are loaded. The test
+It builds the Etherview image and pulls `ghcr.io/islishude/rustack:v0.0.2`. Use
+`make test-rustack-x402-prebuilt` when both images are already loaded. The test
 creates its own Compose project, two Anvil state volumes and KMS key, then removes
 them on teardown. It publishes ephemeral loopback service ports and temporarily
 uses a host RPC fault proxy reachable from Docker for lost-broadcast-response
