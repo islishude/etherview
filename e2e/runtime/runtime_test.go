@@ -1254,18 +1254,7 @@ func (h *harness) validateSSE(ctx context.Context) {
 }
 
 func (h *harness) captureDurable(ctx context.Context) durableSnapshot {
-	// The fixture's parent profile publishes independently of the migrated names.
-	// Require it before comparing the full set of current ENS publications.
-	waitFor(h.t, ctx, "ENS parent profile for durable parity", func() (bool, string, error) {
-		var published bool
-		err := h.db.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM ens_effective_publications
-			WHERE target_chain_id=1 AND direction='profile' AND name=$1 AND state='resolved'
-			AND ens_effective_publication_current(id)
-		)`, runtimeENSParentName).Scan(&published)
-		return published, fmt.Sprint(published), err
-	})
-	var snapshot durableSnapshot
+	snapshot := durableSnapshot{ENSRecords: h.captureENSRecords(ctx)}
 	err := h.db.QueryRow(ctx, `
 		SELECT
 			COALESCE((SELECT encode(genesis_hash, 'hex') FROM chains WHERE chain_id = 1), ''),
@@ -1293,18 +1282,13 @@ func (h *harness) captureDurable(ctx context.Context) durableSnapshot {
 			(SELECT count(*) FROM eip7702_authorizations WHERE chain_id = 1),
 			(SELECT count(*) FROM eip7702_authorizations
 				WHERE chain_id = 1 AND transaction_hash = decode($1, 'hex')),
-			(SELECT string_agg(record,';' ORDER BY record) FROM (
-                SELECT DISTINCT direction||':'||lookup_key||':'||name||':'||COALESCE(encode(address,'hex'),'') AS record
-                FROM ens_effective_publications WHERE target_chain_id=1 AND state='resolved' AND ens_effective_publication_current(id)
-            ) names),
 			(SELECT count(*) FROM erc4337_user_operations WHERE chain_id = 1)
 	`, strings.TrimPrefix(h.fixture.orphanDelegationHash, "0x")).Scan(
 		&snapshot.GenesisHash, &snapshot.Canonical, &snapshot.BlockCount,
 		&snapshot.TransactionCount, &snapshot.ReceiptCount, &snapshot.CompleteStages,
 		&snapshot.FailedStages, &snapshot.UnpublishedOutbox, &snapshot.Checkpoint,
 		&snapshot.OrphanCount, &snapshot.Rollup, &snapshot.Statistics,
-		&snapshot.Authorizations, &snapshot.OrphanAuthorizations, &snapshot.ENSRecords,
-		&snapshot.UserOperations,
+		&snapshot.Authorizations, &snapshot.OrphanAuthorizations, &snapshot.UserOperations,
 	)
 	if err != nil {
 		h.t.Fatal(err)
@@ -1314,9 +1298,6 @@ func (h *harness) captureDurable(ctx context.Context) durableSnapshot {
 			"EIP-7702 durable authorization counts = total:%d orphan:%d, want total:5 orphan:1",
 			snapshot.Authorizations, snapshot.OrphanAuthorizations,
 		)
-	}
-	if len(strings.Split(snapshot.ENSRecords, ";")) < 5 {
-		h.t.Fatalf("ENS durable publications = %s, want migrated forwards and primary facts", snapshot.ENSRecords)
 	}
 	if snapshot.UserOperations != 1 {
 		h.t.Fatalf("durable UserOperations = %d, want 1", snapshot.UserOperations)

@@ -121,3 +121,42 @@ func (h *harness) assertENS(ctx context.Context) {
 	h.rpcProxy.ensOffline.Store(false)
 
 }
+
+func (h *harness) captureENSRecords(ctx context.Context) string {
+	authority := strings.ToLower(h.fixture.authority)
+	// Forward, primary and profile publications converge independently. Sample
+	// the full resolved set only once every expected fixture publication exists.
+	expected := []string{
+		"forward:" + runtimeENSName,
+		"forward:locked.eth",
+		"forward:plain.eth",
+		"forward:wrapped.eth",
+		"primary:" + authority,
+		"profile:" + strings.TrimPrefix(authority, "0x") + ".addr.reverse",
+		"profile:" + runtimeENSName,
+		"profile:" + runtimeENSParentName,
+		"profile:alice.eth",
+		"profile:ccip.eth",
+		"profile:locked.eth",
+		"profile:plain.eth",
+		"profile:reverse",
+		"profile:wrapped.eth",
+	}
+	var records string
+	waitFor(h.t, ctx, "ENS publications for durable parity", func() (bool, string, error) {
+		var missing []string
+		err := h.db.QueryRow(ctx, `
+			WITH current_publications AS (
+				SELECT DISTINCT direction || ':' || lookup_key AS publication_key,
+					direction || ':' || lookup_key || ':' || name || ':' || COALESCE(encode(address, 'hex'), '') AS record
+				FROM ens_effective_publications
+				WHERE target_chain_id = 1 AND state = 'resolved' AND ens_effective_publication_current(id)
+			)
+			SELECT COALESCE(string_agg(record, ';' ORDER BY record), ''),
+				ARRAY(SELECT unnest($1::text[]) EXCEPT SELECT publication_key FROM current_publications ORDER BY 1)
+			FROM current_publications
+		`, expected).Scan(&records, &missing)
+		return err == nil && len(missing) == 0, strings.Join(missing, ", "), err
+	})
+	return records
+}
