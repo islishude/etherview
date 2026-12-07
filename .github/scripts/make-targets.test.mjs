@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { generatorImage } from "../../preview/scripts/genesis-image.mjs";
+
 const previewGatewayImage = "fixture-gateway:local";
 const previewHelperImage = "node:26.13.1-slim";
 const previewVerifierImage = "etherview-preview-genesis-verify:local";
@@ -25,6 +27,10 @@ function fixture(t) {
   writeFileSync(
     join(dir, "preview/scripts/env.mjs"),
     readFileSync(new URL("../../preview/scripts/env.mjs", import.meta.url)),
+  );
+  cpSync(
+    new URL("../../preview/scripts/genesis-image.mjs", import.meta.url),
+    join(dir, "preview/scripts/genesis-image.mjs"),
   );
   mkdirSync(join(dir, "bin"));
   mkdirSync(join(dir, ".local/preview-tls"), { recursive: true });
@@ -182,6 +188,21 @@ test("Preview image preparation preserves a prebuilt application and fails befor
   assert.ok(ordinary.commands[0].args.includes("production"));
   assert.deepEqual(ordinary.commands.slice(1), prepared.commands);
 
+  const generator = prepared.commands.at(-1).args[2];
+  assert.match(generator, /^etherview-preview-ethgen:[0-9a-f]{40}$/);
+  const uncached = f.run("preview-images-prebuilt", { MISSING_IMAGE: generator });
+  assert.equal(uncached.status, 0, uncached.stdout + uncached.stderr);
+  assert.deepEqual(uncached.commands.at(-1), {
+    command: "buildx",
+    args: [
+      "build",
+      "--load",
+      "-t",
+      generator,
+      `https://github.com/islishude/eth-genesis-generator.git#${generator.split(":")[1]}`,
+    ],
+  });
+
   const missingFixture = fixture(t);
   const missing = missingFixture.run("preview-images-prebuilt", {
     MISSING_IMAGE: "etherview:local",
@@ -259,6 +280,7 @@ test("Preview prerequisites stop before acceptance when an image or certificate 
     previewGatewayImage,
     previewHelperImage,
     previewVerifierImage,
+    generatorImage,
   ]) {
     const result = f.run(target, { MISSING_IMAGE: missing });
     assert.notEqual(result.status, 0);

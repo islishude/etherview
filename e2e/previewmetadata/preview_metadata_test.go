@@ -223,7 +223,7 @@ func (h *harness) run(ctx context.Context) {
 	}
 	h.initializeArchive(ctx)
 	h.connect(ctx)
-	h.assertSlotDuration(ctx)
+	h.assertConsensusSpec(ctx)
 	h.assertLocalGateway(ctx)
 	h.assertPublicConfig(ctx)
 	initialReceipt := h.deployNFT(ctx)

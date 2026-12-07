@@ -70,10 +70,11 @@ native Linux host cleanup behavior.
 
 `make test-preview-consensus` runs the fixed Reth v2.11.0 / Lighthouse v8.3.2
 combination with Gloas at genesis and the durable RustFS archive. Daily Preview,
-metadata acceptance and consensus acceptance share three-second slots. Both
-acceptance suites verify the live Beacon slot duration and record it in their
-reports. The generator is part of the network fingerprint, so older six-second
-bundles require explicit reinitialization rather than silent reuse.
+metadata acceptance and consensus acceptance share the minimal Beacon preset
+with eight slots per epoch and three seconds per slot. The metadata,
+consensus and contract scenarios verify the live Beacon preset and timing. The generator
+revision and configuration are part of the network fingerprint. Older bundles
+require explicit reinitialization.
 The default target is a single split-role smoke test: send one real blob
 transaction with cell proofs, wait for publication, and check the exact
 Beacon/execution association, consensus-selected slot, execution requests,

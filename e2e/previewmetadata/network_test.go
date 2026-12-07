@@ -20,15 +20,20 @@ const previewSigningKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784
 
 const previewSlotDurationMillis = "3000"
 
-func (h *harness) assertSlotDuration(ctx context.Context) {
+func (h *harness) assertConsensusSpec(ctx context.Context) {
 	h.t.Helper()
 	var spec struct {
 		Data struct {
+			PresetBase     string `json:"PRESET_BASE"`
+			SlotsPerEpoch  string `json:"SLOTS_PER_EPOCH"`
 			SlotDurationMS string `json:"SLOT_DURATION_MS"`
 		}
 	}
 	if err := h.getJSON(ctx, "https://beacon.etherview.localhost/eth/v1/config/spec", &spec); err != nil {
 		h.t.Fatal(err)
+	}
+	if spec.Data.PresetBase != "minimal" || spec.Data.SlotsPerEpoch != "8" {
+		h.t.Fatalf("Preview requires the minimal preset with 8 slots per epoch, got %q with %q slots", spec.Data.PresetBase, spec.Data.SlotsPerEpoch)
 	}
 	if spec.Data.SlotDurationMS != previewSlotDurationMillis {
 		h.t.Fatalf("Preview requires %sms slots, got %q", previewSlotDurationMillis, spec.Data.SlotDurationMS)

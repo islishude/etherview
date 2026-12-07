@@ -34,12 +34,14 @@ private key, or public root CA is missing. This installs mkcert trust and genera
 listener. See name resolution in [Preview Caddy gateway](#preview-caddy-gateway).
 The gateway uses loopback port 443 (`PREVIEW_HTTPS_PORT` overrides it). After
 building the application and pulling the official Caddy image,
-it prepares `.local/preview-network/` using the pinned
-`ethpandaops/ethereum-genesis-generator:6.2.7` image. The bundle contains the
-execution genesis, Beacon configuration/state, Engine JWT and 64 development
-validator keys. Network preparation reads `preview/genesis.json` without
-modifying that checked-in template. Chain ID is 48815, slots take three seconds, and Amsterdam/Gloas are
-active at genesis. Reth v2.11.0 retains archive state; Lighthouse
+it prepares `.local/preview-network/` with the pinned
+[eth-genesis-generator](https://github.com/islishude/eth-genesis-generator/commit/7b71884f6faa152688e441572fa79925004d2662).
+`ethgen` produces the paired execution Genesis, Beacon configuration and state,
+and 64 development validator keystores in a network-disabled container. Preview
+passes the full allocation from `preview/genesis.json` and packages the output
+with an Engine JWT, the Lighthouse key layout and an empty bootnode list.
+Chain ID is 48815, the consensus preset is `minimal`, slots take three seconds,
+and Amsterdam/Gloas are active at genesis. Reth v2.11.0 retains archive state; Lighthouse
 v8.3.2 runs both the Beacon node and validator client. These clients form an
 isolated local PoS network with no public bootnodes or external builders.
 
@@ -53,14 +55,27 @@ rebuild rules below; startup performs no automatic reset or backfill.
 
 The primary service is `execution`, with persistent `execution-data` and wallet
 RPC at `https://execution.etherview.localhost`. Reth replaces the former primary
-Geth process; its database format cannot reuse `geth-data`. Existing bundles
-fail configuration fingerprint verification. Reconcile pending local payments
-before an intentional reset of the application database and both chains, or use
-a new Compose project with a new `PREVIEW_NETWORK_DIR`. The retained old
-`geth-data` volume is never imported or automatically deleted; after an explicit
-reset, remove that old project volume separately only when its data is no longer
-needed. Network preparation rejects leftover project volumes without matching
-network material. `make recreate-preview` does not perform this migration.
+Geth process; its database format cannot reuse `geth-data`. Bundles created
+before the generator and `minimal` preset migration fail fingerprint verification.
+`make recreate-preview` requires a compatible bundle and preserves the current
+volumes.
+
+To retain the old project's volumes and bundle, stop the old project's containers
+with Compose `stop`, then use an unused project name and bundle path for the new
+network:
+
+```sh
+export COMPOSE_PROJECT_NAME=etherview-preview-minimal
+export PREVIEW_NETWORK_DIR="$(pwd)/.local/preview-network-minimal"
+make preview-network-init
+make start-preview
+```
+
+Use the same project name and path on subsequent runs. The init command validates
+an existing bundle without overwriting it and refuses to initialize a missing
+bundle when the selected project already has volumes. For an intentional reset of
+the default project, reconcile pending local payments before running
+`make stop-preview` followed by `make start-preview`.
 
 `make start-preview` reuses an intact bundle, validating every file against its
 manifest and the current configuration fingerprint. Partial or changed material
