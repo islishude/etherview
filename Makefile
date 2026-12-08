@@ -345,6 +345,7 @@ preview-e2e-check: preview-cert-check
 	@for image in "$(IMAGE)" "$(PREVIEW_GATEWAY_IMAGE)" node:26.13.1-slim etherview-preview-genesis-verify:local; do \
 		$(call require-image,$$image,Preview image $$image is not loaded; run 'make docker-build preview-images' first); \
 	done
+	@DOCKER="$(DOCKER)" $(NODE) preview/scripts/genesis-image.mjs check
 
 test-preview-metadata-prebuilt: preview-e2e-check
 	@PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
@@ -498,10 +499,10 @@ helm-check:
 
 # Preview lifecycle
 
-.PHONY: preview-cert preview-cert-ensure preview-cert-check preview-network-check preview-env preview-network-runtime \
+.PHONY: preview-cert preview-cert-ensure preview-cert-check preview-network-check preview-env preview-network-runtime preview-network-init \
 	preview-images preview-x402-images start-preview stop-preview recreate-preview test-preview-gateway
 
-start-preview recreate-preview stop-preview preview-images preview-images-prebuilt preview-network-runtime verify-preview-genesis clean-preview-compiler-cache: export COMPOSE_ENV_FILES = $(PREVIEW_ENV_FILE)
+start-preview recreate-preview stop-preview preview-images preview-images-prebuilt preview-network-runtime preview-network-init verify-preview-genesis clean-preview-compiler-cache: export COMPOSE_ENV_FILES = $(PREVIEW_ENV_FILE)
 
 preview-cert:
 	@command -v "$(MKCERT)" >/dev/null 2>&1 || { \
@@ -544,6 +545,9 @@ preview-network-check: pnpm-install
 preview-env:
 	$(NODE) preview/scripts/env.mjs "$(PREVIEW_ENV_FILE)"
 
+preview-network-init: preview-env
+	DOCKER="$(DOCKER)" BUILDX="$(BUILDX)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs init
+
 preview-network-runtime: preview-env
 	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs check
 
@@ -562,11 +566,11 @@ preview-images-prebuilt:
 	@$(MAKE) --no-print-directory preview-env preview-genesis-verify-image
 	DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml pull bundler execution lighthouse validator object-storage archive-init ipfs preview-gateway reth nats
 	$(DOCKER) pull node:26.13.1-slim
-	$(DOCKER) pull ethpandaops/ethereum-genesis-generator:6.2.7
+	DOCKER="$(DOCKER)" BUILDX="$(BUILDX)" $(NODE) preview/scripts/genesis-image.mjs
 
 start-preview: preview-env preview-cert-ensure docker-build preview-images
 	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/compiler-cache.mjs init
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs prepare
+	DOCKER="$(DOCKER)" BUILDX="$(BUILDX)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs prepare
 	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" ETHERVIEW_IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml \
 		up --no-build --wait --wait-timeout 180 --remove-orphans
 	DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml run --rm archive-init

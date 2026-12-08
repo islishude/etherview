@@ -57,7 +57,7 @@ func TestPreviewContracts(t *testing.T) {
 	}
 	h.initializeArchive(ctx)
 	h.connect(ctx)
-	h.assertSlotDuration(ctx)
+	h.assertConsensusSpec(ctx)
 	waitFor(t, ctx, "real PoS block production", func() (bool, string, error) {
 		var head hexutil.Uint64
 		err := h.rpc.CallContext(ctx, &head, "eth_blockNumber")

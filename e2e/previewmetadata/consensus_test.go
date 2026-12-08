@@ -61,7 +61,8 @@ func testPreviewConsensus(t *testing.T, full bool) {
 	}
 	h.initializeArchive(ctx)
 	h.connect(ctx)
-	h.assertSlotDuration(ctx)
+	h.assertConsensusSpec(ctx)
+	h.assertGenesisPair(ctx)
 	h.assertPublicConfig(ctx)
 	if full {
 		h.assertAmsterdam(ctx, "0x1236")
@@ -141,6 +142,30 @@ func (h *harness) sendBlob(ctx context.Context, marker byte) (rpcReceipt, []byte
 		h.t.Fatal("blob hash mismatch")
 	}
 	return h.waitReceipt(ctx, "real blob transaction", hash), blob[:]
+}
+
+func (h *harness) assertGenesisPair(ctx context.Context) {
+	h.t.Helper()
+	var execution struct {
+		Hash common.Hash `json:"hash"`
+	}
+	h.rpcCall(ctx, &execution, "eth_getBlockByNumber", "0x0", false)
+	binding, err := h.project.Port(ctx, "lighthouse", 5052)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var beacon struct {
+		Version string `json:"version"`
+		Data    struct {
+			LatestBlockHash common.Hash `json:"latest_block_hash"`
+		} `json:"data"`
+	}
+	if err := h.getJSON(ctx, "http://"+binding+"/eth/v2/debug/beacon/states/genesis", &beacon); err != nil {
+		h.t.Fatal(err)
+	}
+	if execution.Hash == (common.Hash{}) || beacon.Version != "gloas" || beacon.Data.LatestBlockHash != execution.Hash {
+		h.t.Fatalf("Gloas genesis must reference Reth block 0: beacon fork=%q execution hash=%s Reth hash=%s", beacon.Version, beacon.Data.LatestBlockHash, execution.Hash)
+	}
 }
 
 func (h *harness) getJSON(ctx context.Context, url string, target any) error {
