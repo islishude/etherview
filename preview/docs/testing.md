@@ -183,7 +183,7 @@ cloud acceptance milestones.
   CI runs the same test through `make test-preview-metadata-prebuilt` in the
   independent `Preview metadata, consensus, and blobs E2E` job on Ubuntu AMD64
   for pull requests, main pushes and the daily schedule.
-  The job installs pinned mkcert 1.4.4 and uses `make preview-cert` with an
+  The job installs mkcert via `make install-preview-tools` and uses `make preview-cert` with an
   ephemeral runner-local CA and system trust. The wildcard gateway key remains
   0600 and only Caddy mounts it. The job loads the production application image,
   pulls official Caddy and node images, and uploads reports/diagnostics on success

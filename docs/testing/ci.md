@@ -16,13 +16,16 @@ branch; scheduled start times may be delayed by runner load.
 The entry workflow owns triggers, concurrency, Vyper package production and the
 native WASM matrix, plus explicit image-to-consumer dependencies. The reusable
 [checks workflow](../../.github/workflows/ci-checks.yml) runs independent quality, lint, test, race-test,
-PostgreSQL/RustFS, browser, security, native provider compatibility and
-deployment-static jobs. Quality runs `make docs-check plan-check openapi-check generate-check`;
+PostgreSQL/RustFS, browser, native provider compatibility and deployment-static jobs.
+The Security job runs `make security-check` only on the daily schedule.
+Quality runs `make docs-check plan-check openapi-check generate-check`;
 lint, test and race-test run their respective Makefile targets, with uv installed for test.
 `lint-go` builds the embedded SPA before Go analysis, so the standalone lint job
 also works from a fresh checkout without `web/dist`.
 The browser target owns its frontend build. Shared Go/Node/pnpm setup lives in a fixed local action;
 checkout and specialized tooling remain visible in their owning jobs.
+The deployment check uses Helm's latest stable release. If the installer cannot
+resolve that release, the job fails during setup.
 
 Native production images are built once per architecture independently of
 `vyper-packages`. Once both artifacts are ready, the architecture's reusable

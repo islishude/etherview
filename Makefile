@@ -28,11 +28,6 @@ GOVULNCHECK ?= govulncheck
 GITLEAKS ?= gitleaks
 GOLANGCI_LINT ?= golangci-lint
 
-GOVULNCHECK_VERSION ?= v1.10.0
-GITLEAKS_VERSION ?= v8.30.1
-GOLANGCI_LINT_VERSION ?= v2.15.0
-MKCERT_VERSION ?= v1.4.4
-
 GENERATED_PATHS := internal/facilitator/contract.gen.go \
 	internal/verify/vyper_runtime_policy_generated.go \
 	internal/api/gen/models.gen.go \
@@ -201,14 +196,14 @@ web-lint: web-install web-format-check
 	$(PNPM) --dir web run lint:code
 
 install-lint-tools:
-	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
 lint-tool-check:
 	@command -v "$(GOLANGCI_LINT)" >/dev/null 2>&1 || { echo "lint-go: missing $(GOLANGCI_LINT); run 'make install-lint-tools'"; exit 1; }
 
 install-security-tools:
-	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-	$(GO) install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
+	$(GO) install golang.org/x/vuln/cmd/govulncheck@latest
+	$(GO) install github.com/zricethezav/gitleaks/v8@latest
 
 security-tool-check:
 	@command -v "$(GOVULNCHECK)" >/dev/null 2>&1 || { echo "security-check: missing $(GOVULNCHECK); run 'make install-security-tools'"; exit 1; }
@@ -600,7 +595,7 @@ test-dependency-updates:
 	$(NODE) --test .github/scripts/dependency-updates.test.mjs
 
 install-preview-tools:
-	$(GO) install filippo.io/mkcert@$(MKCERT_VERSION)
+	$(GO) install filippo.io/mkcert@latest
 
 .PHONY: preview-contracts-generate preview-contracts-check test-preview-contracts test-preview-contracts-prebuilt
 preview-contracts-generate: pnpm-install

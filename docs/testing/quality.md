@@ -86,7 +86,7 @@
   `FORGE` can select its executable. Missing or mismatched versions fail clearly.
   Checks never rewrite sources. `make format`, `make format-check`, and
   `make lint` include the corresponding Solidity target, so `make check` also
-  checks Solidity. The CI lint job installs the pinned version through
+  checks Solidity. The CI lint job installs the latest stable release through
   `foundry-rs/foundry-toolchain`. After formatting source-owned Preview contracts,
   regenerate affected artifacts through their maintained generators and run
   `make preview-contracts-check` to verify source and artifact consistency.

@@ -238,12 +238,12 @@ test("missing pins, duplicate owners, uncovered Makefile versions and Dependabot
   }));
 test("discovery preserves network failures and explicit version errors", async () => {
   const registry = readRegistry(root);
-  const rows = await discover(registry, root, "govulncheck", undefined, async () => {
+  const rows = await discover(registry, root, "caddy", undefined, async () => {
     throw new Error("timeout");
   });
   assert.equal(rows[0].status, "error");
   assert.equal(rows[0].reason, "timeout");
-  const major = await discover(registry, root, "govulncheck", "9.0.0", async () => ["9.0.0"]);
+  const major = await discover(registry, root, "caddy", "9.0.0", async () => ["9.0.0"]);
   assert.equal(major[0].status, "error");
   const special = await discover(registry, root, "reth", undefined, async () => ["99.0.0"]);
   assert.equal(special[0].status, "review");

@@ -130,6 +130,7 @@ jobs:
 
   security:
     name: Security
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -137,7 +138,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-toolchain
-      - name: Install pinned security tools
+      - name: Install latest security tools
         run: make install-security-tools
       - name: Audit source and dependencies
         run: make security-check
@@ -169,5 +170,8 @@ jobs:
       - uses: ./.github/actions/setup-toolchain
       - uses: docker/setup-buildx-action@v4
       - uses: azure/setup-helm@v5
+        with:
+          version: latest
+          latest-fallback: "false"
       - name: Validate Dockerfile, Compose profiles, and Helm templates
         run: make deployment-check

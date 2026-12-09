@@ -19,13 +19,13 @@ Updates serialize JSON with two-space indentation and a final newline, preservin
 unregistered field values. Non-JSON pins retain exact text templates and counts.
 
 - `make dependency-check` queries upstream versions without modifying files.
-  `DEP=govulncheck` restricts discovery. Output distinguishes available automatic
+  `DEP=caddy` restricts discovery. Output distinguishes available automatic
   candidates, review-only updates, no updates and upstream errors. Network
   discovery is intentionally outside deterministic `make check`. GitHub requests
   use an optional `GH_TOKEN` for authenticated rate limits; the workflow supplies
   its built-in read-only token automatically.
-- `make dependency-update DEP=govulncheck VERSION=1.9.0` illustrates preparing
-  an exact newer version; use a version newer than the current pin. Versions
+- `make dependency-update DEP=caddy VERSION=2.11.10` illustrates preparing
+  an exact update. Use a published version newer than the current pin. Versions
   omit a leading `v`. The command requires a clean working tree, prepares an
   isolated temporary checkout, runs package installation/lock generation and
   candidate regressions, then applies the validated patch without committing.
@@ -42,8 +42,10 @@ versions fail discovery without falling back to other versions. A `latest`
 version outside the automatic upgrade boundary is reported for review.
 One dependency and all its linked locations form
 one PR. pnpm and Python locks are regenerated with their package managers.
-Only govulncheck is bumped as part of the initial automation installation;
-other discovered updates receive separate review.
+
+`make install-security-tools`, `make install-lint-tools`, and
+`make install-preview-tools` resolve govulncheck, gitleaks, golangci-lint, and
+mkcert with Go's `@latest` at install time.
 
 Dependabot retains monthly ownership of ordinary Go/npm/Actions/container
 updates, including nested E2E Dockerfiles and deployment Compose. Exclusions
