@@ -142,18 +142,6 @@ test("all automatic entries update every registered linked occurrence", () =>
       audit(dir);
     }
   }));
-test("pnpm updates preserve caret engine ranges and exact package-manager pins", () => {
-  const dep = readRegistry(root).dependencies.find((entry) => entry.id === "pnpm");
-  const current = currentVersion(dep, root);
-  const [major, minor] = current.split(".").map(Number);
-  const next = `${major}.${minor + 1}.0`;
-  const changes = replacements(dep, next, root);
-  for (const path of ["package.json", "e2e/hardhat3/package.json"]) {
-    assert.equal(JSON.parse(readFileSync(join(root, path))).engines.pnpm, `^${current}`);
-    assert.equal(JSON.parse(changes.get(path)).engines.pnpm, `^${next}`);
-  }
-  assert.equal(JSON.parse(changes.get("package.json")).packageManager, `pnpm@${next}`);
-});
 test("JSON pins ignore formatting and field order and update only registered fields", () =>
   sandbox((dir) => {
     const dep = fixture(dir);
@@ -257,7 +245,7 @@ test("discovery preserves network failures and explicit version errors", async (
   assert.equal(rows[0].reason, "timeout");
   const major = await discover(registry, root, "govulncheck", "9.0.0", async () => ["9.0.0"]);
   assert.equal(major[0].status, "error");
-  const special = await discover(registry, root, "node", undefined, async () => ["99.0.0"]);
+  const special = await discover(registry, root, "reth", undefined, async () => ["99.0.0"]);
   assert.equal(special[0].status, "review");
 });
 test("npm releases reject invalid latest metadata without falling back to other versions", async () => {

@@ -9,56 +9,6 @@ import { load } from "js-yaml";
 
 const root = resolve(import.meta.dirname, "../..");
 
-test("toolchain versions accept compatible upgrades and reject invalid or unavailable tools", () =>
-  sandbox(({ dir, env }) => {
-    const checker = join(root, ".github/scripts/toolchain-check.sh");
-    const source = readFileSync(checker, "utf8");
-    const minimums = ["GO", "NODE", "PNPM"].map(
-      (tool) => source.match(new RegExp(`^MINIMUM_${tool}="([^"]+)"`, "m"))[1],
-    );
-    const run = (versions, failure = "") => {
-      const overrides = {};
-      for (const [index, tool] of ["GO", "NODE", "PNPM"].entries()) {
-        const executable = join(dir, tool);
-        overrides[tool] = failure === `missing-${tool}` ? `${executable}-missing` : executable;
-        writeFileSync(
-          executable,
-          `#!${process.execPath}\n${failure === tool ? "process.exit(9)" : `console.log(${JSON.stringify(versions[index])})`};\n`,
-          { mode: 0o700 },
-        );
-      }
-      return spawnSync("bash", [checker], {
-        env: { ...env, ...overrides },
-        encoding: "utf8",
-      });
-    };
-    assert.equal(run(minimums).status, 0);
-    const [go, node, pnpm] = minimums;
-    const [goMajor, goMinor, goPatch] = go.slice(2).split(".").map(Number);
-    const [nodeMajor] = node.slice(1).split(".").map(Number);
-    const [pnpmMajor, pnpmMinor] = pnpm.split(".").map(Number);
-    const upgrade = run([
-      `go${goMajor + 1}.0.0`,
-      `v${nodeMajor + 1}.0.0`,
-      `${pnpmMajor}.${pnpmMinor + 1}.0`,
-    ]);
-    assert.equal(upgrade.status, 0, upgrade.stdout);
-    for (const versions of [
-      ["go0.0.0", node, pnpm],
-      ...(goMinor > 0 ? [[`go${goMajor}.${goMinor - 1}.999`, node, pnpm]] : []),
-      ...(goPatch > 0 ? [[`go${goMajor}.${goMinor}.${goPatch - 1}`, node, pnpm]] : []),
-      [go, "v0.0.0", pnpm],
-      [go, node, "0.0.0"],
-      [go, node, `${pnpmMajor + 1}.0.0`],
-      [go + "-rc.1", node, pnpm],
-      [go, node.slice(1), pnpm],
-      [go, node, "0" + pnpm],
-    ])
-      assert.notEqual(run(versions).status, 0, versions.join(", "));
-    for (const failure of ["missing-GO", "NODE"])
-      assert.notEqual(run(minimums, failure).status, 0, failure);
-  }));
-
 function sandbox(fn) {
   const dir = mkdtempSync(join(tmpdir(), "workflow scripts "));
   const bin = join(dir, "bin"),

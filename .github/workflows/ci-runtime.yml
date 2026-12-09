@@ -54,10 +54,10 @@ jobs:
         id: setup
         with:
           image-artifact-id: ${{ inputs.image-artifact-id }}
-      - name: Install pinned Foundry
+      - name: Install stable Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: v1.10.1
+          version: stable
           cache: false
       - name: Verify reproducible genesis and controlled contract edge cases
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

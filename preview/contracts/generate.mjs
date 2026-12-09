@@ -155,6 +155,13 @@ const artifacts = {
 };
 for (const [name, artifact] of Object.entries(defiArtifacts))
   artifacts[name] = compiled("PreviewDeFi.sol", artifact);
+const anvil = process.env.ANVIL || "anvil";
+// Keep the recorded generator provenance when checking reproducible outputs.
+const anvilVersion = check
+  ? previous?.anvil
+  : execFileSync(anvil, ["--version"], { encoding: "utf8" })
+      .split(/\r?\n/)[0]
+      .replace(/^anvil Version: /, "");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "etherview-contract-genesis-"));
 const server = net.createServer();
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -165,12 +172,8 @@ fs.writeFileSync(
   path.join(temp, "genesis.json"),
   JSON.stringify({ ...base, timestamp: "0x6553f100" }),
 );
-const anvilVersion = "1.10.1";
-const anvilBuild = execFileSync(process.env.ANVIL || "anvil", ["--version"], { encoding: "utf8" });
-if (anvilBuild.split(/\r?\n/)[0] !== `anvil Version: ${anvilVersion}`)
-  throw new Error(`Artifact generation requires Anvil ${anvilVersion}`);
 const child = spawn(
-  process.env.ANVIL || "anvil",
+  anvil,
   [
     "--host",
     "127.0.0.1",

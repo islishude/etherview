@@ -1,14 +1,15 @@
-FROM node:26.13.1-slim
+FROM node:current-slim
 
 ENV PNPM_HOME=/pnpm
 ENV PATH="${PNPM_HOME}/bin:${PATH}"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
+# Refresh npm's stable release metadata independently of the Node base image.
+ADD https://registry.npmjs.org/pnpm/latest /tmp/pnpm-release.json
 RUN curl -fsSL https://get.pnpm.io/install.sh -o /tmp/install-pnpm.sh \
-    && env PNPM_VERSION=12 ENV=/root/.shrc SHELL=/bin/sh sh /tmp/install-pnpm.sh \
-    && rm /tmp/install-pnpm.sh \
-    && pnpm --version | grep -Eq '^12\.[0-9]+\.[0-9]+$'
+    && env PNPM_VERSION="$(node -p 'require("/tmp/pnpm-release.json").version')" ENV=/root/.shrc SHELL=/bin/sh sh /tmp/install-pnpm.sh \
+    && rm /tmp/install-pnpm.sh /tmp/pnpm-release.json
 WORKDIR /repo
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./

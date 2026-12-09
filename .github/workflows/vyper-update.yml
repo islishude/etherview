@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version-file: .nvmrc
+          node-version: latest
       - name: Install compatible reference tooling
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -66,9 +66,11 @@ jobs:
           ref: ${{ needs.discover.outputs.base }}
           persist-credentials: false
       - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: latest
       - uses: actions/setup-node@v7
         with:
-          node-version-file: .nvmrc
+          node-version: latest
       - name: Inspect existing PR
         id: inspect
         env:
@@ -146,7 +148,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version-file: .nvmrc
+          node-version: latest
       - uses: actions/download-artifact@v8
         with:
           name: vyper-update-${{ matrix.version }}

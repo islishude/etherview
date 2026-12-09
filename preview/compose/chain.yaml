@@ -2,6 +2,7 @@ services:
   genesis-verify:
     image: etherview-preview-genesis-verify:local
     build:
+      pull: true
       context: ../..
       dockerfile: tools/genesis-verify/Dockerfile
     profiles: ["genesis-verify"]

@@ -50,7 +50,7 @@ export function compilerNotices(root = dirname(fileURLToPath(import.meta.url))) 
   return notices;
 }
 
-export function checkLicenses(root, nodeLicense) {
+export function checkLicenses(root) {
   for (const [name, source] of compilerNotices()) {
     assert.ok(
       readFileSync(join(root, "dependencies", name)).equals(readFileSync(source)),
@@ -63,18 +63,12 @@ export function checkLicenses(root, nodeLicense) {
   ]) {
     assert.ok(readFileSync(join(root, name)).equals(readFileSync(new URL(source))), name);
   }
-  if (nodeLicense) {
-    assert.ok(
-      readFileSync(join(root, "node-LICENSE.txt")).equals(readFileSync(nodeLicense)),
-      "checked-in Node notice differs from builder",
-    );
-  }
 }
 
 if (import.meta.main) {
   const root = resolve(
     process.argv[2] ?? fileURLToPath(new URL("../licenses/solcjs-runtime", import.meta.url)),
   );
-  checkLicenses(root, process.argv[3]);
+  checkLicenses(root);
   console.log("checked-in compiler notices: PASS");
 }

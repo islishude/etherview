@@ -131,7 +131,7 @@ func (compiler *VyperCompiler) sharedPath() string {
 	return filepath.Join(compiler.sharedRoot(), spec.ID)
 }
 func (compiler *VyperCompiler) hostIdentity(versions ...string) ([sha256.Size]byte, [sha256.Size]byte, error) {
-	host, err := validateSolcJSRuntimeManifest(compiler.Path)
+	host, _, err := validateSolcJSRuntimeManifest(compiler.Path)
 	if err != nil {
 		return host, [sha256.Size]byte{}, err
 	}

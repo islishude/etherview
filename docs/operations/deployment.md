@@ -23,9 +23,9 @@ Restart sync to resume pending acquisitions after their leases expire.
 
 ## Repository build dependencies
 
-Run `pnpm install --frozen-lockfile` at the repository root to install all four pnpm workspaces from
-one lockfile. The compiler workspace requires Node 26.13.1; root pnpm policy
-enforces engines and disables dependency lifecycle scripts. Production and
+Run `pnpm install --frozen-lockfile` at the repository root to install all pnpm workspaces from
+one lockfile. Use the latest stable Node.js and pnpm locally. The workspace disables
+dependency lifecycle scripts. Production and
 Hardhat Docker builds use the same lock and install only their selected
 workspaces. Build the Hardhat client with `make hardhat3-client-image-build`;
 its Docker context is the repository root and its project directory is
@@ -86,7 +86,7 @@ receives the compiled Go binary with hashed embedded assets, not the branding
 configuration or source directory. Do not put secrets in these public inputs.
 
 ```sh
-.github/scripts/buildx.sh build --load --target production --tag etherview:acme \
+.github/scripts/buildx.sh build --pull --load --target production --tag etherview:acme \
   --build-arg ETHERVIEW_WEB_BRANDING_DIR=branding/acme .
 ETHERVIEW_WEB_BRANDING_DIR=branding/acme .github/scripts/compose.sh \
   --project-directory . -f deploy/compose.yaml --env-file .env.deploy --profile monolith build etherview

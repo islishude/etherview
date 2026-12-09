@@ -87,7 +87,8 @@ updates:
       time: "03:30"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Python changes require coordinated Vyper runtime and lock updates (ADR-0047).
+    # Go, Node.js and Foundry use rolling stable tags. Python changes require
+    # coordinated Vyper runtime and lock updates (ADR-0047).
     ignore:
       - dependency-name: "alchemyplatform/rundler"
       - dependency-name: "ghcr.io/foundry-rs/foundry"
@@ -110,7 +111,7 @@ updates:
       time: "04:00"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Coordinated/reviewed pins and locally built images.
+    # Rolling Foundry, coordinated pins and locally built images.
     ignore:
       - dependency-name: "caddy"
       - dependency-name: "ghcr.io/foundry-rs/foundry"

@@ -121,6 +121,7 @@ jobs:
       - name: Build the Hardhat test client
         uses: docker/build-push-action@v7
         with:
+          pull: true
           context: .
           file: e2e/hardhat3/Dockerfile
           push: false
@@ -161,7 +162,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version-file: .nvmrc
+          node-version: latest
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ inputs.packages-artifact-id }}
@@ -198,6 +199,7 @@ jobs:
       - name: Build the Foundry test client
         uses: docker/build-push-action@v7
         with:
+          pull: true
           context: e2e/foundry
           push: false
           load: true

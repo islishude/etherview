@@ -7,7 +7,6 @@ import solcWrapper from "solc/wrapper";
 
 import { executeVyper } from "./vyper/wasm/execute.mjs";
 
-const requiredNodeVersion = "v26.13.1";
 const requiredWrapperPackageVersion = "0.8.37";
 const fixedExecArgv = [
   "--permission",
@@ -19,7 +18,7 @@ const fixedExecArgv = [
 const selfTestResult = {
   schema: "etherview-solcjs-sea-self-test-v1",
   sea: true,
-  node_version: requiredNodeVersion,
+  node_version: process.version,
   wrapper_package: `solc@${requiredWrapperPackageVersion}`,
   exec_argv: fixedExecArgv,
   permissions: "restricted",
@@ -102,7 +101,6 @@ async function main() {
     if (
       invocationArguments.length !== 1 ||
       !isSea() ||
-      process.version !== requiredNodeVersion ||
       solcPackage.version !== requiredWrapperPackageVersion ||
       typeof solcWrapper !== "function" ||
       typeof process.permission?.has !== "function" ||

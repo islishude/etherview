@@ -17,7 +17,7 @@ The entry workflow owns triggers, concurrency, Vyper package production and the
 native WASM matrix, plus explicit image-to-consumer dependencies. The reusable
 [checks workflow](../../.github/workflows/ci-checks.yml) runs independent quality, lint, test, race-test,
 PostgreSQL/RustFS, browser, security/license, native provider compatibility and
-deployment-static jobs. Quality runs `make toolchain-check docs-check plan-check openapi-check generate-check`;
+deployment-static jobs. Quality runs `make docs-check plan-check openapi-check generate-check`;
 lint, test and race-test run their respective Makefile targets, with uv installed for test.
 `lint-go` builds the embedded SPA before Go analysis, so the standalone lint job
 also works from a fresh checkout without `web/dist`.

@@ -42,33 +42,24 @@ checks all Preview scripts with Oxlint `no-unused-vars` as an error and runs
 through both `make lint` and root `pnpm run lint`. Use `make format-check` for a read-only
 check; `make lint` and CI include it. Both commands install the locked root pnpm
 workspace. `pnpm-workspace.yaml` owns the workspace list, install policy and
-dependency overrides; `api`, `web`, `compiler`, and `e2e/hardhat3` share one root
-`pnpm-lock.yaml`. Install pnpm 12.21.0 (pinned by `packageManager`), then run
+dependency overrides. All workspaces share the root `pnpm-lock.yaml`. Install the latest stable Node.js and pnpm, then run
 `pnpm install --frozen-lockfile` (or `make pnpm-install`) at the repository root.
 When switching an existing checkout from npm, remove the generated root and
 workspace `node_modules` directories before installing. Dependency changes use
 `pnpm add` in the owning workspace and commit the updated shared lockfile.
-Workspace manifests retain their runtime constraints: the compiler requires
-exactly Node 26.13.1 and solc 0.8.37, while the Hardhat fixture keeps solc 0.8.30.
+The compiler workspace uses solc 0.8.37, while the Hardhat fixture uses solc 0.8.30.
 
-The workspace policy enforces engines and disables dependency lifecycle scripts.
-Local pnpm must satisfy `engines.pnpm`: at least the pinned minimum, within
-the same major version. Run `make toolchain-check` to enforce this range; pnpm
-12.16.1 itself does not reliably reject an incompatible `engines.pnpm` range.
-`pmOnFail: ignore` keeps the installed pnpm instead of switching to the exact
-`packageManager` version; CI uses that exact version. Docker installs the latest
-stable pnpm 12 release through the standalone installer and checks its major.
+The workspace disables dependency lifecycle scripts.
 Automatic peer installation is disabled, so the artifact-only Safe fixture's
 unused Ethers v5 peer is not installed. Required peers are explicit workspace
 dependencies, including the frontend test DOM library. API generation uses
-TypeScript 6.0.3 for Hey API, while the Web type-checker remains on TypeScript 7.0.2. Docker uses `node:26.13.1-slim` and curl to download the
-[official standalone installer](https://pnpm.io/installation#using-a-standalone-script),
-with curl and CA certificates installed for the script and its package downloads,
-`PNPM_VERSION=12`, an explicit shell and `PNPM_HOME/bin` on `PATH`, then
-uses the same workspace policy with frozen, filtered installs. Dependency caches
-mount at `/pnpm-cache`, outside `PNPM_HOME`, so they cannot hide the installed
-pnpm runtime and its store links. CI pins
-`pnpm/action-setup@v6.1.0`. Dedicated compiler
+TypeScript 6.0.3 for Hey API, while the Web type-checker remains on TypeScript 7.0.2.
+CI uses the stable Go and Foundry channels, the latest Node.js release, and
+pnpm’s npm `latest` tag. Docker pulls the rolling Go, Node.js, and Foundry
+images and resolves pnpm from the same npm tag before running frozen, filtered
+installs. The root lockfile records workspace dependency resolutions. Dependency caches mount at `/pnpm-cache`,
+outside `PNPM_HOME`, so they cannot hide the installed pnpm runtime and its
+store links. Dedicated compiler
 CI jobs use `pnpm --filter ./compiler install --frozen-lockfile`; a full
 `pnpm install --frozen-lockfile` installs all workspaces. Resolve package files
 from the owning module instead of assuming a hoisted `node_modules` directory.

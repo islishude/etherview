@@ -3,12 +3,16 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-const [runtimeRoot, rootfsPath, licensesRoot] = process.argv.slice(2);
-if (!runtimeRoot || !rootfsPath || !licensesRoot) {
+const [runtimeRoot, rootfsPath, licensesRoot, selfTest] = process.argv.slice(2);
+if (!runtimeRoot || !rootfsPath || !licensesRoot || !selfTest) {
   throw new Error(
-    "usage: node solcjs-runtime-image-check.mjs <runtime-root> <rootfs-list> <licenses-root>",
+    "usage: node solcjs-runtime-image-check.mjs <runtime-root> <rootfs-list> <licenses-root> <sea-self-test>",
   );
 }
+
+const nodeNotice = lstatSync(join(licensesRoot, "node-LICENSE.txt"));
+assert.ok(nodeNotice.isFile() && nodeNotice.size > 0, "Node builder license is missing or empty");
+assert.equal(nodeNotice.mode & 0o777, 0o444, "Node builder license mode");
 
 const manifestRaw = readFileSync(join(runtimeRoot, "runtime-manifest.json"), "utf8");
 const manifest = JSON.parse(manifestRaw);
@@ -20,7 +24,6 @@ const rootfs = new Set(
     .filter(Boolean),
 );
 assert.equal(manifest.schema, "etherview-solcjs-sea-runtime-v1");
-assert.equal(manifest.node_version, "v26.13.1");
 assert.equal(manifest.wrapper_package, "solc@0.8.37");
 assert.equal(manifest.bundle_builder, "esbuild@0.28.2");
 assert.deepEqual(manifest.sea, {
@@ -36,6 +39,20 @@ assert.deepEqual(manifest.sea, {
   ],
   exec_argv_extension: "cli",
 });
+assert.ok(typeof manifest.node_version === "string" && manifest.node_version.length > 0);
+assert.equal(
+  selfTest,
+  JSON.stringify({
+    schema: "etherview-solcjs-sea-self-test-v1",
+    sea: true,
+    node_version: manifest.node_version,
+    wrapper_package: manifest.wrapper_package,
+    exec_argv: manifest.sea.exec_argv,
+    permissions: "restricted",
+    write_denied: true,
+  }),
+  "SEA self-test does not match the runtime manifest and permission policy",
+);
 assert.ok(manifest.elf_interpreter.startsWith("/"), "ELF interpreter must be absolute");
 assert.equal(
   posix.normalize(manifest.elf_interpreter),

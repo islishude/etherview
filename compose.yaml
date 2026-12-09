@@ -3,6 +3,7 @@ name: etherview-preview
 # Host paths stay relative to this entrypoint, including environment overrides.
 x-etherview-paths: &etherview-paths
   build:
+    pull: true
     context: .
     target: production
     args:
@@ -119,6 +120,7 @@ services:
       file: preview/compose/x402.yaml
       service: x402-facilitator
     build:
+      pull: true
       context: .
       target: production
       args:

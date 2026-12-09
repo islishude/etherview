@@ -2,16 +2,17 @@
 
 FROM gcr.io/distroless/base-debian13:nonroot AS production-base
 
-FROM node:26.13.1-slim AS node-builder
+FROM node:current-slim AS node-builder
 ENV PNPM_HOME=/pnpm
 ENV PATH="${PNPM_HOME}/bin:${PATH}"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
+# Refresh npm's stable release metadata independently of the Node base image.
+ADD https://registry.npmjs.org/pnpm/latest /tmp/pnpm-release.json
 RUN curl -fsSL https://get.pnpm.io/install.sh -o /tmp/install-pnpm.sh \
-    && env PNPM_VERSION=12 ENV=/root/.shrc SHELL=/bin/sh sh /tmp/install-pnpm.sh \
-    && rm /tmp/install-pnpm.sh \
-    && pnpm --version | grep -Eq '^12\.[0-9]+\.[0-9]+$'
+    && env PNPM_VERSION="$(node -p 'require("/tmp/pnpm-release.json").version')" ENV=/root/.shrc SHELL=/bin/sh sh /tmp/install-pnpm.sh \
+    && rm /tmp/install-pnpm.sh /tmp/pnpm-release.json
 
 FROM node-builder AS web-builder
 WORKDIR /src
@@ -47,7 +48,7 @@ COPY compiler/vyper/wasm ./vyper/wasm/
 COPY licenses /licenses
 COPY --from=production-base / /target-rootfs/
 RUN node build-sea.mjs /opt/etherview/solcjs/etherview-solcjs \
-    && node check-licenses.mjs /licenses/solcjs-runtime /usr/local/LICENSE \
+    && node check-licenses.mjs /licenses/solcjs-runtime \
     && node build-runtime.mjs \
        /opt/etherview/solcjs/etherview-solcjs \
        /target-rootfs \
@@ -63,7 +64,7 @@ RUN node build-sea.mjs /opt/etherview/solcjs/etherview-solcjs \
     && find /solcjs-runtime-copy/python-wasm -type f -exec chmod 0444 {} + \
     && install -d -m 0750 /var/lib/etherview/compilers
 
-FROM golang:1.27.4 AS go-builder
+FROM golang:latest AS go-builder
 WORKDIR /src
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git \
@@ -94,6 +95,7 @@ LABEL org.opencontainers.image.title="Etherview" \
     org.opencontainers.image.revision="${REVISION}" \
     org.opencontainers.image.created="${CREATED}"
 COPY --chown=nonroot:nonroot licenses /licenses
+COPY --from=node-builder --chown=nonroot:nonroot --chmod=0444 /usr/local/LICENSE /licenses/solcjs-runtime/node-LICENSE.txt
 COPY --from=go-builder --chown=nonroot:nonroot /go/bin/etherview /etherview
 COPY --from=go-builder --chown=nonroot:nonroot --chmod=0555 /go/bin/x402facilitator /x402facilitator
 COPY --from=go-builder --chown=nonroot:nonroot --chmod=0555 /go/bin/etherview-geas-compiler /usr/local/bin/etherview-geas-compiler

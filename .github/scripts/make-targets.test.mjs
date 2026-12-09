@@ -16,7 +16,7 @@ import test from "node:test";
 import { generatorImage } from "../../preview/scripts/genesis-image.mjs";
 
 const previewGatewayImage = "fixture-gateway:local";
-const previewHelperImage = "node:26.13.1-slim";
+const previewHelperImage = "node:current-slim";
 const previewVerifierImage = "etherview-preview-genesis-verify:local";
 
 function fixture(t) {

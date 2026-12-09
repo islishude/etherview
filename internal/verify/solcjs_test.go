@@ -16,10 +16,12 @@ import (
 	"time"
 )
 
+const fixtureNodeVersion = "v27.1.0"
+
 func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 	t.Run("valid", func(t *testing.T) {
 		executorPath, _ := writeTestSolcJSRuntime(t)
-		digest, err := validateSolcJSRuntimeManifest(executorPath)
+		digest, _, err := validateSolcJSRuntimeManifest(executorPath)
 		if err != nil {
 			t.Fatalf("validate runtime: %v", err)
 		}
@@ -41,7 +43,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		makeRuntimeReadOnly(t, root)
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "checksum mismatch") {
 			t.Fatalf("unexpected tamper result: %v", err)
 		}
@@ -53,7 +55,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 		if err := os.Chmod(manifestPath, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "manifest is unsafe") {
 			t.Fatalf("unexpected writable manifest result: %v", err)
 		}
@@ -61,7 +63,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 
 	t.Run("configured executable mismatch", func(t *testing.T) {
 		executorPath, _ := writeTestSolcJSRuntime(t)
-		if _, err := validateSolcJSRuntimeManifest(executorPath + "-other"); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath + "-other"); err == nil ||
 			!strings.Contains(err.Error(), "executor manifest entry is inconsistent") {
 			t.Fatalf("unexpected executable mismatch result: %v", err)
 		}
@@ -85,7 +87,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		makeRuntimeReadOnly(t, root)
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "not canonical") {
 			t.Fatalf("unexpected canonicalization result: %v", err)
 		}
@@ -98,7 +100,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		makeRuntimeReadOnly(t, root)
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "unmanifested file") {
 			t.Fatalf("unexpected complete-tree result: %v", err)
 		}
@@ -109,7 +111,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 		mutateTestManifest(t, root, func(manifest *solcJSRuntimeManifest) {
 			manifest.Files[1].Path = "../libatomic.so.1"
 		})
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "manifest file is invalid") {
 			t.Fatalf("unexpected path-escape result: %v", err)
 		}
@@ -126,7 +128,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		makeRuntimeReadOnly(t, root)
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "runtime file is unsafe") {
 			t.Fatalf("unexpected symbolic-link result: %v", err)
 		}
@@ -151,7 +153,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		makeRuntimeReadOnly(t, root)
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "decode solc-js runtime manifest") {
 			t.Fatalf("unexpected unknown-field result: %v", err)
 		}
@@ -165,7 +167,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 				manifest.Dependencies[len(manifest.Dependencies)-1],
 			)
 		})
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "dependency is invalid") {
 			t.Fatalf("unexpected duplicate-dependency result: %v", err)
 		}
@@ -178,7 +180,7 @@ func TestValidateSolcJSRuntimeManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		makeRuntimeReadOnly(t, root)
-		if _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
+		if _, _, err := validateSolcJSRuntimeManifest(executorPath); err == nil ||
 			!strings.Contains(err.Error(), "runtime file is unsafe") {
 			t.Fatalf("unexpected missing-library result: %v", err)
 		}
@@ -243,24 +245,24 @@ func TestSolcJSArtifactNodeOptions(t *testing.T) {
 }
 
 func TestValidateSolcJSSelfTest(t *testing.T) {
-	valid := []byte(`{"schema":"etherview-solcjs-sea-self-test-v1","sea":true,"node_version":"v26.13.1","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true}`)
-	if err := validateSolcJSSelfTest(valid); err != nil {
+	valid := []byte(`{"schema":"etherview-solcjs-sea-self-test-v1","sea":true,"node_version":"` + fixtureNodeVersion + `","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true}`)
+	if err := validateSolcJSSelfTest(valid, fixtureNodeVersion); err != nil {
 		t.Fatalf("valid self-test failed: %v", err)
 	}
-	staleVersion := bytes.Replace(
+	mismatchedRuntime := bytes.Replace(
 		valid,
-		[]byte(`"node_version":"v26.13.1"`),
-		[]byte(`"node_version":"v26.9.0"`),
+		[]byte(`"node_version":"`+fixtureNodeVersion+`"`),
+		[]byte(`"node_version":"v27.2.0"`),
 		1,
 	)
 	for _, invalid := range [][]byte{
 		append(append([]byte(nil), valid...), '\n'),
-		staleVersion,
+		mismatchedRuntime,
 		bytes.Replace(valid, []byte(`"wrapper_package":"solc@0.8.37"`), []byte(`"wrapper_package":"solc@0.8.36"`), 1),
-		[]byte(`{"schema":"etherview-solcjs-sea-self-test-v1","sea":false,"node_version":"v26.13.1","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true}`),
-		[]byte(`{"schema":"etherview-solcjs-sea-self-test-v1","sea":true,"node_version":"v26.13.1","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true,"extra":true}`),
+		[]byte(`{"schema":"etherview-solcjs-sea-self-test-v1","sea":false,"node_version":"` + fixtureNodeVersion + `","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true}`),
+		[]byte(`{"schema":"etherview-solcjs-sea-self-test-v1","sea":true,"node_version":"` + fixtureNodeVersion + `","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true,"extra":true}`),
 	} {
-		if err := validateSolcJSSelfTest(invalid); err == nil {
+		if err := validateSolcJSSelfTest(invalid, fixtureNodeVersion); err == nil {
 			t.Fatalf("invalid self-test passed: %s", invalid)
 		}
 	}
@@ -385,7 +387,7 @@ func writeTestSolcJSRuntime(t *testing.T) (string, string) {
 	})
 	executorPath := filepath.Join(runtimeRoot, "etherview-solcjs")
 	libraryPath := filepath.Join(libraryRoot, "libatomic.so.1")
-	selfTest := `{"schema":"etherview-solcjs-sea-self-test-v1","sea":true,"node_version":"v26.13.1","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true}`
+	selfTest := `{"schema":"etherview-solcjs-sea-self-test-v1","sea":true,"node_version":"` + fixtureNodeVersion + `","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true}`
 	if err := os.WriteFile(
 		executorPath, []byte("#!/bin/sh\nprintf '%s' '"+selfTest+"'\n"), 0o555,
 	); err != nil {
@@ -395,7 +397,7 @@ func writeTestSolcJSRuntime(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	manifest := solcJSRuntimeManifest{
-		Schema: solcJSRuntimeSchema, NodeVersion: solcJSNodeVersion,
+		Schema: solcJSRuntimeSchema, NodeVersion: fixtureNodeVersion,
 		WrapperPackage: solcJSWrapperPackage, BundleBuilder: solcJSBundleBuilder,
 		SEA: solcJSRuntimeManifestSEA{
 			MainFormat: "commonjs", ExecArgv: append([]string(nil), solcJSFixedExecArgv...),

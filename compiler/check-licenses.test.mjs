@@ -16,7 +16,7 @@ function inventory(t, name) {
 
 test("compiler notice checks reject missing and modified installed dependency notices", (t) => {
   const root = inventory(t, "solcjs-runtime");
-  checkLicenses(root, join(root, "node-LICENSE.txt"));
+  checkLicenses(root);
   const name = compilerNotices().keys().next().value;
   const path = join(root, "dependencies", name);
   const original = readFileSync(path);
@@ -26,9 +26,6 @@ test("compiler notice checks reject missing and modified installed dependency no
   rmSync(path);
   assert.throws(() => checkLicenses(root), /ENOENT/);
   writeFileSync(path, original);
-  const node = join(root, "builder-node-license");
-  writeFileSync(node, "different Node release notice");
-  assert.throws(() => checkLicenses(root, node), /Node notice differs/);
 });
 
 test("WASM notice checks fail offline without repairing missing or changed texts", (t) => {
