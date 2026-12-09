@@ -69,8 +69,8 @@ See [ADR-0054](../../docs/decisions/ADR-0054-vyper-application-lock.md).
 `make security-check` builds all supported WASM packages and runs
 `wasm/check-integrity.mjs` locally. It authenticates both runtime manifests and
 payloads, checks compiler/runtime identities, rejects unexpected files and
-verifies actual package metadata against each manifest. `make license-check`
-checks upstream notices and nested vendor licenses.
+verifies package metadata against each manifest, including nested vendors.
+`make test-vyper-release` exercises package authentication and integrity checks.
 
 Custom PyPI/OSV advisory queries for Vyper, native reference dependencies and
 bundled runtime cores have been removed, along with their approval records and

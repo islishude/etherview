@@ -16,7 +16,7 @@ branch; scheduled start times may be delayed by runner load.
 The entry workflow owns triggers, concurrency, Vyper package production and the
 native WASM matrix, plus explicit image-to-consumer dependencies. The reusable
 [checks workflow](../../.github/workflows/ci-checks.yml) runs independent quality, lint, test, race-test,
-PostgreSQL/RustFS, browser, security/license, native provider compatibility and
+PostgreSQL/RustFS, browser, security, native provider compatibility and
 deployment-static jobs. Quality runs `make docs-check plan-check openapi-check generate-check`;
 lint, test and race-test run their respective Makefile targets, with uv installed for test.
 `lint-go` builds the embedded SPA before Go analysis, so the standalone lint job
@@ -111,7 +111,7 @@ producer output IDs; expired artifacts require rerunning the producer, never an
 image rebuild fallback. Additional isolated environments and artifact transfers
 increase runner usage; total CI speedup must be measured.
 
-Common CI gates, Vyper package construction, security/license auditing and the
+Common CI gates, Vyper package construction, security auditing and the
 bounded Go assembler regressions use Node and Go without host Python setup. The compiler
 interpreter remains bundled Python WASM. Host Python is needed only for optional
 official reference generation and `make benchmark-vyper-wasm`; reference

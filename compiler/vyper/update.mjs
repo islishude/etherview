@@ -11,8 +11,6 @@ import {
   existsSync,
   readdirSync,
   lstatSync,
-  readlinkSync,
-  symlinkSync,
   renameSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,18 +100,6 @@ export function copyUpdateInput(root, tree, name) {
   const info = lstatSync(source, { throwIfNoEntry: false });
   if (!info) return; // Preserve locally deleted tracked files.
   const destination = join(tree, name);
-  if (info.isSymbolicLink()) {
-    // The repository's license-discovery link is the only supported alias.
-    // Recreate it inside the isolated tree; never follow a link into the source.
-    if (
-      name !== "LICENSE" ||
-      readlinkSync(source) !== "licenses/LICENSE" ||
-      !lstatSync(join(root, "licenses/LICENSE"), { throwIfNoEntry: false })?.isFile()
-    )
-      throw new Error("unsupported tracked symlink");
-    symlinkSync("licenses/LICENSE", destination);
-    return;
-  }
   if (!info.isFile()) throw new Error("non-regular tracked input");
   mkdirSync(dirname(destination), { recursive: true });
   copyFileSync(source, destination);

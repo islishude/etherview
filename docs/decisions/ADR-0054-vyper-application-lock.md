@@ -62,8 +62,8 @@ Native AMD64/ARM64 full supported-version differential matrices and monolith/spl
 production acceptance remain required. The former signing gate becomes an
 application release acceptance check; local transport archives are CI evidence
 only and are never runtime download inputs. Local or emulated results cannot
-replace missing native evidence. Integrity and license checks cover actual assembled contents and both runtime
-cores. ADR-0053 retires the custom vulnerability-advisory queries.
+replace missing native evidence. Integrity checks cover actual assembled contents
+and both runtime cores. ADR-0053 retires the custom vulnerability-advisory queries.
 
 Application image/binary provenance now authorizes the lock. Deploy exact image
 digests; there is no independent signing key, catalog hosting or renewal. Adding,

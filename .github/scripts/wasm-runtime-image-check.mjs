@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { sha256, sharedRuntimes } from "../../compiler/vyper/wasm/release.mjs";
-const [base, licenses] = process.argv.slice(2);
+const [base] = process.argv.slice(2);
 assert.deepEqual(readdirSync(base).sort(), Object.keys(sharedRuntimes).sort());
 for (const [id, sharedSHA256] of Object.entries(sharedRuntimes)) {
   const root = join(base, id);
@@ -21,9 +21,4 @@ for (const [id, sharedSHA256] of Object.entries(sharedRuntimes)) {
   for (const file of manifest.files)
     assert.equal(sha256(readFileSync(join(root, file.path))), file.sha256);
 }
-const notices = JSON.parse(
-  readFileSync(new URL("../../compiler/vyper/wasm/licenses.lock.json", import.meta.url)),
-);
-for (const notice of notices)
-  assert.equal(sha256(readFileSync(join(licenses, notice.path))), notice.sha256);
-console.log("WASM image identities and upstream notices: PASS");
+console.log("WASM image identities: PASS");

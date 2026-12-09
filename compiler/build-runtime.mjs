@@ -17,16 +17,15 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { elfSoname, indexELFProviders, validateAssembledRuntime } from "./elf-runtime.mjs";
 
-const [executorArgument, targetRootArgument, licensesArgument] = process.argv.slice(2);
-if (!executorArgument || !targetRootArgument || !licensesArgument) {
-  throw new Error("usage: node build-runtime.mjs <executor> <target-root> <licenses>");
+const [executorArgument, targetRootArgument] = process.argv.slice(2);
+if (!executorArgument || !targetRootArgument) {
+  throw new Error("usage: node build-runtime.mjs <executor> <target-root>");
 }
 
 const executor = resolve(executorArgument);
 const runtimeRoot = dirname(executor);
 const privateLibraryRoot = join(runtimeRoot, "lib");
 const targetRoot = resolve(targetRootArgument);
-const licensesRoot = resolve(licensesArgument);
 const targetRuntimeRoot = join(targetRoot, runtimeRoot.slice(1));
 const fixedExecArgv = [
   "--permission",
@@ -95,21 +94,10 @@ function builderPackageIdentity(path) {
     throw new Error(`ELF dependency package identity is incomplete: ${path}`);
   }
   const packageName = fields[0];
-  const documentationName = packageName.split(":")[0];
-  const copyright = `/usr/share/doc/${documentationName}/copyright`;
-  const copyrightInfo = lstatSync(copyright);
-  if (!copyrightInfo.isFile() && !copyrightInfo.isSymbolicLink()) {
-    throw new Error(`ELF dependency license is unsafe: ${copyright}`);
-  }
-  const resolvedCopyright = realpathSync(copyright);
-  if (!statSync(resolvedCopyright).isFile()) {
-    throw new Error(`ELF dependency license is unavailable: ${copyright}`);
-  }
   return {
     package: packageName,
     package_version: fields[1],
     package_architecture: fields[2],
-    copyright: resolvedCopyright,
   };
 }
 
@@ -147,19 +135,10 @@ function targetPackageIdentity(path) {
   if (!packageName || !packageVersion || !packageArchitecture) {
     throw new Error(`base ELF dependency package identity is incomplete: ${path}`);
   }
-  const copyright = join(targetRoot, "usr/share/doc", packageName, "copyright");
-  if (!existsSync(copyright)) {
-    throw new Error(`base ELF dependency license is unavailable: ${path}`);
-  }
-  const resolvedCopyright = realpathSync(copyright);
-  if (!pathInside(targetRoot, resolvedCopyright) || !statSync(resolvedCopyright).isFile()) {
-    throw new Error(`base ELF dependency license is unsafe: ${path}`);
-  }
   return {
     package: packageName,
     package_version: packageVersion,
     package_architecture: packageArchitecture,
-    copyright: resolvedCopyright,
   };
 }
 
@@ -227,12 +206,6 @@ for (const sourcePath of closure.slice(1)) {
     chmodSync(destination, 0o444);
     runtimeSonames.set(soname, sha256(destination));
     resolvedPath = `lib/${soname}`;
-
-    const licenseName = `${identity.package.split(":")[0]}.copyright`;
-    const checkedInLicense = join(licensesRoot, licenseName);
-    if (sha256(checkedInLicense) !== sha256(identity.copyright)) {
-      throw new Error(`checked-in ELF dependency license differs: ${identity.package}`);
-    }
   }
   dependencies.push({
     soname,
@@ -241,7 +214,6 @@ for (const sourcePath of closure.slice(1)) {
     package: identity.package,
     package_version: identity.package_version,
     package_architecture: identity.package_architecture,
-    license_sha256: sha256(identity.copyright),
   });
 }
 dependencies.sort((left, right) => compareText(left.soname, right.soname));
@@ -304,8 +276,7 @@ for (const dependency of dependencies) {
   if (
     identity.package !== dependency.package ||
     identity.package_version !== dependency.package_version ||
-    identity.package_architecture !== dependency.package_architecture ||
-    sha256(identity.copyright) !== dependency.license_sha256
+    identity.package_architecture !== dependency.package_architecture
   ) {
     throw new Error(`assembled base dependency identity changed for ${dependency.soname}`);
   }

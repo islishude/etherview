@@ -7,6 +7,5 @@ RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trim
 
 FROM scratch
 COPY --from=builder /genesis-verify /genesis-verify
-COPY licenses/LICENSE licenses/Go-LICENSE /licenses/
 USER 65532:65532
 ENTRYPOINT ["/genesis-verify"]

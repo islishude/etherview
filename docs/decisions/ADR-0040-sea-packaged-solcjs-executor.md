@@ -46,9 +46,7 @@ an exact, generated ELF dependency closure.
   that rootfs are recorded as base-provided. Missing dependencies are copied,
   dereferenced, from the Node builder into the private `lib/` directory. There
   is no shared-library name allowlist. Unresolved dependencies, conflicting
-  SONAMEs, unsafe paths, or missing package and license attribution fail the
-  build. The production image copies the Node.js license from the same builder
-  that creates the SEA.
+  SONAMEs, unsafe paths, or missing package attribution fail the build.
 - A canonical `etherview-solcjs-sea-runtime-v1` manifest records the exact
   Node, wrapper, bundle builder and SEA policy, the ELF interpreter and full
   transitive dependency inventory, and hashes for the SEA plus every private

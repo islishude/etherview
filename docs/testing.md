@@ -95,30 +95,29 @@ the PR. Measure runtime and remove duplicate work without test quotas.
 
 ## Common Gates
 
-- `make check`: documentation, source, unit/race, security, license, generation,
-  and deployment
-  gates. Browser, integration, parity, load, and soak suites are explicit
+- `make check`: documentation, source, unit/race, security, generation, and
+  deployment gates. Browser, integration, parity, load, and soak suites are explicit
   opt-in targets because they require dedicated services or runtimes; CI runs
   the browser, managed integration, schema, and runtime E2E suites, not the
   external 30-minute soak.
 
-| Change or validation task                                | Required entry points and detailed scope                                                                                     |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Toolchain, lint, unit/race, security or licenses         | [Quality gates](testing/quality.md): `make lint`, `make test`, `make test-race`, `make security-check`, `make license-check` |
-| OpenAPI, SQL, generated clients or embedded SPA          | [Generation gates](testing/quality.md): `make openapi-check` for OpenAPI; `make generate-check` for generated surfaces       |
-| Database execution or package boundaries                 | [Source/lint gates](testing/quality.md): `make lint-go`, including `source-check`                                            |
-| Maintained docs or deployment/runtime surfaces           | [Documentation gates](testing/quality.md): `make docs-check`                                                                 |
-| Plans, ADR links or governance                           | [Plan validation](testing/quality.md): `make plan-check`                                                                     |
-| PostgreSQL behavior or object storage                    | [Integration](testing/integration.md): `make test-integration`, explicit race and RustFS suites                              |
-| Schema, runtime roles, images or shared Compose overlays | [Production runtime](testing/runtime.md): schema/runtime E2E and every affected overlay consumer                             |
-| Browser behavior and embedded asset delivery             | [Browser acceptance](testing/browser.md): `make test-e2e`                                                                    |
-| Hardhat/Foundry compatibility or production verification | [Client acceptance](testing/verification-clients.md) and [compiler acceptance](testing/compilers.md)                         |
-| Sourcify, proxy detection or source discovery            | [Contract verification](testing/contracts.md)                                                                                |
-| ENS, protocol data, archives or event logs               | [Chain data acceptance](testing/chain-data.md)                                                                               |
-| Payments, facilitator, wallet chains or top-up progress  | [Billing acceptance](testing/billing.md), with live-funded evidence kept separate                                            |
-| Load, soak or performance claims                         | [Performance gates](testing/performance.md)                                                                                  |
-| CI jobs, native architectures or image/evidence handoff  | [CI workflows](testing/ci.md)                                                                                                |
-| Local Preview fixtures, gateway, contracts or tools      | [Preview acceptance](../preview/docs/testing.md)                                                                             |
+| Change or validation task                                | Required entry points and detailed scope                                                                               |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Toolchain, lint, unit/race or security                   | [Quality gates](testing/quality.md): `make lint`, `make test`, `make test-race`, `make security-check`                 |
+| OpenAPI, SQL, generated clients or embedded SPA          | [Generation gates](testing/quality.md): `make openapi-check` for OpenAPI; `make generate-check` for generated surfaces |
+| Database execution or package boundaries                 | [Source/lint gates](testing/quality.md): `make lint-go`, including `source-check`                                      |
+| Maintained docs or deployment/runtime surfaces           | [Documentation gates](testing/quality.md): `make docs-check`                                                           |
+| Plans, ADR links or governance                           | [Plan validation](testing/quality.md): `make plan-check`                                                               |
+| PostgreSQL behavior or object storage                    | [Integration](testing/integration.md): `make test-integration`, explicit race and RustFS suites                        |
+| Schema, runtime roles, images or shared Compose overlays | [Production runtime](testing/runtime.md): schema/runtime E2E and every affected overlay consumer                       |
+| Browser behavior and embedded asset delivery             | [Browser acceptance](testing/browser.md): `make test-e2e`                                                              |
+| Hardhat/Foundry compatibility or production verification | [Client acceptance](testing/verification-clients.md) and [compiler acceptance](testing/compilers.md)                   |
+| Sourcify, proxy detection or source discovery            | [Contract verification](testing/contracts.md)                                                                          |
+| ENS, protocol data, archives or event logs               | [Chain data acceptance](testing/chain-data.md)                                                                         |
+| Payments, facilitator, wallet chains or top-up progress  | [Billing acceptance](testing/billing.md), with live-funded evidence kept separate                                      |
+| Load, soak or performance claims                         | [Performance gates](testing/performance.md)                                                                            |
+| CI jobs, native architectures or image/evidence handoff  | [CI workflows](testing/ci.md)                                                                                          |
+| Local Preview fixtures, gateway, contracts or tools      | [Preview acceptance](../preview/docs/testing.md)                                                                       |
 
 ## Restricted automation hosts
 
@@ -147,7 +146,7 @@ On a Codex/macOS host already known to restrict browser process bootstrap and
 Docker's user state, request sandbox-external execution up front for `make
 test-e2e`, `make deployment-check`, and `make check`; the last target includes
 the deployment gate. Pass the writable cache prefix to that approved command.
-Pure frontend, Go, generation, plan, security, and license targets should stay
+Pure frontend, Go, generation, plan, and security targets should stay
 inside the sandbox unless their own output proves that broader access is
 required.
 

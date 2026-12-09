@@ -59,8 +59,8 @@ one preparation job prevents publication of that batch. Ordinary CI remains
 independent of live release discovery.
 
 For Node SEA/Pyodide changes, follow ADR-0040/0053/0054 and regenerate the runtime
-identities and application locks with native AMD64/ARM64 acceptance. License-bound
-Go dependencies require fresh notice/source/checksum review. The solc wrapper and
+identities and application locks with native AMD64/ARM64 acceptance. Report-only
+Go dependencies require source and checksum review. The solc wrapper and
 historical compiler fixtures require their compiler-specific acceptance; never
 replace historical inputs or hand-edit authenticated digests. uv minimum changes
 require reference-resolver policy tests. The dedicated Vyper workflow remains the

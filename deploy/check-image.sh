@@ -108,23 +108,18 @@ container_created=true
 tar -tf "$temporary_directory/rootfs.tar" >"$temporary_directory/rootfs.txt"
 tar -xf "$temporary_directory/rootfs.tar" \
     -C "$temporary_directory" \
-    opt/etherview/solcjs licenses
-diff -r -x node-LICENSE.txt licenses "$temporary_directory/licenses"
+    opt/etherview/solcjs
 node .github/scripts/solcjs-runtime-image-check.mjs \
     "$temporary_directory/opt/etherview/solcjs" \
     "$temporary_directory/rootfs.txt" \
-    "$temporary_directory/licenses/solcjs-runtime" \
     "$sea_self_test"
 
 tar -xf "$temporary_directory/rootfs.tar" -C "$temporary_directory" \
-    opt/etherview/python-wasm licenses/python-wasm
+    opt/etherview/python-wasm
 node .github/scripts/wasm-runtime-image-check.mjs \
-    "$temporary_directory/opt/etherview/python-wasm" \
-    "$temporary_directory/licenses/python-wasm"
+    "$temporary_directory/opt/etherview/python-wasm"
 
 for required_path in \
-    licenses/LICENSE \
-    licenses/THIRD_PARTY_NOTICES.md \
     etherview \
     usr/local/bin/etherview-geas-compiler \
     opt/etherview/solcjs/etherview-solcjs \
@@ -132,22 +127,7 @@ for required_path in \
     opt/etherview/python-wasm/modern/shared-manifest.json \
     opt/etherview/python-wasm/legacy/shared-manifest.json \
     opt/etherview/python-wasm/modern/pyodide.asm.wasm \
-    opt/etherview/python-wasm/legacy/pyodide.asm.wasm \
-    licenses/python-wasm/pyodide-LICENSE.txt \
-    licenses/python-wasm/Python-LICENSE.txt \
-    licenses/python-wasm/emscripten-LICENSE.txt \
-    licenses/python-wasm/pycryptodome-LICENSE.txt \
-    licenses/solcjs-runtime/node-LICENSE.txt \
-    licenses/solcjs-runtime/solc-LICENSE \
-    licenses/solcjs-runtime/esbuild-LICENSE.md \
-    licenses/go-ethereum-LGPL-3.0-or-later.txt \
-    licenses/go-ethereum-crypto-bn256-BSD-3-Clause.txt \
-    licenses/go-ethereum-crypto-keccak-BSD-3-Clause.txt \
-    licenses/go-ethereum-crypto-secp256k1-BSD-3-Clause.txt \
-    licenses/go-ethereum-metrics-BSD-2-Clause-FreeBSD.txt \
-    licenses/geas-LGPL-3.0.txt \
-    licenses/holiman-bloomfilter-MIT.txt \
-    licenses/libsecp256k1-MIT.txt
+    opt/etherview/python-wasm/legacy/pyodide.asm.wasm
 do
     if ! grep -Eq "^${required_path}$" "$temporary_directory/rootfs.txt"; then
         echo "docker-image-check: production image is missing /$required_path" >&2

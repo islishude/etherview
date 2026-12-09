@@ -3,16 +3,12 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-const [runtimeRoot, rootfsPath, licensesRoot, selfTest] = process.argv.slice(2);
-if (!runtimeRoot || !rootfsPath || !licensesRoot || !selfTest) {
+const [runtimeRoot, rootfsPath, selfTest] = process.argv.slice(2);
+if (!runtimeRoot || !rootfsPath || !selfTest) {
   throw new Error(
-    "usage: node solcjs-runtime-image-check.mjs <runtime-root> <rootfs-list> <licenses-root> <sea-self-test>",
+    "usage: node solcjs-runtime-image-check.mjs <runtime-root> <rootfs-list> <sea-self-test>",
   );
 }
-
-const nodeNotice = lstatSync(join(licensesRoot, "node-LICENSE.txt"));
-assert.ok(nodeNotice.isFile() && nodeNotice.size > 0, "Node builder license is missing or empty");
-assert.equal(nodeNotice.mode & 0o777, 0o444, "Node builder license mode");
 
 const manifestRaw = readFileSync(join(runtimeRoot, "runtime-manifest.json"), "utf8");
 const manifest = JSON.parse(manifestRaw);
@@ -115,25 +111,11 @@ for (const dependency of manifest.dependencies) {
   assert.equal(seenDependencies.has(dependency.soname), false, "duplicate dependency");
   seenDependencies.add(dependency.soname);
   previousSONAME = dependency.soname;
-  assert.match(dependency.license_sha256, /^[0-9a-f]{64}$/);
   for (const field of ["package", "package_version", "package_architecture"]) {
     assert.ok(dependency[field], `dependency ${dependency.soname} lacks ${field}`);
   }
   if (dependency.provider === "runtime") {
     assert.equal(dependency.path, `lib/${dependency.soname}`);
-    const licenseName = `${dependency.package.split(":")[0]}.copyright`;
-    assert.ok(
-      rootfs.has(`licenses/solcjs-runtime/${licenseName}`),
-      `rootfs lacks runtime license ${licenseName}`,
-    );
-    const licenseDigest = createHash("sha256")
-      .update(readFileSync(join(licensesRoot, licenseName)))
-      .digest("hex");
-    assert.equal(
-      licenseDigest,
-      dependency.license_sha256,
-      `runtime license digest mismatch: ${dependency.package}`,
-    );
   } else {
     assert.equal(dependency.provider, "base", `invalid provider for ${dependency.soname}`);
     assert.ok(dependency.path.startsWith("/"), `base path is not absolute: ${dependency.path}`);

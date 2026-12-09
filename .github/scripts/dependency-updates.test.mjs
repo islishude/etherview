@@ -428,7 +428,7 @@ test("publication evidence binds base, paths, content hash and file modes", () =
     assert.throws(() => validateChanges(":100644 100755 a b M\0Makefile\0", report), /mode/);
     assert.throws(() => validateChanges(":100644 100644 a b M\0other\0", report), /inventory/);
     assert.equal(branchName("pnpm", "12.17.0"), "deps/pnpm-12.17.0");
-    assert.equal(branchName("go-licenses", "2.0.0"), "deps/go-licenses-2.0.0");
+    assert.equal(branchName("golangci-lint", "2.0.0"), "deps/golangci-lint-2.0.0");
     assert.throws(() => branchName("../bad", "1.0.0"));
     for (const state of ["OPEN", "CLOSED", "MERGED"])
       assert.equal(disposition([{ state }]), "retain");

@@ -4,9 +4,9 @@ The fixture executes real creation bytecode using the repository's pinned Geth
 EVM. The ABI and bytecode in `testdata` come from the official MIT-licensed
 [ENSv2 deployment artifacts](https://github.com/ensdomains/contracts-v2/tree/4f47cbcc11462fb413196e6b5c0f8090247a6c08/contracts/deployments/mainnet),
 revision `4f47cbcc11462fb413196e6b5c0f8090247a6c08`. Each reduced artifact retains
-the upstream JSON's SHA-256 and exact revision alongside ABI and creation code;
-`testdata/LICENSE` retains the upstream license. It contains no RPC credentials. The real Universal Resolver, ContractNamer and
-DNSSEC gateway-provider artifacts use the same pinned revision and provenance.
+the upstream JSON's SHA-256 and exact revision alongside ABI and creation code.
+The real Universal Resolver, ContractNamer and DNSSEC gateway-provider artifacts
+use the same pinned revision and provenance.
 
 `New` deploys a label store, permissioned registry, user-registry implementation,
 permissioned-resolver implementation and verifiable factory, then asks the real
@@ -26,7 +26,7 @@ The v1 migration fixture uses ENS contracts revision
 `9b034936a42f462fc04bc0a929a419ede5e18d59`. Registry and base registrar artifacts
 come from its Sepolia deployment directory; NameWrapper, resolver, reverse
 registrars and metadata service come from its Mainnet directory. The contracts
-run only inside the local EVM. `LICENSE-v1` retains their license. `Migration`
+run only inside the local EVM. `Migration`
 executes premigration reservation, all three actual token transfer paths,
 WrapperRegistry factory discovery and v1 reverse mirroring. These fixtures do
 not assert that future v2 deployments are active on any live chain.

@@ -8,7 +8,6 @@
 - [Fresh database initialization](#fresh-database-initialization)
 - [PostgreSQL 18 to 19](#postgresql-18-to-19)
 - [API listener TLS](#api-listener-tls)
-- [Image license inventory](#image-license-inventory)
 - [Independent verification deployment](#independent-verification-deployment)
 
 ## Node connections
@@ -175,14 +174,6 @@ Controllers that do not honor `appProtocol: https` require their
 HTTPS-backend annotation. The Helm test uses an insecure cluster-local curl
 only because the public certificate normally does not name the Service DNS;
 it is not a substitute for external certificate verification.
-
-## Image license inventory
-
-Production application images carry reviewed project and third-party notices
-under `/licenses`, including `/licenses/LICENSE` and
-`/licenses/THIRD_PARTY_NOTICES.md`. This directory is copied from the repository
-without build-time notice downloads or collection. Dependency upgrades that
-change a notice require updating the repository inventory before rebuilding.
 
 ## Independent verification deployment
 

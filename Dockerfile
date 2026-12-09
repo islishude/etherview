@@ -43,23 +43,19 @@ COPY e2e/hardhat3/package.json ./e2e/hardhat3/
 RUN --mount=type=cache,id=etherview-pnpm,target=/pnpm-cache \
     pnpm --filter ./compiler install --frozen-lockfile --store-dir=/pnpm-cache
 WORKDIR /src/compiler
-COPY compiler/compile.mjs compiler/build-sea.mjs compiler/build-runtime.mjs compiler/check-licenses.mjs compiler/elf-runtime.mjs compiler/test-elf-runtime.mjs compiler/test-sea.mjs ./
+COPY compiler/compile.mjs compiler/build-sea.mjs compiler/build-runtime.mjs compiler/elf-runtime.mjs compiler/test-elf-runtime.mjs compiler/test-sea.mjs ./
 COPY compiler/vyper/wasm ./vyper/wasm/
-COPY licenses /licenses
 COPY --from=production-base / /target-rootfs/
 RUN node build-sea.mjs /opt/etherview/solcjs/etherview-solcjs \
-    && node check-licenses.mjs /licenses/solcjs-runtime \
     && node build-runtime.mjs \
        /opt/etherview/solcjs/etherview-solcjs \
        /target-rootfs \
-       /licenses/solcjs-runtime \
     && node test-elf-runtime.mjs /target-rootfs \
     && install -d -m 1777 /target-rootfs/tmp \
     && node test-sea.mjs /target-rootfs "$(node -p 'require.resolve("solc/soljson.js")')" \
     && install -d -m 0755 /solcjs-runtime-copy \
     && cp -a /opt/etherview/solcjs /solcjs-runtime-copy/ \
     && node vyper/wasm/prepare.mjs /solcjs-runtime-copy/python-wasm \
-    && node vyper/wasm/licenses.mjs /licenses/python-wasm \
     && find /solcjs-runtime-copy/python-wasm -type d -exec chmod 0555 {} + \
     && find /solcjs-runtime-copy/python-wasm -type f -exec chmod 0444 {} + \
     && install -d -m 0750 /var/lib/etherview/compilers
@@ -94,8 +90,6 @@ LABEL org.opencontainers.image.title="Etherview" \
     org.opencontainers.image.version="${VERSION}" \
     org.opencontainers.image.revision="${REVISION}" \
     org.opencontainers.image.created="${CREATED}"
-COPY --chown=nonroot:nonroot licenses /licenses
-COPY --from=node-builder --chown=nonroot:nonroot --chmod=0444 /usr/local/LICENSE /licenses/solcjs-runtime/node-LICENSE.txt
 COPY --from=go-builder --chown=nonroot:nonroot /go/bin/etherview /etherview
 COPY --from=go-builder --chown=nonroot:nonroot --chmod=0555 /go/bin/x402facilitator /x402facilitator
 COPY --from=go-builder --chown=nonroot:nonroot --chmod=0555 /go/bin/etherview-geas-compiler /usr/local/bin/etherview-geas-compiler

@@ -1,5 +1,3 @@
-import { basename } from "node:path";
-
 import { zipEntries } from "./archives.mjs";
 export const normalized = (name) => name.toLowerCase().replace(/[-_.]+/g, "-");
 export function distributionIdentity(raw) {
@@ -28,14 +26,8 @@ export function vendoredMetadata(entries, origin) {
       if (!match) throw new Error("unresolved vendored distribution");
       const [, pkg, version] = match;
       const prefix = name.slice(0, name.lastIndexOf("/") + 1) + pkg.replaceAll("-", "_") + "/";
-      const members = entries.filter((e) => e.entryName.startsWith(prefix));
-      const notices = members.filter((e) => /^(license|copying)/i.test(basename(e.entryName)));
-      if (
-        !members.some((e) => e.entryName.endsWith(".py")) ||
-        !notices.length ||
-        notices.some((e) => !e.getData().toString("utf8").trim())
-      )
-        throw new Error("missing vendored implementation or license");
+      if (!entries.some((e) => e.entryName.startsWith(prefix) && e.entryName.endsWith(".py")))
+        throw new Error("missing vendored implementation");
       records.push({ name: normalized(pkg), version, origin, metadata: name + "#" + pkg });
     }
   }

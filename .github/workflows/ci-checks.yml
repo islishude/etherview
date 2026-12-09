@@ -129,7 +129,7 @@ jobs:
         run: make test-e2e
 
   security:
-    name: Security and licenses
+    name: Security
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -137,10 +137,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-toolchain
-      - name: Install pinned security and license tools
+      - name: Install pinned security tools
         run: make install-security-tools
       - name: Audit source and dependencies
-        run: make security-check license-check
+        run: make security-check
 
   hardhat3-provider-compat:
     name: Hardhat 3 provider compatibility (${{ matrix.arch }})

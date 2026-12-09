@@ -189,7 +189,7 @@ snapshot and has no remote expiry; Solidity catalog freshness is unchanged.
 
 Release validation uses `compiler/vyper/acceptance.mjs` with both native
 acceptance records. It does not sign or publish a catalog. Retain current
-assembly/integrity/license evidence. Application releases own recipe changes and
+assembly and integrity evidence. Application releases own recipe changes and
 version withdrawal; live upstream metadata never changes an in-flight job.
 
 ## Automatic bytecode database source discovery

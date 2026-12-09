@@ -104,7 +104,7 @@
   scripts own their format checks, so frontend formatting runs once.
   Individual `make web-lint` and `make preview-lint` targets remain available.
   Root exclusions cover dependencies, build outputs, local runtime files,
-  generated `*.gen.*` / `*_generated.*` files, third-party license texts,
+  generated `*.gen.*` / `*_generated.*` files,
   `internal/**/testdata/**`, and Helm `templates/**`; ordinary Helm values and
   Chart YAML remain included. Git-ignored files are also excluded.
   Markdown preserves prose wrapping and leaves fenced code untouched. Both
@@ -161,15 +161,6 @@
   overrides.
   pnpm installs do not run automatic audits. The security job runs the explicit
   root audit and fails if the audit cannot complete.
-- `make license-check`: Go, production frontend/compiler, all Vyper package
-  and pinned shared WASM component notice checks. Checked-in texts under
-  `licenses/` are verified read-only; missing or changed notices fail the gate.
-  The frontend and compiler gates
-  resolve their installed production dependency closures from each owning module,
-  follow pnpm symlinks, and require a license result for every selected package,
-  including transitive dependencies and npm aliases. Missing required dependencies
-  fail closed. Workspace regressions also execute
-  both distinct solc versions and check the pinned Pyodide and client versions.
 
 ## Dependency update validation
 

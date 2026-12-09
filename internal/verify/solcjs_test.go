@@ -408,12 +408,10 @@ func writeTestSolcJSRuntime(t *testing.T) (string, string) {
 			{
 				SONAME: "libatomic.so.1", Provider: "runtime", Path: "lib/libatomic.so.1",
 				Package: "libatomic1", PackageVersion: "1", PackageArchitecture: "test",
-				LicenseSHA256: strings.Repeat("1", sha256.Size*2),
 			},
 			{
 				SONAME: "libc.so.6", Provider: "base", Path: "/lib/libc.so.6",
 				Package: "libc6", PackageVersion: "1", PackageArchitecture: "test",
-				LicenseSHA256: strings.Repeat("2", sha256.Size*2),
 			},
 		},
 		Files: []solcJSRuntimeManifestFile{

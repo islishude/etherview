@@ -48,29 +48,6 @@
       "ignores": {}
     },
     {
-      "id": "go-licenses",
-      "source": "github",
-      "package": "google/go-licenses",
-      "policy": "auto",
-      "reason": "",
-      "pins": [
-        {
-          "path": "Makefile",
-          "template": "GO_LICENSES_VERSION ?= v{{version}}",
-          "count": 1
-        }
-      ],
-      "commands": [
-        [
-          "go",
-          "install",
-          "github.com/google/go-licenses/v2@v{{version}}"
-        ]
-      ],
-      "generated": [],
-      "ignores": {}
-    },
-    {
       "id": "golangci-lint",
       "source": "github",
       "package": "golangci/golangci-lint",
@@ -115,44 +92,6 @@
       ],
       "generated": [],
       "ignores": {}
-    },
-    {
-      "id": "license-checker",
-      "source": "npm",
-      "package": "@lizenz/checker",
-      "policy": "auto",
-      "reason": "",
-      "pins": [
-        {
-          "path": "Makefile",
-          "template": "WEB_LICENSE_CHECKER_VERSION ?= {{version}}",
-          "count": 1
-        },
-        {
-          "path": "package.json",
-          "template": "{{version}}",
-          "jsonPath": [
-            "devDependencies",
-            "@lizenz/checker"
-          ]
-        }
-      ],
-      "commands": [
-        [
-          "pnpm",
-          "install",
-          "--lockfile-only",
-          "--ignore-scripts"
-        ]
-      ],
-      "generated": [
-        "pnpm-lock.yaml"
-      ],
-      "ignores": {
-        "npm": [
-          "@lizenz/checker"
-        ]
-      }
     },
     {
       "id": "go",
@@ -350,16 +289,11 @@
       "source": "github-tags",
       "package": "fjl/geas",
       "policy": "report",
-      "reason": "Exact license review binds version and checksums; review notices and upstream bytes before updating the license gate.",
+      "reason": "Dependency upgrades require manual source and checksum review.",
       "pins": [
         {
           "path": "go.mod",
           "template": "\tgithub.com/fjl/geas v{{version}}",
-          "count": 1
-        },
-        {
-          "path": ".github/scripts/go-license-check.sh",
-          "template": "EXPECTED_GEAS_VERSION=\"v{{version}}\"",
           "count": 1
         },
         {
@@ -381,16 +315,11 @@
       "source": "github-tags",
       "package": "holiman/bloomfilter",
       "policy": "report",
-      "reason": "Exact license review binds version and checksums; review notices and upstream bytes before updating the license gate.",
+      "reason": "Dependency upgrades require manual source and checksum review.",
       "pins": [
         {
           "path": "go.mod",
           "template": "\tgithub.com/holiman/bloomfilter/v2 v{{version}} // indirect",
-          "count": 1
-        },
-        {
-          "path": ".github/scripts/go-license-check.sh",
-          "template": "EXPECTED_BLOOMFILTER_VERSION=\"v{{version}}\"",
           "count": 1
         }
       ],
@@ -407,16 +336,11 @@
       "source": "github-tags",
       "package": "multiformats/go-base36",
       "policy": "report",
-      "reason": "Exact license review binds version and checksums; review notices and upstream bytes before updating the license gate.",
+      "reason": "Dependency upgrades require manual source and checksum review.",
       "pins": [
         {
           "path": "go.mod",
           "template": "\tgithub.com/multiformats/go-base36 v{{version}} // indirect",
-          "count": 1
-        },
-        {
-          "path": ".github/scripts/go-license-check.sh",
-          "template": "EXPECTED_BASE36_VERSION=\"v{{version}}\"",
           "count": 1
         }
       ],
@@ -481,7 +405,7 @@
       "source": "github",
       "package": "ensdomains/ens-contracts",
       "policy": "report",
-      "reason": "Genesis storage, controller TLD patch, dependency notices and resolver behavior require reviewed regeneration.",
+      "reason": "Genesis storage, controller TLD patch and resolver behavior require reviewed regeneration.",
       "pins": [
         {
           "path": "preview/contracts/ens-upstream.mjs",

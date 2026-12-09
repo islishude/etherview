@@ -1,9 +1,8 @@
-# Dependencies and license inventory
+# Dependency updates
 
 [Development index](../development.md) · Commands run from the repository root.
 
 - [Dependency maintenance](#dependency-maintenance)
-- [License inventory](#license-inventory)
 
 ## Dependency maintenance
 
@@ -51,7 +50,7 @@ updates, including nested E2E Dockerfiles and deployment Compose. Exclusions
 cover coordinated pins and rolling toolchain tags. CI and Docker resolve Go,
 Foundry, Node.js and pnpm from their stable release channels. The Go module
 directive records the source compatibility floor. Pyodide, Reth, the solc
-wrapper and exact license-review bindings are report-only. Reth upgrades
+wrapper and Go modules that require source and checksum review are report-only. Reth upgrades
 require the Preview payment-chain acceptance.
 The uv entry tracks the supported minimum: setup-uv already resolves a version
 inside the configured range, so raising that compatibility floor is a reviewed
@@ -62,14 +61,3 @@ hashes are not generic upgrade targets.
 The weekly workflow, permissions, PR approval and recovery procedure are in
 [operations](../operations/maintenance.md#dependency-update-automation). A successful candidate
 check is not full production acceptance; all existing PR CI gates still apply.
-
-## License inventory
-
-Keep maintained project and dependency notices in `licenses/`; the root
-`LICENSE` is a symlink for license discovery. Production images copy that
-directory and install the license from the Node.js builder used to create the
-SEA. Preview uses the official Caddy image and its upstream distribution
-notices. Run `make license-check` to verify the maintained inventories.
-Production builds also compare Linux builder Debian notices against the
-checked-in inventory. When upgrading locked dependencies, review and update
-the corresponding notices alongside their locks.

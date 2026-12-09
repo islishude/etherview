@@ -68,7 +68,6 @@ type solcJSRuntimeManifestDependency struct {
 	Package             string `json:"package"`
 	PackageVersion      string `json:"package_version"`
 	PackageArchitecture string `json:"package_architecture"`
-	LicenseSHA256       string `json:"license_sha256"`
 }
 
 type solcJSRuntimeManifestFile struct {
@@ -493,12 +492,9 @@ func validateSolcJSRuntimeManifest(executorPath string) ([sha256.Size]byte, stri
 	seenDependencies := make(map[string]struct{}, len(manifest.Dependencies))
 	var previousSONAME string
 	for _, dependency := range manifest.Dependencies {
-		licenseDigest, digestErr := hex.DecodeString(dependency.LicenseSHA256)
 		if dependency.SONAME == "" || strings.ContainsAny(dependency.SONAME, `/\\`) ||
 			previousSONAME >= dependency.SONAME || dependency.Package == "" ||
-			dependency.PackageVersion == "" || dependency.PackageArchitecture == "" ||
-			dependency.LicenseSHA256 != strings.ToLower(dependency.LicenseSHA256) ||
-			digestErr != nil || len(licenseDigest) != sha256.Size {
+			dependency.PackageVersion == "" || dependency.PackageArchitecture == "" {
 			return zero, "", errors.New("solc-js runtime dependency is invalid")
 		}
 		if _, duplicate := seenDependencies[dependency.SONAME]; duplicate {

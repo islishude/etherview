@@ -96,4 +96,4 @@ before contributing. Run `make check` for common checks; see the
 - [Operations runbook](docs/operations.md) and [Helm chart](deploy/helm/etherview/README.md)
 - [Plan catalog](docs/plans/index.md)
 
-Licensed under [Apache-2.0](licenses/LICENSE).
+Licensed under [Apache-2.0](LICENSE).

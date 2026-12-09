@@ -26,14 +26,11 @@ BENCHTIME ?= 1s
 
 GOVULNCHECK ?= govulncheck
 GITLEAKS ?= gitleaks
-GO_LICENSES ?= go-licenses
 GOLANGCI_LINT ?= golangci-lint
 
 GOVULNCHECK_VERSION ?= v1.10.0
 GITLEAKS_VERSION ?= v8.30.1
-GO_LICENSES_VERSION ?= v2.0.1
 GOLANGCI_LINT_VERSION ?= v2.15.0
-WEB_LICENSE_CHECKER_VERSION ?= 0.0.2
 MKCERT_VERSION ?= v1.4.4
 
 GENERATED_PATHS := internal/facilitator/contract.gen.go \
@@ -144,10 +141,9 @@ test-preview-gateway:
 
 .PHONY: check plan-check docs-check openapi-check source-check format format-check \
 	repo-format-check web-format-check preview-lint lint lint-go golangci-lint test-lint-policy web-lint install-lint-tools \
-	lint-tool-check install-security-tools security-tool-check security-check license-tool-check \
-	license-check
+	lint-tool-check install-security-tools security-tool-check security-check
 
-check: security-tool-check license-tool-check docs-check plan-check openapi-check generate-check lint test test-race security-check license-check deployment-check
+check: security-tool-check docs-check plan-check openapi-check generate-check lint test test-race security-check deployment-check
 
 plan-check:
 	$(GO) test -count=1 -v -run '^TestRepositoryPlans$$' ./internal/plancheck
@@ -213,7 +209,6 @@ lint-tool-check:
 install-security-tools:
 	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	$(GO) install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
-	$(GO) install github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION)
 
 security-tool-check:
 	@command -v "$(GOVULNCHECK)" >/dev/null 2>&1 || { echo "security-check: missing $(GOVULNCHECK); run 'make install-security-tools'"; exit 1; }
@@ -232,25 +227,6 @@ security-check: security-tool-check web-build compiler-install
 	$(NODE) compiler/vyper/wasm/packages.mjs
 	$(NODE) compiler/vyper/wasm/check-integrity.mjs
 	$(GO) test ./internal/app ./internal/auth ./internal/billing/... ./internal/cli ./internal/config ./internal/httpapi ./internal/jsonstrict ./internal/metadata ./internal/observability ./internal/userauth ./internal/verify ./web
-
-license-tool-check:
-	@command -v "$(GO_LICENSES)" >/dev/null 2>&1 || { echo "license-check: missing $(GO_LICENSES); run 'make install-security-tools'"; exit 1; }
-	@grep -Eq '"@lizenz/checker": "$(WEB_LICENSE_CHECKER_VERSION)"' package.json || { \
-		echo "license-check: frontend checker must be pinned at $(WEB_LICENSE_CHECKER_VERSION)"; exit 1; }
-
-license-check: license-tool-check web-install compiler-install
-	$(NODE) compiler/vyper/wasm/packages.mjs
-	$(NODE) compiler/vyper/wasm/licenses.mjs
-	$(NODE) compiler/vyper/wasm/package-licenses.mjs
-	$(NODE) --test compiler/check-licenses.test.mjs
-	$(NODE) compiler/check-licenses.mjs
-	@test -f licenses/LICENSE || { echo "license-check: project LICENSE is missing"; exit 1; }
-	@grep -q "Apache License" licenses/LICENSE || { echo "license-check: project LICENSE is not Apache-2.0"; exit 1; }
-	@grep -Fq '## Node SEA and solc-js runtime' licenses/THIRD_PARTY_NOTICES.md || { echo "license-check: Node SEA notice is missing"; exit 1; }
-	@grep -Eq '^COPY .*licenses /licenses$$' Dockerfile || { echo "license-check: production image must include checked-in licenses"; exit 1; }
-	GO="$(GO)" GO_LICENSES="$(GO_LICENSES)" sh .github/scripts/go-license-check.sh $(GO_PACKAGES)
-	$(PNPM) run check:licenses
-
 
 # Tests and benchmarks
 

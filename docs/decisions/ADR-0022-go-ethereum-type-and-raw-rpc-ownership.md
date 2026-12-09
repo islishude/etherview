@@ -135,9 +135,9 @@ Any go-ethereum upgrade must rerun focused compatibility vectors for supported
 transaction types and permanent atomic rejection of unsupported types, strict
 malformed wire cases, receipt cross-object fields, root-preserving block
 persistence, legacy empty-uncle reads, permanent repair-required legacy PoW
-rows, Genesis roots and hashes, error redaction, security advisories, and
-dependency licenses. An upstream behavior change does not implicitly supersede
-an Etherview public, persistent, or hostile-input contract.
+rows, Genesis roots and hashes, and error redaction. Run the security gate
+alongside each dependency upgrade. An upstream behavior change does not
+implicitly supersede an Etherview public, persistent, or hostile-input contract.
 
 ## Consequences
 
@@ -153,7 +153,7 @@ an Etherview public, persistent, or hostile-input contract.
   model does not delegate resource limits, redaction, raw-field retention, or
   public-contract ownership to go-ethereum.
 - Release acceptance requires focused compatibility, integration, generation,
-  security, license, and common gates to establish these boundaries.
+  security, and common gates to establish these boundaries.
 
 `state_diff@3` uses go-ethereum's type-4 transaction and
 `SetCodeAuthorization.Authority` directly. Repository rows preserve raw tuples
