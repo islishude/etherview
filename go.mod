@@ -12,7 +12,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.2
 	github.com/aws/smithy-go v1.28.11
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/ensdomains/go-ens/v4 v4.0.0
 	github.com/ethereum/go-ethereum v1.17.10
 	github.com/fjl/geas v0.3.3
