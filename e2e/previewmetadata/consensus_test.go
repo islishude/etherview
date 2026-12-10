@@ -69,11 +69,18 @@ func testPreviewConsensus(t *testing.T, full bool) {
 	}
 	receipt, blob := h.sendBlob(ctx, 7)
 	observation, refs := h.assertConsensusBlob(ctx, receipt, blob)
+	var clientVersion string
+	h.rpcCall(ctx, &clientVersion, "web3_clientVersion")
+	_, executionVersion, _ := strings.Cut(clientVersion, "/")
+	executionVersion, _, _ = strings.Cut(executionVersion, "/")
+	if executionVersion == "" {
+		t.Fatal("execution client did not report its version")
+	}
 	report := map[string]any{
 		"mode": "smoke", "execution_hash": receipt.BlockHash.Hex(),
 		"beacon_root": observation.Root, "slot": observation.Slot,
 		"blob_sha256": refs[0].SHA256, "lighthouse": "v8.3.2",
-		"execution": "v2.11.0",
+		"execution": executionVersion,
 		"roles":     []string{"distributed"}, "slot_duration_ms": previewSlotDurationMillis,
 		"finality": false, "restart": false, "archive_permissions": false, "execution_requests": true,
 	}

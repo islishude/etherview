@@ -2,64 +2,78 @@
 
 [Development index](../development.md) · Commands run from the repository root.
 
-- [Dependency maintenance](#dependency-maintenance)
+- [Dependabot](#dependabot)
+- [Coordinated updates](#coordinated-updates)
 
-## Dependency maintenance
+## Dependabot
+
+[Dependabot](../../.github/dependabot.yml) checks ordinary Go modules, pnpm
+workspaces, GitHub Actions, Dockerfiles and Compose manifests monthly. The uv
+job covers the tooling project in `compiler/vyper`, including `packaging` and
+its `uv.lock`. The dedicated Vyper workflow discovers new supported compiler
+versions and prepares their application lock and reference fixtures. Historical
+compiler locks, Solidity fixtures and authenticated artifacts follow their
+compiler-specific procedures.
+
+Dependabot proposes Caddy, Rundler and Reth image updates from the Preview
+Compose manifests. The gateway and Reth payment fixture tests use the same
+images as Preview. Rundler PRs require the real PoS and v0.9 acceptance in
+[ADR-0057](../decisions/ADR-0057-preview-rundler.md#acceptance). Reth has a
+dedicated Dependabot group for both chains. Its PRs require Preview consensus
+and payment-chain acceptance, including the restart and identity checks in
+`make preview-contracts-check`.
+
+CI and Docker resolve Go, Foundry, Node.js and pnpm from rolling release
+channels. `make install-security-tools`, `make install-lint-tools`, and
+`make install-preview-tools` resolve govulncheck, gitleaks, golangci-lint and
+mkcert with Go's `@latest` at install time.
+
+## Coordinated updates
 
 `.github/dependency-registry.json` owns dependencies that require coordinated
-updates or dedicated review. Each entry identifies its public release source,
-exact linked version positions, update policy, permitted generated locks and
-Dependabot exclusions. Versions stay in their existing owning files; the
-registry matches them rather than maintaining a second current-version value.
-Missing positions, conflicting versions and duplicate ownership fail the gate.
-Add new Makefile `*_VERSION` settings to the registry in the same change.
-JSON pins use a `jsonPath` array of object keys and a template for the string
-value only; whitespace, property order and surrounding commas are not pins.
-Updates serialize JSON with two-space indentation and a final newline, preserving
-unregistered field values. Non-JSON pins retain exact text templates and counts.
+updates, dedicated review or discovery outside a supported manifest. Entries
+identify release sources, version positions, update policies and applicable
+Dependabot exclusions. The registry checks version agreement across owning files.
+JSON pins identify string fields by `jsonPath`. Other pins use exact templates
+and counts.
+
+The Go directive in `go.mod` records the source compatibility floor and has
+its own stable-release discovery. Dependabot can raise the directive when a
+module update requires it. The registry checks standalone Go releases.
+
+| Report-only entry | Coordinated change                                                                                                                                                                                 |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pyodide           | Update the modern execution runtime, its policy, generated manifests and Vyper application lock. Discover candidates from the npm `latest` tag.                                                    |
+| Pyodide legacy    | Update the separate legacy runtime and regenerate its identity and application lock. Discover candidates from the npm `stable-0.29` tag.                                                           |
+| Geas              | Synchronize the genesis verifier's recorded compiler version and review source and module checksum under [ADR-0039](../decisions/ADR-0039-pinned-geas-verification-executor.md).                   |
+| solc wrapper      | Synchronize the SEA build, manifest, Go runtime and native acceptance under [ADR-0040](../decisions/ADR-0040-sea-packaged-solcjs-executor.md). The historical solc fixtures retain their versions. |
+| ENS               | Pin the source commit, refresh the source archive and regenerate Preview genesis allocation and contract manifests.                                                                                |
+
+CI already selects a compatible uv executable using `tool.uv.required-version`
+in `compiler/vyper/pyproject.toml`. Raising the minimum is a compatibility
+policy change and requires reference resolver tests.
 
 - `make dependency-check` queries upstream versions without modifying files.
-  `DEP=caddy` restricts discovery. Output distinguishes available automatic
+  `DEP=go` restricts discovery. Output distinguishes available automatic
   candidates, review-only updates, no updates and upstream errors. Network
   discovery is intentionally outside deterministic `make check`. GitHub requests
   use an optional `GH_TOKEN` for authenticated rate limits; the workflow supplies
   its built-in read-only token automatically.
-- `make dependency-update DEP=caddy VERSION=2.11.10` illustrates preparing
-  an exact update. Use a published version newer than the current pin. Versions
+- `make dependency-update DEP=go VERSION="$new_go_version"` prepares an exact
+  update. Set `new_go_version` to a published version newer than the current pin. Versions
   omit a leading `v`. The command requires a clean working tree, prepares an
-  isolated temporary checkout, runs package installation/lock generation and
-  candidate regressions, then applies the validated patch without committing.
+  isolated temporary checkout, runs candidate regressions, then applies the
+  validated patch without committing.
   Failed preparation leaves the original working tree unchanged. An equal
   version, downgrade, prerelease or review-only dependency is rejected.
 - `make test-dependency-updates` checks the registry and runs offline regression
   tests. It also runs through `make test-workflow-scripts` and ordinary CI.
 
-Automatic candidates stay within the current major version; `0.x` candidates
-stay within the current minor. Registered npm dependencies follow only
-`dist-tags.latest`, including explicit version requests; `next` and other tags
-are not candidates. Missing, unpublished, prerelease or deprecated `latest`
-versions fail discovery without falling back to other versions. A `latest`
-version outside the automatic upgrade boundary is reported for review.
-One dependency and all its linked locations form
-one PR. pnpm and Python locks are regenerated with their package managers.
+Automatic candidates stay within the current major version. Candidates on
+`0.x` stay within the current minor. Each report-only npm entry tracks a
+published, stable, non-deprecated version from its configured distribution tag.
+One automatic candidate and its linked locations form one PR.
 
-`make install-security-tools`, `make install-lint-tools`, and
-`make install-preview-tools` resolve govulncheck, gitleaks, golangci-lint, and
-mkcert with Go's `@latest` at install time.
-
-Dependabot retains monthly ownership of ordinary Go/npm/Actions/container
-updates, including nested E2E Dockerfiles and deployment Compose. Exclusions
-cover coordinated pins and rolling toolchain tags. CI and Docker resolve Go,
-Foundry, Node.js and pnpm from their stable release channels. The Go module
-directive records the source compatibility floor. Pyodide, Reth, the solc
-wrapper and Go modules that require source and checksum review are report-only. Reth upgrades
-require the Preview payment-chain acceptance.
-The uv entry tracks the supported minimum: setup-uv already resolves a version
-inside the configured range, so raising that compatibility floor is a reviewed
-policy change. Existing Vyper discovery owns new compiler additions. Historical
-compiler locks, Solidity fixture versions, sample inputs and authenticated
-hashes are not generic upgrade targets.
-
-The weekly workflow, permissions, PR approval and recovery procedure are in
-[operations](../operations/maintenance.md#dependency-update-automation). A successful candidate
-check is not full production acceptance; all existing PR CI gates still apply.
+See [operations](../operations/maintenance.md#dependency-update-automation)
+for the weekly workflow, permissions, PR approval and recovery. Full PR CI
+remains required after candidate preparation.

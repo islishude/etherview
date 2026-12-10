@@ -38,7 +38,7 @@ function sandbox(fn) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-function fixture(dir, commands = []) {
+function fixture(dir, check = "true") {
   mkdirSync(join(dir, ".github"), { recursive: true });
   const dep = {
     id: "example",
@@ -51,8 +51,6 @@ function fixture(dir, commands = []) {
       { path: "linked.txt", template: "example {{version}} / {{version}}", count: 1 },
       { path: "package.json", jsonPath: ["devDependencies", "example"], template: "{{version}}" },
     ],
-    commands,
-    generated: ["lock.json"],
     ignores: { npm: ["example"] },
   };
   writeFileSync(
@@ -61,11 +59,11 @@ function fixture(dir, commands = []) {
   );
   writeFileSync(
     join(dir, ".github/dependabot.yml"),
-    'updates:\n  - package-ecosystem: npm\n    ignore:\n      - dependency-name: "example"\n  - package-ecosystem: docker\n    directories:\n      - /e2e/*\n  - package-ecosystem: docker-compose\n    directories:\n      - /e2e/*\n      - /deploy\n',
+    'updates:\n  - package-ecosystem: npm\n    ignore:\n      - dependency-name: "example"\n',
   );
   writeFileSync(
     join(dir, "Makefile"),
-    "EXAMPLE_VERSION ?= v1.2.3\n.PHONY: test-workflow-scripts docs-check\ntest-workflow-scripts docs-check:\n\t@true\n",
+    `EXAMPLE_VERSION ?= v1.2.3\n.PHONY: test-workflow-scripts docs-check\ntest-workflow-scripts:\n\t@${check}\ndocs-check:\n\t@true\n`,
   );
   writeFileSync(join(dir, "linked.txt"), "example 1.2.3 / 1.2.3\n");
   writeFileSync(
@@ -79,7 +77,6 @@ function fixture(dir, commands = []) {
       2,
     ) + "\n",
   );
-  writeFileSync(join(dir, "lock.json"), "{}\n");
   git(["init", "-q"], dir);
   git(["add", "."], dir);
   git(
@@ -211,7 +208,7 @@ test("JSON pin paths are validated and ownership follows the field rather than i
     writeFileSync(registryFile, JSON.stringify({ schema: 1, dependencies: [dep, duplicate] }));
     assert.throws(() => audit(dir), /duplicate pin ownership/);
   }));
-test("missing pins, duplicate owners, uncovered Makefile versions and Dependabot ownership fail", () =>
+test("pin drift, duplicate owners and missing Dependabot exclusions fail", () =>
   sandbox((dir) => {
     fixture(dir);
     const linked = join(dir, "linked.txt");
@@ -220,12 +217,6 @@ test("missing pins, duplicate owners, uncovered Makefile versions and Dependabot
     writeFileSync(linked, "example 1.2.4 / 1.2.4\n");
     assert.throws(() => audit(dir), /disagree/);
     writeFileSync(linked, "example 1.2.3 / 1.2.3\n");
-    writeFileSync(
-      join(dir, "Makefile"),
-      readFileSync(join(dir, "Makefile")) + "OTHER_VERSION ?= 1.0.0\n",
-    );
-    assert.throws(() => audit(dir), /unregistered/);
-    git(["restore", "Makefile"], dir);
     const registryFile = join(dir, ".github/dependency-registry.json");
     const original = readFileSync(registryFile, "utf8");
     const duplicate = JSON.parse(original);
@@ -238,14 +229,14 @@ test("missing pins, duplicate owners, uncovered Makefile versions and Dependabot
   }));
 test("discovery preserves network failures and explicit version errors", async () => {
   const registry = readRegistry(root);
-  const rows = await discover(registry, root, "caddy", undefined, async () => {
+  const rows = await discover(registry, root, "go", undefined, async () => {
     throw new Error("timeout");
   });
   assert.equal(rows[0].status, "error");
   assert.equal(rows[0].reason, "timeout");
-  const major = await discover(registry, root, "caddy", "9.0.0", async () => ["9.0.0"]);
+  const major = await discover(registry, root, "go", "99.0.0", async () => ["99.0.0"]);
   assert.equal(major[0].status, "error");
-  const special = await discover(registry, root, "reth", undefined, async () => ["99.0.0"]);
+  const special = await discover(registry, root, "preview-ens", undefined, async () => ["99.0.0"]);
   assert.equal(special[0].status, "review");
 });
 test("npm releases reject invalid latest metadata without falling back to other versions", async () => {
@@ -318,12 +309,32 @@ test("npm discovery enforces latest for automatic and explicit updates and prese
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test("official release adapters filter revoked, yanked and prerelease releases and paginate", async () => {
+test("legacy Pyodide reports its stable channel and rejects a missing channel", async () => {
+  const registry = readRegistry(root);
+  const metadata = {
+    "dist-tags": { latest: "314.0.9", "stable-0.29": "0.29.99", next: "315.0.0-alpha.1" },
+    versions: { "314.0.9": {}, "0.29.99": {} },
+  };
+  const query = () =>
+    discover(registry, root, "pyodide-legacy", undefined, (dep) =>
+      releases(dep, async () => metadata),
+    );
+  const [review] = await query();
+  assert.equal(review.status, "review");
+  assert.equal(review.latest, "0.29.99");
+  assert.equal(review.candidate, null);
+  delete metadata["dist-tags"]["stable-0.29"];
+  const [missing] = await query();
+  assert.equal(missing.status, "error");
+  assert.match(missing.reason, /npm stable-0\.29 tag/);
+});
+test("official release adapters exclude unstable Go releases and paginate GitHub releases", async () => {
   assert.deepEqual(
-    await releases({ source: "pypi", package: "x" }, async () => ({
-      releases: { "1.0": [{ yanked: true }], 1.1: [{ yanked: false }], 1.2: [] },
-    })),
-    ["1.1"],
+    await releases({ source: "go" }, async () => [
+      { version: "go1.27.5", stable: true },
+      { version: "go1.28rc1", stable: false },
+    ]),
+    ["1.27.5"],
   );
   let calls = 0;
   const github = await releases({ source: "github", package: "a/b" }, async () =>
@@ -340,28 +351,19 @@ test("official release adapters filter revoked, yanked and prerelease releases a
     ]),
     ["1.9.0", "2.0.0"],
   );
-  let seen;
-  await releases({ source: "gomod", package: "example.com/Owner/module" }, async (url) => {
-    seen = url;
-    return "v1.0.0\nv1.2.0-rc1\n";
-  });
-  assert.match(seen, /!owner/);
 });
 test("bounded queries reject HTTP failures, invalid JSON and timeouts", async () => {
+  const url = "https://api.github.com/repos/example/project/releases";
   await assert.rejects(
-    fetchData(
-      "https://pypi.org/pypi/x/json",
-      true,
-      async () => new Response("denied", { status: 403 }),
-    ),
+    fetchData(url, async () => new Response("denied", { status: 403 })),
     /release query failed/,
   );
   await assert.rejects(
-    fetchData("https://pypi.org/pypi/x/json", true, async () => new Response("invalid")),
+    fetchData(url, async () => new Response("invalid")),
     /release query failed/,
   );
   await assert.rejects(
-    fetchData("https://pypi.org/pypi/x/json", true, async () => {
+    fetchData(url, async () => {
       throw new DOMException("expired", "TimeoutError");
     }),
     /timeout/,
@@ -369,7 +371,7 @@ test("bounded queries reject HTTP failures, invalid JSON and timeouts", async ()
   await assert.rejects(fetchData("https://evil.example/a"), /unsupported/);
   let attempts = 0;
   assert.deepEqual(
-    await fetchData("https://pypi.org/pypi/x/json", true, async () =>
+    await fetchData(url, async () =>
       ++attempts < 3 ? new Response("busy", { status: 503 }) : new Response("{}"),
     ),
     {},
@@ -386,14 +388,15 @@ test("clean isolated preparation applies linked changes, does not commit, and re
     assert.equal(git(["diff", "--cached", "--name-only"], dir), "");
     assert.throws(() => prepare(dep, "1.2.5", dir), /clean/);
   }));
-test("failed checks, unexpected writes and untracked work never apply partial changes", () =>
+test("failed checks leave the original checkout clean", () =>
   sandbox((dir) => {
-    const dep = fixture(dir, [[process.execPath, "-e", "process.exit(7)"]]);
+    const dep = fixture(dir, "exit 7");
     assert.throws(() => prepare(dep, "1.2.4", dir));
     assert.equal(git(["status", "--porcelain"], dir), "");
-    dep.commands = [
-      [process.execPath, "-e", "require('fs').writeFileSync('unexpected.txt','bad')"],
-    ];
+  }));
+test("unexpected writes and untracked work never apply partial changes", () =>
+  sandbox((dir) => {
+    const dep = fixture(dir, "touch unexpected.txt");
     assert.throws(() => prepare(dep, "1.2.4", dir), /unexpected/);
     assert.equal(git(["status", "--porcelain"], dir), "");
     writeFileSync(join(dir, "user.txt"), "keep");

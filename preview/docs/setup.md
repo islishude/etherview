@@ -48,8 +48,9 @@ explicit name resolution, add the hosts entries from the
 copies mkcert's public `rootCA.pem` there for deterministic command-line
 verification; it never copies `rootCA-key.pem`.
 `make start-preview` builds images, then prepares or verifies an ignored
-`.local/preview-network/` bundle. It starts Reth v2.11.0, Lighthouse v8.3.2
-Beacon/validator clients and a scoped RustFS blob archive. Chain ID remains
+`.local/preview-network/` bundle. It starts [Reth and the Lighthouse Beacon
+and validator clients](../compose/compose.chain.yaml) alongside a scoped
+RustFS blob archive. Chain ID remains
 48815 with Amsterdam/Gloas at genesis, 64 validators and three-second slots.
 Network preparation leaves the checked-in genesis template unchanged. Network files, Engine JWT
 and validator keys are generated together and verified by a manifest.

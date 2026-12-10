@@ -8,13 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { runCompose } from "../../.github/scripts/compose.mjs";
 const require = createRequire(new URL("../contracts/package.json", import.meta.url));
 const { createPublicClient, createWalletClient, http, defineChain } = require("viem");
 const { mnemonicToAccount } = require("viem/accounts");
 const manifest = JSON.parse(
   fs.readFileSync(new URL("../contracts/manifest.json", import.meta.url)),
 );
-const rethImage = "ghcr.io/paradigmxyz/reth:v2.11.0";
 const chain = defineChain({
   id: 31337,
   name: "Preview payment",
@@ -26,6 +27,11 @@ test(
   "Reth persists both token balances and spent authorization across restart and rejects changed seeds",
   { timeout: 120000 },
   async () => {
+    const rethImage = runCompose(["-f", "compose.yaml", "config", "--images", "reth"], {
+      stdio: ["ignore", "pipe", "inherit"],
+      timeout: 10000,
+    }).trim();
+    assert.ok(rethImage, "Preview payment service must resolve a Reth image");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "etherview-reth-"));
     const seed = path.join(dir, "seed.json");
     fs.copyFileSync(new URL("genesis.json", import.meta.url), seed);
@@ -46,6 +52,24 @@ test(
     const wallet = createWalletClient({ chain, transport, account: payer });
     const docker = globalThis.process.env.DOCKER || "docker";
     const container = `etherview-reth-${globalThis.process.pid}-${port}`;
+    const volume = `${container}-data`;
+    const dataMount = ["--mount", `type=volume,source=${volume},target=/data`];
+    // Match the Compose volume so MDBX does not mmap a host-shared filesystem.
+    const changeState = (command, ...args) =>
+      execFileSync(docker, [
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--user",
+        "0:0",
+        ...dataMount,
+        "--entrypoint",
+        command,
+        rethImage,
+        ...args,
+      ]);
+    let volumeCreated = false;
     let process;
     let diagnostics = "";
     const start = () => {
@@ -58,19 +82,20 @@ test(
           "--name",
           container,
           "--user",
-          `${globalThis.process.getuid()}:${globalThis.process.getgid()}`,
+          "0:0",
           "-e",
           "HOME=/data",
           "-p",
           `127.0.0.1:${port}:8545`,
           "-p",
           `127.0.0.1:${wsPort}:8546`,
+          ...dataMount,
           "-v",
-          `${dir}:/data`,
+          `${dir}:/seed:ro`,
           "-v",
           `${fileURLToPath(new URL("./", import.meta.url))}:/fixture:ro`,
           "-e",
-          "RETH_SEED_FILE=/data/seed.json",
+          "RETH_SEED_FILE=/seed/seed.json",
           "--entrypoint",
           "sh",
           rethImage,
@@ -108,6 +133,8 @@ test(
       }
     };
     try {
+      execFileSync(docker, ["volume", "create", volume], { stdio: "ignore" });
+      volumeCreated = true;
       start();
       await ready();
       const socket = new WebSocket(`ws://127.0.0.1:${wsPort}`);
@@ -307,18 +334,22 @@ test(
       assert.equal(code, 1);
       assert.match(diagnostics, /reth_genesis_mismatch/);
       fs.writeFileSync(seed, originalSeed);
-      fs.renameSync(path.join(dir, "chain"), path.join(dir, "saved-chain"));
+      changeState("mv", "/data/chain", "/data/saved-chain");
       const missing = start();
       assert.equal((await once(missing, "exit"))[0], 1);
       assert.match(diagnostics, /reth_state_missing/);
-      fs.renameSync(path.join(dir, "saved-chain"), path.join(dir, "chain"));
-      fs.unlinkSync(path.join(dir, "genesis.sha256"));
+      changeState("mv", "/data/saved-chain", "/data/chain");
+      changeState("rm", "/data/genesis.sha256");
       const orphan = start();
       assert.equal((await once(orphan, "exit"))[0], 1);
       assert.match(diagnostics, /reth_identity_missing/);
     } finally {
       await stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      try {
+        if (volumeCreated) execFileSync(docker, ["volume", "rm", volume], { stdio: "ignore" });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     }
   },
 );

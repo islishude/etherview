@@ -14,118 +14,6 @@
           "count": 1
         }
       ],
-      "commands": [],
-      "generated": [],
-      "ignores": {
-        "gomod": [
-          "go"
-        ]
-      }
-    },
-    {
-      "id": "caddy",
-      "source": "github",
-      "package": "caddyserver/caddy",
-      "policy": "auto",
-      "reason": "",
-      "pins": [
-        {
-          "path": "Makefile",
-          "template": "PREVIEW_GATEWAY_IMAGE ?= caddy:{{version}}-alpine",
-          "count": 1
-        },
-        {
-          "path": "preview/compose/gateway.yaml",
-          "template": "    image: ${PREVIEW_GATEWAY_IMAGE:-caddy:{{version}}-alpine}",
-          "count": 1
-        },
-        {
-          "path": "e2e/previewgateway/gateway_test.go",
-          "template": "\t\timage = \"caddy:{{version}}-alpine\"",
-          "count": 1
-        },
-        {
-          "path": "e2e/previewgateway/startup_test.go",
-          "template": "\t\timage = \"caddy:{{version}}-alpine\"",
-          "count": 1
-        },
-        {
-          "path": "preview/docs/testing.md",
-          "template": "`caddy:{{version}}-alpine` image with isolated upstreams and a test-only trusted CA.",
-          "count": 1
-        },
-        {
-          "path": "preview/docs/operations.md",
-          "template": "Preview uses `caddy:{{version}}-alpine` directly, configurable with",
-          "count": 1
-        }
-      ],
-      "commands": [],
-      "generated": [],
-      "ignores": {
-        "docker-compose": [
-          "caddy"
-        ]
-      }
-    },
-    {
-      "id": "packaging",
-      "source": "pypi",
-      "package": "packaging",
-      "policy": "auto",
-      "reason": "",
-      "pins": [
-        {
-          "path": "compiler/vyper/pyproject.toml",
-          "template": "dependencies = [\"packaging=={{version}}\"]",
-          "count": 1
-        },
-        {
-          "path": "compiler/vyper/README.md",
-          "template": "and cache uv downloads. The tooling project's `uv.lock` pins packaging {{version}} and",
-          "count": 1
-        }
-      ],
-      "commands": [
-        [
-          "uv",
-          "lock",
-          "--project",
-          "compiler/vyper",
-          "--upgrade-package",
-          "packaging"
-        ]
-      ],
-      "generated": [
-        "compiler/vyper/uv.lock"
-      ],
-      "ignores": {}
-    },
-    {
-      "id": "uv",
-      "source": "github",
-      "package": "astral-sh/uv",
-      "policy": "report",
-      "reason": "uv is already resolved within >=minimum,<1.0.0 by setup-uv. Raising the compatibility minimum requires reference resolver tests; it is not an installed-version pin.",
-      "pins": [
-        {
-          "path": "compiler/vyper/pyproject.toml",
-          "template": "required-version = \">={{version}},<1.0.0\"",
-          "count": 1
-        },
-        {
-          "path": "compiler/vyper/README.md",
-          "template": "Install a stable uv version in `>={{version}},<1.0.0`, as required by `pyproject.toml`.",
-          "count": 1
-        },
-        {
-          "path": "compiler/vyper/README.md",
-          "template": "reference environment using uv `>={{version}},<1.0.0` and the version index's exact Python.",
-          "count": 1
-        }
-      ],
-      "commands": [],
-      "generated": [],
       "ignores": {}
     },
     {
@@ -152,8 +40,6 @@
           ]
         }
       ],
-      "commands": [],
-      "generated": [],
       "ignores": {
         "npm": [
           "pyodide"
@@ -164,6 +50,7 @@
       "id": "pyodide-legacy",
       "source": "npm",
       "package": "pyodide",
+      "distTag": "stable-0.29",
       "policy": "report",
       "reason": "Authenticated Python WASM runtime; update policy, manifests and application lock through ADR-0053/0054 native acceptance.",
       "pins": [
@@ -184,8 +71,6 @@
           ]
         }
       ],
-      "commands": [],
-      "generated": [],
       "ignores": {
         "npm": [
           "pyodide-legacy"
@@ -197,7 +82,7 @@
       "source": "github-tags",
       "package": "fjl/geas",
       "policy": "report",
-      "reason": "Dependency upgrades require manual source and checksum review.",
+      "reason": "ADR-0039 requires source and module checksum review. The genesis verifier also publishes the compiler version.",
       "pins": [
         {
           "path": "go.mod",
@@ -210,53 +95,9 @@
           "count": 1
         }
       ],
-      "commands": [],
-      "generated": [],
       "ignores": {
         "gomod": [
           "github.com/fjl/geas"
-        ]
-      }
-    },
-    {
-      "id": "bloomfilter",
-      "source": "github-tags",
-      "package": "holiman/bloomfilter",
-      "policy": "report",
-      "reason": "Dependency upgrades require manual source and checksum review.",
-      "pins": [
-        {
-          "path": "go.mod",
-          "template": "\tgithub.com/holiman/bloomfilter/v2 v{{version}} // indirect",
-          "count": 1
-        }
-      ],
-      "commands": [],
-      "generated": [],
-      "ignores": {
-        "gomod": [
-          "github.com/holiman/bloomfilter/v2"
-        ]
-      }
-    },
-    {
-      "id": "go-base36",
-      "source": "github-tags",
-      "package": "multiformats/go-base36",
-      "policy": "report",
-      "reason": "Dependency upgrades require manual source and checksum review.",
-      "pins": [
-        {
-          "path": "go.mod",
-          "template": "\tgithub.com/multiformats/go-base36 v{{version}} // indirect",
-          "count": 1
-        }
-      ],
-      "commands": [],
-      "generated": [],
-      "ignores": {
-        "gomod": [
-          "github.com/multiformats/go-base36"
         ]
       }
     },
@@ -265,7 +106,7 @@
       "source": "npm",
       "package": "solc",
       "policy": "report",
-      "reason": "Pinned compiler wrapper and historical fixture versions require compiler identity and native acceptance; do not replace fixture compilers.",
+      "reason": "ADR-0040 binds the production SEA wrapper version into build, runtime validation and release acceptance. The same npm package name is used for independent historical fixtures.",
       "pins": [
         {
           "path": "compiler/package.json",
@@ -274,38 +115,32 @@
             "dependencies",
             "solc"
           ]
-        }
-      ],
-      "commands": [],
-      "generated": [],
-      "ignores": {
-        "npm": [
-          "solc",
-          "solc-*"
-        ]
-      }
-    },
-    {
-      "id": "preview-rundler",
-      "source": "github",
-      "package": "alchemyplatform/rundler",
-      "policy": "report",
-      "reason": "Rundler version and safe v0.9 validation require real PoS acceptance before updating.",
-      "pins": [
+        },
         {
-          "path": "preview/compose/chain.yaml",
-          "template": "    image: ${PREVIEW_BUNDLER_IMAGE:-alchemyplatform/rundler:v{{version}}}",
+          "path": "compiler/compile.mjs",
+          "template": "const requiredWrapperPackageVersion = \"{{version}}\";",
+          "count": 1
+        },
+        {
+          "path": "compiler/build-runtime.mjs",
+          "template": "  wrapper_package: \"solc@{{version}}\",",
+          "count": 1
+        },
+        {
+          "path": "internal/verify/solcjs.go",
+          "template": "\tsolcJSWrapperPackage      = \"solc@{{version}}\"",
+          "count": 1
+        },
+        {
+          "path": ".github/scripts/solcjs-runtime-image-check.mjs",
+          "template": "assert.equal(manifest.wrapper_package, \"solc@{{version}}\");",
           "count": 1
         }
       ],
-      "reviewFiles": [
-        "preview/compose/chain.yaml",
-        "preview/rundler.toml"
-      ],
-      "commands": [],
-      "generated": [],
       "ignores": {
-        "docker": ["alchemyplatform/rundler"]
+        "npm": [
+          "solc"
+        ]
       }
     },
     {
@@ -313,80 +148,30 @@
       "source": "github",
       "package": "ensdomains/ens-contracts",
       "policy": "report",
-      "reason": "Genesis storage, controller TLD patch and resolver behavior require reviewed regeneration.",
+      "reason": "The source refresh pins a Git revision and archives Solidity sources. Genesis allocation, the controller TLD patch and resolver behavior require reviewed regeneration.",
       "pins": [
         {
           "path": "preview/contracts/ens-upstream.mjs",
           "template": "const version = \"{{version}}\";",
           "count": 1
+        },
+        {
+          "path": "preview/contracts/upstream/ens-sources.json",
+          "template": "{{version}}",
+          "jsonPath": ["version"]
         }
       ],
       "reviewFiles": [
         "preview/contracts/generate.mjs",
-        "preview/contracts/manifest.json",
-        "preview/contracts/upstream/ens-sources.json"
+        "preview/contracts/manifest.json"
       ],
-      "commands": [],
-      "generated": [],
       "ignores": {}
-    },
-    {
-      "id": "reth",
-      "source": "github",
-      "package": "paradigmxyz/reth",
-      "policy": "report",
-      "reason": "Preview Amsterdam chain changes require persistence and payment acceptance.",
-      "pins": [
-        {
-          "path": "preview/compose/chain.yaml",
-          "template": "    image: ${PREVIEW_EXECUTION_IMAGE:-ghcr.io/paradigmxyz/reth:v{{version}}}",
-          "count": 1
-        },
-        {
-          "path": "preview/compose/x402.yaml",
-          "template": "    image: ghcr.io/paradigmxyz/reth:v{{version}}",
-          "count": 1
-        },
-        {
-          "path": "preview/reth/test.mjs",
-          "template": "const rethImage = \"ghcr.io/paradigmxyz/reth:v{{version}}\";",
-          "count": 1
-        },
-        {
-          "path": "e2e/previewmetadata/preview_metadata_test.go",
-          "template": "\t\t\"PREVIEW_EXECUTION_IMAGE\":            \"ghcr.io/paradigmxyz/reth:v{{version}}\",",
-          "count": 1
-        },
-        {
-          "path": "e2e/previewmetadata/consensus_test.go",
-          "template": "\t\t\"execution\": \"v{{version}}\",",
-          "count": 1
-        }
-      ],
-      "commands": [],
-      "generated": [],
-      "ignores": {
-        "docker-compose": [
-          "ghcr.io/paradigmxyz/reth"
-        ]
-      },
-      "reviewFiles": [
-        "preview/execution/entrypoint.sh",
-        "preview/execution/healthcheck.sh",
-        "preview/reth/entrypoint.sh",
-        "preview/reth/healthcheck.sh",
-        "preview/reth/generate.mjs",
-        "preview/docs/architecture.md",
-        "preview/docs/operations.md",
-        "docs/architecture/billing.md",
-        "docs/decisions/ADR-0044-prepaid-api-billing-and-x402-topups.md"
-      ]
     }
   ],
   "delegated": [
     {
       "owner": "dependabot",
-      "scope": "Go modules, npm workspaces, Actions, Docker and Compose excluding the explicit ignores below"
+      "scope": "Go modules, npm workspaces, the Vyper uv tooling project, Actions, Docker and Compose as configured in dependabot.yml"
     },
     {
       "owner": "vyper-update",

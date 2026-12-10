@@ -126,8 +126,8 @@ capabilities and fixtures must agree; `make test-vyper-update` checks this.
 Install a stable uv version in `>=0.13.4,<1.0.0`, as required by `pyproject.toml`.
 Patch and minor upgrades within 0.x are accepted; 1.x requires explicit review. CI uses
 [astral-sh/setup-uv](https://github.com/astral-sh/setup-uv) to install the latest version in that range
-and cache uv downloads. The tooling project's `uv.lock` pins packaging 26.3 and
-its artifact hashes. Discovery, fixture generation and metadata tests use
+and cache uv downloads. Dependabot updates the tooling project's packaging pin
+and its artifact hashes in `uv.lock`. Discovery, fixture generation and metadata tests use
 `uv run --locked`; uv manages their Python environment and refuses stale locks.
 The compiler resolver and reference environments continue to use uv's
 `pip compile`, `venv`, `pip sync --require-hashes` and `pip check` commands.

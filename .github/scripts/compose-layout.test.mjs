@@ -442,6 +442,18 @@ test("Preview runs Rundler directly after Reth health, with an independent Go ve
   );
 });
 
+test("Preview uses the same default Reth release for both chains", () => {
+  const args = ["-f", "compose.yaml"];
+  const defaults = render(args, { PREVIEW_EXECUTION_IMAGE: undefined });
+  assert.match(defaults.services.reth.image, /^ghcr\.io\/paradigmxyz\/reth:v/);
+  assert.equal(defaults.services.execution.image, defaults.services.reth.image);
+
+  const override = "registry.example/reth:preview-execution";
+  const overridden = render(args, { PREVIEW_EXECUTION_IMAGE: override });
+  assert.equal(overridden.services.execution.image, override);
+  assert.equal(overridden.services.reth.image, defaults.services.reth.image);
+});
+
 test("Preview API and enrich share the same immutable DeFi network manifest", () => {
   const config = render(["-f", "compose.yaml"], {
     PREVIEW_NETWORK_DIR: "/tmp/preview-defi-network",

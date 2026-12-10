@@ -175,12 +175,15 @@ JSON regressions cover whitespace and property order, multiple registered fields
 in one file, missing or non-string fields, version disagreement, duplicate field
 ownership and rejection of unrelated field changes during publication.
 
-Candidate preparation installs or resolves the selected tool/package where
-applicable, regenerates only its allowed locks, and runs workflow-script and
+Candidate preparation rewrites registered pins and runs workflow-script and
 documentation regressions plus `git diff --check`. The publisher verifies the
 base commit, patch hash, file inventory, normal file modes and exact registered
 source replacements. Candidate scripts never receive the publishing token.
 A failed query or check is a failure, never evidence that dependencies are current.
+
+For Dependabot updates to the Vyper tooling project, `make test-vyper-update`
+checks that the tooling lock resolves under `uv run --locked` and runs the
+compiler metadata and update regressions.
 
 After the workflow reaches `main`, manually dispatch it and inspect the discovery
 artifact and job summary. An actual available candidate must produce one PR;

@@ -287,11 +287,11 @@ test("facilitator fixture exception is restricted to its public key and exact pa
 
 test("Rundler fixture exception retains exact key and current and historical path boundaries", () => {
   const root = mkdtempSync(join(tmpdir(), "etherview-gitleaks-rundler-"));
-  const file = "preview/compose/chain.yaml";
-  const historical = "preview/bundler-start.mjs";
+  const file = "preview/compose/compose.chain.yaml";
+  const historical = ["preview/bundler-start.mjs", "preview/compose/chain.yaml"];
   const key = readFileSync(file, "utf8").match(/SIGNER_PRIVATE_KEYS: "([a-f0-9]{64})"/)[1];
   try {
-    for (const name of [file, historical, `nested/${file}`, `${file}.bak`]) {
+    for (const name of [file, ...historical, `nested/${file}`, `${file}.bak`]) {
       mkdirSync(dirname(join(root, name)), { recursive: true });
       writeFileSync(
         join(root, name),
@@ -321,7 +321,7 @@ test("Rundler fixture exception retains exact key and current and historical pat
       findings.map(({ File, StartLine }) => `${File}:${StartLine}`).sort(),
       [
         `${file}:2`,
-        `${historical}:2`,
+        ...historical.map((name) => `${name}:2`),
         `nested/${file}:1`,
         `nested/${file}:2`,
         `${file}.bak:1`,

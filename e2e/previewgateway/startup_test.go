@@ -22,10 +22,7 @@ func TestInvalidCertificatesFailStartup(t *testing.T) {
 	if binary == "" {
 		binary = "docker"
 	}
-	image := os.Getenv("PREVIEW_GATEWAY_IMAGE")
-	if image == "" {
-		image = "caddy:2.11.9-alpine"
-	}
+	image := gatewayImage(t)
 	for _, test := range []struct{ name, key string }{{"mismatch", otherKey}, {"invalid", cert}} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

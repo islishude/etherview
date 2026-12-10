@@ -43,8 +43,8 @@ HARDHAT3_IMAGE ?= etherview-hardhat3:local
 # Enable 2 by default only after matching native AMD64/ARM64 measurements.
 VERIFICATION_PARALLEL ?= 1
 FOUNDRY_IMAGE ?= etherview-foundry:local
-PREVIEW_GATEWAY_IMAGE ?= caddy:2.11.9-alpine
 export PREVIEW_GATEWAY_IMAGE
+preview_gateway_image = "$${PREVIEW_GATEWAY_IMAGE:-$$(DOCKER="$(DOCKER)" $(COMPOSE) -f preview/compose/compose.gateway.yaml config --images preview-gateway)}"
 HELM_CHART ?= deploy/helm/etherview
 PREVIEW_APP_SERVICES := api sync enrich trace metadata maintenance
 PREVIEW_RUNTIME_SERVICES := nats bundler x402-facilitator reth execution lighthouse validator object-storage ipfs preview-gateway migration $(PREVIEW_APP_SERVICES)
@@ -128,8 +128,9 @@ foundry-client-image-build:
 		--tag "$(FOUNDRY_IMAGE)" e2e/foundry
 
 test-preview-gateway:
-	$(DOCKER) pull "$(PREVIEW_GATEWAY_IMAGE)"
-	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" DOCKER="$(DOCKER)" $(GO) test -race -count=1 -tags=previewgatewaye2e -timeout=10m ./e2e/previewgateway
+	@gateway_image=$(preview_gateway_image) && \
+		$(DOCKER) pull "$$gateway_image" && \
+		PREVIEW_GATEWAY_IMAGE="$$gateway_image" DOCKER="$(DOCKER)" $(GO) test -race -count=1 -tags=previewgatewaye2e -timeout=10m ./e2e/previewgateway
 
 
 # Quality checks
@@ -309,7 +310,8 @@ test-preview-metadata: pnpm-install preview-cert-check docker-build preview-imag
 	@$(MAKE) --no-print-directory test-preview-metadata-prebuilt
 
 preview-e2e-check: preview-cert-check
-	@for image in "$(IMAGE)" "$(PREVIEW_GATEWAY_IMAGE)" node:current-slim etherview-preview-genesis-verify:local; do \
+	@gateway_image=$(preview_gateway_image) || exit 1; \
+	for image in "$(IMAGE)" "$$gateway_image" node:current-slim etherview-preview-genesis-verify:local; do \
 		$(call require-image,$$image,Preview image $$image is not loaded; run 'make docker-build preview-images' first); \
 	done
 	@DOCKER="$(DOCKER)" $(NODE) preview/scripts/genesis-image.mjs check
@@ -608,7 +610,7 @@ preview-contracts-check: pnpm-install
 	$(NODE) preview/contracts/generate.mjs --check
 	$(NODE) preview/reth/generate.mjs --check
 	$(NODE) preview/verification/generate.mjs --check
-	DOCKER="$(DOCKER)" $(NODE) --test preview/contracts/test.mjs preview/reth/test.mjs
+	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) --test preview/contracts/test.mjs preview/reth/test.mjs
 
 test-preview-contracts: pnpm-install preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-contracts-prebuilt

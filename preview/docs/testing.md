@@ -5,7 +5,8 @@
 ### Preview gateway regressions
 
 `make test-preview-gateway` runs the shipped Caddyfile against the pinned
-`caddy:2.11.9-alpine` image with isolated upstreams and a test-only trusted CA.
+Caddy image declared in `preview/compose/compose.gateway.yaml`, with isolated
+upstreams and a test-only trusted CA.
 It covers domain routing, raw IPFS paths, CORS, TLS, request limits, streaming,
 cancellation, deadlines and WSS/SSE idle connections. Origin regressions cover
 arbitrary website, extension, null and absent Origins for Reth RPC/preflight/WSS,
@@ -68,8 +69,9 @@ remain host-owned and outside this cache. The existing Preview CI gates verify
 this lifecycle on native Linux; Docker Desktop evidence alone does not establish
 native Linux host cleanup behavior.
 
-`make test-preview-consensus` runs the fixed Reth v2.11.0 / Lighthouse v8.3.2
-combination with Gloas at genesis and the durable RustFS archive. Daily Preview,
+`make test-preview-consensus` runs the
+[Compose-pinned Reth and Lighthouse images](../compose/compose.chain.yaml)
+with Gloas at genesis and the durable RustFS archive. Daily Preview,
 metadata acceptance and consensus acceptance share the minimal Beacon preset
 with eight slots per epoch and three seconds per slot. The metadata,
 consensus and contract scenarios verify the live Beacon preset and timing. The generator
@@ -259,7 +261,7 @@ and cross-emitter pages and verifies encoded filter links in public reports.
 ### Reth payment fixture regressions
 
 `make preview-contracts-check` also verifies the deterministic Reth seed and
-runs `preview/reth/test.mjs` using the pinned official Reth Docker image.
+runs `preview/reth/test.mjs` using the same Reth image as the Preview payment service.
 The genesis activates Amsterdam and its prerequisite forks at time zero.
 The test verifies system bytecode, Amsterdam header fields, timer-driven empty
 blocks, health checks and rejection of missing database or identity files. The test
@@ -323,7 +325,7 @@ gate or conceal failures in other scenarios.
 This evidence uses demonstration contracts and does not complete P30-T158.
 
 The full catalog also retains the clearing transaction's exact-block
-`prestateTracer` response in `tools-<layout>-clear-evidence.json`. Reth v2.11.0
+`prestateTracer` response in `tools-<layout>-clear-evidence.json`. Reth
 includes the [upstream explicit code-clear fix](https://github.com/alloy-rs/evm2/pull/858).
 Acceptance requires the old delegation designator in `pre` and an explicit
 `"code":"0x"` in `post`, alongside the unchanged authorization, history and

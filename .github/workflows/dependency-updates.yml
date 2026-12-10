@@ -1,4 +1,4 @@
-name: Dependency updates
+name: Coordinated dependency updates
 
 on:
   schedule:
@@ -81,10 +81,6 @@ jobs:
           DEPENDENCY: ${{ matrix.dependency }}
           VERSION: ${{ matrix.version }}
         run: node .github/scripts/dependency-update-pr.mjs --inspect --dependency "$DEPENDENCY" --version "$VERSION"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: steps.inspect.outputs.action == 'create'
-        with:
-          version-file: compiler/vyper/pyproject.toml
       - name: Prepare and validate isolated candidate
         if: steps.inspect.outputs.action == 'create'
         env:

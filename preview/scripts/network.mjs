@@ -10,7 +10,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 const inputs = [
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
-  "preview/compose/chain.yaml",
+  "preview/compose/compose.chain.yaml",
   "preview/rundler.toml",
   "preview/cmd/previewensmanifest/main.go",
   "preview/cmd/previewdefimanifest/main.go",

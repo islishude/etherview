@@ -43,8 +43,10 @@ function fixture(t) {
       `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
-appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: ${JSON.stringify(name)}, args, consensusFull: process.env.PREVIEW_CONSENSUS_FULL, toolsFull: process.env.PREVIEW_TOOLS_FULL }) + "\\n");
+const gatewayImage = args.includes("-tags=previewgatewaye2e") ? process.env.PREVIEW_GATEWAY_IMAGE : undefined;
+appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: ${JSON.stringify(name)}, args, consensusFull: process.env.PREVIEW_CONSENSUS_FULL, toolsFull: process.env.PREVIEW_TOOLS_FULL, gatewayImage }) + "\\n");
 if (${JSON.stringify(name)} === process.env.FAIL_COMMAND) process.exit(9);
+if (${JSON.stringify(name)} === "compose" && args.includes("--images")) console.log(process.env.COMPOSE_GATEWAY_IMAGE);
 if (${JSON.stringify(name)} === "docker" && args[0] === "image" && args[1] === "inspect" && args[2] === process.env.MISSING_IMAGE) process.exit(1);
 if (${JSON.stringify(name)} === "docker" && args[0] === "run" && process.env.FAIL_OFFLINE) process.exit(7);
 `,
@@ -291,6 +293,40 @@ test("Preview prerequisites stop before acceptance when an image or certificate 
   const result = f.run(target);
   assert.notEqual(result.status, 0);
   assert.deepEqual(result.commands, []);
+});
+
+test("gateway acceptance pulls and tests the Compose image or an explicit override", (t) => {
+  const f = fixture(t);
+  const target = "test-preview-gateway";
+  const composeImage = "compose-gateway:test";
+  const withoutOverride = ["PREVIEW_GATEWAY_IMAGE="];
+  const resolved = f.run(target, { COMPOSE_GATEWAY_IMAGE: composeImage }, withoutOverride);
+  assert.equal(resolved.status, 0, resolved.stdout + resolved.stderr);
+  assert.deepEqual(resolved.commands[0].args, [
+    "-f",
+    "preview/compose/compose.gateway.yaml",
+    "config",
+    "--images",
+    "preview-gateway",
+  ]);
+  assert.deepEqual(resolved.commands[1].args, ["pull", composeImage]);
+  assert.equal(resolved.commands[2].gatewayImage, composeImage);
+
+  const explicit = f.run(target);
+  assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
+  assert.deepEqual(
+    explicit.commands.map(({ command }) => command),
+    ["docker", "go"],
+  );
+  assert.deepEqual(explicit.commands[0].args, ["pull", previewGatewayImage]);
+  assert.equal(explicit.commands[1].gatewayImage, previewGatewayImage);
+
+  const failed = f.run(target, { FAIL_COMMAND: "compose" }, withoutOverride);
+  assert.notEqual(failed.status, 0);
+  assert.deepEqual(
+    failed.commands.map(({ command }) => command),
+    ["compose"],
+  );
 });
 
 for (const suite of ["hardhat3", "foundry", "vyper"]) {
