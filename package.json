@@ -3,22 +3,15 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.21.0",
-  "engines": {
-    "node": ">= 26.13.1",
-    "pnpm": "^12.21.0"
-  },
   "scripts": {
     "lint:preview": "oxlint --config .oxlintrc.json preview",
     "lint": "pnpm run lint:preview && pnpm -r run lint && pnpm run format:repo:check",
     "format": "pnpm run format:repo && pnpm -r run format",
     "format:check": "pnpm run format:repo:check && pnpm -r run format:check",
     "format:repo": "oxfmt --config .oxfmtrc.json --disable-nested-config --write '**/*.{js,mjs,cjs,yaml,yml,md}'",
-    "format:repo:check": "oxfmt --config .oxfmtrc.json --disable-nested-config --check '**/*.{js,mjs,cjs,yaml,yml,md}'",
-    "check:licenses": "node .github/scripts/check-workspace-licenses.mjs web && node .github/scripts/check-workspace-licenses.mjs compiler && node .github/scripts/check-workspace-licenses.mjs preview/contracts"
+    "format:repo:check": "oxfmt --config .oxfmtrc.json --disable-nested-config --check '**/*.{js,mjs,cjs,yaml,yml,md}'"
   },
   "devDependencies": {
-    "@lizenz/checker": "0.0.2",
     "js-yaml": "5.5.0",
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",

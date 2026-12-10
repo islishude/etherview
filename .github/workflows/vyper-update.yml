@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   discover:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       versions: ${{ steps.discover.outputs.versions }}
@@ -30,9 +30,11 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version-file: .nvmrc
+          version: latest
+          runtime: node@latest
+          install: false
       - name: Install compatible reference tooling
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -50,7 +52,7 @@ jobs:
   prepare:
     needs: discover
     if: needs.discover.outputs.versions != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -65,10 +67,11 @@ jobs:
         with:
           ref: ${{ needs.discover.outputs.base }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6.1.1
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version-file: .nvmrc
+          version: latest
+          runtime: node@latest
+          install: false
       - name: Inspect existing PR
         id: inspect
         env:
@@ -129,7 +132,7 @@ jobs:
   publish:
     needs: [discover, prepare]
     if: always() && needs.discover.result == 'success' && needs.discover.outputs.versions != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -144,9 +147,11 @@ jobs:
         with:
           ref: ${{ needs.discover.outputs.base }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version-file: .nvmrc
+          version: latest
+          runtime: node@latest
+          install: false
       - uses: actions/download-artifact@v8
         with:
           name: vyper-update-${{ matrix.version }}

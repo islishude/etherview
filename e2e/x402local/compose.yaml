@@ -18,6 +18,7 @@ x-api-environment: &api-environment
 x-app: &app
   image: ${ETHERVIEW_IMAGE:-etherview:local}
   build:
+    pull: true
     context: ../..
     target: production
   init: true
@@ -62,7 +63,7 @@ services:
       - postgres-data:/var/lib/postgresql
 
   anvil:
-    image: ghcr.io/foundry-rs/foundry:v1.10.1
+    image: ghcr.io/foundry-rs/foundry:latest
     entrypoint: [sh, -ec]
     command: ["anvil --host 0.0.0.0 --port 8545 --chain-id 31337"]
     volumes:
@@ -77,6 +78,7 @@ services:
 
   x402-fixture:
     build:
+      pull: true
       context: .
       dockerfile: ../foundry/Dockerfile
       args:
@@ -100,6 +102,7 @@ services:
 
   x402-facilitator:
     build:
+      pull: true
       context: ../..
       target: production
     image: ${ETHERVIEW_IMAGE:-etherview:local}

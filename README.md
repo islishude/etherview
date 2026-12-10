@@ -69,10 +69,9 @@ Open <http://localhost:8080>. For Kubernetes, see the
 
 ## Development
 
-Requires Go >=1.27.4, Node 26.13.1, and pnpm 12.21.0.
+Install the latest stable Go, Node.js, pnpm and Foundry releases for local development.
 
 ```sh
-make toolchain-check
 make go-build
 make test
 ```
@@ -97,4 +96,4 @@ before contributing. Run `make check` for common checks; see the
 - [Operations runbook](docs/operations.md) and [Helm chart](deploy/helm/etherview/README.md)
 - [Plan catalog](docs/plans/index.md)
 
-Licensed under [Apache-2.0](licenses/LICENSE).
+Licensed under [Apache-2.0](LICENSE).

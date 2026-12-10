@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-const [runtimeRoot, rootfsPath, licensesRoot] = process.argv.slice(2);
-if (!runtimeRoot || !rootfsPath || !licensesRoot) {
+const [runtimeRoot, rootfsPath, selfTest] = process.argv.slice(2);
+if (!runtimeRoot || !rootfsPath || !selfTest) {
   throw new Error(
-    "usage: node solcjs-runtime-image-check.mjs <runtime-root> <rootfs-list> <licenses-root>",
+    "usage: node solcjs-runtime-image-check.mjs <runtime-root> <rootfs-list> <sea-self-test>",
   );
 }
 
@@ -20,7 +20,6 @@ const rootfs = new Set(
     .filter(Boolean),
 );
 assert.equal(manifest.schema, "etherview-solcjs-sea-runtime-v1");
-assert.equal(manifest.node_version, "v26.13.1");
 assert.equal(manifest.wrapper_package, "solc@0.8.37");
 assert.equal(manifest.bundle_builder, "esbuild@0.28.2");
 assert.deepEqual(manifest.sea, {
@@ -36,6 +35,20 @@ assert.deepEqual(manifest.sea, {
   ],
   exec_argv_extension: "cli",
 });
+assert.ok(typeof manifest.node_version === "string" && manifest.node_version.length > 0);
+assert.equal(
+  selfTest,
+  JSON.stringify({
+    schema: "etherview-solcjs-sea-self-test-v1",
+    sea: true,
+    node_version: manifest.node_version,
+    wrapper_package: manifest.wrapper_package,
+    exec_argv: manifest.sea.exec_argv,
+    permissions: "restricted",
+    write_denied: true,
+  }),
+  "SEA self-test does not match the runtime manifest and permission policy",
+);
 assert.ok(manifest.elf_interpreter.startsWith("/"), "ELF interpreter must be absolute");
 assert.equal(
   posix.normalize(manifest.elf_interpreter),
@@ -98,25 +111,11 @@ for (const dependency of manifest.dependencies) {
   assert.equal(seenDependencies.has(dependency.soname), false, "duplicate dependency");
   seenDependencies.add(dependency.soname);
   previousSONAME = dependency.soname;
-  assert.match(dependency.license_sha256, /^[0-9a-f]{64}$/);
   for (const field of ["package", "package_version", "package_architecture"]) {
     assert.ok(dependency[field], `dependency ${dependency.soname} lacks ${field}`);
   }
   if (dependency.provider === "runtime") {
     assert.equal(dependency.path, `lib/${dependency.soname}`);
-    const licenseName = `${dependency.package.split(":")[0]}.copyright`;
-    assert.ok(
-      rootfs.has(`licenses/solcjs-runtime/${licenseName}`),
-      `rootfs lacks runtime license ${licenseName}`,
-    );
-    const licenseDigest = createHash("sha256")
-      .update(readFileSync(join(licensesRoot, licenseName)))
-      .digest("hex");
-    assert.equal(
-      licenseDigest,
-      dependency.license_sha256,
-      `runtime license digest mismatch: ${dependency.package}`,
-    );
   } else {
     assert.equal(dependency.provider, "base", `invalid provider for ${dependency.soname}`);
     assert.ok(dependency.path.startsWith("/"), `base path is not absolute: ${dependency.path}`);

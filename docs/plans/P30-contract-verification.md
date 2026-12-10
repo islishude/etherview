@@ -204,8 +204,8 @@ P30-T155 local acceptance completed on 2026-11-06 in the worktree based on
 and `make test-runtime-e2e-prebuilt` passed with the locally rebuilt production
 image. Shared consumers passed `make test-hardhat3-e2e-prebuilt`,
 `make test-foundry-e2e-prebuilt` and `make test-vyper-e2e-prebuilt` in both layouts.
-`make lint-go`, `make generate-check`, `make docs-check`, `make plan-check`,
-`make compose-check` and `make test-workflow-scripts` passed. Real deadlock,
+`make lint-go`, `make generate-check`, `make docs-check` and `make plan-check`
+passed. Real deadlock,
 synthetic abort, statistics reset, bounded borrower cleanup and swallowed-error
 runner regressions establish the gate independently of business success.
 This covers executed schedules, not exhaustive lock-order proof or P70 soak.

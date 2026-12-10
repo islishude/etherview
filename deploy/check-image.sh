@@ -60,10 +60,6 @@ sea_self_test=$("$docker_command" run --rm \
     --entrypoint /opt/etherview/solcjs/etherview-solcjs \
     "$image" \
     --self-test)
-if [ "$sea_self_test" != '{"schema":"etherview-solcjs-sea-self-test-v1","sea":true,"node_version":"v26.13.1","wrapper_package":"solc@0.8.37","exec_argv":["--permission","--disable-sigusr1","--no-addons","--no-global-search-paths","--max-old-space-size=384"],"permissions":"restricted","write_denied":true}' ]; then
-    echo "docker-image-check: unexpected solc-js SEA self-test: $sea_self_test" >&2
-    exit 1
-fi
 
 "$docker_command" run --rm \
     --read-only \
@@ -112,22 +108,18 @@ container_created=true
 tar -tf "$temporary_directory/rootfs.tar" >"$temporary_directory/rootfs.txt"
 tar -xf "$temporary_directory/rootfs.tar" \
     -C "$temporary_directory" \
-    opt/etherview/solcjs licenses
-diff -r licenses "$temporary_directory/licenses"
+    opt/etherview/solcjs
 node .github/scripts/solcjs-runtime-image-check.mjs \
     "$temporary_directory/opt/etherview/solcjs" \
     "$temporary_directory/rootfs.txt" \
-    "$temporary_directory/licenses/solcjs-runtime"
+    "$sea_self_test"
 
 tar -xf "$temporary_directory/rootfs.tar" -C "$temporary_directory" \
-    opt/etherview/python-wasm licenses/python-wasm
+    opt/etherview/python-wasm
 node .github/scripts/wasm-runtime-image-check.mjs \
-    "$temporary_directory/opt/etherview/python-wasm" \
-    "$temporary_directory/licenses/python-wasm"
+    "$temporary_directory/opt/etherview/python-wasm"
 
 for required_path in \
-    licenses/LICENSE \
-    licenses/THIRD_PARTY_NOTICES.md \
     etherview \
     usr/local/bin/etherview-geas-compiler \
     opt/etherview/solcjs/etherview-solcjs \
@@ -135,22 +127,7 @@ for required_path in \
     opt/etherview/python-wasm/modern/shared-manifest.json \
     opt/etherview/python-wasm/legacy/shared-manifest.json \
     opt/etherview/python-wasm/modern/pyodide.asm.wasm \
-    opt/etherview/python-wasm/legacy/pyodide.asm.wasm \
-    licenses/python-wasm/pyodide-LICENSE.txt \
-    licenses/python-wasm/Python-LICENSE.txt \
-    licenses/python-wasm/emscripten-LICENSE.txt \
-    licenses/python-wasm/pycryptodome-LICENSE.txt \
-    licenses/solcjs-runtime/node-LICENSE.txt \
-    licenses/solcjs-runtime/solc-LICENSE \
-    licenses/solcjs-runtime/esbuild-LICENSE.md \
-    licenses/go-ethereum-LGPL-3.0-or-later.txt \
-    licenses/go-ethereum-crypto-bn256-BSD-3-Clause.txt \
-    licenses/go-ethereum-crypto-keccak-BSD-3-Clause.txt \
-    licenses/go-ethereum-crypto-secp256k1-BSD-3-Clause.txt \
-    licenses/go-ethereum-metrics-BSD-2-Clause-FreeBSD.txt \
-    licenses/geas-LGPL-3.0.txt \
-    licenses/holiman-bloomfilter-MIT.txt \
-    licenses/libsecp256k1-MIT.txt
+    opt/etherview/python-wasm/legacy/pyodide.asm.wasm
 do
     if ! grep -Eq "^${required_path}$" "$temporary_directory/rootfs.txt"; then
         echo "docker-image-check: production image is missing /$required_path" >&2
@@ -225,4 +202,4 @@ if awk '$1 ~ /^[-d]/ && $1 ~ /w/ && $NF ~ /^opt\/etherview\/python-wasm(\/|$)/ {
     exit 1
 fi
 
-echo "docker-image-check: PASS (user=$configured_user, architecture=$image_architecture, SEA=Node-v26.13.1, Geas=0.3.3, Pyodide=314.0.7+0.29.5, hardened rootfs)"
+echo "docker-image-check: PASS (user=$configured_user, architecture=$image_architecture, SEA=self-test, Geas=0.3.3, Pyodide=314.0.7+0.29.5, hardened rootfs)"

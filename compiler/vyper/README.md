@@ -69,8 +69,8 @@ See [ADR-0054](../../docs/decisions/ADR-0054-vyper-application-lock.md).
 `make security-check` builds all supported WASM packages and runs
 `wasm/check-integrity.mjs` locally. It authenticates both runtime manifests and
 payloads, checks compiler/runtime identities, rejects unexpected files and
-verifies actual package metadata against each manifest. `make license-check`
-checks upstream notices and nested vendor licenses.
+verifies package metadata against each manifest, including nested vendors.
+`make test-vyper-release` exercises package authentication and integrity checks.
 
 Custom PyPI/OSV advisory queries for Vyper, native reference dependencies and
 bundled runtime cores have been removed, along with their approval records and
@@ -126,8 +126,8 @@ capabilities and fixtures must agree; `make test-vyper-update` checks this.
 Install a stable uv version in `>=0.13.4,<1.0.0`, as required by `pyproject.toml`.
 Patch and minor upgrades within 0.x are accepted; 1.x requires explicit review. CI uses
 [astral-sh/setup-uv](https://github.com/astral-sh/setup-uv) to install the latest version in that range
-and cache uv downloads. The tooling project's `uv.lock` pins packaging 26.3 and
-its artifact hashes. Discovery, fixture generation and metadata tests use
+and cache uv downloads. Dependabot updates the tooling project's packaging pin
+and its artifact hashes in `uv.lock`. Discovery, fixture generation and metadata tests use
 `uv run --locked`; uv manages their Python environment and refuses stale locks.
 The compiler resolver and reference environments continue to use uv's
 `pip compile`, `venv`, `pip sync --require-hashes` and `pip check` commands.

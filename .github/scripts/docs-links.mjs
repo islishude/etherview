@@ -110,13 +110,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ...new Set(
       listing.stdout
         .split("\0")
-        .filter(
-          (file) =>
-            file &&
-            existsSync(file) &&
-            !file.startsWith("licenses/") &&
-            !file.includes("/testdata/"),
-        ),
+        .filter((file) => file && existsSync(file) && !file.includes("/testdata/")),
     ),
   ];
   const { failures, links } = checkDocumentationLinks(process.cwd(), files);

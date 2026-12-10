@@ -26,12 +26,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version-file: .nvmrc
+          version: latest
+          runtime: node@latest
+          install: false
       - name: Build the production image
         uses: docker/build-push-action@v7
         with:
+          pull: true
           context: .
           target: production
           push: false

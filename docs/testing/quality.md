@@ -7,21 +7,6 @@
 
 ## Commands
 
-- `make test-workflow-scripts`: exercise extracted workflow helpers with temporary
-  Git repositories and stub commands, covering metadata, digest export,
-  PR flags, toolchain versions, Makefile entry points, production-image/evidence
-  handoff and failure propagation without pushing images or PRs. It also checks that
-  required Preview acceptance steps consume the production image artifact and
-  that `recreate-preview` checks the existing network before touching services.
-  `make compose-check` runs the production deployment rendering matrix through
-  `.github/scripts/compose-check.mjs`, with shared in-process assertions for
-  compiler ownership, credentials and verification-suite isolation.
-  Preview deployment behavior is exercised by its existing business E2E gates.
-- `make toolchain-check`: require at least Go 1.27.4, Node 26.13.1, and pnpm
-  12.21.0 before generating or validating artifacts. Compatible newer stable
-  versions are supported, with pnpm restricted to the minimum version's major;
-  older, malformed, prerelease, and higher-major pnpm versions fail. Full pnpm installation and compiler builds additionally
-  enforce the compiler workspace's exact Node 26.13.1 engine.
 - `make plan-check`: run `TestRepositoryPlans` in `internal/plancheck` with
   caching disabled to validate current repository plan links, IDs, statuses,
   dependencies, evidence, and parent/child state. The same test also runs in
@@ -87,11 +72,11 @@
   the embedded browser gate retains native EventSource recovery acceptance.
 - `make solidity-format` / `make solidity-format-check`: format / check every
   Git-tracked `.sol` file with Forge's default style, including Hardhat, runtime
-  and Preview fixtures outside Foundry projects. Install Foundry 1.10.1 first;
+  and Preview fixtures outside Foundry projects. Install the latest stable Foundry first;
   `FORGE` can select its executable. Missing or mismatched versions fail clearly.
   Checks never rewrite sources. `make format`, `make format-check`, and
   `make lint` include the corresponding Solidity target, so `make check` also
-  checks Solidity. The CI lint job installs the pinned version through
+  checks Solidity. The CI lint job installs the latest stable release through
   `foundry-rs/foundry-toolchain`. After formatting source-owned Preview contracts,
   regenerate affected artifacts through their maintained generators and run
   `make preview-contracts-check` to verify source and artifact consistency.
@@ -109,7 +94,7 @@
   scripts own their format checks, so frontend formatting runs once.
   Individual `make web-lint` and `make preview-lint` targets remain available.
   Root exclusions cover dependencies, build outputs, local runtime files,
-  generated `*.gen.*` / `*_generated.*` files, third-party license texts,
+  generated `*.gen.*` / `*_generated.*` files,
   `internal/**/testdata/**`, and Helm `templates/**`; ordinary Helm values and
   Chart YAML remain included. Git-ignored files are also excluded.
   Markdown preserves prose wrapping and leaves fenced code untouched. Both
@@ -166,35 +151,18 @@
   overrides.
   pnpm installs do not run automatic audits. The security job runs the explicit
   root audit and fails if the audit cannot complete.
-- `make license-check`: Go, production frontend/compiler, all Vyper package
-  and pinned shared WASM component notice checks. Checked-in texts under
-  `licenses/` are verified read-only; missing or changed notices fail the gate.
-  The frontend and compiler gates
-  resolve their installed production dependency closures from each owning module,
-  follow pnpm symlinks, and require a license result for every selected package,
-  including transitive dependencies and npm aliases. Missing required dependencies
-  fail closed. Workspace regressions also execute
-  both distinct solc versions and check the pinned Pyodide and client versions.
 
 ## Dependency update validation
 
-`make test-dependency-updates` is an offline gate included in
-`make test-workflow-scripts`. It validates registered version positions and
-Dependabot ownership, numeric stable-version ordering, major/zero-major policy,
-linked updates, upstream failures, clean-worktree protection and isolated
-candidate preparation. Publication tests use a temporary local Git remote to
-exercise PR-creation failure recovery and repeat runs without rewriting a
-branch; HTTP and GitHub API results are fixtures, not live publication evidence.
-JSON regressions cover whitespace and property order, multiple registered fields
-in one file, missing or non-string fields, version disagreement, duplicate field
-ownership and rejection of unrelated field changes during publication.
-
-Candidate preparation installs or resolves the selected tool/package where
-applicable, regenerates only its allowed locks, and runs workflow-script and
-documentation regressions plus `git diff --check`. The publisher verifies the
+Candidate preparation rewrites registered pins, audits the candidate registry,
+and runs `make docs-check` and `git diff --check`. The publisher verifies the
 base commit, patch hash, file inventory, normal file modes and exact registered
 source replacements. Candidate scripts never receive the publishing token.
 A failed query or check is a failure, never evidence that dependencies are current.
+
+For Dependabot updates to the Vyper tooling project, `make test-vyper-update`
+checks that the tooling lock resolves under `uv run --locked` and runs the
+compiler metadata and update regressions.
 
 After the workflow reaches `main`, manually dispatch it and inspect the discovery
 artifact and job summary. An actual available candidate must produce one PR;

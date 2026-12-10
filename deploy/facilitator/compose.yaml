@@ -3,6 +3,7 @@ services:
     image: ${ETHERVIEW_IMAGE:-etherview:local}
     entrypoint: ["/x402facilitator"]
     build:
+      pull: true
       context: ../..
       target: production
     command: [--config=/etc/etherview/facilitator.yaml]

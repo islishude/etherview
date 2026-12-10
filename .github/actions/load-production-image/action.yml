@@ -7,6 +7,10 @@ inputs:
   image-artifact-id:
     required: true
     description: Exact production image artifact ID
+  setup-runtime:
+    required: false
+    default: "true"
+    description: Install Node.js and pnpm when the caller has not already set up the toolchain
 runs:
   using: composite
   steps:
@@ -19,9 +23,12 @@ runs:
           echo "An exact production image artifact ID is required" >&2
           exit 1
         }
-    - uses: actions/setup-node@v7
+    - uses: pnpm/setup@v3
+      if: ${{ inputs.setup-runtime == 'true' }}
       with:
-        node-version-file: .nvmrc
+        version: latest
+        runtime: node@latest
+        install: false
     - uses: actions/download-artifact@v8
       with:
         artifact-ids: ${{ inputs.image-artifact-id }}

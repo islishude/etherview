@@ -22,7 +22,7 @@ export function disposition(prs) {
   return prs.length ? "retain" : "create";
 }
 export function validateReport(report, patch, dep, base, version) {
-  const allowed = new Set([...dep.pins.map((p) => p.path), ...dep.generated]);
+  const allowed = new Set(dep.pins.map((p) => p.path));
   if (
     report.schema !== 1 ||
     report.dependency !== dep.id ||
@@ -154,7 +154,7 @@ export async function publish(
       },
     );
   }
-  const body = `Updates ${dependency} to ${version}, including its registered linked pins and package-manager-generated locks.\n\nRegistered preparation commands (where applicable), dependency regressions, workflow script regressions and documentation checks passed. Full PR CI remains required: select **Approve workflows to run**, review the result and merge manually.\n\nEvidence: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}\nBase: ${base}\n`;
+  const body = `Updates ${dependency} to ${version} across its registered pins.\n\nDocumentation checks and git diff validation passed. Approve the workflows and review full PR CI before merging manually.\n\nEvidence: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}\nBase: ${base}\n`;
   const url = api([
     "pr",
     "create",

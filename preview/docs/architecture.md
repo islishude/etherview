@@ -63,7 +63,7 @@ fixture only: the explorer and SIWE identity continue using Reth chain 48815.
 reviewed token allocations, including both six- and eighteen-decimal tokens and
 public development accounts. No contracts are deployed during startup.
 
-Reth v2.11.0 runs in dev mode with a three-second block interval and Amsterdam
+The [Compose-pinned Reth image](../compose/compose.x402.yaml) runs in dev mode with a three-second block interval and Amsterdam
 active from genesis, including the reviewed system allocations shared with Geth.
 The Reth volume records its genesis digest and full database. Restarts reuse the
 database without funding accounts again. Changed genesis, missing database or

@@ -29,7 +29,8 @@ runs:
       with:
         arch: amd64
         image-artifact-id: ${{ inputs.image-artifact-id }}
-    - name: Install pinned local certificate tool
+        setup-runtime: "false"
+    - name: Install latest mkcert
       shell: bash
       run: make install-preview-tools
     - name: Create ephemeral Preview certificates

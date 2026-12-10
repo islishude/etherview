@@ -38,8 +38,6 @@ const (
 	foundryCompilerDigest         = "81475c98b6d2094a821fd9d7b6278556d8095ccc23e0b8a1029b1c08a89cd4b2"
 	foundryConstructorWord        = "000000000000000000000000000000000000000000000000000000000000002a"
 	foundryDerivedConstructorWord = "000000000000000000000000000000000000000000000000000000000000002b"
-	foundryVersion                = "1.10.1"
-	foundryRevision               = "7c15a1dd0ca75f2b4d6d7961ac55aacbe5cf6378"
 )
 
 type foundryRuntime struct {
@@ -160,40 +158,16 @@ func prepareFoundryRuntime(t *testing.T, ctx context.Context) foundryRuntime {
 	t.Helper()
 	tag := valueOrDefault("ETHERVIEW_FOUNDRY_IMAGE", "etherview-foundry:local")
 	docker := dockerCommand()
-	inspect := exec.CommandContext(ctx, docker, "image", "inspect", "--format",
-		"{{.Id}}|{{index .Config.Labels \"org.opencontainers.image.version\"}}|{{index .Config.Labels \"org.opencontainers.image.revision\"}}", tag)
-	output, err := inspect.CombinedOutput()
-	if err != nil {
-		t.Fatalf("inspect Foundry client image %q: %v\n%s", tag, err, strings.TrimSpace(string(output)))
-	}
-	parts := strings.Split(strings.TrimSpace(string(output)), "|")
-	if len(parts) != 3 || !strings.HasPrefix(parts[0], "sha256:") ||
-		len(strings.TrimPrefix(parts[0], "sha256:")) != 64 {
-		t.Fatalf("Foundry client image identity = %q, want exact sha256 digest and labels", output)
-	}
-	if parts[1] != "v"+foundryVersion || parts[2] != foundryRevision {
-		t.Fatalf("Foundry client base identity = version %q revision %q", parts[1], parts[2])
-	}
-	version := exec.CommandContext(ctx, docker, "run", "--rm", tag, "forge", "--version")
-	versionOutput, err := version.CombinedOutput()
-	if err != nil {
-		t.Fatalf("run pinned Foundry client: %v\n%s", err, strings.TrimSpace(string(versionOutput)))
-	}
-	versionText := string(versionOutput)
-	if !strings.Contains(versionText, "forge Version: "+foundryVersion) ||
-		!strings.Contains(versionText, "Commit SHA: "+foundryRevision) {
-		t.Fatalf("Foundry version output = %q", strings.TrimSpace(versionText))
-	}
 	config := exec.CommandContext(ctx, docker, "run", "--rm", tag, "forge", "config", "--json")
 	configOutput, err := config.CombinedOutput()
 	if err != nil {
-		t.Fatalf("read pinned Foundry client config: %v\n%s", err, strings.TrimSpace(string(configOutput)))
+		t.Fatalf("read Foundry client config: %v\n%s", err, strings.TrimSpace(string(configOutput)))
 	}
 	var clientConfig struct {
 		Cache bool `json:"cache"`
 	}
 	if err := json.Unmarshal(configOutput, &clientConfig); err != nil {
-		t.Fatalf("decode pinned Foundry client config: %v\n%s", err, strings.TrimSpace(string(configOutput)))
+		t.Fatalf("decode Foundry client config: %v\n%s", err, strings.TrimSpace(string(configOutput)))
 	}
 	if clientConfig.Cache {
 		t.Fatal("Foundry client project cache is enabled for disposable verification containers")

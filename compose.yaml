@@ -3,6 +3,7 @@ name: etherview-preview
 # Host paths stay relative to this entrypoint, including environment overrides.
 x-etherview-paths: &etherview-paths
   build:
+    pull: true
     context: .
     target: production
     args:
@@ -15,12 +16,12 @@ x-etherview-paths: &etherview-paths
 services:
   nats:
     extends:
-      file: preview/compose/storage.yaml
+      file: preview/compose/compose.storage.yaml
       service: nats
 
   genesis-verify:
     extends:
-      file: preview/compose/chain.yaml
+      file: preview/compose/compose.chain.yaml
       service: genesis-verify
     volumes:
       - ./preview/verification:/verification:ro
@@ -28,14 +29,14 @@ services:
 
   bundler:
     extends:
-      file: preview/compose/chain.yaml
+      file: preview/compose/compose.chain.yaml
       service: bundler
     volumes:
       - ./preview/rundler.toml:/config/rundler.toml:ro
 
   ipfs:
     extends:
-      file: preview/compose/storage.yaml
+      file: preview/compose/compose.storage.yaml
       service: ipfs
     volumes:
       - ipfs-data:/data/ipfs
@@ -44,7 +45,7 @@ services:
 
   preview-gateway:
     extends:
-      file: preview/compose/gateway.yaml
+      file: preview/compose/compose.gateway.yaml
       service: preview-gateway
     volumes:
       - ./preview/Caddyfile:/etc/caddy/Caddyfile:ro
@@ -53,14 +54,14 @@ services:
 
   postgres:
     extends:
-      file: preview/compose/storage.yaml
+      file: preview/compose/compose.storage.yaml
       service: postgres
     volumes:
       - postgres-data:/var/lib/postgresql
 
   execution:
     extends:
-      file: preview/compose/chain.yaml
+      file: preview/compose/compose.chain.yaml
       service: execution
     volumes:
       - execution-data:/data
@@ -71,7 +72,7 @@ services:
 
   lighthouse:
     extends:
-      file: preview/compose/chain.yaml
+      file: preview/compose/compose.chain.yaml
       service: lighthouse
     volumes:
       - ${PREVIEW_NETWORK_DIR:-./.local/preview-network}/metadata:/network:ro
@@ -80,7 +81,7 @@ services:
 
   validator:
     extends:
-      file: preview/compose/chain.yaml
+      file: preview/compose/compose.chain.yaml
       service: validator
     volumes:
       - ./preview/validator.sh:/validator.sh:ro
@@ -90,14 +91,14 @@ services:
 
   object-storage:
     extends:
-      file: preview/compose/storage.yaml
+      file: preview/compose/compose.storage.yaml
       service: object-storage
     volumes:
       - blob-data:/data
 
   archive-init:
     extends:
-      file: preview/compose/storage.yaml
+      file: preview/compose/compose.storage.yaml
       service: archive-init
     volumes:
       - ./preview/archive-init.sh:/archive-init.sh:ro
@@ -106,7 +107,7 @@ services:
 
   reth:
     extends:
-      file: preview/compose/x402.yaml
+      file: preview/compose/compose.x402.yaml
       service: reth
     volumes:
       - reth-data:/data
@@ -116,9 +117,10 @@ services:
 
   x402-facilitator:
     extends:
-      file: preview/compose/x402.yaml
+      file: preview/compose/compose.x402.yaml
       service: x402-facilitator
     build:
+      pull: true
       context: .
       target: production
       args:

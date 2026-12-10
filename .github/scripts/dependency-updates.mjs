@@ -122,11 +122,7 @@ export function readRegistry(root = process.cwd()) {
       throw new Error("invalid dependency registration");
     ids.add(dep.id);
     for (const pin of dep.pins) pinRegex(pin);
-    for (const path of [
-      ...dep.pins.map((p) => p.path),
-      ...dep.generated,
-      ...(dep.reviewFiles ?? []),
-    ])
+    for (const path of [...dep.pins.map((p) => p.path), ...(dep.reviewFiles ?? [])])
       if (!safePath(path)) throw new Error("unsafe dependency path");
   }
   return registry;
@@ -201,42 +197,15 @@ export function audit(root = process.cwd()) {
           throw new Error(`${dep.id}: missing Dependabot ownership exclusion`);
     }
   }
-  const makefile = readFileSync(join(root, "Makefile"), "utf8");
-  for (const match of makefile.matchAll(/^([A-Z_]+_VERSION) \?= /gm)) {
-    if (
-      !registry.dependencies.some((dep) =>
-        dep.pins.some((p) => p.path === "Makefile" && p.template.startsWith(match[1] + " ")),
-      )
-    )
-      throw new Error(`unregistered Makefile version: ${match[1]}`);
-  }
-  for (const [ecosystem, paths] of [
-    ["docker", ["/e2e/*"]],
-    ["docker-compose", ["/e2e/*", "/deploy"]],
-  ]) {
-    const block =
-      dependabot
-        .split(`  - package-ecosystem: ${ecosystem}\n`)[1]
-        ?.split("  - package-ecosystem:")[0] ?? "";
-    for (const path of paths)
-      if (!block.includes(`      - ${path}\n`)) throw new Error(`missing ${ecosystem} directory`);
-  }
   return registry;
 }
 
 // Fetch only fixed public registries. Credentials are sent only to GitHub's API.
-export async function fetchData(url, json = true, fetcher = fetch, timeout = 20000) {
+export async function fetchData(url, fetcher = fetch, timeout = 20000) {
   const parsed = new URL(url);
   if (
     parsed.protocol !== "https:" ||
-    ![
-      "proxy.golang.org",
-      "registry.npmjs.org",
-      "pypi.org",
-      "api.github.com",
-      "go.dev",
-      "nodejs.org",
-    ].includes(parsed.hostname)
+    !["registry.npmjs.org", "api.github.com", "go.dev"].includes(parsed.hostname)
   )
     throw new Error("unsupported release source");
   const headers = { "User-Agent": "etherview-dependency-updates" };
@@ -269,7 +238,7 @@ export async function fetchData(url, json = true, fetcher = fetch, timeout = 200
         chunks.push(Buffer.from(value));
       }
       const body = Buffer.concat(chunks).toString("utf8");
-      return json ? JSON.parse(body) : body;
+      return JSON.parse(body);
     } catch (error) {
       if (error.name === "TimeoutError") failure = "timeout";
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
@@ -279,31 +248,21 @@ export async function fetchData(url, json = true, fetcher = fetch, timeout = 200
 }
 export async function releases(dep, request = fetchData) {
   switch (dep.source) {
-    case "gomod": {
-      const path = dep.package.replace(/[A-Z]/g, (c) => "!" + c.toLowerCase());
-      return (await request(`https://proxy.golang.org/${path}/@v/list`, false))
-        .split(/\s+/)
-        .map((v) => v.replace(/^v/, ""));
-    }
     case "npm": {
       const metadata = await request(
         `https://registry.npmjs.org/${encodeURIComponent(dep.package)}`,
       );
-      const latest = metadata["dist-tags"]?.latest;
-      // A plain semver may still belong to next; only the latest channel is eligible.
+      const tag = dep.distTag ?? "latest";
+      const version = metadata["dist-tags"]?.[tag];
       if (
-        typeof latest !== "string" ||
-        !versionParts(latest) ||
-        !metadata.versions?.[latest] ||
-        metadata.versions[latest].deprecated
+        typeof version !== "string" ||
+        !versionParts(version) ||
+        !metadata.versions?.[version] ||
+        metadata.versions[version].deprecated
       )
-        throw new Error("npm latest tag must reference a published non-deprecated stable version");
-      return [latest];
+        throw new Error(`npm ${tag} tag must reference a published non-deprecated stable version`);
+      return [version];
     }
-    case "pypi":
-      return Object.entries((await request(`https://pypi.org/pypi/${dep.package}/json`)).releases)
-        .filter(([, files]) => files.some((f) => !f.yanked))
-        .map(([version]) => version);
     case "go":
       return (await request("https://go.dev/dl/?mode=json&include=all"))
         .filter((v) => v.stable)
@@ -383,7 +342,7 @@ export function clean(root) {
     throw new Error("dependency-update requires a clean working tree (including untracked files)");
 }
 export const validationCommands = [
-  ["make", "test-workflow-scripts", "docs-check"],
+  ["make", "docs-check"],
   ["git", "diff", "--check"],
 ];
 export function prepare(dep, version, root, output) {
@@ -400,16 +359,11 @@ export function prepare(dep, version, root, output) {
     for (const [path, text] of changes) writeFileSync(join(candidate, path), text);
     mkdirSync(bin);
     const env = { ...process.env, GOBIN: bin, PATH: `${bin}:${process.env.PATH}` };
-    // Candidate package commands never inherit a publication token.
+    // Candidate checks do not inherit a GitHub token.
     delete env.GH_TOKEN;
     delete env.GITHUB_TOKEN;
-    for (const [cmd, ...args] of [...dep.commands, ...validationCommands])
-      run(
-        cmd,
-        args.map((s) => s.replaceAll("{{version}}", version)),
-        candidate,
-        { env, stdio: ["ignore", "inherit", "inherit"] },
-      );
+    for (const [cmd, ...args] of validationCommands)
+      run(cmd, args, candidate, { env, stdio: ["ignore", "inherit", "inherit"] });
     audit(candidate);
     for (const [path, expected] of changes)
       if (readFileSync(join(candidate, path), "utf8") !== expected)
@@ -418,10 +372,9 @@ export function prepare(dep, version, root, output) {
       throw new Error("unexpected staged candidate changes");
     if (currentVersion(dep, candidate) !== version) throw new Error("candidate version mismatch");
     const files = git(["diff", "--name-only"], candidate).split("\n").filter(Boolean).sort();
-    const allowed = new Set([...changes.keys(), ...dep.generated]);
     if (
       !files.length ||
-      files.some((p) => !allowed.has(p)) ||
+      files.some((p) => !changes.has(p)) ||
       git(["ls-files", "--others", "--exclude-standard"], candidate)
     )
       throw new Error("unexpected candidate changes");

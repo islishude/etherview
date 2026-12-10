@@ -17,10 +17,10 @@
 ## Vyper verification gates
 
 `make compiler-install` builds both shared Python WASM runtimes, Node SEA and
-pinned 0.4.3 regression package. `make
-security-check` and `make license-check` retain their dependency and license
-checks. `make test-go` and `make test-race` exercise real compilation, manifest,
-input-limit, cancellation and cleanup regressions. The checked-in supported-version
+pinned 0.4.3 regression package. `make security-check` audits dependencies
+and verifies the WASM distributions. `make test-go` and `make test-race`
+exercise real compilation, manifest, input-limit, cancellation and cleanup
+regressions. The checked-in supported-version
 reference matrix covers normal code, constructors, invalid source and supported
 immutables, with ABI/bytecode comparisons against the official compiler.
 
@@ -100,7 +100,7 @@ rejects missing/extra/duplicate or inconsistent evidence, and writes the existin
 partial shard is release acceptance.
 The no-argument production command remains the sequential local option; use a
 clean evidence directory for a new run because evidence files are exclusive-create.
-`make test-vyper-release` covers Node package/release/integrity/license regressions,
+`make test-vyper-release` covers Node package, release and integrity regressions,
 partition/merge and subprocess failure handling. Go tests authenticate and
 reproduce the locked package with the same assembler used by workers.
 Compare parallel-group wall time against the sequential baseline on native CI;

@@ -124,6 +124,7 @@ x-api-environment: &api-environment
 x-app: &app
   image: ${ETHERVIEW_IMAGE:-etherview:local}
   build:
+    pull: true
     context: .
     target: production
     args:

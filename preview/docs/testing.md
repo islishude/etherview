@@ -5,7 +5,8 @@
 ### Preview gateway regressions
 
 `make test-preview-gateway` runs the shipped Caddyfile against the pinned
-`caddy:2.11.9-alpine` image with isolated upstreams and a test-only trusted CA.
+Caddy image declared in `preview/compose/compose.gateway.yaml`, with isolated
+upstreams and a test-only trusted CA.
 It covers domain routing, raw IPFS paths, CORS, TLS, request limits, streaming,
 cancellation, deadlines and WSS/SSE idle connections. Origin regressions cover
 arbitrary website, extension, null and absent Origins for Reth RPC/preflight/WSS,
@@ -68,8 +69,9 @@ remain host-owned and outside this cache. The existing Preview CI gates verify
 this lifecycle on native Linux; Docker Desktop evidence alone does not establish
 native Linux host cleanup behavior.
 
-`make test-preview-consensus` runs the fixed Reth v2.11.0 / Lighthouse v8.3.2
-combination with Gloas at genesis and the durable RustFS archive. Daily Preview,
+`make test-preview-consensus` runs the
+[Compose-pinned Reth and Lighthouse images](../compose/compose.chain.yaml)
+with Gloas at genesis and the durable RustFS archive. Daily Preview,
 metadata acceptance and consensus acceptance share the minimal Beacon preset
 with eight slots per epoch and three seconds per slot. The metadata,
 consensus and contract scenarios verify the live Beacon preset and timing. The generator
@@ -116,9 +118,7 @@ failure propagation, temporary-session cleanup, and both Make lifecycle hooks.
 configuration drift, tampering, symlinks and rejected single-file overrides.
 It also checks Preview env creation, key-pair reuse and validation, operator-setting
 preservation and 0600 permissions in the unified `.local/preview.env`, including
-Turnstile settings and repeated CLI/Make initialization. `make compose-check`
-checks default/custom env paths, host override precedence and API/maintenance
-secret isolation without injecting unrelated file contents. Deterministic short-scalar cases verify
+Turnstile settings and repeated CLI/Make initialization. Deterministic short-scalar cases verify
 32-byte private-key encoding, unchanged public identity and reuse without rotation.
 Preview Compose behavior is exercised by the metadata, consensus, contracts
 and x402 E2E gates. Production deployment render commands pass
@@ -131,7 +131,7 @@ Run the metadata, consensus, contracts and x402 Preview gates, `make check`, `ma
 
 ## Preview application contracts acceptance
 
-`make preview-contracts-check` uses pinned Anvil 1.10.1 to reproduce the genesis
+`make preview-contracts-check` uses the installed Anvil to reproduce the genesis
 allocations and exercise registration, commitment age/expiry, pricing, renewal,
 transfer/reclaim, permissions and reverse/forward mismatch. Time advancement is
 confined to this contract test; it does not establish PoS or Bundler acceptance.
@@ -183,7 +183,7 @@ cloud acceptance milestones.
   CI runs the same test through `make test-preview-metadata-prebuilt` in the
   independent `Preview metadata, consensus, and blobs E2E` job on Ubuntu AMD64
   for pull requests, main pushes and the daily schedule.
-  The job installs pinned mkcert 1.4.4 and uses `make preview-cert` with an
+  The job installs mkcert via `make install-preview-tools` and uses `make preview-cert` with an
   ephemeral runner-local CA and system trust. The wildcard gateway key remains
   0600 and only Caddy mounts it. The job loads the production application image,
   pulls official Caddy and node images, and uploads reports/diagnostics on success
@@ -259,7 +259,7 @@ and cross-emitter pages and verifies encoded filter links in public reports.
 ### Reth payment fixture regressions
 
 `make preview-contracts-check` also verifies the deterministic Reth seed and
-runs `preview/reth/test.mjs` using the pinned official Reth Docker image.
+runs `preview/reth/test.mjs` using the same Reth image as the Preview payment service.
 The genesis activates Amsterdam and its prerequisite forks at time zero.
 The test verifies system bytecode, Amsterdam header fields, timer-driven empty
 blocks, health checks and rejection of missing database or identity files. The test
@@ -275,7 +275,7 @@ request limits, scrubbed upstream failures and absence of write retries.
 
 Standard payment artifacts are rebuilt explicitly with
 `node preview/contracts/regenerate-x402.mjs`, using the pinned upstream commits,
-Forge 1.10.1 and upstream compiler settings. It also exports complete inline
+stable Forge and upstream compiler settings. It also exports complete inline
 verification sources. Then run the contracts, Reth and verification generators,
 and `node preview/contracts/x402-standard.mjs --write-fixture`. Constructor
 immutables are initialized to each chain ID and canonical address. Both standard
@@ -323,7 +323,7 @@ gate or conceal failures in other scenarios.
 This evidence uses demonstration contracts and does not complete P30-T158.
 
 The full catalog also retains the clearing transaction's exact-block
-`prestateTracer` response in `tools-<layout>-clear-evidence.json`. Reth v2.11.0
+`prestateTracer` response in `tools-<layout>-clear-evidence.json`. Reth
 includes the [upstream explicit code-clear fix](https://github.com/alloy-rs/evm2/pull/858).
 Acceptance requires the old delegation designator in `pre` and an explicit
 `"code":"0x"` in `post`, alongside the unchanged authorization, history and

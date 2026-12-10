@@ -3,10 +3,6 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "engines": {
-    "node": ">=26.13.1",
-    "pnpm": "^12.21.0"
-  },
   "devDependencies": {
     "@nomicfoundation/hardhat-verify": "3.1.5",
     "@openzeppelin/contracts": "5.6.1",

@@ -54,6 +54,14 @@ func start(t *testing.T) *gateway {
 	return startWithOrigins(t, "https://app.etherview.localhost http://localhost:5173 http://127.0.0.1:5173")
 }
 
+func gatewayImage(t *testing.T) string {
+	t.Helper()
+	if image := os.Getenv("PREVIEW_GATEWAY_IMAGE"); image != "" {
+		return image
+	}
+	return docker(t, "compose", "-f", "../../preview/compose/compose.gateway.yaml", "config", "--images", "preview-gateway")
+}
+
 func startWithOrigins(t *testing.T, origins string) *gateway {
 	t.Helper()
 	g := &gateway{t: t, canceled: make(chan struct{}, 8)}
@@ -181,11 +189,7 @@ func startWithOrigins(t *testing.T, origins string) *gateway {
 		port := listener.Addr().(*net.TCPAddr).Port
 		args = append(args, "-e", fmt.Sprintf("PREVIEW_%s_UPSTREAM=host.docker.internal:%d", name, port))
 	}
-	image := os.Getenv("PREVIEW_GATEWAY_IMAGE")
-	if image == "" {
-		image = "caddy:2.11.9-alpine"
-	}
-	g.id = docker(t, append(args, image)...)
+	g.id = docker(t, append(args, gatewayImage(t))...)
 	t.Cleanup(func() { docker(t, "rm", "-fv", g.id) })
 	g.binding = docker(t, "port", g.id, "443/tcp")
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, ForceAttemptHTTP2: true, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {

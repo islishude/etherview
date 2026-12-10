@@ -19,7 +19,8 @@ an exact, generated ELF dependency closure.
 
 ## Decision
 
-- The production solc-js executor is a Node 26.13.1 SEA containing one bundled
+- The production solc-js executor is a SEA built with the stable Node.js release
+  selected at build time by the production Dockerfile, containing one bundled
   CommonJS entrypoint and the exact-lockfile `solc@0.8.37` wrapper. The bundle
   imports `solc/wrapper`, not the package root, and does not contain a default
   soljson compiler. Exact checksum-authenticated official
@@ -45,14 +46,14 @@ an exact, generated ELF dependency closure.
   that rootfs are recorded as base-provided. Missing dependencies are copied,
   dereferenced, from the Node builder into the private `lib/` directory. There
   is no shared-library name allowlist. Unresolved dependencies, conflicting
-  SONAMEs, unsafe paths, or missing package and license attribution fail the
-  build.
+  SONAMEs, unsafe paths, or missing package attribution fail the build.
 - A canonical `etherview-solcjs-sea-runtime-v1` manifest records the exact
   Node, wrapper, bundle builder and SEA policy, the ELF interpreter and full
   transitive dependency inventory, and hashes for the SEA plus every private
   library. Base-provided library bytes are bound by the final OCI image rather
   than duplicated in `executor_digest`. Go validates the complete runtime tree
-  and uses the manifest SHA-256 as the immutable executor digest.
+  and uses the manifest SHA-256 as the immutable executor digest. The SEA self-test
+  reports the runtime Node.js version, which must match the manifest.
 - New work continues to use `executor_kind=node_solcjs_v1` and
   `execution_policy=trusted_subprocess`. Existing terminal records need no
   migration. Operators drain executor-bound work before rolling out a new

@@ -8,12 +8,9 @@ updates:
       time: "02:00"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Coordinated updates and reviewed holds: .github/dependency-registry.json.
+    # Coordinated updates and reviewed dependencies: .github/dependency-registry.json.
     ignore:
       - dependency-name: "github.com/fjl/geas"
-      - dependency-name: "github.com/holiman/bloomfilter/v2"
-      - dependency-name: "github.com/multiformats/go-base36"
-      - dependency-name: "go"
     groups:
       opentelemetry:
         patterns: ["go.opentelemetry.io/*"]
@@ -32,15 +29,11 @@ updates:
       time: "02:30"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Coordinated updates and reviewed holds: .github/dependency-registry.json.
+    # Compiler runtime and fixtures require dedicated acceptance.
     ignore:
-      - dependency-name: "@lizenz/checker"
-      - dependency-name: "node"
-      - dependency-name: "pnpm"
       - dependency-name: "pyodide"
       - dependency-name: "pyodide-legacy"
       - dependency-name: "solc"
-      - dependency-name: "solc-*"
     groups:
       codemirror:
         patterns: ["@codemirror/*"]
@@ -58,6 +51,15 @@ updates:
         patterns: ["vite", "vitest", "@vitejs/*"]
       oxc:
         patterns: ["oxlint", "oxfmt"]
+
+  - package-ecosystem: uv
+    directory: /compiler/vyper
+    schedule:
+      interval: monthly
+      day: monday
+      time: "02:45"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 10
 
   - package-ecosystem: github-actions
     directories:
@@ -78,22 +80,21 @@ updates:
 
   - package-ecosystem: docker
     directories:
-      - /preview
       - /
-      - /e2e/*
+      - /e2e/foundry
+      - /e2e/hardhat3
+      - /tools/genesis-verify
     schedule:
       interval: monthly
       day: monday
       time: "03:30"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Python changes require coordinated Vyper runtime and lock updates (ADR-0047).
+    # Go, Node.js and Foundry use rolling release tags.
     ignore:
-      - dependency-name: "alchemyplatform/rundler"
       - dependency-name: "ghcr.io/foundry-rs/foundry"
       - dependency-name: "golang"
       - dependency-name: "node"
-      - dependency-name: "python"
     groups:
       container-images:
         patterns: ["*"]
@@ -101,8 +102,14 @@ updates:
   - package-ecosystem: docker-compose
     directories:
       - /
-      - /e2e/*
       - /deploy
+      - /deploy/facilitator
+      - /e2e/foundry
+      - /e2e/hardhat3
+      - /e2e/integration
+      - /e2e/previewmetadata
+      - /e2e/runtime
+      - /e2e/x402local
       - /preview/compose
     schedule:
       interval: monthly
@@ -110,13 +117,14 @@ updates:
       time: "04:00"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Coordinated/reviewed pins and locally built images.
+    # Rolling Foundry, coordinated Preview clients and locally built images.
     ignore:
-      - dependency-name: "caddy"
       - dependency-name: "ghcr.io/foundry-rs/foundry"
-      - dependency-name: "ghcr.io/paradigmxyz/reth"
+      - dependency-name: "sigp/lighthouse"
       - dependency-name: "etherview"
       - dependency-name: "etherview-*"
     groups:
+      preview-reth:
+        patterns: ["ghcr.io/paradigmxyz/reth"]
       compose-images:
         patterns: ["*"]

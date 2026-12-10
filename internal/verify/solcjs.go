@@ -23,7 +23,6 @@ const (
 
 	solcJSRuntimeSchema       = "etherview-solcjs-sea-runtime-v1"
 	solcJSSelfTestSchema      = "etherview-solcjs-sea-self-test-v1"
-	solcJSNodeVersion         = "v26.13.1"
 	solcJSWrapperPackage      = "solc@0.8.37"
 	solcJSBundleBuilder       = "esbuild@0.28.2"
 	solcJSRuntimeManifestName = "runtime-manifest.json"
@@ -69,7 +68,6 @@ type solcJSRuntimeManifestDependency struct {
 	Package             string `json:"package"`
 	PackageVersion      string `json:"package_version"`
 	PackageArchitecture string `json:"package_architecture"`
-	LicenseSHA256       string `json:"license_sha256"`
 }
 
 type solcJSRuntimeManifestFile struct {
@@ -118,7 +116,7 @@ func (compiler *SolcJSCompiler) ValidateRuntime(ctx context.Context) error {
 		return errors.New("solc-js compiler runtime is incomplete")
 	}
 	executorPath, runtimeRoot := compiler.paths()
-	digest, err := validateSolcJSRuntimeManifest(executorPath)
+	digest, nodeVersion, err := validateSolcJSRuntimeManifest(executorPath)
 	if err != nil {
 		compiler.markUnavailable()
 		return err
@@ -130,7 +128,7 @@ func (compiler *SolcJSCompiler) ValidateRuntime(ctx context.Context) error {
 	selfTestContext, cancel := context.WithTimeout(ctx, min(compiler.timeout(), 10*time.Second))
 	defer cancel()
 	output, err := compiler.run(selfTestContext, runtimeRoot, "", "", nil, true)
-	if err != nil || validateSolcJSSelfTest(output) != nil {
+	if err != nil || validateSolcJSSelfTest(output, nodeVersion) != nil {
 		compiler.markUnavailable()
 		return errors.New("solc-js runtime self-test failed")
 	}
@@ -380,7 +378,7 @@ func (compiler *SolcJSCompiler) run(
 	return output, nil
 }
 
-func validateSolcJSSelfTest(raw []byte) error {
+func validateSolcJSSelfTest(raw []byte, nodeVersion string) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var result solcJSSelfTest
@@ -392,7 +390,7 @@ func validateSolcJSSelfTest(raw []byte) error {
 		return errors.New("solc-js SEA self-test has trailing data")
 	}
 	expected := solcJSSelfTest{
-		Schema: solcJSSelfTestSchema, SEA: true, NodeVersion: solcJSNodeVersion,
+		Schema: solcJSSelfTestSchema, SEA: true, NodeVersion: nodeVersion,
 		WrapperPackage: solcJSWrapperPackage,
 		ExecArgv:       append([]string(nil), solcJSFixedExecArgv...),
 		Permissions:    "restricted", WriteDenied: true,
@@ -426,11 +424,11 @@ func solcJSArtifactNodeOptions(artifactPath string) (string, error) {
 	return quoted.String(), nil
 }
 
-func validateSolcJSRuntimeManifest(executorPath string) ([sha256.Size]byte, error) {
+func validateSolcJSRuntimeManifest(executorPath string) ([sha256.Size]byte, string, error) {
 	var zero [sha256.Size]byte
 	if executorPath == "" || !filepath.IsAbs(executorPath) ||
 		filepath.Clean(executorPath) != executorPath {
-		return zero, errors.New("solc-js executor path must be absolute and clean")
+		return zero, "", errors.New("solc-js executor path must be absolute and clean")
 	}
 	runtimeRoot := filepath.Dir(executorPath)
 	manifestPath := filepath.Join(runtimeRoot, solcJSRuntimeManifestName)
@@ -441,27 +439,27 @@ func validateSolcJSRuntimeManifest(executorPath string) ([sha256.Size]byte, erro
 		manifestInfo.Mode().Perm()&0o222 != 0 ||
 		manifestInfo.Size() < 1 ||
 		manifestInfo.Size() > maxRuntimeManifestBytes {
-		return zero, errors.New("solc-js runtime manifest is unsafe")
+		return zero, "", errors.New("solc-js runtime manifest is unsafe")
 	}
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return zero, errors.New("read solc-js runtime manifest")
+		return zero, "", errors.New("read solc-js runtime manifest")
 	}
 	if int64(len(raw)) != manifestInfo.Size() {
-		return zero, errors.New("solc-js runtime manifest exceeds configured bounds")
+		return zero, "", errors.New("solc-js runtime manifest exceeds configured bounds")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var manifest solcJSRuntimeManifest
 	if err := decoder.Decode(&manifest); err != nil {
-		return zero, errors.New("decode solc-js runtime manifest")
+		return zero, "", errors.New("decode solc-js runtime manifest")
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return zero, errors.New("solc-js runtime manifest has trailing data")
+		return zero, "", errors.New("solc-js runtime manifest has trailing data")
 	}
 	if manifest.Schema != solcJSRuntimeSchema ||
-		manifest.NodeVersion != solcJSNodeVersion ||
+		manifest.NodeVersion == "" ||
 		manifest.WrapperPackage != solcJSWrapperPackage ||
 		manifest.BundleBuilder != solcJSBundleBuilder ||
 		manifest.SEA.MainFormat != "commonjs" ||
@@ -474,52 +472,49 @@ func validateSolcJSRuntimeManifest(executorPath string) ([sha256.Size]byte, erro
 		len(manifest.Dependencies) > maxRuntimeManifestFiles ||
 		len(manifest.Files) < 1 ||
 		len(manifest.Files) > maxRuntimeManifestFiles {
-		return zero, errors.New("solc-js runtime manifest identity is invalid")
+		return zero, "", errors.New("solc-js runtime manifest identity is invalid")
 	}
 	var canonical bytes.Buffer
 	encoder := json.NewEncoder(&canonical)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(manifest); err != nil ||
 		!bytes.Equal(raw, canonical.Bytes()) {
-		return zero, errors.New("solc-js runtime manifest is not canonical")
+		return zero, "", errors.New("solc-js runtime manifest is not canonical")
 	}
 	for _, directory := range []string{runtimeRoot, libraryRoot} {
 		info, err := os.Lstat(directory)
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 ||
 			info.Mode().Perm()&0o222 != 0 {
-			return zero, errors.New("solc-js runtime directory is unsafe")
+			return zero, "", errors.New("solc-js runtime directory is unsafe")
 		}
 	}
 	runtimeDependencies := make(map[string]string)
 	seenDependencies := make(map[string]struct{}, len(manifest.Dependencies))
 	var previousSONAME string
 	for _, dependency := range manifest.Dependencies {
-		licenseDigest, digestErr := hex.DecodeString(dependency.LicenseSHA256)
 		if dependency.SONAME == "" || strings.ContainsAny(dependency.SONAME, `/\\`) ||
 			previousSONAME >= dependency.SONAME || dependency.Package == "" ||
-			dependency.PackageVersion == "" || dependency.PackageArchitecture == "" ||
-			dependency.LicenseSHA256 != strings.ToLower(dependency.LicenseSHA256) ||
-			digestErr != nil || len(licenseDigest) != sha256.Size {
-			return zero, errors.New("solc-js runtime dependency is invalid")
+			dependency.PackageVersion == "" || dependency.PackageArchitecture == "" {
+			return zero, "", errors.New("solc-js runtime dependency is invalid")
 		}
 		if _, duplicate := seenDependencies[dependency.SONAME]; duplicate {
-			return zero, errors.New("solc-js runtime dependency is duplicated")
+			return zero, "", errors.New("solc-js runtime dependency is duplicated")
 		}
 		seenDependencies[dependency.SONAME] = struct{}{}
 		previousSONAME = dependency.SONAME
 		switch dependency.Provider {
 		case "base":
 			if !filepath.IsAbs(dependency.Path) || filepath.Clean(dependency.Path) != dependency.Path {
-				return zero, errors.New("solc-js base dependency path is invalid")
+				return zero, "", errors.New("solc-js base dependency path is invalid")
 			}
 		case "runtime":
 			expectedPath := filepath.ToSlash(filepath.Join(solcJSPrivateLibraries, dependency.SONAME))
 			if dependency.Path != expectedPath {
-				return zero, errors.New("solc-js private dependency path is invalid")
+				return zero, "", errors.New("solc-js private dependency path is invalid")
 			}
 			runtimeDependencies[dependency.SONAME] = dependency.Path
 		default:
-			return zero, errors.New("solc-js runtime dependency provider is invalid")
+			return zero, "", errors.New("solc-js runtime dependency provider is invalid")
 		}
 	}
 
@@ -532,30 +527,30 @@ func validateSolcJSRuntimeManifest(executorPath string) ([sha256.Size]byte, erro
 		if file.Path == "" || filepath.IsAbs(file.Path) || cleanPath != file.Path ||
 			file.Path == "." || file.Path == ".." || strings.HasPrefix(file.Path, "../") ||
 			file.SHA256 != strings.ToLower(file.SHA256) {
-			return zero, errors.New("solc-js runtime manifest file is invalid")
+			return zero, "", errors.New("solc-js runtime manifest file is invalid")
 		}
 		expectedDigest, err := hex.DecodeString(file.SHA256)
 		if err != nil || len(expectedDigest) != sha256.Size {
-			return zero, errors.New("solc-js runtime manifest digest is invalid")
+			return zero, "", errors.New("solc-js runtime manifest digest is invalid")
 		}
 		absolutePath := filepath.Join(runtimeRoot, filepath.FromSlash(file.Path))
 		if !pathWithinRoot(runtimeRoot, absolutePath) {
-			return zero, errors.New("solc-js runtime file escapes its root")
+			return zero, "", errors.New("solc-js runtime file escapes its root")
 		}
 		if _, duplicate := seenPaths[absolutePath]; duplicate {
-			return zero, errors.New("solc-js runtime manifest path is duplicated")
+			return zero, "", errors.New("solc-js runtime manifest path is duplicated")
 		}
 		seenPaths[absolutePath] = struct{}{}
 		if index == 0 {
 			if file.Path != filepath.Base(executorPath) || file.Kind != "executor" ||
 				file.SONAME != "" || absolutePath != executorPath {
-				return zero, errors.New("solc-js executor manifest entry is inconsistent")
+				return zero, "", errors.New("solc-js executor manifest entry is inconsistent")
 			}
 		} else {
 			if file.Kind != "library" || file.SONAME == "" ||
 				file.Path != filepath.ToSlash(filepath.Join(solcJSPrivateLibraries, file.SONAME)) ||
 				previousFilePath >= file.Path || runtimeDependencies[file.SONAME] != file.Path {
-				return zero, errors.New("solc-js private library entry is invalid")
+				return zero, "", errors.New("solc-js private library entry is invalid")
 			}
 			seenRuntimeDependencies[file.SONAME] = struct{}{}
 		}
@@ -564,30 +559,30 @@ func validateSolcJSRuntimeManifest(executorPath string) ([sha256.Size]byte, erro
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 ||
 			info.Mode().Perm()&0o222 != 0 ||
 			info.Size() > maxRuntimeFileBytes {
-			return zero, errors.New("solc-js runtime file is unsafe")
+			return zero, "", errors.New("solc-js runtime file is unsafe")
 		}
 		if index == 0 && info.Mode().Perm()&0o111 == 0 {
-			return zero, errors.New("solc-js executor is not executable")
+			return zero, "", errors.New("solc-js executor is not executable")
 		}
 		if index > 0 && info.Mode().Perm()&0o111 != 0 {
-			return zero, errors.New("solc-js private library is executable")
+			return zero, "", errors.New("solc-js private library is executable")
 		}
 		totalBytes += info.Size()
 		if totalBytes > maxRuntimeTotalBytes {
-			return zero, errors.New("solc-js runtime exceeds configured bounds")
+			return zero, "", errors.New("solc-js runtime exceeds configured bounds")
 		}
 		actual, err := fileSHA256(absolutePath, maxRuntimeFileBytes)
 		if err != nil || !bytes.Equal(actual[:], expectedDigest) {
-			return zero, errors.New("solc-js runtime file checksum mismatch")
+			return zero, "", errors.New("solc-js runtime file checksum mismatch")
 		}
 	}
 	if len(seenRuntimeDependencies) != len(runtimeDependencies) {
-		return zero, errors.New("solc-js runtime manifest is missing a private dependency")
+		return zero, "", errors.New("solc-js runtime manifest is missing a private dependency")
 	}
 	if err := verifyRuntimeTree(runtimeRoot, libraryRoot, manifestPath, seenPaths); err != nil {
-		return zero, err
+		return zero, "", err
 	}
-	return sha256.Sum256(raw), nil
+	return sha256.Sum256(raw), manifest.NodeVersion, nil
 }
 
 func verifyRuntimeTree(root, libraryRoot, manifestPath string, expected map[string]struct{}) error {

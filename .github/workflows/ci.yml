@@ -24,7 +24,7 @@ jobs:
     name: Build application-locked Vyper packages
     outputs:
       artifact-id: ${{ steps.packages.outputs.artifact-id }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -53,9 +53,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             arch: amd64
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-26.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -83,14 +83,14 @@ jobs:
   production-image-amd64:
     uses: ./.github/workflows/production-image.yml
     with:
-      runner: ubuntu-24.04
+      runner: ubuntu-26.04
       arch: amd64
 
   production-verification-amd64:
     needs: [vyper-packages, production-image-amd64]
     uses: ./.github/workflows/production-verification.yml
     with:
-      runner: ubuntu-24.04
+      runner: ubuntu-26.04
       arch: amd64
       image-identity: ${{ needs.production-image-amd64.outputs.identity }}
       image-artifact-id: ${{ needs.production-image-amd64.outputs.artifact-id }}
@@ -99,14 +99,14 @@ jobs:
   production-image-arm64:
     uses: ./.github/workflows/production-image.yml
     with:
-      runner: ubuntu-24.04-arm
+      runner: ubuntu-26.04-arm
       arch: arm64
 
   production-verification-arm64:
     needs: [vyper-packages, production-image-arm64]
     uses: ./.github/workflows/production-verification.yml
     with:
-      runner: ubuntu-24.04-arm
+      runner: ubuntu-26.04-arm
       arch: arm64
       image-identity: ${{ needs.production-image-arm64.outputs.identity }}
       image-artifact-id: ${{ needs.production-image-arm64.outputs.artifact-id }}

@@ -9,8 +9,8 @@
 
 ## Commands
 
-- `make deployment-check`: Docker build checks, Compose profile validation,
-  and Helm lint/render checks. The render regression proves x402 secrets are
+- `make deployment-check`: Docker build checks, Preview network regressions,
+  and Helm lint/render checks. The Helm render regression proves x402 secrets are
   absent while disabled, are injected only into `all`/`api` while enabled, and
   require a non-empty facilitator CIDR policy with broad HTTPS egress disabled.
   It also checks release/namespace-scoped x402 process-counter and
@@ -19,7 +19,7 @@
   Docker host architecture, run it with the numeric non-root identity and
   hardened runtime flags, validate the exact SEA/compiler runtime manifest,
   recursive ELF closure, and self-test, and scan its exported root filesystem.
-  The image contains one read-only Node 26.13.1 SEA, only the automatically
+  The image contains one read-only Node.js SEA, only the automatically
   discovered private libraries missing from the final base rootfs, and the
   read-only Geas v0.3.3 helper, but no general Node executable, wrapper source,
   package metadata, `node_modules`, npm, npx, corepack, shell, Go toolchain,
@@ -46,7 +46,7 @@
 - `make test-runtime-e2e`: rebuild the current working tree's production image
   and run the build-tagged Go E2E suite against the production Compose file in
   monolith and all-seven-application-role layouts. Each layout gets a
-  deterministic Prague chain from the default Foundry `v1.10.1` image and a
+  deterministic Prague chain from the current stable Foundry image and a
   fresh PostgreSQL volume. The Go harness derives deterministic temporary
   keys, funds them with `anvil_setBalance`, signs authorization tuples and raw
   type-4 transactions with go-ethereum, and deploys two delegate contracts; it
@@ -85,7 +85,7 @@
   trust store.
   A bounded test-only Go RPC adapter removes the orphan `blobGasPrice` field
   emitted by Anvil when `blobGasUsed` is absent. Raw transaction prestate
-  and post-state from the pinned node exercise EIP-7702 delegation clearing
+  and post-state from the fixture node exercise EIP-7702 delegation clearing
   and `abi@5` recovery from the exact root trace and prior
   canonical code observations. Both monolith and the seven-role topology assert that the
   adapter observed `debug_traceBlockByHash` and no `debug_traceTransaction`
@@ -133,19 +133,13 @@ configuration enters that shared overlay:
    the always-on Holder and native-transfer stages make the UserOperation
    runtime publish nine stages, while feature-off Hardhat and Foundry
    verification topologies publish eight.
-4. Extend the shared verification assertions in `.github/scripts/compose-check.mjs`
-   to assert the feature-off value
-   and absence or empty value of its companion configuration on every
-   application service. A successful render without these assertions is not
-   isolation evidence.
-5. Run all affected consumers. Passing the general runtime suite alone is
+4. Run all affected consumers. Passing the general runtime suite alone is
    insufficient because it cannot prove that feature-off verification
    topologies still start.
 
 The required local sequence for a shared-overlay feature change is:
 
 ```sh
-make compose-check
 make test-runtime-e2e
 make test-hardhat3-e2e
 make test-foundry-e2e
@@ -219,7 +213,7 @@ layouts. These checks do not close P70 capacity or external release gates.
 ## Runtime smoke verification fixture (development only)
 
 The runtime parity smoke target defaults `ETHERVIEW_RUNTIME_FIXTURE_IMAGE` to
-Foundry `v1.10.1` and starts anvil on the Prague hard fork as its deterministic
+the current stable Foundry image and starts Anvil on the Prague hard fork as its deterministic
 chain fixture source. Its Go harness generates temporary EIP-7702 keys and raw
 transactions, funds them through `anvil_setBalance`, and does not require host
 `cast` or reusable private keys. Do not rely on hardcoded chain, block, or

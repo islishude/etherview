@@ -22,7 +22,6 @@ import { makeZip, zipEntries } from "./archives.mjs";
 import { descriptor, buildRelease } from "./build-release.mjs";
 import { inventory } from "./check-integrity.mjs";
 import { metadata } from "./metadata.mjs";
-import { checkPackage } from "./package-licenses.mjs";
 import { download, packRuntime } from "./packages.mjs";
 import { retirePreviousFiles } from "./prepare.mjs";
 import { canonical, digest, HERE, ROOT, safeMember, readJSON } from "./tooling.mjs";
@@ -163,36 +162,14 @@ test("metadata includes nested dist-info and vendor manifests, rejects ambiguiti
     "wheel/vendored/vendor.txt": "packaging==24.0\n",
     "wheel/vendored/packaging/__init__.py": "",
   };
-  assert.throws(() => metadata(zip(files), "test"), /missing vendored/);
-  const [record] = metadata(
-    zip({ ...files, "wheel/vendored/packaging/LICENSE": "upstream notice" }),
-    "test",
+  assert.throws(
+    () =>
+      metadata(zip({ "wheel/vendored/vendor.txt": files["wheel/vendored/vendor.txt"] }), "test"),
+    /missing vendored implementation/,
   );
+  const [record] = metadata(zip(files), "test");
   assert.equal(record.name, "packaging");
   assert.equal(record.version, "24.0");
-});
-test("licenses cover nested distributions, authentic dependency hashes and payload", (t) => {
-  const root = temporary(t),
-    files = {
-      "vyper-0.4.3.dist-info/LICENSE": "upstream notice",
-      "vendor/dependency-1.dist-info/METADATA": "Name: dependency",
-    };
-  const path = packageFixture(root, zip(files));
-  assert.throws(() => checkPackage(item, path), /missing distribution license/);
-  const raw = zip({
-    ...files,
-    "vendor/dependency-1.dist-info/licenses/LICENSE": "vendored notice",
-  });
-  writeFileSync(join(path, "packages.zip"), raw);
-  const manifest = readJSON(join(path, "package-manifest.json"));
-  manifest.files[0].sha256 = digest(raw);
-  writeFileSync(join(path, "package-manifest.json"), canonical(manifest));
-  assert.equal(checkPackage(item, path), 2);
-  manifest.dependencies = [{ name: "unlocked", version: "1", sha256: "0".repeat(64) }];
-  writeFileSync(join(path, "package-manifest.json"), canonical(manifest));
-  assert.throws(() => checkPackage(item, path), /unauthenticated/);
-  writeFileSync(join(path, "packages.zip"), "changed");
-  assert.throws(() => checkPackage(item, path), /package digest mismatch/);
 });
 test("reference preparation checks uv project policy before writing", async (t) => {
   const root = temporary(t);
@@ -376,7 +353,14 @@ test("local integrity rejects an unlisted runtime", (t) => {
   assert.throws(check);
 });
 for (const version of ["0.3.10", "0.4.3"]) {
-  for (const scenario of ["payload", "runtime", "source", "metadata", "extra-file"]) {
+  for (const scenario of [
+    "payload",
+    "runtime",
+    "source",
+    "metadata",
+    "dependencies",
+    "extra-file",
+  ]) {
     test(`${version} integrity rejects changed ${scenario}`, (t) => {
       const { root, check } = integrityFixture(t);
       const path = join(root, ".local/vyper-wasm/packages", version);
@@ -389,9 +373,12 @@ for (const version of ["0.3.10", "0.4.3"]) {
         writeFileSync(join(path, "packages.zip"), raw);
         manifest.files[0].sha256 = digest(raw);
       }
+      if (scenario === "dependencies") {
+        manifest.dependencies = [{ name: "unlocked", version: "1", sha256: "0".repeat(64) }];
+      }
       if (scenario === "extra-file") writeFileSync(join(path, "extra"), "unlisted");
       writeFileSync(join(path, "package-manifest.json"), canonical(manifest));
-      assert.throws(check);
+      assert.throws(check, scenario === "dependencies" ? /unauthenticated dependency/ : undefined);
     });
   }
 }

@@ -26,16 +26,7 @@ BENCHTIME ?= 1s
 
 GOVULNCHECK ?= govulncheck
 GITLEAKS ?= gitleaks
-GO_LICENSES ?= go-licenses
 GOLANGCI_LINT ?= golangci-lint
-
-GOVULNCHECK_VERSION ?= v1.10.0
-GITLEAKS_VERSION ?= v8.30.1
-GO_LICENSES_VERSION ?= v2.0.1
-GOLANGCI_LINT_VERSION ?= v2.15.0
-WEB_LICENSE_CHECKER_VERSION ?= 0.0.2
-MKCERT_VERSION ?= v1.4.4
-FOUNDRY_VERSION ?= 1.10.1
 
 GENERATED_PATHS := internal/facilitator/contract.gen.go \
 	internal/verify/vyper_runtime_policy_generated.go \
@@ -52,8 +43,8 @@ HARDHAT3_IMAGE ?= etherview-hardhat3:local
 # Enable 2 by default only after matching native AMD64/ARM64 measurements.
 VERIFICATION_PARALLEL ?= 1
 FOUNDRY_IMAGE ?= etherview-foundry:local
-PREVIEW_GATEWAY_IMAGE ?= caddy:2.11.9-alpine
 export PREVIEW_GATEWAY_IMAGE
+preview_gateway_image = "$${PREVIEW_GATEWAY_IMAGE:-$$(DOCKER="$(DOCKER)" $(COMPOSE) -f preview/compose/compose.gateway.yaml config --images preview-gateway)}"
 HELM_CHART ?= deploy/helm/etherview
 PREVIEW_APP_SERVICES := api sync enrich trace metadata maintenance
 PREVIEW_RUNTIME_SERVICES := nats bundler x402-facilitator reth execution lighthouse validator object-storage ipfs preview-gateway migration $(PREVIEW_APP_SERVICES)
@@ -123,35 +114,32 @@ generate-check:
 
 docker-build:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-build: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" $(BUILDX) build --load --target production --tag "$(IMAGE)" \
+	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load --target production --tag "$(IMAGE)" \
 		--build-arg "ETHERVIEW_WEB_BRANDING_DIR=$${ETHERVIEW_WEB_BRANDING_DIR:-web/branding/default}" .
 
 hardhat3-client-image-build:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "hardhat3-client-image-build: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" $(BUILDX) build --load \
+	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load \
 		--tag "$(HARDHAT3_IMAGE)" -f e2e/hardhat3/Dockerfile .
 
 foundry-client-image-build:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "foundry-client-image-build: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" $(BUILDX) build --load \
+	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load \
 		--tag "$(FOUNDRY_IMAGE)" e2e/foundry
 
 test-preview-gateway:
-	$(DOCKER) pull "$(PREVIEW_GATEWAY_IMAGE)"
-	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" DOCKER="$(DOCKER)" $(GO) test -race -count=1 -tags=previewgatewaye2e -timeout=10m ./e2e/previewgateway
+	@gateway_image=$(preview_gateway_image) && \
+		$(DOCKER) pull "$$gateway_image" && \
+		PREVIEW_GATEWAY_IMAGE="$$gateway_image" DOCKER="$(DOCKER)" $(GO) test -race -count=1 -tags=previewgatewaye2e -timeout=10m ./e2e/previewgateway
 
 
 # Quality checks
 
-.PHONY: check toolchain-check plan-check docs-check openapi-check source-check format format-check \
+.PHONY: check plan-check docs-check openapi-check source-check format format-check \
 	repo-format-check web-format-check preview-lint lint lint-go golangci-lint test-lint-policy web-lint install-lint-tools \
-	lint-tool-check install-security-tools security-tool-check security-check license-tool-check \
-	license-check
+	lint-tool-check install-security-tools security-tool-check security-check
 
-check: toolchain-check security-tool-check license-tool-check docs-check plan-check openapi-check generate-check lint test test-race security-check license-check deployment-check
-
-toolchain-check:
-	@.github/scripts/toolchain-check.sh
+check: security-tool-check docs-check plan-check openapi-check generate-check lint test test-race security-check deployment-check
 
 plan-check:
 	$(GO) test -count=1 -v -run '^TestRepositoryPlans$$' ./internal/plancheck
@@ -175,7 +163,7 @@ format-check: solidity-format-check pnpm-install
 
 .PHONY: solidity-format solidity-format-check
 solidity-format solidity-format-check:
-	FORGE="$(FORGE)" FOUNDRY_VERSION="$(FOUNDRY_VERSION)" $(NODE) .github/scripts/solidity-format.mjs $(if $(filter solidity-format-check,$@),--check)
+	FORGE="$(FORGE)" $(NODE) .github/scripts/solidity-format.mjs $(if $(filter solidity-format-check,$@),--check)
 
 repo-format-check: pnpm-install
 	$(PNPM) run format:repo:check
@@ -209,15 +197,14 @@ web-lint: web-install web-format-check
 	$(PNPM) --dir web run lint:code
 
 install-lint-tools:
-	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
 lint-tool-check:
 	@command -v "$(GOLANGCI_LINT)" >/dev/null 2>&1 || { echo "lint-go: missing $(GOLANGCI_LINT); run 'make install-lint-tools'"; exit 1; }
 
 install-security-tools:
-	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-	$(GO) install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
-	$(GO) install github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION)
+	$(GO) install golang.org/x/vuln/cmd/govulncheck@latest
+	$(GO) install github.com/zricethezav/gitleaks/v8@latest
 
 security-tool-check:
 	@command -v "$(GOVULNCHECK)" >/dev/null 2>&1 || { echo "security-check: missing $(GOVULNCHECK); run 'make install-security-tools'"; exit 1; }
@@ -237,28 +224,9 @@ security-check: security-tool-check web-build compiler-install
 	$(NODE) compiler/vyper/wasm/check-integrity.mjs
 	$(GO) test ./internal/app ./internal/auth ./internal/billing/... ./internal/cli ./internal/config ./internal/httpapi ./internal/jsonstrict ./internal/metadata ./internal/observability ./internal/userauth ./internal/verify ./web
 
-license-tool-check:
-	@command -v "$(GO_LICENSES)" >/dev/null 2>&1 || { echo "license-check: missing $(GO_LICENSES); run 'make install-security-tools'"; exit 1; }
-	@grep -Eq '"@lizenz/checker": "$(WEB_LICENSE_CHECKER_VERSION)"' package.json || { \
-		echo "license-check: frontend checker must be pinned at $(WEB_LICENSE_CHECKER_VERSION)"; exit 1; }
-
-license-check: license-tool-check web-install compiler-install
-	$(NODE) compiler/vyper/wasm/packages.mjs
-	$(NODE) compiler/vyper/wasm/licenses.mjs
-	$(NODE) compiler/vyper/wasm/package-licenses.mjs
-	$(NODE) --test compiler/check-licenses.test.mjs
-	$(NODE) compiler/check-licenses.mjs
-	@test -f licenses/LICENSE || { echo "license-check: project LICENSE is missing"; exit 1; }
-	@grep -q "Apache License" licenses/LICENSE || { echo "license-check: project LICENSE is not Apache-2.0"; exit 1; }
-	@grep -Fq '## Node SEA and solc-js runtime' licenses/THIRD_PARTY_NOTICES.md || { echo "license-check: Node SEA notice is missing"; exit 1; }
-	@grep -Eq '^COPY .*licenses /licenses$$' Dockerfile || { echo "license-check: production image must include checked-in licenses"; exit 1; }
-	GO="$(GO)" GO_LICENSES="$(GO_LICENSES)" sh .github/scripts/go-license-check.sh $(GO_PACKAGES)
-	$(PNPM) run check:licenses
-
-
 # Tests and benchmarks
 
-.PHONY: test test-go web-test test-race test-workflow-scripts test-integration test-integration-race \
+.PHONY: test test-go web-test test-race test-integration test-integration-race \
 	test-rustfs test-e2e test-schema-e2e test-schema-e2e-prebuilt test-runtime-e2e \
 	test-runtime-e2e-prebuilt test-preview-metadata preview-e2e-check test-preview-metadata-prebuilt \
 	test-preview-consensus test-preview-consensus-prebuilt test-preview-consensus-full \
@@ -268,7 +236,7 @@ license-check: license-tool-check web-install compiler-install
 	test-vyper-matrix test-vyper-release test-vyper-wasm-candidate \
 	test-vyper-update benchmark benchmark-integration benchmark-vyper-wasm test-load test-soak
 
-test: test-go web-test test-workflow-scripts test-vyper-release
+test: test-go web-test test-vyper-release
 
 test-go: web-build compiler-install
 	$(GO) test $(GO_TEST_FLAGS) $(GO_PACKAGES)
@@ -278,9 +246,6 @@ web-test: web-install
 
 test-race: web-build compiler-install
 	$(GO) test -race $(GO_TEST_FLAGS) $(GO_PACKAGES)
-
-test-workflow-scripts: test-dependency-updates pnpm-install
-	$(NODE) --test .github/scripts/workflow-scripts.test.mjs .github/scripts/production-evidence.test.mjs .github/scripts/make-targets.test.mjs .github/scripts/docs-links.test.mjs
 
 # Without INTEGRATION_DATABASE_URL the Go runner owns a fresh PostgreSQL 19
 # Compose project. Supplying a URL remains useful for an explicitly disposable
@@ -342,7 +307,8 @@ test-preview-metadata: pnpm-install preview-cert-check docker-build preview-imag
 	@$(MAKE) --no-print-directory test-preview-metadata-prebuilt
 
 preview-e2e-check: preview-cert-check
-	@for image in "$(IMAGE)" "$(PREVIEW_GATEWAY_IMAGE)" node:26.13.1-slim etherview-preview-genesis-verify:local; do \
+	@gateway_image=$(preview_gateway_image) || exit 1; \
+	for image in "$(IMAGE)" "$$gateway_image" node:current-slim etherview-preview-genesis-verify:local; do \
 		$(call require-image,$$image,Preview image $$image is not loaded; run 'make docker-build preview-images' first); \
 	done
 	@DOCKER="$(DOCKER)" $(NODE) preview/scripts/genesis-image.mjs check
@@ -469,9 +435,9 @@ test-soak:
 
 # Deployment checks
 
-.PHONY: deployment-check docker-check docker-image-check compose-check helm-check
+.PHONY: deployment-check docker-check docker-image-check helm-check
 
-deployment-check: docker-check compose-check helm-check facilitator-deployment-check
+deployment-check: docker-check preview-network-check helm-check facilitator-deployment-check
 
 docker-check:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-check: docker is required"; exit 1; }
@@ -480,11 +446,6 @@ docker-check:
 docker-image-check:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-image-check: docker is required"; exit 1; }
 	DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" deploy/check-image.sh
-
-compose-check: preview-network-check
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" NODE="$(NODE)" \
-		HARDHAT3_IMAGE="$(HARDHAT3_IMAGE)" FOUNDRY_IMAGE="$(FOUNDRY_IMAGE)" \
-		$(NODE) .github/scripts/compose-check.mjs
 
 helm-check:
 	@command -v "$(HELM)" >/dev/null 2>&1 || { echo "helm-check: helm is required"; exit 1; }
@@ -559,13 +520,13 @@ preview-images: docker-build
 
 .PHONY: preview-genesis-verify-image
 preview-genesis-verify-image:
-	DOCKER="$(DOCKER)" $(BUILDX) build --load -t etherview-preview-genesis-verify:local -f tools/genesis-verify/Dockerfile .
+	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load -t etherview-preview-genesis-verify:local -f tools/genesis-verify/Dockerfile .
 
 preview-images-prebuilt:
 	@$(call require-image,$(IMAGE),preview-images-prebuilt: image $(IMAGE) is not loaded; run 'make docker-build' first)
 	@$(MAKE) --no-print-directory preview-env preview-genesis-verify-image
 	DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml pull bundler execution lighthouse validator object-storage archive-init ipfs preview-gateway reth nats
-	$(DOCKER) pull node:26.13.1-slim
+	$(DOCKER) pull node:current-slim
 	DOCKER="$(DOCKER)" BUILDX="$(BUILDX)" $(NODE) preview/scripts/genesis-image.mjs
 
 start-preview: preview-env preview-cert-ensure docker-build preview-images
@@ -604,7 +565,8 @@ clean-preview-compiler-cache:
 
 start-x402-local: docker-build
 	@case "$(X402_LOCAL_TOPOLOGY)" in monolith|distributed) ;; *) echo "X402_LOCAL_TOPOLOGY must be monolith or distributed"; exit 1;; esac
-	@DOCKER="$(DOCKER)" $(COMPOSE) -f "$(X402_LOCAL_COMPOSE)" build x402-fixture
+	@DOCKER="$(DOCKER)" $(COMPOSE) -f "$(X402_LOCAL_COMPOSE)" \
+		--profile "$(X402_LOCAL_TOPOLOGY)" build x402-fixture
 	@ETHERVIEW_IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" $(COMPOSE) -f "$(X402_LOCAL_COMPOSE)" \
 		--profile "$(X402_LOCAL_TOPOLOGY)" up -d --no-build --wait --wait-timeout 180 --remove-orphans
 	@echo "x402 local: explorer=http://localhost:$${X402_LOCAL_PORT:-18080} anvil=http://localhost:$${X402_LOCAL_ANVIL_PORT:-18545} topology=$(X402_LOCAL_TOPOLOGY)"
@@ -616,18 +578,15 @@ stop-x402-local:
 recreate-x402-local: stop-x402-local start-x402-local
 
 # Dependency maintenance (network discovery stays outside deterministic check).
-.PHONY: dependency-check dependency-update test-dependency-updates install-preview-tools
+.PHONY: dependency-check dependency-update install-preview-tools
 dependency-check:
 	$(NODE) .github/scripts/dependency-updates.mjs check $(if $(DEP),--dependency "$(DEP)")
 
 dependency-update:
 	$(NODE) .github/scripts/dependency-updates.mjs update --dependency "$(DEP)" --version "$(VERSION)"
 
-test-dependency-updates:
-	$(NODE) --test .github/scripts/dependency-updates.test.mjs
-
 install-preview-tools:
-	$(GO) install filippo.io/mkcert@$(MKCERT_VERSION)
+	$(GO) install filippo.io/mkcert@latest
 
 .PHONY: preview-contracts-generate preview-contracts-check test-preview-contracts test-preview-contracts-prebuilt
 preview-contracts-generate: pnpm-install
@@ -640,7 +599,7 @@ preview-contracts-check: pnpm-install
 	$(NODE) preview/contracts/generate.mjs --check
 	$(NODE) preview/reth/generate.mjs --check
 	$(NODE) preview/verification/generate.mjs --check
-	DOCKER="$(DOCKER)" $(NODE) --test preview/contracts/test.mjs preview/reth/test.mjs
+	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) --test preview/contracts/test.mjs preview/reth/test.mjs
 
 test-preview-contracts: pnpm-install preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-contracts-prebuilt

@@ -76,7 +76,8 @@ match. ADR-0037 remains solc-js-only.
 ## Consequences
 
 Production images gain one small native helper and the LGPL-3.0 Geas module.
-Image and license checks must retain its exact license and dependency identity.
+Image checks verify the pinned helper identity. Review the upstream source
+and module checksum when upgrading Geas.
 Geas version upgrades require a source release and drained jobs, but do not
 require external compiler storage or network access. Verification can display
 and authenticate sys-asm source while intentionally exposing no callable ABI.

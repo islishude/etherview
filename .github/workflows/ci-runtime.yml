@@ -13,7 +13,7 @@ permissions:
 jobs:
   runtime:
     name: Production schema and runtime E2E
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -45,7 +45,7 @@ jobs:
 
   preview-smoke:
     name: Preview gateway, genesis, x402, CLI and consensus smoke
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -54,10 +54,10 @@ jobs:
         id: setup
         with:
           image-artifact-id: ${{ inputs.image-artifact-id }}
-      - name: Install pinned Foundry
+      - name: Install stable Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: v1.10.1
+          version: stable
           cache: false
       - name: Verify reproducible genesis and controlled contract edge cases
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -106,7 +106,7 @@ jobs:
 
   preview-metadata:
     name: Preview metadata E2E
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       PLAYWRIGHT_USE_BUNDLED: "1"
@@ -133,7 +133,7 @@ jobs:
 
   preview-contracts:
     name: Preview contracts, Bundler and ENS E2E
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     env:
       PLAYWRIGHT_USE_BUNDLED: "1"

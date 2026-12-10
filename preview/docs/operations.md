@@ -41,11 +41,11 @@ and 64 development validator keystores in a network-disabled container. Preview
 passes the full allocation from `preview/genesis.json` and packages the output
 with an Engine JWT, the Lighthouse key layout and an empty bootnode list.
 Chain ID is 48815, the consensus preset is `minimal`, slots take three seconds,
-and Amsterdam/Gloas are active at genesis. Reth v2.11.0 retains archive state; Lighthouse
+and Amsterdam/Gloas are active at genesis. Reth retains archive state; Lighthouse
 v8.3.2 runs both the Beacon node and validator client. These clients form an
 isolated local PoS network with no public bootnodes or external builders.
 
-Reth v2.11.0 supplies explicit empty post-code evidence when EIP-7702 clears a
+Reth supplies explicit empty post-code evidence when EIP-7702 clears a
 delegation. The explorer still rejects a clearing authorization when post code
 is omitted or contradictory. Updating an external RPC endpoint does not replay
 previously failed publications: use the existing bounded
@@ -360,10 +360,7 @@ TTL 0 drops messages instead of storing them for later delivery.
 
 ### Preview Caddy gateway
 
-Preview uses the official Caddy image directly; its upstream image owns its
-license inventory, rather than the application image build.
-
-Preview uses `caddy:2.11.9-alpine` directly, configurable with
+Preview uses the Caddy image declared in `preview/compose/compose.gateway.yaml`, configurable with
 `PREVIEW_GATEWAY_IMAGE`. `make preview-images` pulls it; lifecycle commands and
 CI no longer build a gateway binary. `make test-preview-gateway` exercises the
 shipped Caddyfile in real containers before full Preview acceptance.
@@ -451,7 +448,7 @@ contains only acceptance reports and diagnostic logs, not certificate keys.
 
 The repository-root `compose.yaml` is the single Preview entrypoint. It uses
 Compose `extends` to load service settings from `preview/compose/`:
-`app.yaml`, `chain.yaml`, `storage.yaml`, `gateway.yaml` and `x402.yaml`.
+`app.yaml`, `compose.chain.yaml`, `compose.storage.yaml`, `compose.gateway.yaml` and `compose.x402.yaml`.
 Host bind mounts and build contexts remain in the root entrypoint so relative
 environment overrides retain repository-root semantics. Named volumes and the
 project identity also remain there. Do not start the service fragments directly.
@@ -518,7 +515,7 @@ remove their volumes as part of an application update.
 `make recreate-preview` preserves existing publications and does not run this step. The `genesis-verify` Compose profile uses the existing
 Go tool at `tools/genesis-verify`, packaged in its own non-root image, a read-only
 source bundle, and the internal API and Reth endpoints. Its service definition
-lives in `preview/compose/chain.yaml`, extended by the root `compose.yaml`.
+lives in `preview/compose/compose.chain.yaml`, extended by the root `compose.yaml`.
 Host mounts remain in the root file so relative network overrides keep the same base. It does not deploy contracts or change chain state.
 
 Run `make verify-preview-genesis` to retry this step on a running Preview.
@@ -550,7 +547,7 @@ The explorer and SIWE login still use Preview Reth chain `48815`. The existing
 wildcard gateway certificate covers the new name. The node and its facilitator
 have no direct host ports. Use only the public local development accounts.
 
-Reth v2.11.0 uses `--dev --dev.block-time 3s`, with Amsterdam and its prerequisites
+The [Compose-pinned Reth image](../compose/compose.x402.yaml) uses `--dev --dev.block-time 3s`, with Amsterdam and its prerequisites
 active from genesis. HTTP and WebSocket use internal ports 8545 and 8546.
 The `reth-data` volume stores the full database and genesis digest. Normal
 recreation preserves balances and spent authorizations without funding again.

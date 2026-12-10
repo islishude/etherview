@@ -112,8 +112,8 @@ an upgrade, so that custom gate is removed at the user's explicit direction.
 
 `wasm/check-integrity.mjs` retains local manifest and payload authentication,
 exact runtime directory coverage, compiler/runtime identity and actual package
-metadata checks for both runtimes. Official archive/lock checks, nested vendor
-licenses, fresh-process isolation, resource/cancellation regressions and native
+metadata checks for both runtimes, including nested vendors. Official archive
+and lock checks, fresh-process isolation, resource/cancellation regressions and native
 acceptance remain mandatory. Go vulnerability checks, npm dependency audits
 and secret scanning are unchanged. There is no replacement CVE allowlist.
 
@@ -127,7 +127,7 @@ require evidence bound to the selected runtime and package identities.
 ## Build and reference tooling
 
 Node owns authenticated package construction, unsigned release transports,
-local distribution integrity/license checks and their regressions. Archive parsers
+local distribution integrity checks and their regressions. Archive parsers
 are pinned build-only npm dependencies; they are not bundled in the SEA.
 Production Python adapter/protocol code and the benchmark's per-child `wait4`
 measurement remain Python. Official native reference environments are prepared

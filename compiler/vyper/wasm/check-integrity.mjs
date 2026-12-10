@@ -3,8 +3,9 @@ import { readdirSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 
 import { metadata, normalized } from "./metadata.mjs";
+import { lockedPackages } from "./packages.mjs";
 import { sharedRuntimes, runtimeFor } from "./release.mjs";
-import { ROOT, canonical, digest, regularFile, safeMember, versions } from "./tooling.mjs";
+import { HERE, ROOT, canonical, digest, regularFile, safeMember, versions } from "./tooling.mjs";
 export function inventory(root = ROOT, runtimes = sharedRuntimes, items = versions()) {
   const records = [];
   const base = join(root, ".local/vyper-wasm/shared");
@@ -48,6 +49,12 @@ export function inventory(root = ROOT, runtimes = sharedRuntimes, items = versio
     const data = regularFile(join(path, "packages.zip"));
     if (canonical(manifest.files) !== canonical([{ path: "packages.zip", sha256: digest(data) }]))
       throw new Error("compiler payload changed");
+    const locked = lockedPackages(join(HERE, "../versions", item.version + ".lock"));
+    for (const dependency of manifest.dependencies) {
+      const pin = locked.get(dependency.name);
+      if (!pin || pin.version !== dependency.version || !pin.hashes.includes(dependency.sha256))
+        throw new Error("unauthenticated dependency");
+    }
     const found = metadata(data, item.version);
     const direct = new Set([
       ...manifest.dependencies.map((d) => normalized(d.name) + "/" + d.version),
