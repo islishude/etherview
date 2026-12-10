@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
 
   ipfs:
-    image: ipfs/kubo:v0.43.1
+    image: ipfs/kubo:v0.43.2
     command: ["daemon", "--migrate=false"]
     environment:
       IPFS_PROFILE: server
@@ -52,7 +52,7 @@ services:
     restart: unless-stopped
 
   archive-init:
-    image: rustfs/rc:v0.1.36
+    image: rustfs/rc:v0.1.38
     profiles: ["archive-init"]
     entrypoint: ["/bin/sh", "/archive-init.sh"]
     environment:
