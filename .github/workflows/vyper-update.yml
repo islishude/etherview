@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   discover:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       versions: ${{ steps.discover.outputs.versions }}
@@ -50,7 +50,7 @@ jobs:
   prepare:
     needs: discover
     if: needs.discover.outputs.versions != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -131,7 +131,7 @@ jobs:
   publish:
     needs: [discover, prepare]
     if: always() && needs.discover.result == 'success' && needs.discover.outputs.versions != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write

@@ -19,8 +19,8 @@ jobs:
     strategy:
       matrix:
         os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
+          - ubuntu-26.04
+          - ubuntu-26.04-arm
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -81,7 +81,7 @@ jobs:
 
   merge:
     name: Merge etherview manifest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs:
       - build
     steps:
