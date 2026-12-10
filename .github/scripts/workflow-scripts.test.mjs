@@ -272,6 +272,13 @@ test("required Preview suites use the production artifact and propagate failures
   assert.ok(loader >= 0);
   assert.equal(steps[loader].with["image-artifact-id"], artifact);
   assert.equal(steps[loader].with.arch, "amd64");
+  assert.equal(steps[loader].with["setup-runtime"], "false");
+  assert.ok(
+    steps
+      .slice(0, loader)
+      .some((step) => step.uses === "./.github/actions/setup-toolchain" && required(step)),
+    "Preview must initialize the shared toolchain before reusing it",
+  );
   const verification = steps
     .slice(loader + 1)
     .find((step) => required(step) && step.run?.includes("production-image-bundle.mjs"));
@@ -329,6 +336,21 @@ test("required Preview suites use the production artifact and propagate failures
     }
     checkStepCommand(step, command, dir, { ...workflow.env, ...job.env });
   }
+});
+
+test("production image loading installs the runtime by default and always loads the image", () => {
+  const action = load(
+    readFileSync(join(root, ".github/actions/load-production-image/action.yml"), "utf8"),
+  );
+  assert.equal(action.inputs["setup-runtime"].default, "true");
+  const steps = action.runs.steps;
+  const setup = steps.findIndex((step) => step.uses?.startsWith("pnpm/setup@"));
+  const imageLoad = steps.findIndex((step) =>
+    step.run?.includes("production-image-bundle.mjs load"),
+  );
+  assert.ok(setup >= 0 && imageLoad > setup);
+  assert.equal(steps[setup].if, "${{ inputs.setup-runtime == 'true' }}");
+  assert.equal(steps[imageLoad].if, undefined);
 });
 
 test("only the publication job can write dependency updates", () => {

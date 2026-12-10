@@ -34,9 +34,11 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version: latest
+          version: latest
+          runtime: node@latest
+          install: false
       - id: discover
         env:
           GH_TOKEN: ${{ github.token }}
@@ -117,9 +119,11 @@ jobs:
         with:
           ref: ${{ needs.discover.outputs.base }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version: latest
+          version: latest
+          runtime: node@latest
+          install: false
       - id: inspect
         env:
           GH_TOKEN: ${{ github.token }}
