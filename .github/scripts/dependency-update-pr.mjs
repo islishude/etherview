@@ -154,7 +154,7 @@ export async function publish(
       },
     );
   }
-  const body = `Updates ${dependency} to ${version} across its registered pins.\n\nWorkflow script regressions, documentation checks and git diff validation passed. Approve the workflows and review full PR CI before merging manually.\n\nEvidence: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}\nBase: ${base}\n`;
+  const body = `Updates ${dependency} to ${version} across its registered pins.\n\nDocumentation checks and git diff validation passed. Approve the workflows and review full PR CI before merging manually.\n\nEvidence: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}\nBase: ${base}\n`;
   const url = api([
     "pr",
     "create",

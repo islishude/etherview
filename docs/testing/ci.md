@@ -69,9 +69,7 @@ All image consumers use the common load action with an exact producer artifact
 ID and validate source revision, architecture and image ID; none rebuilds a
 missing image. Successful loading removes only `production-image.tar` to release
 transport disk space, retaining `identity.json` for the later `verify` check.
-Load failures or load-time identity mismatches retain the archive for diagnosis. Makefile regressions
-exercise the real dependency graph; image handoff regressions cover replacement,
-missing images, post-load verification without the archive, and failure cleanup.
+Load failures or load-time identity mismatches retain the archive for diagnosis.
 
 Checks appear under `Checks / ...`. Runtime checks use `Runtime acceptance / ...`:
 `Production schema and runtime E2E`,

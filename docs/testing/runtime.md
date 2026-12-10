@@ -9,8 +9,8 @@
 
 ## Commands
 
-- `make deployment-check`: Docker build checks, Compose profile validation,
-  and Helm lint/render checks. The render regression proves x402 secrets are
+- `make deployment-check`: Docker build checks, Preview network regressions,
+  and Helm lint/render checks. The Helm render regression proves x402 secrets are
   absent while disabled, are injected only into `all`/`api` while enabled, and
   require a non-empty facilitator CIDR policy with broad HTTPS egress disabled.
   It also checks release/namespace-scoped x402 process-counter and
@@ -133,19 +133,13 @@ configuration enters that shared overlay:
    the always-on Holder and native-transfer stages make the UserOperation
    runtime publish nine stages, while feature-off Hardhat and Foundry
    verification topologies publish eight.
-4. Extend the shared verification assertions in `.github/scripts/compose-check.mjs`
-   to assert the feature-off value
-   and absence or empty value of its companion configuration on every
-   application service. A successful render without these assertions is not
-   isolation evidence.
-5. Run all affected consumers. Passing the general runtime suite alone is
+4. Run all affected consumers. Passing the general runtime suite alone is
    insufficient because it cannot prove that feature-off verification
    topologies still start.
 
 The required local sequence for a shared-overlay feature change is:
 
 ```sh
-make compose-check
 make test-runtime-e2e
 make test-hardhat3-e2e
 make test-foundry-e2e

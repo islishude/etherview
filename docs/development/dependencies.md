@@ -62,12 +62,10 @@ policy change and requires reference resolver tests.
 - `make dependency-update DEP=go VERSION="$new_go_version"` prepares an exact
   update. Set `new_go_version` to a published version newer than the current pin. Versions
   omit a leading `v`. The command requires a clean working tree, prepares an
-  isolated temporary checkout, runs candidate regressions, then applies the
-  validated patch without committing.
+  isolated temporary checkout, validates the registry, documentation links and
+  diff, then applies the patch without committing.
   Failed preparation leaves the original working tree unchanged. An equal
   version, downgrade, prerelease or review-only dependency is rejected.
-- `make test-dependency-updates` checks the registry and runs offline regression
-  tests. It also runs through `make test-workflow-scripts` and ordinary CI.
 
 Automatic candidates stay within the current major version. Candidates on
 `0.x` stay within the current minor. Each report-only npm entry tracks a

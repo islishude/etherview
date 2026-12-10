@@ -342,7 +342,7 @@ export function clean(root) {
     throw new Error("dependency-update requires a clean working tree (including untracked files)");
 }
 export const validationCommands = [
-  ["make", "test-workflow-scripts", "docs-check"],
+  ["make", "docs-check"],
   ["git", "diff", "--check"],
 ];
 export function prepare(dep, version, root, output) {

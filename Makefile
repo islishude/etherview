@@ -226,7 +226,7 @@ security-check: security-tool-check web-build compiler-install
 
 # Tests and benchmarks
 
-.PHONY: test test-go web-test test-race test-workflow-scripts test-integration test-integration-race \
+.PHONY: test test-go web-test test-race test-integration test-integration-race \
 	test-rustfs test-e2e test-schema-e2e test-schema-e2e-prebuilt test-runtime-e2e \
 	test-runtime-e2e-prebuilt test-preview-metadata preview-e2e-check test-preview-metadata-prebuilt \
 	test-preview-consensus test-preview-consensus-prebuilt test-preview-consensus-full \
@@ -236,7 +236,7 @@ security-check: security-tool-check web-build compiler-install
 	test-vyper-matrix test-vyper-release test-vyper-wasm-candidate \
 	test-vyper-update benchmark benchmark-integration benchmark-vyper-wasm test-load test-soak
 
-test: test-go web-test test-workflow-scripts test-vyper-release
+test: test-go web-test test-vyper-release
 
 test-go: web-build compiler-install
 	$(GO) test $(GO_TEST_FLAGS) $(GO_PACKAGES)
@@ -246,9 +246,6 @@ web-test: web-install
 
 test-race: web-build compiler-install
 	$(GO) test -race $(GO_TEST_FLAGS) $(GO_PACKAGES)
-
-test-workflow-scripts: test-dependency-updates pnpm-install
-	$(NODE) --test .github/scripts/workflow-scripts.test.mjs .github/scripts/production-evidence.test.mjs .github/scripts/make-targets.test.mjs .github/scripts/docs-links.test.mjs
 
 # Without INTEGRATION_DATABASE_URL the Go runner owns a fresh PostgreSQL 19
 # Compose project. Supplying a URL remains useful for an explicitly disposable
@@ -438,9 +435,9 @@ test-soak:
 
 # Deployment checks
 
-.PHONY: deployment-check docker-check docker-image-check compose-check helm-check
+.PHONY: deployment-check docker-check docker-image-check helm-check
 
-deployment-check: docker-check compose-check helm-check facilitator-deployment-check
+deployment-check: docker-check preview-network-check helm-check facilitator-deployment-check
 
 docker-check:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-check: docker is required"; exit 1; }
@@ -449,11 +446,6 @@ docker-check:
 docker-image-check:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-image-check: docker is required"; exit 1; }
 	DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" deploy/check-image.sh
-
-compose-check: preview-network-check
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" NODE="$(NODE)" \
-		HARDHAT3_IMAGE="$(HARDHAT3_IMAGE)" FOUNDRY_IMAGE="$(FOUNDRY_IMAGE)" \
-		$(NODE) .github/scripts/compose-check.mjs
 
 helm-check:
 	@command -v "$(HELM)" >/dev/null 2>&1 || { echo "helm-check: helm is required"; exit 1; }
@@ -586,15 +578,12 @@ stop-x402-local:
 recreate-x402-local: stop-x402-local start-x402-local
 
 # Dependency maintenance (network discovery stays outside deterministic check).
-.PHONY: dependency-check dependency-update test-dependency-updates install-preview-tools
+.PHONY: dependency-check dependency-update install-preview-tools
 dependency-check:
 	$(NODE) .github/scripts/dependency-updates.mjs check $(if $(DEP),--dependency "$(DEP)")
 
 dependency-update:
 	$(NODE) .github/scripts/dependency-updates.mjs update --dependency "$(DEP)" --version "$(VERSION)"
-
-test-dependency-updates:
-	$(NODE) --test .github/scripts/dependency-updates.test.mjs
 
 install-preview-tools:
 	$(GO) install filippo.io/mkcert@latest

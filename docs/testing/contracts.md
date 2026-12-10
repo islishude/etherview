@@ -35,8 +35,7 @@ mismatch rejection and reorg fencing. Browser checks cover direct import,
 post-publication import, separate source/metadata selection and replacement,
 keyboard service cards, 390/1440px layouts and native
 select icon proportions. These are local fixtures, not live Sourcify acceptance.
-Run `make deployment-check` for its Compose
-and Helm configuration surfaces.
+Run `make deployment-check` for its Helm configuration surface.
 
 ## Unified proxy detection acceptance
 

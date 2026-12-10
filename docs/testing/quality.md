@@ -7,16 +7,6 @@
 
 ## Commands
 
-- `make test-workflow-scripts`: exercise extracted workflow helpers with temporary
-  Git repositories and stub commands, covering metadata, digest export,
-  PR flags, Makefile entry points, production-image/evidence
-  handoff and failure propagation without pushing images or PRs. It also checks that
-  required Preview acceptance steps consume the production image artifact and
-  that `recreate-preview` checks the existing network before touching services.
-  `make compose-check` runs the production deployment rendering matrix through
-  `.github/scripts/compose-check.mjs`, with shared in-process assertions for
-  compiler ownership, credentials and verification-suite isolation.
-  Preview deployment behavior is exercised by its existing business E2E gates.
 - `make plan-check`: run `TestRepositoryPlans` in `internal/plancheck` with
   caching disabled to validate current repository plan links, IDs, statuses,
   dependencies, evidence, and parent/child state. The same test also runs in
@@ -164,19 +154,8 @@
 
 ## Dependency update validation
 
-`make test-dependency-updates` is an offline gate included in
-`make test-workflow-scripts`. It validates registered version positions and
-Dependabot ownership, numeric stable-version ordering, major/zero-major policy,
-linked updates, upstream failures, clean-worktree protection and isolated
-candidate preparation. Publication tests use a temporary local Git remote to
-exercise PR-creation failure recovery and repeat runs without rewriting a
-branch; HTTP and GitHub API results are fixtures, not live publication evidence.
-JSON regressions cover whitespace and property order, multiple registered fields
-in one file, missing or non-string fields, version disagreement, duplicate field
-ownership and rejection of unrelated field changes during publication.
-
-Candidate preparation rewrites registered pins and runs workflow-script and
-documentation regressions plus `git diff --check`. The publisher verifies the
+Candidate preparation rewrites registered pins, audits the candidate registry,
+and runs `make docs-check` and `git diff --check`. The publisher verifies the
 base commit, patch hash, file inventory, normal file modes and exact registered
 source replacements. Candidate scripts never receive the publishing token.
 A failed query or check is a failure, never evidence that dependencies are current.
