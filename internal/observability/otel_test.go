@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +16,53 @@ import (
 	"testing/iotest"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
+type otelLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *otelLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *otelLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func preserveOTelErrorHandler(t *testing.T) {
+	t.Helper()
+	previous := otel.GetErrorHandler()
+	// OTel permanently binds its initial error handler's delegate on the first
+	// override. Keep that delegate equivalent to the default stderr logger.
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { log.Print(err) }))
+	t.Cleanup(func() { otel.SetErrorHandler(previous) })
+}
+
+func newTestTelemetry(t *testing.T, options TelemetryOptions) *Telemetry {
+	t.Helper()
+	preserveOTelErrorHandler(t)
+	telemetry, err := NewTelemetry(t.Context(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the provider drain ahead of the error handler restoration. The
+	// exporter has its own timeout, and a cancelable shutdown could leave the
+	// batch processor running after cleanup returns.
+	t.Cleanup(func() { telemetry.Shutdown(context.Background()) })
+	return telemetry
+}
+
 func TestOTLPConfigurationRejectsUnsafeOrInconsistentValues(t *testing.T) {
+	preserveOTelErrorHandler(t)
 	tests := []struct {
 		name       string
 		endpoint   string
@@ -41,11 +84,12 @@ func TestOTLPConfigurationRejectsUnsafeOrInconsistentValues(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := NewTelemetry(t.Context(), TelemetryOptions{
+			telemetry, err := NewTelemetry(t.Context(), TelemetryOptions{
 				Endpoint: test.endpoint, Insecure: test.insecure, SampleRatio: test.sampleRate,
 				ExportTimeout: time.Second,
 			})
 			if err == nil {
+				telemetry.Shutdown(context.Background())
 				t.Fatal("unsafe OpenTelemetry configuration was accepted")
 			}
 			for _, secret := range []string{"user:secret", "header=secret", "#secret"} {
@@ -79,18 +123,15 @@ func TestOTLPHTTPTracingExportsAndPropagatesW3CIdentity(t *testing.T) {
 		mu.Unlock()
 		response.WriteHeader(http.StatusOK)
 	}))
-	defer collector.Close()
+	t.Cleanup(collector.Close)
 
-	var logs bytes.Buffer
+	var logs otelLogBuffer
 	logger := NewLogger(LoggerOptions{Writer: &logs})
-	telemetry, err := NewTelemetry(t.Context(), TelemetryOptions{
+	telemetry := newTestTelemetry(t, TelemetryOptions{
 		Endpoint: collector.URL, Insecure: true, SampleRatio: 1,
 		ExportTimeout: 2 * time.Second, Service: "etherview", Version: "test",
 		Environment: "test", Role: "api", InstanceID: "test-instance", Logger: logger,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	handler := HTTPMiddleware(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		logger.InfoContext(request.Context(), "inside traced request")
 		response.WriteHeader(http.StatusNoContent)
@@ -130,17 +171,14 @@ func TestRemoteSampledTraceUsesIndependentServerRandomness(t *testing.T) {
 		exports.Add(1)
 		response.WriteHeader(http.StatusOK)
 	}))
-	defer collector.Close()
+	t.Cleanup(collector.Close)
 
 	randomValues := append(bytes.Repeat([]byte{0xff}, 8), make([]byte, 8)...)
-	telemetry, err := NewTelemetry(t.Context(), TelemetryOptions{
+	telemetry := newTestTelemetry(t, TelemetryOptions{
 		Endpoint: collector.URL, Insecure: true, SampleRatio: 0.5,
 		ExportTimeout: 2 * time.Second, Service: "etherview", Role: "api",
 		remoteSampleReader: bytes.NewReader(randomValues),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	handler := HTTPMiddleware(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.WriteHeader(http.StatusNoContent)
 	}), HTTPOptions{Registry: NewRegistry("test", "api"), Telemetry: telemetry})
@@ -155,9 +193,7 @@ func TestRemoteSampledTraceUsesIndependentServerRandomness(t *testing.T) {
 			t.Fatalf("decision %d traceparent=%q, want preserved identity and flag %q", index, traceparent, expectedFlag)
 		}
 	}
-	shutdownCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_ = telemetry.Run(shutdownCtx)
+	telemetry.Shutdown(context.Background())
 	if exports.Load() != 1 {
 		t.Fatalf("OTLP export requests = %d, want one independently sampled replay", exports.Load())
 	}
@@ -209,25 +245,38 @@ func TestIndependentRatioSamplerBoundariesFailureAndTraceState(t *testing.T) {
 }
 
 func TestOTLPExporterFailureIsRedactedAndNonFatal(t *testing.T) {
-	var logs bytes.Buffer
+	const collectorDetail = "otel-test-private-collector-error"
+	collector := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		http.Error(response, collectorDetail, http.StatusBadRequest)
+	}))
+	t.Cleanup(collector.Close)
+
+	var logs otelLogBuffer
 	logger := NewLogger(LoggerOptions{Writer: &logs})
-	telemetry, err := NewTelemetry(t.Context(), TelemetryOptions{
-		Endpoint: "http://127.0.0.1:1", Insecure: true, SampleRatio: 1,
-		ExportTimeout: 100 * time.Millisecond, Service: "etherview", Environment: "test", Logger: logger,
+	telemetry := newTestTelemetry(t, TelemetryOptions{
+		Endpoint: collector.URL, Insecure: true, SampleRatio: 1,
+		ExportTimeout: 2 * time.Second, Service: "etherview", Environment: "test", Logger: logger,
 	})
-	if err != nil {
-		t.Fatal(err)
+	handler := HTTPMiddleware(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.WriteHeader(http.StatusNoContent)
+	}), HTTPOptions{Registry: NewRegistry("test", "api"), Logger: logger, Telemetry: telemetry})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("request status = %d, want %d", response.Code, http.StatusNoContent)
 	}
-	ctx, _, finish := telemetry.startHTTP(t.Context(), http.Header{}, "GET /", http.MethodGet, "/")
-	logger.InfoContext(ctx, "request still succeeds")
-	finish("ok", map[string]string{"http.response.status_code": "200"})
-	shutdownCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_ = telemetry.Run(shutdownCtx)
-	if !strings.Contains(logs.String(), "request still succeeds") {
-		t.Fatalf("request path did not continue: %s", logs.String())
+
+	// The SDK drains its queue and invokes the error handler before returning
+	// from shutdown with this non-cancelable context.
+	telemetry.Shutdown(context.Background())
+	output := logs.String()
+	if !strings.Contains(output, `"error_code":"otel_export_failed"`) {
+		t.Error("missing otel_export_failed log")
 	}
-	if strings.Contains(logs.String(), "127.0.0.1:1") {
-		t.Fatalf("exporter failure leaked endpoint details: %s", logs.String())
+	if strings.Contains(output, strings.TrimPrefix(collector.URL, "http://")) {
+		t.Error("exporter failure leaked the collector endpoint")
+	}
+	if strings.Contains(output, collectorDetail) {
+		t.Error("exporter failure leaked the collector response body")
 	}
 }
