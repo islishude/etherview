@@ -15,6 +15,6 @@
     "js-yaml": "5.5.0",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
-    "oxlint-tsgolint": "7.0.2005"
+    "oxlint-tsgolint": "7.0.2009"
   }
 }
