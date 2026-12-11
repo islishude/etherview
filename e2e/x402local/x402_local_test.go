@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,11 +41,13 @@ import (
 )
 
 const (
-	ownerKeyHex      = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-	tokenAddress     = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
-	recipientAddress = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
-	permit2Address   = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
-	localTokenABI    = `[
+	localPublicHost   = "localhost:18080"
+	localPublicOrigin = "http://" + localPublicHost
+	ownerKeyHex       = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+	tokenAddress      = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+	recipientAddress  = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
+	permit2Address    = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+	localTokenABI     = `[
       {"type":"function","name":"approve","stateMutability":"nonpayable","inputs":[{"name":"spender","type":"address"},{"name":"amount","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
       {"type":"function","name":"allowance","stateMutability":"view","inputs":[{"name":"owner","type":"address"},{"name":"spender","type":"address"}],"outputs":[{"name":"","type":"uint256"}]},
       {"type":"function","name":"balanceOf","stateMutability":"view","inputs":[{"name":"owner","type":"address"}],"outputs":[{"name":"","type":"uint256"}]}
@@ -83,11 +84,11 @@ func TestX402LocalPrepaidRuntime(t *testing.T) {
 
 func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 	t.Helper()
-	apiPort := freePort(t)
-	anvilPort := freePort(t)
-	postgresPort := freePort(t)
-	facilitatorPort := freePort(t)
-	publicOrigin := "http://127.0.0.1:" + strconv.Itoa(apiPort)
+	publicOrigin := localPublicOrigin
+	apiService := "api"
+	if mode == "monolith" {
+		apiService = "etherview"
+	}
 	project := testcompose.NewQuiet(
 		root,
 		testcompose.UniqueProjectName("x402-local-"+mode),
@@ -96,17 +97,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 	// This standalone fixture resolves its mounts and builds beside its YAML.
 	project.ProjectDirectory = filepath.Join(root, "e2e/x402local")
 	project.Profiles = []string{mode}
-	project.Env = map[string]string{
-		"ETHERVIEW_IMAGE":             os.Getenv("IMAGE"),
-		"X402_LOCAL_PORT":             strconv.Itoa(apiPort),
-		"X402_LOCAL_ANVIL_PORT":       strconv.Itoa(anvilPort),
-		"X402_LOCAL_POSTGRES_PORT":    strconv.Itoa(postgresPort),
-		"X402_LOCAL_PUBLIC_URL":       publicOrigin,
-		"X402_LOCAL_FACILITATOR_PORT": strconv.Itoa(facilitatorPort),
-	}
-	if project.Env["ETHERVIEW_IMAGE"] == "" {
-		project.Env["ETHERVIEW_IMAGE"] = "etherview:local"
-	}
+	project.Env = localRuntimeEnvironment()
 	t.Cleanup(func() {
 		cleanup, cancelCleanup := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancelCleanup()
@@ -131,11 +122,19 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 		t.Logf("x402 recovery states:\n%s", journal)
 	})
 
-	jar, err := cookiejar.New(nil)
+	apiBinding, err := project.Port(ctx, apiService, 8080)
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpClient := &http.Client{Jar: jar, Timeout: 110 * time.Second}
+	anvilBinding, err := project.Port(ctx, "anvil", 8545)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facilitatorBinding, err := project.Port(ctx, "x402-facilitator", 8081)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient := localRuntimeClient(t, apiBinding)
 	ownerKey, err := crypto.HexToECDSA(ownerKeyHex)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +144,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 	firstKey := createUserAPIKey(t, httpClient, publicOrigin, csrf, "runtime-one")
 	secondKey := createUserAPIKey(t, httpClient, publicOrigin, csrf, "runtime-two")
 
-	rpcClient, err := ethclient.Dial("http://127.0.0.1:" + strconv.Itoa(anvilPort))
+	rpcClient, err := ethclient.DialContext(ctx, "http://"+anvilBinding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +225,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 			if method == "permit2" {
 				approveExact(t, rpcClient, ownerKey, owner, big.NewInt(100))
 			}
-			externalTopup(t, httpClient, rpcClient, codec, publicOrigin, csrf, ownerKey, owner, method, race, "http://127.0.0.1:"+strconv.Itoa(facilitatorPort))
+			externalTopup(t, httpClient, rpcClient, codec, publicOrigin, csrf, ownerKey, owner, method, race, "http://"+facilitatorBinding)
 		}
 	}
 	account = billingAccount(t, httpClient, publicOrigin)
@@ -708,14 +707,38 @@ func doJSON(
 	}
 }
 
-func freePort(t *testing.T) int {
+func localRuntimeEnvironment() map[string]string {
+	image := os.Getenv("IMAGE")
+	if image == "" {
+		image = "etherview:local"
+	}
+	return map[string]string{
+		"ETHERVIEW_IMAGE":             image,
+		"X402_LOCAL_PORT":             "0",
+		"X402_LOCAL_ANVIL_PORT":       "0",
+		"X402_LOCAL_POSTGRES_PORT":    "0",
+		"X402_LOCAL_PUBLIC_URL":       localPublicOrigin,
+		"X402_LOCAL_FACILITATOR_PORT": "0",
+	}
+}
+
+func localRuntimeClient(t *testing.T, apiBinding string) *http.Client {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close() //nolint:errcheck
-	return listener.Addr().(*net.TCPAddr).Port
+	// Preserve the API's configured Host and Origin for SIWE and CSRF while
+	// dialing the loopback port allocated by Docker.
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == localPublicHost {
+			address = apiBinding
+		}
+		return dialer.DialContext(ctx, network, address)
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport, Jar: jar, Timeout: 110 * time.Second}
 }
 
 func repositoryRoot(t *testing.T) string {

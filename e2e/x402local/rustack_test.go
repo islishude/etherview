@@ -7,11 +7,8 @@ import (
 	"encoding/asn1"
 	"math/big"
 	"net/http"
-	"net/http/cookiejar"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,26 +51,38 @@ func (h *rustackHarness) run(t *testing.T, args ...string) {
 	}
 }
 
+func (h *rustackHarness) connectAnvil(t *testing.T, index int, service string) {
+	t.Helper()
+	binding, err := h.project.Port(t.Context(), service, 8545)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := ethclient.DialContext(t.Context(), "http://"+binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	id, err := client.ChainID(t.Context())
+	if err != nil || id.Int64() != int64(31337+index) {
+		t.Fatalf("chain identity: %v %v", id, err)
+	}
+	h.chains[index] = client
+}
+
 func setupRustack(t *testing.T, mode string) *rustackHarness {
 	t.Helper()
 	root := repositoryRoot(t)
 	artifacts := t.TempDir()
-	h := &rustackHarness{origin: "http://127.0.0.1:" + strconv.Itoa(freePort(t)), apiService: "api"}
+	h := &rustackHarness{origin: localPublicOrigin, apiService: "api"}
 	if mode == "monolith" {
 		h.apiService = "etherview"
 	}
 	h.project = testcompose.NewQuiet(root, testcompose.UniqueProjectName("t27-"+mode), "e2e/x402local/compose.yaml", "e2e/x402local/rustack.compose.yaml")
 	h.project.ProjectDirectory = filepath.Join(root, "e2e/x402local")
 	h.project.Profiles = []string{mode}
-	h.project.Env = map[string]string{
-		"ETHERVIEW_IMAGE": os.Getenv("IMAGE"), "T27_ARTIFACTS": artifacts,
-		"X402_LOCAL_PORT":       strings.TrimPrefix(h.origin, "http://127.0.0.1:"),
-		"T27_ANVIL_TWO_PORT":    strconv.Itoa(freePort(t)),
-		"X402_LOCAL_PUBLIC_URL": h.origin, "X402_LOCAL_ANVIL_PORT": "0", "X402_LOCAL_POSTGRES_PORT": "0",
-	}
-	if h.project.Env["ETHERVIEW_IMAGE"] == "" {
-		h.project.Env["ETHERVIEW_IMAGE"] = "etherview:local"
-	}
+	h.project.Env = localRuntimeEnvironment()
+	h.project.Env["T27_ARTIFACTS"] = artifacts
+	h.project.Env["T27_ANVIL_TWO_PORT"] = "0"
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
@@ -92,33 +101,20 @@ func setupRustack(t *testing.T, mode string) *rustackHarness {
 	arn, address := verifyRustackKMS(t, "http://"+binding)
 	h.signer = address
 	for i, service := range []string{"anvil", "anvil-two"} {
-		binding, err = h.project.Port(t.Context(), service, 8545)
-		if err != nil {
+		h.connectAnvil(t, i, service)
+		if err := h.chains[i].Client().CallContext(t.Context(), nil, "anvil_setBalance", address.Hex(), "0x56bc75e2d63100000"); err != nil {
 			t.Fatal(err)
-		}
-		h.chains[i], err = ethclient.DialContext(t.Context(), "http://"+binding)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(h.chains[i].Close)
-		id, e := h.chains[i].ChainID(t.Context())
-		if e != nil || id.Int64() != int64(31337+i) {
-			t.Fatalf("chain identity: %v %v", id, e)
-		}
-		if e = h.chains[i].Client().CallContext(t.Context(), nil, "anvil_setBalance", address.Hex(), "0x56bc75e2d63100000"); e != nil {
-			t.Fatal(e)
 		}
 	}
 	writeRustackConfig(t, root, artifacts, arn, address)
 	h.installProxy(t, artifacts)
 	h.run(t, "build", "x402-fixture")
 	h.run(t, "up", "-d", "--no-build", "--wait", "--wait-timeout", "180")
-	jar, err := cookiejar.New(nil)
+	apiBinding, err := h.project.Port(t.Context(), h.apiService, 8080)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.client = &http.Client{Jar: jar, Timeout: 110 * time.Second}
-	t.Cleanup(h.client.CloseIdleConnections)
+	h.client = localRuntimeClient(t, apiBinding)
 	key, err := crypto.HexToECDSA(ownerKeyHex)
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +253,7 @@ func runRustackMode(t *testing.T, mode string) {
 	h.run(t, "stop", "anvil-two")
 	topup(t, h.client, h.chains[0], codec, h.origin, h.csrf, owner, "eip3009")
 	h.run(t, "up", "-d", "--no-build", "--no-deps", "--wait", "anvil-two")
+	h.connectAnvil(t, 1, "anvil-two")
 	if tokenUint(t, h.chains[1], "balanceOf", common.HexToAddress(recipientAddress)).String() != "200" {
 		t.Fatal("Anvil restart lost persisted transfers")
 	}

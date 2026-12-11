@@ -32,6 +32,16 @@ import (
 	"github.com/islishude/etherview/internal/testcompose"
 )
 
+func freePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close() //nolint:errcheck
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
 // The ordinary Preview files own the topology/config; only the test's ports,
 // public origin, isolated compiler cache and eventual all-role command are overridden.
 func TestPreviewX402(t *testing.T) {
