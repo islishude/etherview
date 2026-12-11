@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/adraffy/go-ens-normalize v0.1.1
-	github.com/attestantio/go-eth2-client v0.30.3
+	github.com/attestantio/go-eth2-client v0.30.4
 	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.27
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.8
