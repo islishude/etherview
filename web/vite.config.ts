@@ -126,6 +126,7 @@ export default defineConfig({
               name: "ui-utils",
               test: /node_modules[\\/](?:class-variance-authority|clsx|tailwind-merge|@radix-ui[\\/](?:react-slot|react-compose-refs))(?:[\\/]|$)/,
               priority: 55,
+              entriesAware: true,
               includeDependenciesRecursively: false,
             },
             {
@@ -174,7 +175,9 @@ export default defineConfig({
             },
 
             {
+              // Keep top-up dependencies out of the initial wallet bundle.
               name: "web3-vendor",
+              entriesAware: true,
               test: /node_modules[\\/](?:viem|ox|abitype|@noble|@scure)(?:[\\/]|$)/,
               priority: 40,
             },
