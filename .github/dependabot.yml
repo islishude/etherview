@@ -54,6 +54,9 @@ updates:
 
   - package-ecosystem: uv
     directory: /compiler/vyper
+    # Historical compiler inputs must stay pinned for contract verification.
+    exclude-paths:
+      - "versions/**"
     schedule:
       interval: monthly
       day: monday

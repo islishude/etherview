@@ -10,7 +10,9 @@
 [Dependabot](../../.github/dependabot.yml) checks ordinary Go modules, pnpm
 workspaces, GitHub Actions, Dockerfiles and Compose manifests monthly. The uv
 job covers the tooling project in `compiler/vyper`, including `packaging` and
-its `uv.lock`. The dedicated Vyper workflow discovers new supported compiler
+its `uv.lock`. Dependabot excludes `compiler/vyper/versions/**` because contract
+verification relies on the exact dependencies pinned for each compiler version.
+The dedicated Vyper workflow discovers new supported compiler
 versions and prepares their application lock and reference fixtures. Historical
 compiler locks, Solidity fixtures and authenticated artifacts follow their
 compiler-specific procedures.
