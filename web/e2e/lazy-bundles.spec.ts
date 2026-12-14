@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
@@ -44,24 +44,29 @@ test("verified source and chart bundles load only when their views are opened", 
   expect(errors).toEqual([]);
 });
 
-for (const [entity, url] of [
+const entityRoutes = [
   ["Block", "/blocks/2"],
   ["Transaction", `/tx/0x${"a".repeat(64)}`],
   ["Address", `/address/0x${"1".repeat(40)}`],
   ["Token", `/token/0x${"01".repeat(20)}`],
   ["NFT", `/nft/0x${"02".repeat(20)}/1`],
-] as const) {
+] as const;
+
+for (const [entity, url] of entityRoutes) {
   test(`${entity} details load only their own entity route`, async ({ page }) => {
-    const scripts: string[] = [];
+    // Shared chunks can include several route names in their filenames.
+    const manifest = JSON.parse(
+      readFileSync(new URL("../dist/.vite/manifest.json", import.meta.url), "utf8"),
+    );
+    const entryPath = (name: string) => `/${manifest[`src/pages/${name}Page.tsx`].file}`;
+    const scripts = new Set<string>();
     page.on("request", (request) => {
-      if (request.resourceType() === "script") scripts.push(new URL(request.url()).pathname);
+      if (request.resourceType() === "script") scripts.add(new URL(request.url()).pathname);
     });
     await page.goto(url);
-    await expect.poll(() => scripts.some((path) => path.includes(`${entity}Page-`))).toBe(true);
-    for (const other of ["Block", "Transaction", "Address", "Token", "NFT"].filter(
-      (name) => name !== entity,
-    )) {
-      expect(scripts.some((path) => path.includes(`${other}Page-`))).toBe(false);
+    await expect.poll(() => scripts).toContain(entryPath(entity));
+    for (const [other] of entityRoutes) {
+      if (other !== entity) expect(scripts).not.toContain(entryPath(other));
     }
   });
 }
