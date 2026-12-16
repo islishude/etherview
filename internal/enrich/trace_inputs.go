@@ -23,6 +23,7 @@ type TraceInputCollector struct {
 	DB                    dbaccess.Database
 	Pool                  *ethrpc.Pool
 	ChainID               string
+	Trace, StateDiff      bool
 	Timeout, PollInterval time.Duration
 	Logger                *slog.Logger
 }
@@ -112,7 +113,14 @@ func (c *TraceInputCollector) CollectOne(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	q := dbgen.New(c.DB)
-	row, err := q.BlockInputClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain, []string{TraceStage.String(), StateDiffStage.String(), fullPrestateKind})
+	var kinds []string
+	if c.Trace {
+		kinds = append(kinds, TraceStage.String())
+	}
+	if c.StateDiff {
+		kinds = append(kinds, StateDiffStage.String(), fullPrestateKind)
+	}
+	row, err := q.BlockInputClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain, kinds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -156,10 +164,6 @@ func (c *TraceInputCollector) CollectOne(ctx context.Context) (bool, error) {
 
 const fullPrestateKind = "full_prestate@1"
 
-func prestateOptions(diff bool) map[string]any {
-	return map[string]any{"tracer": "prestateTracer", "tracerConfig": map[string]any{"diffMode": diff}}
-}
-
 func (c *TraceInputCollector) collectBlock(ctx context.Context, chain pgtype.Numeric, row dbgen.BlockInputClaimRow) (traceInput, error) {
 	input := traceInput{Calls: make(map[string][]byte)}
 	q := dbgen.New(c.DB)
@@ -171,8 +175,10 @@ func (c *TraceInputCollector) collectBlock(ctx context.Context, chain pgtype.Num
 			return input, e
 		}
 		ep, err = c.Pool.AcquireNamed(ethrpc.PurposeTrace, name)
+	} else if row.Kind == StateDiffStage.String() {
+		ep, err = c.Pool.AcquireFor(ethrpc.PurposeTrace, ethrpc.CapabilityStateDiff)
 	} else {
-		ep, err = c.Pool.Acquire(ethrpc.PurposeTrace)
+		ep, err = c.Pool.AcquireFor(ethrpc.PurposeTrace, ethrpc.CapabilityDebugTrace, ethrpc.CapabilityParityTrace)
 	}
 	if err != nil {
 		return input, Unavailable(errTraceRPCUnavailable)
@@ -192,11 +198,8 @@ func (c *TraceInputCollector) collectBlock(ctx context.Context, chain pgtype.Num
 		input.Source, err = collectCallTrace(ctx, caller, ep.Capabilities, hash, expected)
 	} else {
 		input.Source = "prestateTracer"
-		if ep.Capabilities.Status(ethrpc.CapabilityDebugTrace) == ethrpc.AvailabilityUnavailable {
-			return input, Unavailable(errStateDiffRPCAbsent)
-		}
 		var raw json.RawMessage
-		err = caller.CallContext(ctx, &raw, debugTraceBlockByHashMethod, hash, prestateOptions(row.Kind != fullPrestateKind))
+		err = caller.CallContext(ctx, &raw, debugTraceBlockByHashMethod, hash, ethrpc.PrestateOptions(row.Kind != fullPrestateKind))
 		if len(raw) > DefaultStateDiffLimits().MaxBlockPayloadBytes {
 			return input, Permanent(errors.New("state_diff_payload_limit"))
 		}

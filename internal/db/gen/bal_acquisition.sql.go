@@ -42,23 +42,25 @@ func (q *Queries) BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgt
 }
 
 const bALDemandFinish = `-- name: BALDemandFinish :execrows
-UPDATE bal_acquisitions SET code=$1,endpoint=$2,lease_until='-infinity'
-WHERE chain_id=$3::numeric AND block_number=$4::numeric AND block_hash=$5
-  AND code='pending' AND attempts=$6 AND generation=$7 AND lease_until>clock_timestamp()
+UPDATE bal_acquisitions SET observations=$1,code=$2,endpoint=$3,lease_until='-infinity'
+WHERE chain_id=$4::numeric AND block_number=$5::numeric AND block_hash=$6
+  AND code='pending' AND attempts=$7 AND generation=$8 AND lease_until>clock_timestamp()
 `
 
 type BALDemandFinishParams struct {
-	Code        string         `db:"code" json:"code"`
-	Endpoint    string         `db:"endpoint" json:"endpoint"`
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Attempts    int32          `db:"attempts" json:"attempts"`
-	Generation  int64          `db:"generation" json:"generation"`
+	Observations []byte         `db:"observations" json:"observations"`
+	Code         string         `db:"code" json:"code"`
+	Endpoint     string         `db:"endpoint" json:"endpoint"`
+	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber  pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash    []byte         `db:"block_hash" json:"block_hash"`
+	Attempts     int32          `db:"attempts" json:"attempts"`
+	Generation   int64          `db:"generation" json:"generation"`
 }
 
 func (q *Queries) BALDemandFinish(ctx context.Context, arg BALDemandFinishParams) (int64, error) {
 	result, err := q.db.Exec(ctx, bALDemandFinish,
+		arg.Observations,
 		arg.Code,
 		arg.Endpoint,
 		arg.ChainID,
@@ -74,13 +76,26 @@ func (q *Queries) BALDemandFinish(ctx context.Context, arg BALDemandFinishParams
 }
 
 const bALDemandSubmit = `-- name: BALDemandSubmit :one
-INSERT INTO bal_acquisitions(chain_id,block_number,block_hash,generation)
-VALUES($1::numeric,$2::numeric,$3,$4::bigint)
+INSERT INTO bal_acquisitions AS b(chain_id,block_number,block_hash,generation)
+SELECT $1::numeric,$2::numeric,$3::bytea,$4::bigint
+FROM durable_jobs owner
+WHERE owner.id=$5::bigint AND owner.chain_id=$1
+  AND owner.kind='enrichment' AND owner.stage='native_balance' AND owner.stage_version=2
+  AND owner.payload->>'block_hash'='0x'||encode($3::bytea,'hex')
+  AND owner.payload->>'block_number'=$2::numeric::text
+  AND owner.status='leased' AND owner.leased_generation=$4
+  AND owner.requested_generation=owner.leased_generation
+  AND owner.lease_token=$6::text AND owner.lease_expires_at>clock_timestamp()
+FOR SHARE OF owner
 ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET
-    code=CASE WHEN (bal_acquisitions.code IN ('invalid','unavailable') AND EXCLUDED.generation>bal_acquisitions.generation) OR (bal_acquisitions.code='ready' AND NOT EXISTS (SELECT 1 FROM native_balance_blocks n WHERE n.chain_id=EXCLUDED.chain_id AND n.block_number=EXCLUDED.block_number AND n.block_hash=EXCLUDED.block_hash)) THEN 'pending' ELSE bal_acquisitions.code END,
-    attempts=CASE WHEN (bal_acquisitions.code IN ('invalid','unavailable') AND EXCLUDED.generation>bal_acquisitions.generation) OR (bal_acquisitions.code='ready' AND NOT EXISTS (SELECT 1 FROM native_balance_blocks n WHERE n.chain_id=EXCLUDED.chain_id AND n.block_number=EXCLUDED.block_number AND n.block_hash=EXCLUDED.block_hash)) THEN 0 ELSE bal_acquisitions.attempts END,
-    generation=GREATEST(bal_acquisitions.generation,EXCLUDED.generation)
-RETURNING code
+    code=CASE WHEN EXCLUDED.generation>b.generation THEN 'pending' ELSE b.code END,
+    observations=CASE WHEN EXCLUDED.generation=b.generation THEN b.observations END,
+    attempts=CASE WHEN EXCLUDED.generation>b.generation THEN 0 ELSE b.attempts END,
+    endpoint=CASE WHEN EXCLUDED.generation>b.generation THEN '' ELSE b.endpoint END,
+    lease_until=CASE WHEN EXCLUDED.generation>b.generation THEN '-infinity' ELSE b.lease_until END,
+    generation=EXCLUDED.generation
+WHERE b.generation<=EXCLUDED.generation
+RETURNING code,observations
 `
 
 type BALDemandSubmitParams struct {
@@ -88,45 +103,25 @@ type BALDemandSubmitParams struct {
 	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
 	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
 	Generation  int64          `db:"generation" json:"generation"`
+	JobID       int64          `db:"job_id" json:"job_id"`
+	Token       string         `db:"token" json:"token"`
 }
 
-func (q *Queries) BALDemandSubmit(ctx context.Context, arg BALDemandSubmitParams) (string, error) {
+type BALDemandSubmitRow struct {
+	Code         string `db:"code" json:"code"`
+	Observations []byte `db:"observations" json:"observations"`
+}
+
+func (q *Queries) BALDemandSubmit(ctx context.Context, arg BALDemandSubmitParams) (BALDemandSubmitRow, error) {
 	row := q.db.QueryRow(ctx, bALDemandSubmit,
 		arg.ChainID,
 		arg.BlockNumber,
 		arg.BlockHash,
 		arg.Generation,
+		arg.JobID,
+		arg.Token,
 	)
-	var code string
-	err := row.Scan(&code)
-	return code, err
-}
-
-const bALStoreAcquiredBody = `-- name: BALStoreAcquiredBody :execrows
-INSERT INTO native_balance_blocks(chain_id,block_number,block_hash,method,raw,canonical)
-VALUES($1::numeric,$2::numeric,$3,$4,$5::jsonb,false)
-ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET raw=native_balance_blocks.raw
-WHERE native_balance_blocks.raw=EXCLUDED.raw AND native_balance_blocks.method=EXCLUDED.method
-`
-
-type BALStoreAcquiredBodyParams struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Method      string         `db:"method" json:"method"`
-	Raw         []byte         `db:"raw" json:"raw"`
-}
-
-func (q *Queries) BALStoreAcquiredBody(ctx context.Context, arg BALStoreAcquiredBodyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, bALStoreAcquiredBody,
-		arg.ChainID,
-		arg.BlockNumber,
-		arg.BlockHash,
-		arg.Method,
-		arg.Raw,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i BALDemandSubmitRow
+	err := row.Scan(&i.Code, &i.Observations)
+	return i, err
 }

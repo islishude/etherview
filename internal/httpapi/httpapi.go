@@ -151,6 +151,8 @@ type Options struct {
 	DelegationHistory     DelegationHistoryReader
 	Genesis               GenesisReader
 	Catalog               catalog.Reader
+	BalanceHistory        publicquery.HistoricalBalanceReader
+	ObserveBalanceHistory func(string)
 	NativeTransfers       publicquery.NativeTransferReader
 	UserOperations        UserOperationReader
 	Analytics             AnalyticsReader
@@ -202,6 +204,8 @@ type Handler struct {
 	delegationHistory     DelegationHistoryReader
 	genesis               GenesisReader
 	catalog               catalog.Reader
+	balanceHistory        publicquery.HistoricalBalanceReader
+	observeBalanceHistory func(string)
 	nativeTransfersReader publicquery.NativeTransferReader
 	userOperations        UserOperationReader
 	analytics             AnalyticsReader
@@ -277,6 +281,8 @@ func New(options Options) (*Handler, error) {
 		catalog:               options.Catalog,
 		defi:                  options.DeFi,
 		userOperations:        options.UserOperations,
+		balanceHistory:        options.BalanceHistory,
+		observeBalanceHistory: options.ObserveBalanceHistory,
 		nativeTransfersReader: options.NativeTransfers,
 		analytics:             options.Analytics,
 		web:                   options.Web,

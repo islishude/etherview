@@ -16,13 +16,12 @@ func transientRPCProbe(err error) bool {
 }
 
 type rpcRecovery struct {
-	recovered  func(context.Context, ethrpc.Endpoint) error
-	pool       *ethrpc.Pool
-	pending    []ethrpc.Endpoint
-	expected   ethrpc.ChainIdentity
-	startBlock uint64
-	timeout    time.Duration
-	logger     *slog.Logger
+	recovered func(context.Context, ethrpc.Endpoint) error
+	pool      *ethrpc.Pool
+	pending   []ethrpc.Endpoint
+	options   ethrpc.ProbeOptions
+	timeout   time.Duration
+	logger    *slog.Logger
 }
 
 func (*rpcRecovery) Name() string { return "rpc-recovery" }
@@ -50,7 +49,7 @@ func (r *rpcRecovery) runOnce(ctx context.Context) error {
 			timeout = 20 * time.Second
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, timeout)
-		report, err := ethrpc.ProbeEndpoint(probeCtx, &endpoint, ethrpc.ProbeOptions{Expected: &r.expected, StartBlock: r.startBlock})
+		report, err := ethrpc.ProbeEndpoint(probeCtx, &endpoint, r.options)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {

@@ -35,6 +35,23 @@ Allowed plan states are `planned`, `in_progress`, `blocked`, `done`, and
 
 ## Current Work
 
+[Native Balance Index V2](docs/architecture/native-balances.md) provides
+PostgreSQL-only historical ETH balances at fully covered canonical blocks,
+including after BAL expiry. M1–M7 passed local acceptance. The final
+Reth Preview run matched all 480 offline queries across both layouts.
+The [acceptance evidence](docs/plans/P30-contract-verification.md#evidence)
+records the ranges, source transitions and Mainnet sample limits.
+
+| Step | Owner                                                                          | Outcome                                                                |
+| ---- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| M1   | [P20-T36](docs/plans/P20-enrichment.md#balance-implementation)                 | Independent State Diff scheduling and direct dependencies              |
+| M2   | [P20-T37](docs/plans/P20-enrichment.md#balance-implementation)                 | Fresh schema and temporary authenticated BAL projections               |
+| M3   | [P20-T38](docs/plans/P20-enrichment.md#balance-implementation)                 | Independent per-block computation, including historical fallback       |
+| M4   | [P20-T39](docs/plans/P20-enrichment.md#balance-implementation)                 | Atomic publication, continuous coverage, refresh and invalidation      |
+| M5   | [P40-T37](docs/plans/P40-api.md#historical-balance-implementation)             | Database-only historical API and address-level proofs                  |
+| M6   | [P30-T160](docs/plans/P30-contract-verification.md#balance-operations)         | Coverage reporting, metrics and bounded gap repair                     |
+| M7   | [P30-T161](docs/plans/P30-contract-verification.md#offline-balance-acceptance) | Independent reference comparison with RPC disconnected in both layouts |
+
 P30-T159 delivers custom-chain manifest examples and six-protocol Preview
 assets, with the complete tool catalog passing all/split acceptance on Reth
 v2.11.0. Real-protocol acceptance remains separate in P30-T158.
@@ -45,9 +62,8 @@ DeFi indexing, API and browsing are implemented in P20-T35, P40-T36 and
 P50-T90. P30-T158 retains real-contract production all/split and live deployment
 acceptance. See [DeFi positions](docs/architecture/overview.md#defi-positions).
 
-P20-T34 delivers header-gated BAL native balances. P30-T157 replaces the
-primary Preview execution client with Reth; both have completed isolated
-PostgreSQL and real-node all/split acceptance.
+The V2 fresh schema supersedes the original P20-T34 BAL index. P30-T157
+provides the Reth Preview client used in offline acceptance.
 
 P60-T31 extends administrator management with a default user-count/billing
 overview, address-only user identity and search, and empty-list pagination.

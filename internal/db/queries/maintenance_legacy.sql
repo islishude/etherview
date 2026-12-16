@@ -1,7 +1,7 @@
 -- name: MaintenanceLegacyClaimCandidates :many
 SELECT request.id, request.chain_id::text, request.operation, request.stage,
        request.from_block::text, request.to_block::text,
-       request.allow_finalized, request.reason, request.status,
+       request.allow_finalized, request.only_missing, request.reason, request.status,
        finality.finalized_number,
        CASE request.status WHEN 'queued' THEN 0 ELSE 1 END AS status_rank,
        request.requested_at

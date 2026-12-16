@@ -74,9 +74,10 @@ conservative address fallback path.
 The baseline includes transaction execution-code rows and the current
 `state_diff@3` witness. It creates no historical coverage or replay workload.
 Run `reindex --stage state_diff` for the chosen canonical range and
-wait for `state_diff@3`. Its completion requests `trace@4`; after Trace
-publishes, wait for `proxy@2` and then `abi@5`, then rebuild and verify the
-affected coverage range. Operators must not substitute block-end or `latest`
+wait for `state_diff@3`. Its completion wakes dependent native balance work
+and directly updates the relevant Trace, Proxy and ABI consumers. For complete
+proxy history, enable Trace too and wait for `trace@4`, `proxy@2` and `abi@5`.
+Then rebuild and verify the affected coverage range. Operators must not substitute block-end or `latest`
 code for unavailable transaction prestate.
 
 The baseline also includes partitioned ABI-owned effective execution identities

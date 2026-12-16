@@ -106,6 +106,12 @@
   `runtime-e2e-diagnostics-<run-id>-<attempt>` for seven days. Developers
   should continue to use `make test-runtime-e2e`, which rebuilds the current
   working tree first.
+  `TestProductionTraceAndStateDiffModes` runs each layout with all four
+  Trace/State Diff configurations. The ordinary Anvil fixture verifies
+  both historical selectors during an RPC outage and rejects a detached
+  hash. Its funded addresses have a post-Genesis setup, so independent
+  comparisons begin at block 1. [Reth Preview](chain-data.md#amsterdam-acceptance)
+  exercises the verified Genesis baseline as well.
   Verification, Sourcify, and pricing stay disabled because they require
   separately approved compiler or external-service boundaries.
   Preview metadata has a [separate acceptance gate](../../preview/docs/testing.md#metadata-gate).

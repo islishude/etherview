@@ -69,6 +69,14 @@ func TestPublicationReplayAndRenewConcurrent(t *testing.T) {
 			if err := queue.Finish(ctx, next, enrich.StageResult{State: enrich.ResultUnavailable, Error: "fixture unavailable"}); err != nil {
 				t.Fatal(err)
 			}
+			if stage == enrich.NativeBalanceStage {
+				// A terminal attempt is diagnostic only. It cannot supply coverage.
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM current_block_stage_results WHERE durable_job_id=$1
+					AND job_generation=2 AND state='unavailable' AND last_error='fixture unavailable'`, 1, next.Job.ID)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM published_block_stage_results WHERE durable_job_id=$1`, 0, next.Job.ID)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM block_journals WHERE durable_job_id=$1`, 0, next.Job.ID)
+				return
+			}
 			assertPublishedTerminalNoJournal(t, ctx, db, next.Job.ID, 2, enrich.ResultUnavailable, "fixture unavailable")
 		})
 	}

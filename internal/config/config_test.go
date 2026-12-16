@@ -857,6 +857,22 @@ func TestSourcifyEnvironmentOverrides(t *testing.T) {
 	}
 }
 
+func TestStateDiffConfigurationIsIndependent(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	if cfg.Features.StateDiff {
+		t.Fatal("State Diff must be opt-in")
+	}
+	if err := applyEnvironment(&cfg, func(name string) (string, bool) {
+		return "true", name == "ETHERVIEW_FEATURE_STATE_DIFF"
+	}, os.ReadFile); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Features.StateDiff || cfg.Features.Trace {
+		t.Fatalf("features = %+v", cfg.Features)
+	}
+}
+
 func TestProxyDetectionFamilyFeaturesAndEnvironment(t *testing.T) {
 	t.Parallel()
 	cfg := Default()

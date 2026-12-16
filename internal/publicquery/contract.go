@@ -46,6 +46,7 @@ func (err *CapabilityUnavailableError) Valid() bool {
 }
 
 type StatusSnapshot struct {
+	NativeBalance       gen.NativeBalanceCoverage
 	Consensus           *gen.ConsensusOverview
 	LatestBlock         uint64
 	IndexedBlock        uint64

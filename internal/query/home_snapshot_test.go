@@ -22,8 +22,8 @@ func TestHomeSnapshotUsesOneTransactionAndReturnsBoundedCanonicalActivity(t *tes
 		},
 		queryExpectation{
 			contains: "configuration.configured_start AS configured_start",
-			columns:  columns(10), rows: [][]any{{
-				"0", "2", tipHash, "2", tipHash, "2", tipHash, "1", "0", nil,
+			columns:  columns(17), rows: [][]any{{
+				"0", "2", tipHash, "2", tipHash, "2", tipHash, "1", "0", nil, nil, false, "", "", false, "", "0",
 			}},
 		},
 		queryExpectation{
@@ -80,8 +80,8 @@ func TestHomeSnapshotSupportsEmptyChainWithoutRuntimeEvents(t *testing.T) {
 		},
 		queryExpectation{
 			contains: "configuration.configured_start AS configured_start",
-			columns:  columns(10), rows: [][]any{{
-				"0", nil, nil, nil, nil, nil, nil, nil, nil, nil,
+			columns:  columns(17), rows: [][]any{{
+				"0", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, false, "", "", false, "", "0",
 			}},
 		},
 		queryExpectation{

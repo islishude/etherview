@@ -23,7 +23,7 @@ func needsRPC(roles map[components.Role]bool) bool {
 
 func roleUsesNATSWake(role components.Role, cfg config.Config) bool {
 	return role == components.RoleVerification && cfg.Features.Verification || role == components.RoleAPI || role == components.RoleSync || role == components.RoleEnrich ||
-		role == components.RoleTrace && cfg.Features.Trace
+		role == components.RoleTrace && (cfg.Features.Trace || cfg.Features.StateDiff)
 }
 
 func rolesUseNATSWake(roles []components.Role, cfg config.Config) bool {

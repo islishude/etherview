@@ -1129,6 +1129,37 @@ paths:
                 $ref: "#/components/schemas/AddressResponse"
         default:
           $ref: "#/components/responses/Error"
+  /addresses/{address}/balance:
+    get:
+      operationId: getAddressBalance
+      tags: [addresses, state]
+      description: |
+        Read the canonical block-end ETH balance in Wei from the local index.
+        Supply exactly one selector once. Missing, duplicate, ambiguous or
+        malformed selectors return 422. Unknown and orphan blocks return 404.
+        A pending input returns 503 not_ready. Other unavailable proofs return
+        503 capability_unavailable with details.code balance_baseline_missing,
+        balance_coverage_incomplete or balance_integrity_conflict.
+      parameters:
+        - $ref: "#/components/parameters/Address"
+        - name: block_number
+          in: query
+          description: Canonical unsigned decimal uint64 including zero.
+          schema:
+            $ref: "#/components/schemas/Quantity"
+        - name: block_hash
+          in: query
+          schema:
+            $ref: "#/components/schemas/Hash"
+      responses:
+        "200":
+          description: Balance and exact canonical identity in one database snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoricalBalanceResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /addresses/{address}/delegations:
     get:
       operationId: listAddressDelegations
@@ -3831,7 +3862,10 @@ components:
           description: Current gap-free core indexing readiness.
         trace:
           $ref: "#/components/schemas/StageState"
-          description: Published trace@3 state for the exact current canonical indexed block, not a claim of gap-free historical Trace coverage.
+          description: Published trace@4 state for the exact current canonical indexed block, not a claim of gap-free historical Trace coverage.
+        state_diff:
+          $ref: "#/components/schemas/StageState"
+          description: Independent state difference capability.
         metadata:
           $ref: "#/components/schemas/StageState"
         state:
@@ -3879,10 +3913,53 @@ components:
           $ref: "#/components/schemas/Quantity"
         coverage_end:
           $ref: "#/components/schemas/Quantity"
+    NativeBalanceCoverage:
+      type: object
+      additionalProperties: false
+      required:
+        - genesis_complete
+        - indexed_through
+        - highest_indexed_block
+        - coverage_complete
+        - first_gap
+        - gap_ranges
+      properties:
+        genesis_complete:
+          type: boolean
+        indexed_through:
+          description: Highest contiguous height from authenticated Genesis, null without Genesis.
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Quantity"
+        highest_indexed_block:
+          description: Highest covered ordinary block, null before the first publication.
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Quantity"
+        coverage_complete:
+          description: Genesis and all ordinary blocks through the local canonical tip are covered.
+          type: boolean
+        first_gap:
+          description: First missing ordinary block through the local tip, null without gaps.
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Quantity"
+        gap_ranges:
+          $ref: "#/components/schemas/Quantity"
+          description: Number of disjoint missing ordinary block ranges.
     Status:
       type: object
       required:
-        [chain_id, core_ready, latest_block, indexed_block, backfill_complete, lag, completeness]
+        [
+          chain_id,
+          core_ready,
+          latest_block,
+          indexed_block,
+          backfill_complete,
+          lag,
+          completeness,
+          native_balance,
+        ]
       properties:
         consensus:
           $ref: "#/components/schemas/ConsensusOverview"
@@ -3909,6 +3986,8 @@ components:
           $ref: "#/components/schemas/Quantity"
         completeness:
           $ref: "#/components/schemas/Completeness"
+        native_balance:
+          $ref: "#/components/schemas/NativeBalanceCoverage"
         names:
           type: array
           maxItems: 1
@@ -8569,6 +8648,30 @@ components:
             $ref: "#/components/schemas/PendingTransaction"
         meta:
           $ref: "#/components/schemas/PendingMeta"
+    HistoricalBalance:
+      type: object
+      additionalProperties: false
+      required: [chain_id, address, block_number, block_hash, balance]
+      properties:
+        chain_id:
+          $ref: "#/components/schemas/Quantity"
+        address:
+          $ref: "#/components/schemas/Address"
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        balance:
+          $ref: "#/components/schemas/Quantity"
+    HistoricalBalanceResponse:
+      type: object
+      additionalProperties: false
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/HistoricalBalance"
+        meta:
+          $ref: "#/components/schemas/Meta"
     AddressResponse:
       type: object
       required: [data, meta]

@@ -28,6 +28,7 @@ complete relevant history. NFT metadata retains its own refresh boundary.
 
 ## References
 
+- [Native Balance Index V2](../architecture/native-balances.md)
 - [Architecture](../architecture/overview.md)
 - [Testing](../testing.md)
 
@@ -52,10 +53,127 @@ complete relevant history. NFT metadata retains its own refresh boundary.
 | P20-T27 | done   | P10, P20-T01                   | Current-chain ENS v1/v2 core-backed discovery, lifecycle/recovery, independent resolution and registration profiles, canonical name directory and event-time operation history | Pinned protocol fixtures, coverage/expiry/lease/publication fences and PostgreSQL race; separate runtime/Mainnet evidence in P30 |
 | P20-T33 | done   | P20-T06                        | Incremental analytics source/hour completeness, constant-work idle progress and bounded reconciliation                                                                         | Publication/reorg/replay, PostgreSQL concurrency and representative query plans                                                  |
 | P20-T35 | done   | P10, P20-T09                   | Current-chain DeFi deployment identity, autonomous discovery, six protocol adapters and exact lease-fenced publications                                                        | Protocol arithmetic, coverage, restart, reorg and PostgreSQL race tests                                                          |
+| P20-T36 | done   | P20-T05, P20-T11               | M1 Independent State Diff configuration, inputs and consumers                                                                                                                  | C01–C08 including all/split parity                                                                                               |
+| P20-T37 | done   | P20-T36, P20-T34               | M2 Fresh balance schema and temporary BAL handoff                                                                                                                              | A01–A10 including restart and stale claims                                                                                       |
+| P20-T38 | done   | P20-T37                        | M3 Block-local native balances from BAL, State Diff or protocol changes                                                                                                        | B01–B18 including independent reference results                                                                                  |
+| P20-T39 | done   | P20-T38, P20-T01               | M4 Effective native_balance@2 publication and refresh without coverage loss                                                                                                    | D01–D18 including PostgreSQL race and reorg                                                                                      |
 
 ## Acceptance
 
-- [x] Header-gated BAL balances authenticate the full commitment, retain exact
+### Balance implementation
+
+The [V2 contract](../architecture/native-balances.md) supersedes V1 at rollout.
+The approved schema and publication contract allow parallel implementation.
+Accept M1–M4 in order, with integration evidence for each handoff. Keep M2–M4
+together for deployment so an incomplete publisher never serves the new schema.
+The A–F case IDs below and in P40/P30 are acceptance cases, distinct from
+the D1–D24 design decisions. Record each result or outstanding limit with its
+owning milestone. The existing P20-T34 evidence applies only to V1.
+
+1. **M1 / P20-T36.** Split feature flags, environment mapping, capability
+   persistence and recovery probes. Update `internal/app` dispatch, sync/trace
+   builders, claim filters, NATS subscriptions, idle roles and independent
+   manifest. Adjust `internal/enrich/trace_inputs.go`, direct consumer replay
+   and evidence withdrawal. Set explicit flags in deployments and E2E profiles
+   that use State Diff. Verify startup, shutdown, readiness and work actually
+   executed in both layouts, including disabled and downgraded capabilities.
+2. **M2 / P20-T37.** Update the fresh baseline in `internal/store/migrations`
+   (runtime 0002, balances 0014, bindings 0017, browsing 0018, inputs 0020).
+   Change `partition.go`, `core_write.sql`, `store_static.sql`, `journal.go`
+   and `bal_acquisition.sql` together. Remove the V1 body/change lifecycle.
+   Share the bounded 52-byte codec below Sync and Enrich. Keep BAL validation
+   in `internal/ethrpc` and handoff in `internal/syncer/bal_acquisition.go`.
+   Exercise `TestAcquisitionRejectsMismatchedStoredBlock` and real partitions.
+3. **M3 / P20-T38.** Implement source selection in `native_balance_processor.go`,
+   projection and protocol handling in `internal/enrich`. Add typed SQL to
+   `internal/db/queries/native_balances.sql` and `stage_state_inputs.sql`.
+   Extend `internal/chaininput/session.go` and `internal/syncer/state_inputs.go`.
+   Reuse published `state_diff@3`, existing block-item failure tests and
+   independent exact RPC fixtures. Check plans for representative block sizes.
+4. **M4 / P20-T39.** Wire `native_balance@2` through stage contracts, readers,
+   queue, publication, journal and all coverage paths. Implement the
+   [transaction and invalidation rules](../architecture/native-balances.md#publication-state-machine)
+   in `internal/enrich` and PostgreSQL. Extend `internal/integration/native_balance_test.go`
+   and `replay_generation_test.go` with deterministic concurrent sessions.
+   Replace V1 assumptions about retained raw replay and immediate loss on
+   ordinary refresh. Preserve immediate withdrawal tests for actual invalidation.
+
+Run focused Go and managed PostgreSQL race tests first. Regenerate sqlc outputs
+from query sources. Apply `make generate-check`, `make lint-go`, `make test`,
+`make test-race`, `make test-integration`, `make test-integration-race` and
+`make test-schema-e2e` as applicable. Run `make test-runtime-e2e` for role
+changes and every affected overlay per [runtime gates](../testing/runtime.md).
+Retain exact commands, inputs, observed results and limits in Evidence.
+
+#### M1 configuration and roles
+
+- [x] C01 Both features enabled dispatch and consume both stages.
+- [x] C02 Trace alone produces call trees without State Diff or full prestate jobs.
+- [x] C03 State Diff alone indexes pre-BAL history without call tree requests.
+- [x] C04 Both off leave trace inputs idle and BAL processing operational.
+- [x] C05 Disabling new State Diff work retains earlier valid publications and balances.
+- [x] C06 A Parity-only endpoint never reports working State Diff capability.
+- [x] C07 With Trace off, relevant State Diff completion and withdrawal reach Proxy and ABI. Partial evidence cannot prove full history.
+- [x] C08 All four configurations match in all/split roles, including manifest, claim filters, wake, readiness, shutdown and data.
+
+#### M2 storage and input
+
+- [x] A01 A fresh schema has the expected keys, constraints and partition lifecycle. No retired tables or indexes remain.
+- [x] A02 Import real authenticated BAL data and verify no raw body survives in PostgreSQL, including job and input payloads.
+- [x] A03 Several changes for one address produce exactly one block-end value.
+- [x] A04 A decrease and reversal in different transactions retain the address at its original balance.
+- [x] A05 Reads and nonce, code or storage-only changes produce no balance member.
+- [x] A06 Zero and maximum uint256 round-trip without precision loss.
+- [x] A07 Truncated, duplicate, unordered or oversized projections fail without publication. Empty ready and missing input stay distinct.
+- [x] A08 Restart between Sync completion and Enrich consumption preserves the exact pending projection.
+- [x] A09 Successful commit removes the handoff atomically. A rolled-back publication cannot consume it.
+- [x] A10 A mismatched block or late collector with an old claim or generation cannot overwrite the new handoff.
+
+#### M3 block calculation
+
+- [x] B01 Valid raw and JSON BALs win over available State Diff and authenticate against the header.
+- [x] B02 Pruned or null BAL after endpoint selection automatically uses State Diff for a transaction block.
+- [x] B03 Unsupported methods and exhausted bounded transport retries permit fallback without changing block hash.
+- [x] B04 A pre-Amsterdam header causes no BAL call or capability probe.
+- [x] B05 Invalid commitment or malformed BAL fails visibly even with complete State Diff.
+- [x] B06 Published State Diff is reused with zero duplicate trace requests.
+- [x] B07 Pending State Diff releases the lease without spending failure attempts or repeating BAL acquisition.
+- [x] B08 Partial, failed, truncated, misordered or wrong-hash transaction results cannot establish coverage.
+- [x] B09 Compare transfers, gas on success and revert, internal calls, creation and deletion with independent balances. Omitted unchanged fields never imply deletion.
+- [x] B10 Multiple withdrawals to one address sum exactly in Wei and yield one member.
+- [x] B11 Transaction plus withdrawal includes the credit once, including the exact end-value path.
+- [x] B12 A withdrawal-only address uses exact current-hash evidence. A missing required read blocks the whole set.
+- [x] B13 PoW miner and uncle beneficiaries, including overlaps, match independent block-end RPC.
+- [x] B14 A known empty block with no rewards or transfers yields full coverage and zero rows without tracing.
+- [x] B15 Exercise the Mainnet DAO transition against known evidence. Unknown or incomplete protocol rules leave a gap.
+- [x] B16 Remove parent observations and coverage and deny parent state reads. The same child result must still publish.
+- [x] B17 Forward, reverse, shuffled and concurrent builds agree on membership and balances.
+- [x] B18 For the same real blocks compare independent BAL and State Diff builds in both directions, including all addresses and final values.
+
+#### M4 publication and replay
+
+- [x] D01 Observations, reference, effective journal, ledger, result, job and coverage become visible in one commit.
+- [x] D02 Expired or incorrect lease tokens cannot publish or withdraw evidence.
+- [x] D03 A newer generation supersedes an active worker and rolls back every candidate write.
+- [x] D04 Pause an ordinary refresh and continuously read the previous effective generation and coverage.
+- [x] D05 Fail the refresh after BAL expiry with no usable diff. Keep the old result readable.
+- [x] D06 Successful replacement exposes only the complete old or new set, with no coverage gap.
+- [x] D07 Repeated failed generations and lease exhaustion retain the last valid result.
+- [x] D08 Replacing State Diff with matching BAL removes the old dependency.
+- [x] D09 Matching State Diff verification retains the BAL pointer and journal. Reject fabricated verification without that proof.
+- [x] D10 Withdraw an exact State Diff generation and observe removal of dependent coverage in the same transaction.
+- [x] D11 Rebuilding State Diff cannot revoke an independent BAL publication.
+- [x] D12 A value conflict commits failure and quarantine together. Disputed RPC evidence cannot answer, unrelated evidence survives, ordinary retries cannot clear it.
+- [x] D13 Extra or missing addresses, including equal-size unequal sets, trigger conflict. RPC-only addresses do not count.
+- [x] D14 Reorg during refresh immediately hides the old branch, retains orphan facts and fences the stale worker.
+- [x] D15 Same-hash reattachment requires a new completed attachment and publication.
+- [x] D16 Remove a journal or break a required publication identity and verify loss of coverage even with raw rows present.
+- [x] D17 Stop before commit and verify no partial output. Retry after ambiguous completion must not double publish.
+- [x] D18 Race upstream replay, refresh and matching exact saves. Verify lock ordering, intact independent evidence, no stale success and no unhandled deadlock.
+
+### Previously accepted enrichment
+
+- [x] P20-T34 (`native_balance@1`) header-gated BAL balances authenticate the full commitment, retain exact
       changes and require continuous publication coverage; request-driven exact
       RPC baselines, replay, reorg and all/split parity pass.
 
@@ -94,6 +212,72 @@ Full directory coverage remains separately reported deployment progress; P70
 retains its release security, capacity, recovery and other existing gates.
 
 ## Evidence
+
+### Native balances, 2026-12-17
+
+The cross-module gate `VITEST_MAX_WORKERS=3 GOMAXPROCS=5 make check` passed
+with 1,044 web tests, Go unit and race suites, generated sources, deployment
+and security checks. `pnpm audit --audit-level=high` reported two moderate
+advisories. `make lint-go` passed again after the fixture changes.
+`make test-hardhat3-e2e` and `make test-foundry-e2e` passed in both layouts
+with the shared overlay and dedicated local image tags.
+
+The full managed integration run reached its 15-minute package limit.
+Using disposable PostgreSQL 19 databases with the repository's four-shard
+split, `make test-integration` and `make test-integration-race` each passed
+all four shards (`INTEGRATION_SHARDS=4`, `INTEGRATION_SHARD=1…4`). Each
+suite logged 662 top-level passes. The managed deadlock child, dynamic
+Vyper matrix and rendered Helm helper skip outside their own harnesses.
+The first runs exposed missing Proxy replay in ABI tests, a terminal
+publication assertion using the wrong view and a late ENS fixture that
+lost its earlier canonical hash. Those regressions were fixed and rerun.
+After isolated connection and scheduling failures, the affected shards
+were repeated in full without changing timeouts.
+
+- P20-T36 (C01–C08). `TestProductionTraceAndStateDiffModes` passed both
+  production layouts with all four feature combinations. It checks actual
+  inputs, publications and retained balances through restarts. Independent
+  capability and routing checks passed in `go test -race ./internal/app
+  ./internal/config ./internal/ethrpc ./internal/enrich`. Managed PostgreSQL
+  race tests included `TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots`
+  with and without Trace, block-item failure and complete prestate.
+- P20-T37 (A01–A10). `make IMAGE=etherview:native-balance-v2 test-schema-e2e`
+  passed. `TestPostgresPartitionLifecycle*` passed under `-race`.
+  `go test ./internal/balanceprojection ./internal/ethrpc` exercised malformed
+  and empty handoffs, exact uint256 boundaries and authenticated Reth inputs.
+  `TestAcquisitionRejectsMismatchedStoredBlock`, `TestNativeBalanceFencedRefresh`
+  and `TestNativeBalancePublicationCoverageReplayAndReorg` checked restart,
+  expiry, rollback, cleanup, commitment-only retention and orphan membership.
+- P20-T38 (B01–B18). `TestNativeBalanceGethFallbackAndBAL` used five consecutive
+  Geth 1.17.11 Amsterdam blocks, captured BAL, transaction receipts, both
+  prestate modes and independent exact values. The reverse, forward and
+  shuffled concurrent builds agreed on every member and amount. The fixture
+  covers transfers, creation, failed execution, self-destruction and an
+  internal call. The null response simulates pruning. `TestNativeBalanceProtocolExactInputs`
+  exercised real Mainnet issuance, grouped withdrawals and missing reads.
+  `TestNativeBalanceTransactionBoundaries`, `TestNativeBalanceProtocolCredits`,
+  `TestNativeBalanceMainnetDAO` and State Diff normalization and budget
+  regressions cover cancellation, zero, omitted fields, null input, order,
+  identity and overflow. The acquisition regression covers unsupported methods,
+  exhausted transport retries and an invalid BAL with a complete alternative.
+  See [Mainnet samples](../reviews/native-balance-mainnet-samples.md).
+- P20-T39 (D01–D18). `go test -race -tags integration ./internal/integration
+  -run 'Test(NativeBalance|HistoricalNativeBalance|AcquisitionRejectsMismatchedStoredBlock)'`
+  against disposable PostgreSQL 19 covered lease loss with an output barrier,
+  supersession, delayed collectors, wrong tokens, failed refresh, exhausted
+  attempts, equal-size membership differences, exact conflicts, quarantine,
+  explicit repair and concurrent exact save, replay and BAL replacement.
+  The focused race rerun added repeated disputes during incomplete repair,
+  stale requeue after a newer dependency was installed, and State Diff
+  publication between the balance worker's read and its terminal commit.
+  `TestPublicationReplayAndRenewConcurrent` checks unavailable attempts
+  against the current result and their absence from effective publications.
+  Reattachment dispatch takes producer locks before consumers.
+  Verification fails without its retained journal. Removing the source takes
+  out only dependent coverage. Reattaching the old hash requires republication.
+  `go test -race ./internal/enrich` covers ambiguous commits through the shared
+  atomic publisher. Evidence describes local fixtures and separate checks,
+  not a full production backfill.
 
 P20-T34 completed locally on 2026-11-12 in the working tree based on `ddacb5a5`.
 BAL/state regressions and `make test-integration-race` passed, including partition

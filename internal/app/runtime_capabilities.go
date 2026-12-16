@@ -13,12 +13,16 @@ import (
 )
 
 func configuredCompleteness(cfg config.Config, rpcBuild *RPCBuild) gen.Completeness {
-	trace := gen.StageStateUnavailable
-	if cfg.Features.Trace && (rpcBuild == nil || traceRPCAvailable(rpcBuild.Pool)) {
-		trace = gen.StageStatePending
+	trace := configuredStageState(cfg.Features.Trace)
+	if cfg.Features.Trace && rpcBuild != nil && rpcCapability(cfg, rpcBuild, ethrpc.PurposeTrace, ethrpc.CapabilityDebugTrace, ethrpc.CapabilityParityTrace) == gen.StageStateUnavailable {
+		trace = gen.StageStateUnavailable
+	}
+	diff := configuredStageState(cfg.Features.StateDiff)
+	if stateDiffCapability(cfg, rpcBuild) == gen.StageStateUnavailable {
+		diff = gen.StageStateUnavailable
 	}
 	return gen.Completeness{
-		Core: gen.StageStateComplete, Trace: trace,
+		Core: gen.StageStateComplete, Trace: trace, StateDiff: &diff,
 		Metadata:       configuredStageState(cfg.Features.NFTMetadata),
 		State:          historicalStateCompleteness(cfg, rpcBuild),
 		UserOperations: configuredStageState(cfg.Features.UserOperations),
@@ -36,49 +40,35 @@ func historicalStateCompleteness(cfg config.Config, rpcBuild *RPCBuild) gen.Stag
 	if !cfg.Features.HistoricalState {
 		return gen.StageStateUnavailable
 	}
+	return rpcCapability(cfg, rpcBuild, ethrpc.PurposeState, ethrpc.CapabilityHistoricalState)
+}
+
+func stateDiffCapability(cfg config.Config, rpcBuild *RPCBuild) gen.StageState {
+	if !cfg.Features.StateDiff {
+		return gen.StageStateUnavailable
+	}
+	return rpcCapability(cfg, rpcBuild, ethrpc.PurposeTrace, ethrpc.CapabilityStateDiff)
+}
+
+func rpcCapability(cfg config.Config, rpcBuild *RPCBuild, purpose ethrpc.Purpose, capabilities ...string) gen.StageState {
 	if rpcBuild == nil {
 		return gen.StageStatePending
 	}
-	stateEndpoint := false
-	unknown := false
+	state := gen.StageStateUnavailable
 	for _, endpoint := range cfg.RPC.Endpoints {
-		if !rpcPurposes(endpoint.Purposes)[ethrpc.PurposeState] {
+		if !rpcPurposes(endpoint.Purposes)[purpose] {
 			continue
 		}
-		stateEndpoint = true
-		report, exists := rpcBuild.Reports[endpoint.Name]
-		if !exists {
-			unknown = true
-			continue
-		}
-		switch report.Status(ethrpc.CapabilityHistoricalState) {
-		case ethrpc.AvailabilityAvailable:
-			return gen.StageStateComplete
-		case ethrpc.AvailabilityUnknown:
-			unknown = true
+		for _, capability := range capabilities {
+			switch rpcBuild.Reports[endpoint.Name].Status(capability) {
+			case ethrpc.AvailabilityAvailable:
+				return gen.StageStateComplete
+			case ethrpc.AvailabilityUnknown:
+				state = gen.StageStatePending
+			}
 		}
 	}
-	if stateEndpoint && unknown {
-		return gen.StageStatePending
-	}
-	return gen.StageStateUnavailable
-}
-
-func traceRPCAvailable(pool *ethrpc.Pool) bool {
-	if pool == nil {
-		return false
-	}
-	for range pool.Names(ethrpc.PurposeTrace) {
-		endpoint, err := pool.Acquire(ethrpc.PurposeTrace)
-		if err != nil {
-			return false
-		}
-		if endpoint.Capabilities.Status(ethrpc.CapabilityDebugTrace) != ethrpc.AvailabilityUnavailable ||
-			endpoint.Capabilities.Status(ethrpc.CapabilityParityTrace) != ethrpc.AvailabilityUnavailable {
-			return true
-		}
-	}
-	return false
+	return state
 }
 
 // syncCapabilityReader keeps the API's model defaults in step with the latest
@@ -109,6 +99,11 @@ func (r *syncCapabilityReader) apply(value gen.Completeness) gen.Completeness {
 	if observed := r.observed.Load(); observed != nil {
 		if value.State == gen.StageStatePending {
 			value.State = gen.StageState(observed.HistoricalState)
+		}
+		// A successful probe establishes acquisition support, never a
+		// completed block. Only a published State Diff can report complete.
+		if value.StateDiff != nil && *value.StateDiff == gen.StageStatePending && observed.StateDiff == string(gen.StageStateUnavailable) {
+			value.StateDiff = new(gen.StageStateUnavailable)
 		}
 		if value.Trace == gen.StageStatePending {
 			value.Trace = gen.StageState(observed.Trace)

@@ -1502,8 +1502,17 @@ SELECT
 	highest_block.block_hash AS highest_block_hash,
     finality.safe_number AS safe_number,
     finality.finalized_number AS finalized_number,
-    trace_result.state
+    trace_result.state AS trace_state,
+    diff_result.state AS state_diff_state,
+    COALESCE(balance.genesis_complete,false)::boolean AS genesis_complete,
+    COALESCE(balance.indexed_through,'')::text AS indexed_through,
+    COALESCE(balance.highest_indexed_block,'')::text AS highest_indexed_block,
+    COALESCE(balance.coverage_complete,false)::boolean AS coverage_complete,
+    COALESCE(balance.first_gap,'')::text AS first_gap,
+    COALESCE(balance.gap_ranges,'0')::text AS gap_ranges
 FROM (SELECT 1) AS singleton
+LEFT JOIN native_balance_coverage balance
+  ON balance.chain_id = $1::numeric
 LEFT JOIN core_index_configuration AS configuration
   ON configuration.chain_id = $1::numeric
 LEFT JOIN core_coverage_ranges AS contiguous
@@ -1532,6 +1541,12 @@ LEFT JOIN published_block_stage_results AS trace_result
  AND trace_result.block_hash = contiguous_block.block_hash
  AND trace_result.stage = 'trace'
  AND trace_result.stage_version = 4
+LEFT JOIN published_block_stage_results AS diff_result
+  ON diff_result.chain_id = $1::numeric
+ AND diff_result.block_number = contiguous.range_end
+ AND diff_result.block_hash = contiguous_block.block_hash
+ AND diff_result.stage = 'state_diff'
+ AND diff_result.stage_version = 3
 `
 
 type QueryStatusStateRow struct {
@@ -1544,7 +1559,14 @@ type QueryStatusStateRow struct {
 	HighestBlockHash    []byte         `db:"highest_block_hash" json:"highest_block_hash"`
 	SafeNumber          pgtype.Numeric `db:"safe_number" json:"safe_number"`
 	FinalizedNumber     pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
-	State               pgtype.Text    `db:"state" json:"state"`
+	TraceState          pgtype.Text    `db:"trace_state" json:"trace_state"`
+	StateDiffState      pgtype.Text    `db:"state_diff_state" json:"state_diff_state"`
+	GenesisComplete     bool           `db:"genesis_complete" json:"genesis_complete"`
+	IndexedThrough      string         `db:"indexed_through" json:"indexed_through"`
+	HighestIndexedBlock string         `db:"highest_indexed_block" json:"highest_indexed_block"`
+	CoverageComplete    bool           `db:"coverage_complete" json:"coverage_complete"`
+	FirstGap            string         `db:"first_gap" json:"first_gap"`
+	GapRanges           string         `db:"gap_ranges" json:"gap_ranges"`
 }
 
 func (q *Queries) QueryStatusState(ctx context.Context, chainID pgtype.Numeric) (QueryStatusStateRow, error) {
@@ -1560,7 +1582,14 @@ func (q *Queries) QueryStatusState(ctx context.Context, chainID pgtype.Numeric) 
 		&i.HighestBlockHash,
 		&i.SafeNumber,
 		&i.FinalizedNumber,
-		&i.State,
+		&i.TraceState,
+		&i.StateDiffState,
+		&i.GenesisComplete,
+		&i.IndexedThrough,
+		&i.HighestIndexedBlock,
+		&i.CoverageComplete,
+		&i.FirstGap,
+		&i.GapRanges,
 	)
 	return i, err
 }

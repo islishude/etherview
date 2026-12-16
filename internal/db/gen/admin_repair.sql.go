@@ -15,7 +15,7 @@ const listRepairRequests = `-- name: ListRepairRequests :many
 SELECT id, operation, stage,
        from_block::text AS from_block,
        to_block::text AS to_block,
-       allow_finalized, reason, status,
+       allow_finalized, only_missing, reason, status,
        requested_at, started_at, completed_at,
        CAST(last_error IS NOT NULL AS boolean) AS failure_present
 FROM repair_requests
@@ -31,6 +31,7 @@ type ListRepairRequestsRow struct {
 	FromBlock      string             `db:"from_block" json:"from_block"`
 	ToBlock        string             `db:"to_block" json:"to_block"`
 	AllowFinalized bool               `db:"allow_finalized" json:"allow_finalized"`
+	OnlyMissing    bool               `db:"only_missing" json:"only_missing"`
 	Reason         string             `db:"reason" json:"reason"`
 	Status         string             `db:"status" json:"status"`
 	RequestedAt    pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
@@ -55,6 +56,7 @@ func (q *Queries) ListRepairRequests(ctx context.Context, chainID pgtype.Numeric
 			&i.FromBlock,
 			&i.ToBlock,
 			&i.AllowFinalized,
+			&i.OnlyMissing,
 			&i.Reason,
 			&i.Status,
 			&i.RequestedAt,

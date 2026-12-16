@@ -51,6 +51,7 @@ maintenance:
 
 features:
   trace: true
+  state_diff: true
   mempool: false
   historical_state: true
   verification: false

@@ -26,11 +26,11 @@ WHERE id = sqlc.arg('id')
   AND requested_generation > sqlc.arg('completed_generation')
   AND completed_generation < sqlc.arg('completed_generation');
 
--- name: EnrichLegacyAtomicPublishSuccess :execrows
+-- name: EnrichAtomicPublishResult :execrows
 UPDATE durable_jobs
-SET status = 'succeeded',
+SET status = CASE WHEN sqlc.arg('result')::jsonb->>'state'='failed' THEN 'failed' ELSE 'succeeded' END,
     result = sqlc.arg('result')::jsonb,
-    last_error = NULL,
+    last_error = sqlc.arg('result')::jsonb->>'error',
     completed_generation = sqlc.arg('completed_generation'),
     leased_by = NULL,
     lease_token = NULL,
@@ -736,7 +736,7 @@ SET requested_generation = $2,
 WHERE id = $1
   AND requested_generation = $2 - 1;
 
--- name: EnrichLegacyRequeueJob :execrows
+-- name: EnrichLegacyRequeueJob :one
 UPDATE durable_jobs
 SET status = 'queued',
     attempts = 0,
@@ -755,7 +755,8 @@ WHERE id = sqlc.arg('id')
   AND stage = sqlc.arg('stage')
   AND stage_version = sqlc.arg('stage_version')
   AND idempotency_key = sqlc.arg('idempotency_key')
-  AND status IN ('succeeded', 'failed');
+  AND status IN ('succeeded', 'failed')
+RETURNING requested_generation;
 
 -- name: EnrichLegacyRetryJob :one
 UPDATE durable_jobs

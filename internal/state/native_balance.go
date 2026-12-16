@@ -46,6 +46,9 @@ func (s PostgresNativeBalances) Read(ctx context.Context, ref CanonicalRef, addr
 	}
 	values := make(map[common.Address]string, len(rows))
 	for _, row := range rows {
+		if row.Balance == "" {
+			continue
+		}
 		if len(row.Address) != 20 {
 			return nil, ErrNativeBalanceIntegrity
 		}

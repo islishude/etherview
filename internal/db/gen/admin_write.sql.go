@@ -13,8 +13,8 @@ import (
 
 const adminWriteEnqueueRepairStatement1 = `-- name: AdminWriteEnqueueRepairStatement1 :one
 INSERT INTO repair_requests (
-			chain_id, operation, stage, from_block, to_block, allow_finalized, reason
-		) VALUES ($1::numeric, $2, $3, $4::numeric, $5::numeric, $6, $7)
+			chain_id, operation, stage, from_block, to_block, allow_finalized, only_missing, reason
+		) VALUES ($1::numeric, $2, $3, $4::numeric, $5::numeric, $6, $7, $8)
 			RETURNING id, status, requested_at
 `
 
@@ -25,6 +25,7 @@ type AdminWriteEnqueueRepairStatement1Params struct {
 	FromBlock      pgtype.Numeric `db:"from_block" json:"from_block"`
 	ToBlock        pgtype.Numeric `db:"to_block" json:"to_block"`
 	AllowFinalized bool           `db:"allow_finalized" json:"allow_finalized"`
+	OnlyMissing    bool           `db:"only_missing" json:"only_missing"`
 	Reason         string         `db:"reason" json:"reason"`
 }
 
@@ -42,6 +43,7 @@ func (q *Queries) AdminWriteEnqueueRepairStatement1(ctx context.Context, arg Adm
 		arg.FromBlock,
 		arg.ToBlock,
 		arg.AllowFinalized,
+		arg.OnlyMissing,
 		arg.Reason,
 	)
 	var i AdminWriteEnqueueRepairStatement1Row

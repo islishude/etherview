@@ -78,6 +78,7 @@ type claimCandidate struct {
 	fromBlock      string
 	toBlock        string
 	allowFinalized bool
+	onlyMissing    bool
 	reason         string
 	status         string
 	finalized      pgtype.Text
@@ -98,7 +99,7 @@ func (candidate claimCandidate) request() (Request, error) {
 		ID: candidate.id, ChainID: candidate.chainID,
 		Operation: Operation(candidate.operation), Stage: candidate.stage,
 		FromBlock: fromBlock, ToBlock: toBlock,
-		AllowFinalized: candidate.allowFinalized, Reason: candidate.reason,
+		AllowFinalized: candidate.allowFinalized, OnlyMissing: candidate.onlyMissing, Reason: candidate.reason,
 	}
 	if err := request.Validate(); err != nil {
 		return Request{}, err
@@ -160,6 +161,7 @@ func queryCandidateBatch(ctx context.Context, tx pgx.Tx, cursor claimCursor, ope
 			candidate.fromBlock = storedRow.RequestFromBlock
 			candidate.toBlock = storedRow.RequestToBlock
 			candidate.allowFinalized = storedRow.AllowFinalized
+			candidate.onlyMissing = storedRow.OnlyMissing
 			candidate.reason = storedRow.Reason
 			candidate.status = storedRow.Status
 			queryValue9, err := dbaccess.NumericText(storedRow.FinalizedNumber)

@@ -77,6 +77,38 @@ func TestPoolSelectsPurposeAndSkipsCoolingOrUnavailableHistory(t *testing.T) {
 	}
 }
 
+func TestTracePoolExcludesKnownUnsupportedMethodsDuringCooldown(t *testing.T) {
+	t.Parallel()
+	client := rpc.DialInProc(rpc.NewServer())
+	t.Cleanup(client.Close)
+	pool, err := NewPool([]Endpoint{
+		{Name: "parity", Client: client, Purposes: map[Purpose]bool{PurposeTrace: true},
+			Capabilities: CapabilityReport{Methods: map[string]Availability{
+				CapabilityDebugTrace:  AvailabilityUnavailable,
+				CapabilityParityTrace: AvailabilityAvailable,
+				CapabilityStateDiff:   AvailabilityUnavailable,
+			}}},
+		{Name: "prestate", Client: client, Purposes: map[Purpose]bool{PurposeTrace: true},
+			Capabilities: CapabilityReport{Methods: map[string]Availability{
+				CapabilityDebugTrace:  AvailabilityUnavailable,
+				CapabilityParityTrace: AvailabilityUnavailable,
+				CapabilityStateDiff:   AvailabilityAvailable,
+			}}},
+	}, PoolOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.ReportFailure("prestate")
+	diff, err := pool.AcquireFor(PurposeTrace, CapabilityStateDiff)
+	if err != nil || diff.Name != "prestate" {
+		t.Fatalf("diff route = %+v, %v", diff, err)
+	}
+	trace, err := pool.AcquireFor(PurposeTrace, CapabilityDebugTrace, CapabilityParityTrace)
+	if err != nil || trace.Name != "parity" {
+		t.Fatalf("call route = %+v, %v", trace, err)
+	}
+}
+
 func TestProbeEndpointUsesGethHeadersAndPurposeCapabilities(t *testing.T) {
 	t.Parallel()
 	genesis := mustFixture(t, testfixture.Options{Number: 0, ExtraData: []byte("genesis")})
@@ -173,12 +205,67 @@ func TestProbeDebugTraceRequiresBlockByHashMethod(t *testing.T) {
 			client := mustClient(t, server.URL)
 			report, err := ProbeEndpoint(t.Context(), &Endpoint{
 				Name: "trace", Purposes: map[Purpose]bool{PurposeTrace: true}, Client: client,
-			}, ProbeOptions{})
+			}, ProbeOptions{Trace: true})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := report.Status(CapabilityDebugTrace); got != test.want {
 				t.Fatalf("debug trace capability = %s, want %s; report=%+v", got, test.want, report)
+			}
+		})
+	}
+}
+
+func TestProbeStateDiffRequiresHistoricalDiffMode(t *testing.T) {
+	t.Parallel()
+	genesis := mustFixture(t, testfixture.Options{Number: 0})
+	block := mustFixture(t, testfixture.Options{Number: 64})
+	for _, test := range []struct {
+		name   string
+		result json.RawMessage
+		want   Availability
+	}{
+		{"parity only", nil, AvailabilityUnavailable},
+		{"ignores diff mode", json.RawMessage(`[{"result":{"type":"CALL"}}]`), AvailabilityUnavailable},
+		{"no sample", json.RawMessage(`[]`), AvailabilityUnknown},
+		{"prestate diff", json.RawMessage(`[{"result":{"pre":{},"post":{}}}]`), AvailabilityAvailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := newSingleRPCServer(t, func(request testRequest) (json.RawMessage, *testRPCError) {
+				switch request.Method {
+				case "eth_chainId":
+					return json.RawMessage(`"0x1"`), nil
+				case "eth_getBlockByNumber":
+					if string(request.Params[0]) == `"0x0"` {
+						return genesis.RawBlock, nil
+					}
+					if string(request.Params[0]) != `"0x40"` {
+						t.Errorf("height = %s", request.Params[0])
+					}
+					return block.RawBlock, nil
+				case "debug_traceBlockByHash":
+					var hash common.Hash
+					var options struct {
+						Tracer       string
+						TracerConfig struct{ DiffMode bool }
+					}
+					if len(request.Params) != 2 || json.Unmarshal(request.Params[0], &hash) != nil || hash != block.Block.Hash() ||
+						json.Unmarshal(request.Params[1], &options) != nil || options.Tracer != "prestateTracer" || !options.TracerConfig.DiffMode {
+						t.Errorf("unexpected trace call = %s", request.Params)
+					}
+					if test.result == nil {
+						return nil, &testRPCError{Code: -32601, Message: "method not found"}
+					}
+					return test.result, nil
+				default:
+					t.Errorf("unexpected state-diff-only call %s", request.Method)
+					return nil, nil
+				}
+			})
+			endpoint := &Endpoint{Name: "trace", Purposes: map[Purpose]bool{PurposeTrace: true}, Client: mustClient(t, server.URL)}
+			report, err := ProbeEndpoint(t.Context(), endpoint, ProbeOptions{StartBlock: 64, StateDiff: true})
+			if err != nil || report.Status(CapabilityStateDiff) != test.want {
+				t.Fatalf("probe = %+v, %v", report, err)
 			}
 		})
 	}

@@ -643,6 +643,9 @@ func (importer *Importer) importOnceUsing(
 	if err := importer.requestProxyReplay(ctx, tx, reference, stateRoot); err != nil {
 		return common.Hash{}, common.Hash{}, err
 	}
+	if err := dbgen.New(tx).GenesisBalanceStatusEvent(ctx, importer.chainID); err != nil {
+		return common.Hash{}, common.Hash{}, fmt.Errorf("publish genesis balance status: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return common.Hash{}, common.Hash{}, fmt.Errorf("commit genesis state import: %w", err)
 	}

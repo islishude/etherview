@@ -94,6 +94,7 @@ push:
 
 features:
   trace: true
+  state_diff: true
   mempool: true
   historical_state: true
   verification: true

@@ -252,7 +252,10 @@ func (h *harness) run(ctx context.Context) {
 	h.assertVersionHistory(ctx, contract, initialReceipt, updatedReceipt, initialJob, updatedJob)
 	h.writeReport(ctx, initialReceipt, updatedReceipt, updatedMetadata, updatedJob, initialTransition, updatedTransition)
 	h.assertPreviewRepair(ctx, transfer)
+	proxy := h.balanceProxy(ctx)
+	h.assertBalanceHistory(ctx, "distributed", proxy, common.HexToAddress("0x1357"))
 	h.assertAmsterdamMonolith(ctx)
+	h.assertBalanceHistory(ctx, "monolith", proxy, common.HexToAddress("0x1358"))
 }
 
 func (h *harness) assertCompatibilityHoldings(ctx context.Context, contract common.Address) {

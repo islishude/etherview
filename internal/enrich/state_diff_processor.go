@@ -147,7 +147,7 @@ type stateDiffWire struct {
 }
 
 type stateAccountWire struct {
-	Balance *string           `json:"balance"`
+	Balance json.RawMessage   `json:"balance"`
 	Nonce   json.RawMessage   `json:"nonce"`
 	Code    *string           `json:"code"`
 	Storage map[string]string `json:"storage"`
@@ -206,12 +206,9 @@ func (processor *StateDiffRPCProcessor) Process(ctx context.Context, job Job) (S
 		result.diagnostic.Endpoint = input.Endpoint
 		return result, err
 	}
-	endpoint, err := processor.pool.Acquire(ethrpc.PurposeTrace)
+	endpoint, err := processor.pool.AcquireFor(ethrpc.PurposeTrace, ethrpc.CapabilityStateDiff)
 	if err != nil {
 		return StageResult{}, Unavailable(err)
-	}
-	if endpoint.Capabilities.Status(ethrpc.CapabilityDebugTrace) == ethrpc.AvailabilityUnavailable {
-		return StageResult{}, Unavailable(errStateDiffRPCAbsent)
 	}
 	budget := &stateDiffBudget{}
 	if err := processor.fetch(ctx, endpoint.Client, job, transactions, budget); err != nil {
@@ -240,7 +237,7 @@ func (processor *StateDiffRPCProcessor) fetch(
 		expected[index] = transactions[index].hash
 	}
 	var diffRaw json.RawMessage
-	if err := caller.CallContext(ctx, &diffRaw, debugTraceBlockByHashMethod, job.BlockHash, prestateOptions(true)); err != nil {
+	if err := caller.CallContext(ctx, &diffRaw, debugTraceBlockByHashMethod, job.BlockHash, ethrpc.PrestateOptions(true)); err != nil {
 		return sanitizeTraceRPCError(err)
 	}
 	if err := budget.add(len(diffRaw), normalizedStateDiffCounts{}, processor.limits); err != nil {
@@ -292,7 +289,7 @@ func (processor *StateDiffRPCProcessor) fetch(
 		return nil
 	}
 	var prestateRaw json.RawMessage
-	if err := caller.CallContext(ctx, &prestateRaw, debugTraceBlockByHashMethod, job.BlockHash, prestateOptions(false)); err != nil {
+	if err := caller.CallContext(ctx, &prestateRaw, debugTraceBlockByHashMethod, job.BlockHash, ethrpc.PrestateOptions(false)); err != nil {
 		return sanitizeTraceRPCError(err)
 	}
 	if err := budget.add(len(prestateRaw), normalizedStateDiffCounts{}, processor.limits); err != nil {
@@ -928,18 +925,25 @@ func decodeStateAccount(raw json.RawMessage) (stateAccountWire, error) {
 	if len(raw) == 0 {
 		return stateAccountWire{}, nil
 	}
-	var account stateAccountWire
-	if err := json.Unmarshal(raw, &account); err != nil {
+	var account *stateAccountWire
+	if err := json.Unmarshal(raw, &account); err != nil || account == nil {
 		return stateAccountWire{}, errors.New("state difference contains invalid account")
 	}
-	return account, nil
+	return *account, nil
 }
 
-func canonicalStateQuantity(value *string) *string {
-	if value == nil {
+func canonicalStateQuantity(raw json.RawMessage) *string {
+	if raw == nil {
 		return nil
 	}
-	quantity, err := ethrpc.ParseQuantity(*value)
+	// Only an omitted field means unchanged. Explicit null and non-string
+	// quantities cannot establish an account's balance.
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		invalid := ""
+		return &invalid
+	}
+	quantity, err := ethrpc.ParseQuantity(value)
 	if err != nil {
 		invalid := ""
 		return &invalid
@@ -1102,11 +1106,25 @@ func (processor *StateDiffRPCProcessor) persist(
 				executionCount++
 			}
 		}
-		traceRequeued := false
+		var traceRequeued, proxyRequeued, abiRequeued bool
 		if canonical {
-			traceRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, TraceStage)
+			if executionCount > 0 {
+				traceRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, TraceStage)
+				if err != nil {
+					return StageResult{}, err
+				}
+			}
+			// Proxy stores both coverage witnesses, including complete empty
+			// evidence. ABI consumes execution identities and proxy changes.
+			proxyRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, ProxyStage)
 			if err != nil {
 				return StageResult{}, err
+			}
+			if executionCount > 0 || proxyRelevantChanges > 0 {
+				abiRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, ABIStage)
+				if err != nil {
+					return StageResult{}, err
+				}
 			}
 		}
 		return StageResult{State: ResultComplete, Details: map[string]string{
@@ -1116,6 +1134,8 @@ func (processor *StateDiffRPCProcessor) persist(
 			"execution_resolutions":  strconv.Itoa(executionCount),
 			"proxy_relevant_changes": strconv.Itoa(proxyRelevantChanges),
 			"trace_requeued":         strconv.FormatBool(traceRequeued),
+			"proxy_requeued":         strconv.FormatBool(proxyRequeued),
+			"abi_requeued":           strconv.FormatBool(abiRequeued),
 		}}, nil
 	})
 }

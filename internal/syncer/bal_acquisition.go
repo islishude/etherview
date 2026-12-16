@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/islishude/etherview/internal/balanceprojection"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -61,16 +62,13 @@ func (c *BALCollector) CollectOne(ctx context.Context) (bool, error) {
 			return true, err
 		}
 	}
-	err = dbaccess.WithTransaction(ctx, c.DB, func(q *dbgen.Queries) error {
-		rows, err := q.BALDemandFinish(ctx, dbgen.BALDemandFinishParams{Code: code, Endpoint: result.Endpoint, ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Generation: job.Generation, Attempts: job.Attempts})
-		if err != nil || rows == 0 || code != "ready" {
-			return err
+	var observations []byte
+	if code == "ready" {
+		observations, err = balanceprojection.Encode(result.List)
+		if err != nil {
+			code = "invalid"
 		}
-		rows, err = q.BALStoreAcquiredBody(ctx, dbgen.BALStoreAcquiredBodyParams{ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Method: result.Method, Raw: result.Raw})
-		if err == nil && rows != 1 {
-			return ethrpc.ErrBALInvalid
-		}
-		return err
-	})
+	}
+	_, err = q.BALDemandFinish(ctx, dbgen.BALDemandFinishParams{Code: code, Observations: observations, Endpoint: result.Endpoint, ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Generation: job.Generation, Attempts: job.Attempts})
 	return true, err
 }

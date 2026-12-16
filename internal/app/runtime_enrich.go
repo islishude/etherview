@@ -24,7 +24,8 @@ func (assembly runtimeAssembly) registerEnrichComponents() error {
 		if err != nil {
 			return err
 		}
-		stages := enrichmentDispatchStages(cfg.Features.Trace, cfg.Features.UserOperations)
+		queue.BalanceCommitted = registry.ObserveNativeBalanceCommit
+		stages := enrichmentDispatchStages(cfg.Features)
 		if cfg.Consensus.Enabled {
 			stages = append(stages, enrich.ConsensusStage, enrich.RequestsStage)
 		}
@@ -80,7 +81,7 @@ func (assembly runtimeAssembly) registerEnrichComponents() error {
 		if err != nil {
 			return err
 		}
-		balanceProcessor, err := enrich.NewPostgresNativeBalanceProcessor(db)
+		balanceProcessor, err := enrich.NewPostgresNativeBalanceProcessor(db, cfg.Features.StateDiff)
 		if err != nil {
 			return err
 		}

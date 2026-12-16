@@ -80,11 +80,12 @@ const (
 )
 
 type StageResult struct {
-	State       ResultState       `json:"state"`
-	Details     map[string]string `json:"details,omitempty"`
-	Error       string            `json:"error,omitempty"`
-	publication stagePublicationOutcome
-	diagnostic  StageDiagnostic
+	State           ResultState       `json:"state"`
+	Details         map[string]string `json:"details,omitempty"`
+	Error           string            `json:"error,omitempty"`
+	publication     stagePublicationOutcome
+	balanceDisputes [][]byte
+	diagnostic      StageDiagnostic
 }
 
 // StageDiagnostic contains bounded operational context only. It deliberately
@@ -477,6 +478,9 @@ func (worker *Worker) record(
 	if completed.err == nil {
 		if atomicPublication {
 			switch completed.result.publication {
+			case stagePublicationConflict:
+				worker.observe(worker.transition(lease.Job, completed.result, "failed", "failed", completed.result.Error, 0, startedAt))
+				return nil
 			case stagePublicationSucceeded:
 				worker.observe(worker.transition(
 					lease.Job, completed.result, "succeeded", "succeeded", "", 0, startedAt,

@@ -87,6 +87,7 @@ func (h *Handler) validateNativeCapability() error {
 	return missingCapabilityDependencies(map[string]bool{
 		"transaction reader":   h.transactionReader == nil,
 		"address activity":     h.addressActivities == nil,
+		"balance history":      h.balanceHistory == nil,
 		"genesis reader":       h.genesis == nil,
 		"readiness projection": !h.readinessExplicit,
 		"mempool reader":       h.cfg.Features.Mempool && h.mempool == nil,

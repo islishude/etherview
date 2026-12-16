@@ -33,7 +33,10 @@ func (operation Operation) Validate() error {
 // ValidateOperationStage is the shared admission rule for CLI persistence and
 // worker execution. Keeping it in the maintenance domain prevents durable
 // requests that can only fail after being claimed.
-func ValidateOperationStage(operation Operation, stage string) error {
+func ValidateOperationStage(operation Operation, stage string, onlyMissing bool) error {
+	if onlyMissing && (operation != OperationReindex || stage != "native_balance") {
+		return fmt.Errorf("%w: --only-missing requires reindex --stage native_balance", ErrInvalidRequest)
+	}
 	if err := operation.Validate(); err != nil {
 		return err
 	}
@@ -43,10 +46,7 @@ func ValidateOperationStage(operation Operation, stage string) error {
 			return fmt.Errorf("%w: repair only supports stage core, got %q", ErrInvalidRequest, stage)
 		}
 	case OperationReindex:
-		switch stage {
-		case "consensus", "blob", "requests", "native_balance", "native_transfer", "proxy", "abi", "token", "holder", "stats", "trace", "state_diff", "userop":
-			return nil
-		default:
+		if _, ok := replayStage(stage); !ok {
 			return fmt.Errorf(
 				"%w: reindex only supports stage native_balance, native_transfer, proxy, abi, token, holder, stats, trace, state_diff, userop, consensus, blob, or requests, got %q",
 				ErrInvalidRequest, stage,
@@ -67,6 +67,7 @@ type Request struct {
 	FromBlock      uint64
 	ToBlock        uint64
 	AllowFinalized bool
+	OnlyMissing    bool
 	Reason         string
 }
 
@@ -95,7 +96,7 @@ func (request Request) Validate() error {
 			}
 		}
 	}
-	if err := ValidateOperationStage(request.Operation, request.Stage); err != nil {
+	if err := ValidateOperationStage(request.Operation, request.Stage, request.OnlyMissing); err != nil {
 		return err
 	}
 	if request.ToBlock < request.FromBlock {

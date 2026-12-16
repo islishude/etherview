@@ -48,8 +48,8 @@ func TestStatusReportsGapFreeCheckpointAndUpstreamHead(t *testing.T) {
 	t.Parallel()
 	tipHash := testHashBytes(3)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(10), rows: [][]any{{
-			"0", "2", tipHash, "2", tipHash, "2", tipHash, "1", "0", nil,
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
+			"0", "2", tipHash, "2", tipHash, "2", tipHash, "1", "0", nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
@@ -77,8 +77,8 @@ func TestStatusDoesNotClaimReadyAcrossCanonicalGap(t *testing.T) {
 	t.Parallel()
 	genesisHash, tipHash := testHashBytes(1), testHashBytes(3)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(10), rows: [][]any{{
-			"0", "0", genesisHash, "0", genesisHash, "2", tipHash, nil, nil, nil,
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
+			"0", "0", genesisHash, "0", genesisHash, "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
@@ -99,8 +99,8 @@ func TestStatusUsesDurableSplitRoleHeadAndReadiness(t *testing.T) {
 	t.Parallel()
 	tipHash := testHashBytes(9)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(10), rows: [][]any{{
-			"0", "8", tipHash, "8", tipHash, "8", tipHash, nil, nil, nil,
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
+			"0", "8", tipHash, "8", tipHash, "8", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
@@ -125,8 +125,8 @@ func TestStatusDoesNotSubstituteCanonicalTipWhenRuntimeStatusIsMissing(t *testin
 	t.Parallel()
 	tipHash := testHashBytes(3)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(10), rows: [][]any{{
-			"0", "2", tipHash, "2", tipHash, "2", tipHash, nil, nil, nil,
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
+			"0", "2", tipHash, "2", tipHash, "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
@@ -148,8 +148,8 @@ func TestStatusDoesNotTreatIsolatedLiveCoverageAsIndexedOrReady(t *testing.T) {
 	t.Parallel()
 	tipHash := testHashBytes(10)
 	db := testDatabase(t, queryExpectation{
-		contains: "configuration.configured_start AS configured_start", columns: columns(10),
-		rows: [][]any{{"0", nil, nil, nil, nil, "10", tipHash, nil, nil, nil}},
+		contains: "configuration.configured_start AS configured_start", columns: columns(17),
+		rows: [][]any{{"0", nil, nil, nil, nil, "10", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0"}},
 	})
 	reader := testReader(t, db, Options{
 		ChainID: 1,
@@ -197,19 +197,20 @@ func TestStatusReportsCurrentTracePublication(t *testing.T) {
 			}
 			db := testDatabase(t, queryExpectation{
 				contains: "trace_result.block_hash = contiguous_block.block_hash",
-				columns:  columns(10),
+				columns:  columns(17),
 				rows: [][]any{{
 					"0", contiguousEnd, contiguousHash,
 					contiguousEnd, contiguousHash,
 					contiguousEnd, contiguousHash,
-					nil, nil, test.stored,
+					nil, nil, test.stored, "complete", false, "", "", false, "", "0",
 				}},
 			})
 			reader := testReader(t, db, Options{
 				ChainID: 1,
 				OptionalStages: gen.Completeness{
-					Trace: gen.StageStatePending,
-					State: gen.StageStateComplete,
+					Trace:     gen.StageStatePending,
+					StateDiff: new(gen.StageStateUnavailable),
+					State:     gen.StageStateComplete,
 				},
 				LatestBlock: func(context.Context) (uint64, error) {
 					if test.indexed {
@@ -227,6 +228,9 @@ func TestStatusReportsCurrentTracePublication(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if test.indexed && (snapshot.Completeness.StateDiff == nil || *snapshot.Completeness.StateDiff != gen.StageStateComplete) {
+				t.Fatal("persisted State Diff was hidden when new work was disabled")
 			}
 			if snapshot.Completeness.Trace != test.want ||
 				snapshot.Completeness.State != gen.StageStateComplete {

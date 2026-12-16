@@ -302,7 +302,7 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 		[]chainbundle.Bundle{oldTwo}, []chainbundle.Bundle{newTwo},
 		"Diamond facet fork",
 	)
-	runDurableProxyBlock(t, ctx, db, queue, worker, newTwo)
+	proxy := runDurableProxyBlock(t, ctx, db, queue, worker, newTwo)
 	assertDiamondSnapshot(t, ctx, db, oldTwo, diamond, facetB, false)
 	assertDiamondSnapshot(t, ctx, db, newTwo, diamond, facetC, true)
 	assertDiamondHistoryAfterReorg(
@@ -335,6 +335,10 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 		"0.8.30", "FacetC", facetABI, `{"FacetC.sol":"contract FacetC {}"}`, `{}`,
 	)
 	publishABIStateDiff(t, ctx, db, ref, map[common.Address][]byte{diamond: diamondRuntime})
+	// Late State Diff evidence withdraws the old Proxy witness. Consume
+	// its scheduled replay before checking historical facet selection.
+	processOne(t, ctx, worker)
+	assertPublishedGeneration(t, ctx, db, proxy.Job.ID, 2)
 	abiProcessor, err := enrich.NewPostgresABIProcessor(db)
 	if err != nil {
 		t.Fatal(err)

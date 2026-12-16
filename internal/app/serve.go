@@ -119,7 +119,10 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		}
 		saveCapabilities := func(ctx context.Context) error {
 			value := configuredCompleteness(cfg, rpcBuild)
-			return dbgen.New(db).RecordSyncCapabilities(ctx, chain, string(value.State), string(value.Trace))
+			return dbgen.New(db).RecordSyncCapabilities(ctx, dbgen.RecordSyncCapabilitiesParams{
+				ChainID: chain, HistoricalState: string(value.State), Trace: string(value.Trace),
+				StateDiff: string(stateDiffCapability(cfg, rpcBuild)),
+			})
 		}
 		if err := saveCapabilities(ctx); err != nil {
 			return err
@@ -234,7 +237,7 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 				return err
 			}
 		}
-		if roleSet[components.RoleTrace] && cfg.Features.Trace {
+		if roleSet[components.RoleTrace] && roleUsesNATSWake(components.RoleTrace, cfg) {
 			if traceJobWake, err = natsWake.Subscribe(accelerator.WakeJobs); err != nil {
 				return err
 			}
@@ -310,15 +313,20 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	})
 }
 
-func enrichmentDispatchStages(trace, userOperations bool) []stagecontract.ID {
-	stages := []stagecontract.ID{
-		stagecontract.Proxy, stagecontract.ABI, stagecontract.Token, stagecontract.Holder, stagecontract.Stats, stagecontract.NativeTransfer, stagecontract.NativeBalance,
+func enrichmentDispatchStages(features config.FeatureConfig) []stagecontract.ID {
+	// A canonical reattachment locks existing jobs in dispatch order in
+	// one transaction. Match publication's producer-before-consumer order.
+	var stages []stagecontract.ID
+	if features.StateDiff {
+		stages = append(stages, stagecontract.StateDiff)
 	}
-	if userOperations {
+	if features.Trace {
+		stages = append(stages, stagecontract.Trace)
+	}
+	stages = append(stages, stagecontract.Proxy, stagecontract.ABI, stagecontract.Token,
+		stagecontract.Holder, stagecontract.Stats, stagecontract.NativeTransfer, stagecontract.NativeBalance)
+	if features.UserOperations {
 		stages = append(stages, stagecontract.UserOperation)
-	}
-	if trace {
-		stages = append(stages, stagecontract.Trace, stagecontract.StateDiff)
 	}
 	return stages
 }

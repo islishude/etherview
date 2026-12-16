@@ -78,9 +78,9 @@ change. New plan IDs start at P81; all lower gaps and retired prefixes stay rese
 | ------------- | ----------------------------- |
 | P00           | 14                            |
 | P10           | 8                             |
-| P20           | 35                            |
-| P30           | 159                           |
-| P40           | 36                            |
+| P20           | 39                            |
+| P30           | 161                           |
+| P40           | 37                            |
 | P50           | 91                            |
 | P60           | 32                            |
 | P70           | 52                            |

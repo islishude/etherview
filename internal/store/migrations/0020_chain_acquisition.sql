@@ -15,6 +15,9 @@ CREATE INDEX balance_acquisitions_pending ON balance_acquisitions(chain_id, avai
 
 -- A verified BAL-bearing header is required before the processor submits work.
 CREATE TABLE bal_acquisitions (
+    observations bytea CHECK (octet_length(observations)<=33554432 AND octet_length(observations)%52=0),
+    CHECK ((code='ready')=(observations IS NOT NULL)),
+    CHECK (generation>0),
     chain_id numeric(78,0) NOT NULL,
     block_number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL,
@@ -27,6 +30,23 @@ CREATE TABLE bal_acquisitions (
     FOREIGN KEY (chain_id,block_number,block_hash) REFERENCES blocks(chain_id,number,hash)
 );
 CREATE INDEX bal_acquisitions_pending ON bal_acquisitions(chain_id,lease_until,block_number) WHERE code='pending';
+
+-- Retire abandoned work on replay or cancellation, at most one handoff
+-- per job. Active leases consume their own generation when they terminate.
+CREATE FUNCTION retire_balance_input() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM bal_acquisitions b
+    WHERE b.chain_id=NEW.chain_id AND b.block_number=(NEW.payload->>'block_number')::numeric
+      AND b.block_hash=decode(substr(NEW.payload->>'block_hash',3),'hex')
+      AND (b.generation<NEW.requested_generation OR NEW.status='cancelled')
+      AND b.generation IS DISTINCT FROM NEW.leased_generation;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER retire_balance_input AFTER UPDATE OF requested_generation,status ON durable_jobs
+FOR EACH ROW WHEN (NEW.kind='enrichment' AND NEW.stage='native_balance' AND NEW.stage_version=2
+    AND (OLD.requested_generation<>NEW.requested_generation OR NEW.status='cancelled'))
+EXECUTE FUNCTION retire_balance_input();
 
 CREATE TABLE block_inputs (
     chain_id numeric(78,0) NOT NULL,
@@ -91,5 +111,6 @@ CREATE INDEX stage_state_inputs_pending ON stage_state_inputs(lease_until,id) WH
 CREATE TABLE sync_capabilities (
     chain_id numeric(78,0) PRIMARY KEY REFERENCES chains(chain_id),
     historical_state text NOT NULL CHECK(historical_state IN ('pending','complete','unavailable')),
-    trace text NOT NULL CHECK(trace IN ('pending','unavailable'))
+    trace text NOT NULL CHECK(trace IN ('pending','unavailable')),
+    state_diff text NOT NULL CHECK(state_diff IN ('pending','complete','unavailable'))
 );

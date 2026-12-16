@@ -14,6 +14,9 @@ See [operator procedures](../operations/chain-data.md) and
 
 ## Public Boundaries
 
+The [historical ETH balance API](native-balances.md#historical-query-contract)
+reads only PostgreSQL. Existing latest-balance routes retain their exact RPC fallback.
+
 The native API mux is composed from explicit operations, identity/billing,
 native, catalog, analytics, metadata, verification, and external-surface route
 modules. Production assembly declares its required capability set, and handler

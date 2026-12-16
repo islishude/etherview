@@ -59,13 +59,15 @@ type Querier interface {
 	AwaitENSStateInputs(ctx context.Context, iD int64, leaseToken pgtype.UUID) (int64, error)
 	BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BALDemandClaimRow, error)
 	BALDemandFinish(ctx context.Context, arg BALDemandFinishParams) (int64, error)
-	BALDemandSubmit(ctx context.Context, arg BALDemandSubmitParams) (string, error)
-	BALStoreAcquiredBody(ctx context.Context, arg BALStoreAcquiredBodyParams) (int64, error)
+	BALDemandSubmit(ctx context.Context, arg BALDemandSubmitParams) (BALDemandSubmitRow, error)
 	BalanceDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BalanceDemandClaimRow, error)
 	BalanceDemandExpire(ctx context.Context, chainID pgtype.Numeric) error
 	BalanceDemandFinish(ctx context.Context, iD int64, generation int64) (int64, error)
 	BalanceDemandLock(ctx context.Context, chain string) error
 	BalanceDemandSubmit(ctx context.Context, arg BalanceDemandSubmitParams) (int64, error)
+	BalanceProtocolExact(ctx context.Context, arg BalanceProtocolExactParams) ([]BalanceProtocolExactRow, error)
+	BalanceStateDiffDependency(ctx context.Context, arg BalanceStateDiffDependencyParams) (BalanceStateDiffDependencyRow, error)
+	BalanceTransactionChanges(ctx context.Context, arg BalanceTransactionChangesParams) ([]BalanceTransactionChangesRow, error)
 	BeaconNetworkConflict(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	BeginBillingTopupSettlement(ctx context.Context, arg BeginBillingTopupSettlementParams) (pgtype.UUID, error)
 	BindENSSyncJobDependency(ctx context.Context, arg BindENSSyncJobDependencyParams) (int64, error)
@@ -257,6 +259,7 @@ type Querier interface {
 	EmitENSNamesEvent(ctx context.Context, targetChainID pgtype.Numeric, publication string) error
 	EnqueueENSSyncJob(ctx context.Context, arg EnqueueENSSyncJobParams) (int64, error)
 	EnqueueENSSyncSuccessor(ctx context.Context, previousJobID int64, sourceID int64, candidateID int64) (int64, error)
+	EnrichAtomicPublishResult(ctx context.Context, arg EnrichAtomicPublishResultParams) (int64, error)
 	EnrichClaimCandidate(ctx context.Context, arg EnrichClaimCandidateParams) (EnrichClaimCandidateRow, error)
 	EnrichClearABIReplayOutputs(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
 	EnrichInlineAuthenticateCloneCreationStatement1(ctx context.Context, arg EnrichInlineAuthenticateCloneCreationStatement1Params) (EnrichInlineAuthenticateCloneCreationStatement1Row, error)
@@ -306,7 +309,6 @@ type Querier interface {
 	EnrichInlineResolveTransactionStartCodeStatement2(ctx context.Context, chainID pgtype.Numeric, address []byte, maxBlockNumber pgtype.Numeric) (EnrichInlineResolveTransactionStartCodeStatement2Row, error)
 	EnrichInlineResolveTransactionStartCodeStatement3(ctx context.Context, chainID pgtype.Numeric, address []byte, maxBlockNumber pgtype.Numeric) (EnrichInlineResolveTransactionStartCodeStatement3Row, error)
 	EnrichLegacyAtomicConsumePendingReplay(ctx context.Context, arg EnrichLegacyAtomicConsumePendingReplayParams) (int64, error)
-	EnrichLegacyAtomicPublishSuccess(ctx context.Context, arg EnrichLegacyAtomicPublishSuccessParams) (int64, error)
 	EnrichLegacyBlockStatsSource(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, hash []byte) (EnrichLegacyBlockStatsSourceRow, error)
 	EnrichLegacyCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
 	EnrichLegacyCarryForwardProxyGeneration(ctx context.Context, arg EnrichLegacyCarryForwardProxyGenerationParams) (EnrichLegacyCarryForwardProxyGenerationRow, error)
@@ -456,6 +458,7 @@ type Querier interface {
 	FailENSSyncCollection(ctx context.Context, arg FailENSSyncCollectionParams) (int64, error)
 	FenceDeFiSource(ctx context.Context, iD string, leaseToken *string) (string, error)
 	FindX402TestnetBillingPayments(ctx context.Context, arg FindX402TestnetBillingPaymentsParams) ([]pgtype.UUID, error)
+	GenesisBalanceStatusEvent(ctx context.Context, chainID string) error
 	GenesisWriteCompletedRemoteImportStatement1(ctx context.Context, chainID pgtype.Numeric) (GenesisWriteCompletedRemoteImportStatement1Row, error)
 	GenesisWriteImportOnceUsingStatement1(ctx context.Context, hashtext string) error
 	GenesisWriteImportOnceUsingStatement2(ctx context.Context, chainID pgtype.Numeric) (GenesisWriteImportOnceUsingStatement2Row, error)
@@ -663,13 +666,33 @@ type Querier interface {
 	MetadataWriteRecordMetadataRetry(ctx context.Context, arg MetadataWriteRecordMetadataRetryParams) (int64, error)
 	MetadataWriteRenewMetadataJob(ctx context.Context, leaseMicroseconds int64, iD int64, leaseToken *string) (int64, error)
 	MetadataWriteRetryMetadataJob(ctx context.Context, arg MetadataWriteRetryMetadataJobParams) (int64, error)
-	NativeBalanceBody(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, blockNumber pgtype.Numeric) (NativeBalanceBodyRow, error)
-	NativeBalanceInsertBody(ctx context.Context, arg NativeBalanceInsertBodyParams) (int64, error)
-	NativeBalanceInsertChanges(ctx context.Context, arg NativeBalanceInsertChangesParams) (int64, error)
-	NativeBalanceInsertEnds(ctx context.Context, arg NativeBalanceInsertEndsParams) (int64, error)
+	NativeBalanceAuthorizeRepair(ctx context.Context, jobID int64) error
+	NativeBalanceCanonicalHash(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (string, error)
+	NativeBalanceCanonicalNumber(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric) ([]byte, error)
+	NativeBalanceConfirmedConflict(ctx context.Context, jobID int64, jobGeneration int64) (bool, error)
+	NativeBalanceConflict(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (NativeBalanceConflictRow, error)
+	NativeBalanceConsume(ctx context.Context, arg NativeBalanceConsumeParams) error
+	NativeBalanceCoverage(ctx context.Context, chainID pgtype.Numeric) (NativeBalanceCoverageRow, error)
+	NativeBalanceDiffStillPublished(ctx context.Context, arg NativeBalanceDiffStillPublishedParams) (bool, error)
+	NativeBalanceEffective(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (NativeBalanceEffectiveRow, error)
 	NativeBalanceInsertObservation(ctx context.Context, arg NativeBalanceInsertObservationParams) (int64, error)
+	NativeBalanceInstall(ctx context.Context, jobID int64, generation int64) (int64, error)
+	NativeBalanceInvalidateDiff(ctx context.Context, arg NativeBalanceInvalidateDiffParams) (int64, error)
 	NativeBalanceLockCanonical(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
+	NativeBalanceLockPublication(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
+	// Inspect only unresolved proofs. The first missing height is an indexed
+	// lookup even for a range spanning millions of blocks.
+	NativeBalanceMiss(ctx context.Context, chainID pgtype.Numeric, startNumber pgtype.Numeric, blockNumber pgtype.Numeric) (NativeBalanceMissRow, error)
+	// The caller already owns the publication and exact canonical block locks.
+	NativeBalanceMissing(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (bool, error)
+	NativeBalancePrior(ctx context.Context, arg NativeBalancePriorParams) ([]NativeBalancePriorRow, error)
+	// A repair can reveal an additional contradictory exact value. Keep the
+	// original conflict identity and require the next repair to prove every dispute.
+	NativeBalanceQuarantine(ctx context.Context, arg NativeBalanceQuarantineParams) error
 	NativeBalanceRead(ctx context.Context, arg NativeBalanceReadParams) ([]NativeBalanceReadRow, error)
+	NativeBalanceReadyReplaySource(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, blockNumber pgtype.Numeric) (NativeBalanceReadyReplaySourceRow, error)
+	NativeBalanceWakeWaiters(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) error
+	NativeBalanceWriteMembers(ctx context.Context, arg NativeBalanceWriteMembersParams) (int64, error)
 	NativeTransferActivation(ctx context.Context, chainID pgtype.Numeric, indexStart pgtype.Numeric, snapshotNumber pgtype.Numeric) (string, error)
 	NativeTransferClear(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
 	NativeTransferCoverage(ctx context.Context, chainID pgtype.Numeric, startNumber pgtype.Numeric, endNumber pgtype.Numeric) (bool, error)
@@ -752,7 +775,7 @@ type Querier interface {
 	RecordENSSyncImport(ctx context.Context, arg RecordENSSyncImportParams) error
 	RecordENSSyncReplay(ctx context.Context, arg RecordENSSyncReplayParams) (int64, error)
 	RecordPriceAdapterSuccess(ctx context.Context, arg RecordPriceAdapterSuccessParams) error
-	RecordSyncCapabilities(ctx context.Context, chainID pgtype.Numeric, historicalState string, trace string) error
+	RecordSyncCapabilities(ctx context.Context, arg RecordSyncCapabilitiesParams) error
 	RecordUserLogin(ctx context.Context, loggedInAt pgtype.Timestamptz, iD pgtype.UUID) (User, error)
 	RefreshENSSyncCandidate(ctx context.Context, sourceID int64, candidateID int64, expectedGeneration int64) (int64, error)
 	RegisterDeFiSource(ctx context.Context, arg RegisterDeFiSourceParams) error

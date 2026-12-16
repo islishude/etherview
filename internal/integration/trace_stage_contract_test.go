@@ -390,13 +390,21 @@ func TestStateDiffStageCompletePrestatePublishesNativeTransferProjection(t *test
 	if err != nil || !processed {
 		t.Fatalf("process state difference job=%t err=%v", processed, err)
 	}
-	collector := enrich.TraceInputCollector{DB: db, Pool: pool, ChainID: "1", Timeout: 5 * time.Second}
+	collector := enrich.TraceInputCollector{StateDiff: true, DB: db, Pool: pool, ChainID: "1", Timeout: 5 * time.Second}
+	traceOnly := collector
+	traceOnly.Trace, traceOnly.StateDiff = true, false
+	if found, err := traceOnly.CollectOne(ctx); found || err != nil {
+		t.Fatalf("trace-only collector claimed State Diff = %v, %v", found, err)
+	}
 	if found, err := collector.CollectOne(ctx); err != nil || !found {
 		t.Fatalf("collect coherent trace input=%v err=%v", found, err)
 	}
 	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='state_diff' AND last_error='sync_input_pending'`)
 	if found, err := worker.ProcessOne(ctx); err != nil || !found {
 		t.Fatalf("request supplementary prestate = %v, %v", found, err)
+	}
+	if found, err := traceOnly.CollectOne(ctx); found || err != nil {
+		t.Fatalf("trace-only collector claimed full prestate = %v, %v", found, err)
 	}
 	if found, err := collector.CollectOne(ctx); err != nil || !found {
 		t.Fatalf("collect supplementary prestate = %v, %v", found, err)

@@ -156,6 +156,10 @@ source label does not establish local verification. See
 
 ## Domain designs
 
+[Native Balance Index V2](native-balances.md) describes block-local ETH
+indexing, effective publication, recovery after BAL expiry and historical
+reads from PostgreSQL.
+
 | Domain                                                                       | Detailed design                                                                          |
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | Components, package boundaries, readiness, telemetry and replica ownership   | [Runtime](runtime.md)                                                                    |

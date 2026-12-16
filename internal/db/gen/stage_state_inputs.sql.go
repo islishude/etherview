@@ -23,28 +23,41 @@ func (q *Queries) LockStateInputGroup(ctx context.Context, id int64) (string, er
 }
 
 const readSyncCapabilities = `-- name: ReadSyncCapabilities :one
-SELECT historical_state,trace FROM sync_capabilities WHERE chain_id=$1
+SELECT historical_state,trace,state_diff FROM sync_capabilities WHERE chain_id=$1
 `
 
 type ReadSyncCapabilitiesRow struct {
 	HistoricalState string `db:"historical_state" json:"historical_state"`
 	Trace           string `db:"trace" json:"trace"`
+	StateDiff       string `db:"state_diff" json:"state_diff"`
 }
 
 func (q *Queries) ReadSyncCapabilities(ctx context.Context, chainID pgtype.Numeric) (ReadSyncCapabilitiesRow, error) {
 	row := q.db.QueryRow(ctx, readSyncCapabilities, chainID)
 	var i ReadSyncCapabilitiesRow
-	err := row.Scan(&i.HistoricalState, &i.Trace)
+	err := row.Scan(&i.HistoricalState, &i.Trace, &i.StateDiff)
 	return i, err
 }
 
 const recordSyncCapabilities = `-- name: RecordSyncCapabilities :exec
-INSERT INTO sync_capabilities(chain_id,historical_state,trace) VALUES($1,$2,$3)
-ON CONFLICT(chain_id) DO UPDATE SET historical_state=EXCLUDED.historical_state,trace=EXCLUDED.trace
+INSERT INTO sync_capabilities(chain_id,historical_state,trace,state_diff) VALUES($1,$2,$3,$4)
+ON CONFLICT(chain_id) DO UPDATE SET historical_state=EXCLUDED.historical_state,trace=EXCLUDED.trace,state_diff=EXCLUDED.state_diff
 `
 
-func (q *Queries) RecordSyncCapabilities(ctx context.Context, chainID pgtype.Numeric, historicalState string, trace string) error {
-	_, err := q.db.Exec(ctx, recordSyncCapabilities, chainID, historicalState, trace)
+type RecordSyncCapabilitiesParams struct {
+	ChainID         pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	HistoricalState string         `db:"historical_state" json:"historical_state"`
+	Trace           string         `db:"trace" json:"trace"`
+	StateDiff       string         `db:"state_diff" json:"state_diff"`
+}
+
+func (q *Queries) RecordSyncCapabilities(ctx context.Context, arg RecordSyncCapabilitiesParams) error {
+	_, err := q.db.Exec(ctx, recordSyncCapabilities,
+		arg.ChainID,
+		arg.HistoricalState,
+		arg.Trace,
+		arg.StateDiff,
+	)
 	return err
 }
 

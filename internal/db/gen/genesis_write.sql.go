@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const genesisBalanceStatusEvent = `-- name: GenesisBalanceStatusEvent :exec
+INSERT INTO runtime_events(chain_id,event_type,payload)
+VALUES($1::text::numeric,'status','{"reason":"genesis_balance_complete"}'::jsonb)
+`
+
+func (q *Queries) GenesisBalanceStatusEvent(ctx context.Context, chainID string) error {
+	_, err := q.db.Exec(ctx, genesisBalanceStatusEvent, chainID)
+	return err
+}
+
 const genesisWriteCompletedRemoteImportStatement1 = `-- name: GenesisWriteCompletedRemoteImportStatement1 :one
 SELECT
 imported.xmin::text,

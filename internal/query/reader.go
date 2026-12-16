@@ -137,7 +137,7 @@ func (r *PostgresReader) status(
 	}
 	var configuredStart, contiguousEnd, checkpointHeight, highestEnd pgtype.Text
 	var contiguousHash, checkpointHash, highestHash []byte
-	var safeHeight, finalizedHeight, traceState pgtype.Text
+	var safeHeight, finalizedHeight, traceState, diffState pgtype.Text
 	if err := func() error {
 		queryRow, err := dbgen.New(queryer).QueryStatusState(ctx, r.chainNumeric)
 		if err != nil {
@@ -176,7 +176,13 @@ func (r *PostgresReader) status(
 			return err
 		}
 		finalizedHeight = resultValue13
-		traceState = queryRow.State
+		snapshot.NativeBalance = gen.NativeBalanceCoverage{
+			GenesisComplete: queryRow.GenesisComplete, CoverageComplete: queryRow.CoverageComplete,
+			IndexedThrough:      optionalQuantity(queryRow.IndexedThrough),
+			HighestIndexedBlock: optionalQuantity(queryRow.HighestIndexedBlock),
+			FirstGap:            optionalQuantity(queryRow.FirstGap), GapRanges: queryRow.GapRanges,
+		}
+		traceState, diffState = queryRow.TraceState, queryRow.StateDiffState
 		return nil
 	}(); err != nil {
 		return publicquery.StatusSnapshot{}, fmt.Errorf("query index status: %w", err)
@@ -246,10 +252,18 @@ func (r *PostgresReader) status(
 		}
 	}
 	if snapshot.Completeness.Trace == gen.StageStatePending {
-		snapshot.Completeness.Trace, err = currentTraceCompleteness(contiguousEnd.Valid, traceState)
+		snapshot.Completeness.Trace, err = currentStageCompleteness(contiguousEnd.Valid, traceState)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, err
 		}
+	}
+	// A durable result survives disabling new work or losing an endpoint.
+	if diffState.Valid || snapshot.Completeness.StateDiff != nil && *snapshot.Completeness.StateDiff == gen.StageStatePending {
+		state, err := currentStageCompleteness(contiguousEnd.Valid, diffState)
+		if err != nil {
+			return publicquery.StatusSnapshot{}, err
+		}
+		snapshot.Completeness.StateDiff = &state
 	}
 	if snapshot.Completeness.UserOperations == gen.StageStatePending && r.userOperations {
 		var coveredNumber string
@@ -702,7 +716,7 @@ func normalizeOptionalStage(state gen.StageState) (gen.StageState, error) {
 	return state, nil
 }
 
-func currentTraceCompleteness(indexed bool, state pgtype.Text) (gen.StageState, error) {
+func currentStageCompleteness(indexed bool, state pgtype.Text) (gen.StageState, error) {
 	if !indexed || !state.Valid {
 		return gen.StageStatePending, nil
 	}
@@ -711,7 +725,7 @@ func currentTraceCompleteness(indexed bool, state pgtype.Text) (gen.StageState, 
 	case gen.StageStateComplete, gen.StageStateUnavailable, gen.StageStateFailed:
 		return result, nil
 	default:
-		return "", fmt.Errorf("published trace stage state %q is invalid", state.String)
+		return "", fmt.Errorf("published stage state %q is invalid", state.String)
 	}
 }
 

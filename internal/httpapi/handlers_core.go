@@ -62,6 +62,7 @@ func (h *Handler) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"consensus":        h.cfg.Consensus.Enabled,
 		"blobs":            h.cfg.Consensus.Blobs.Enabled,
 		"trace":            h.cfg.Features.Trace,
+		"state_diff":       h.cfg.Features.StateDiff,
 		"mempool":          h.cfg.Features.Mempool,
 		"historical_state": h.cfg.Features.HistoricalState,
 		"verification":     h.verificationSubmitter != nil && h.verificationTargets != nil,

@@ -11,118 +11,66 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const nativeBalanceBody = `-- name: NativeBalanceBody :one
-SELECT raw, method FROM native_balance_blocks
+const nativeBalanceCanonicalHash = `-- name: NativeBalanceCanonicalHash :one
+SELECT number::text AS block_number FROM canonical_blocks
 WHERE chain_id=$1::numeric AND block_hash=$2
-  AND block_number=$3::numeric
 `
 
-type NativeBalanceBodyRow struct {
-	Raw    []byte `db:"raw" json:"raw"`
-	Method string `db:"method" json:"method"`
+func (q *Queries) NativeBalanceCanonicalHash(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (string, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceCanonicalHash, chainID, blockHash)
+	var block_number string
+	err := row.Scan(&block_number)
+	return block_number, err
 }
 
-func (q *Queries) NativeBalanceBody(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, blockNumber pgtype.Numeric) (NativeBalanceBodyRow, error) {
-	row := q.db.QueryRow(ctx, nativeBalanceBody, chainID, blockHash, blockNumber)
-	var i NativeBalanceBodyRow
-	err := row.Scan(&i.Raw, &i.Method)
+const nativeBalanceCanonicalNumber = `-- name: NativeBalanceCanonicalNumber :one
+SELECT block_hash FROM canonical_blocks
+WHERE chain_id=$1::numeric AND number=$2::numeric
+`
+
+func (q *Queries) NativeBalanceCanonicalNumber(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric) ([]byte, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceCanonicalNumber, chainID, blockNumber)
+	var block_hash []byte
+	err := row.Scan(&block_hash)
+	return block_hash, err
+}
+
+const nativeBalanceCoverage = `-- name: NativeBalanceCoverage :one
+SELECT genesis_complete::boolean AS genesis_complete, indexed_through::text AS indexed_through,
+       highest_indexed_block::text AS highest_indexed_block, coverage_complete::boolean AS coverage_complete,
+       first_gap::text AS first_gap, gap_ranges::text AS gap_ranges
+FROM native_balance_coverage WHERE chain_id=$1::numeric
+`
+
+type NativeBalanceCoverageRow struct {
+	GenesisComplete     bool   `db:"genesis_complete" json:"genesis_complete"`
+	IndexedThrough      string `db:"indexed_through" json:"indexed_through"`
+	HighestIndexedBlock string `db:"highest_indexed_block" json:"highest_indexed_block"`
+	CoverageComplete    bool   `db:"coverage_complete" json:"coverage_complete"`
+	FirstGap            string `db:"first_gap" json:"first_gap"`
+	GapRanges           string `db:"gap_ranges" json:"gap_ranges"`
+}
+
+func (q *Queries) NativeBalanceCoverage(ctx context.Context, chainID pgtype.Numeric) (NativeBalanceCoverageRow, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceCoverage, chainID)
+	var i NativeBalanceCoverageRow
+	err := row.Scan(
+		&i.GenesisComplete,
+		&i.IndexedThrough,
+		&i.HighestIndexedBlock,
+		&i.CoverageComplete,
+		&i.FirstGap,
+		&i.GapRanges,
+	)
 	return i, err
-}
-
-const nativeBalanceInsertBody = `-- name: NativeBalanceInsertBody :execrows
-INSERT INTO native_balance_blocks(chain_id,block_number,block_hash,raw,method,canonical)
-VALUES($1::numeric,$2::numeric,$3,$4::jsonb,$5,true)
-ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET canonical=true
-WHERE native_balance_blocks.raw=EXCLUDED.raw AND native_balance_blocks.method=EXCLUDED.method
-`
-
-type NativeBalanceInsertBodyParams struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Raw         []byte         `db:"raw" json:"raw"`
-	Method      string         `db:"method" json:"method"`
-}
-
-func (q *Queries) NativeBalanceInsertBody(ctx context.Context, arg NativeBalanceInsertBodyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, nativeBalanceInsertBody,
-		arg.ChainID,
-		arg.BlockNumber,
-		arg.BlockHash,
-		arg.Raw,
-		arg.Method,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const nativeBalanceInsertChanges = `-- name: NativeBalanceInsertChanges :execrows
-INSERT INTO native_balance_changes(chain_id,block_number,block_hash,address,access_index,balance,canonical)
-SELECT $1::numeric,$2::numeric,$3,
-       decode(item.address,'hex'),item.access_index,item.balance::numeric,true
-FROM jsonb_to_recordset($4::jsonb) AS item(address text,access_index bigint,balance text)
-ON CONFLICT (chain_id,block_number,block_hash,address,access_index) DO UPDATE SET canonical=true
-WHERE native_balance_changes.balance=EXCLUDED.balance
-`
-
-type NativeBalanceInsertChangesParams struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Changes     []byte         `db:"changes" json:"changes"`
-}
-
-func (q *Queries) NativeBalanceInsertChanges(ctx context.Context, arg NativeBalanceInsertChangesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, nativeBalanceInsertChanges,
-		arg.ChainID,
-		arg.BlockNumber,
-		arg.BlockHash,
-		arg.Changes,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const nativeBalanceInsertEnds = `-- name: NativeBalanceInsertEnds :execrows
-INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact,canonical)
-SELECT $1::numeric,$2::numeric,$3,
-       decode(item.address,'hex'),item.balance::numeric,false,true
-FROM jsonb_to_recordset($4::jsonb) AS item(address text,balance text)
-ORDER BY item.address
-ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE SET canonical=true
-WHERE native_balance_observations.balance=EXCLUDED.balance
-  AND native_balance_observations.block_number=EXCLUDED.block_number
-`
-
-type NativeBalanceInsertEndsParams struct {
-	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber  pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash    []byte         `db:"block_hash" json:"block_hash"`
-	Observations []byte         `db:"observations" json:"observations"`
-}
-
-func (q *Queries) NativeBalanceInsertEnds(ctx context.Context, arg NativeBalanceInsertEndsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, nativeBalanceInsertEnds,
-		arg.ChainID,
-		arg.BlockNumber,
-		arg.BlockHash,
-		arg.Observations,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const nativeBalanceInsertObservation = `-- name: NativeBalanceInsertObservation :execrows
 INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact,canonical,acquisition_endpoint)
 VALUES($1::numeric,$2::numeric,$3,$4,$5::numeric,$6,true,$7)
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE
-SET rpc_exact=native_balance_observations.rpc_exact OR EXCLUDED.rpc_exact,canonical=true
+SET rpc_exact=native_balance_observations.rpc_exact OR EXCLUDED.rpc_exact,canonical=true,
+    acquisition_endpoint=CASE WHEN native_balance_observations.rpc_exact THEN native_balance_observations.acquisition_endpoint ELSE EXCLUDED.acquisition_endpoint END
 WHERE native_balance_observations.balance=EXCLUDED.balance
   AND native_balance_observations.block_number=EXCLUDED.block_number
 `
@@ -166,54 +114,107 @@ func (q *Queries) NativeBalanceLockCanonical(ctx context.Context, chainID pgtype
 	return block_hash, err
 }
 
+const nativeBalanceMiss = `-- name: NativeBalanceMiss :one
+WITH gap AS (
+    SELECT lower(nummultirange(numrange($2::numeric,
+             $3::numeric+1, '[)')) - COALESCE((
+        SELECT covered FROM browsing_coverage WHERE chain_id=$1::numeric
+        AND stage='native_balance' AND stage_version=2 AND configuration_digest=''
+    ),'{}'::nummultirange)) AS number
+)
+SELECT EXISTS (
+    SELECT 1 FROM native_balance_conflicts conflict
+    JOIN canonical_blocks c ON c.chain_id=conflict.chain_id AND c.number=conflict.block_number
+         AND c.block_hash=conflict.block_hash
+    WHERE conflict.chain_id=$1::numeric
+      AND conflict.block_number BETWEEN $2::numeric AND $3::numeric
+) AS disputed,
+CASE WHEN $2::numeric=0 THEN EXISTS (
+    SELECT 1 FROM genesis_state_imports WHERE chain_id=$1::numeric AND state='pending'
+) ELSE EXISTS (
+    SELECT 1 FROM canonical_blocks c JOIN gap ON gap.number=c.number
+    WHERE c.chain_id=$1::numeric
+      AND EXISTS (SELECT 1 FROM durable_jobs j
+           WHERE j.chain_id=c.chain_id AND j.kind='enrichment' AND j.status IN ('queued','leased')
+             AND j.stage='native_balance' AND j.stage_version=2
+             AND j.payload->>'block_hash'='0x'||encode(c.block_hash,'hex')
+             AND j.payload->>'block_number'=c.number::text)
+) END::boolean AS pending
+`
+
+type NativeBalanceMissRow struct {
+	Disputed bool `db:"disputed" json:"disputed"`
+	Pending  bool `db:"pending" json:"pending"`
+}
+
+// Inspect only unresolved proofs. The first missing height is an indexed
+// lookup even for a range spanning millions of blocks.
+func (q *Queries) NativeBalanceMiss(ctx context.Context, chainID pgtype.Numeric, startNumber pgtype.Numeric, blockNumber pgtype.Numeric) (NativeBalanceMissRow, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceMiss, chainID, startNumber, blockNumber)
+	var i NativeBalanceMissRow
+	err := row.Scan(&i.Disputed, &i.Pending)
+	return i, err
+}
+
 const nativeBalanceRead = `-- name: NativeBalanceRead :many
-WITH requested AS (SELECT DISTINCT unnest($4::bytea[]) AS address)
-SELECT requested.address::bytea AS address, observation.balance::text AS balance
+WITH requested AS (SELECT DISTINCT unnest($2::bytea[]) AS address), observation AS (
+SELECT requested.address, coverage.covered,
+       COALESCE(latest.block_number, CASE WHEN genesis.chain_id IS NOT NULL THEN 0 END) AS block_number,
+       COALESCE(latest.balance, allocation.balance, 0) AS balance
 FROM requested
-CROSS JOIN LATERAL (
-    SELECT candidate.balance,candidate.block_number FROM (
-        (SELECT o.balance,o.block_number FROM native_balance_observations o
-         JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
-         WHERE o.chain_id=$1::numeric AND o.address=requested.address
-           AND o.block_number<=$2::numeric AND o.canonical
-           AND (o.rpc_exact OR EXISTS(SELECT 1 FROM published_block_stage_results p
-               WHERE p.chain_id=o.chain_id AND p.block_number=o.block_number AND p.block_hash=o.block_hash
-                 AND p.stage='native_balance' AND p.stage_version=1 AND p.state='complete' AND p.details->>'outcome'='indexed'))
-         ORDER BY o.block_number DESC LIMIT 1)
-        UNION ALL
-        SELECT g.balance,0::numeric FROM genesis_account_observations g
-        JOIN genesis_state_imports i ON i.chain_id=g.chain_id AND i.block_hash=g.block_hash AND i.state='complete'
-        JOIN canonical_blocks c ON c.chain_id=g.chain_id AND c.number=0 AND c.block_hash=g.block_hash
-        WHERE g.chain_id=$1::numeric AND g.address=requested.address
-    ) candidate ORDER BY candidate.block_number DESC LIMIT 1
-) observation
-WHERE EXISTS(SELECT 1 FROM canonical_blocks c WHERE c.chain_id=$1::numeric
-    AND c.number=$2::numeric AND c.block_hash=$3)
-AND (observation.block_number=$2::numeric OR EXISTS (
-    SELECT 1 FROM browsing_coverage coverage WHERE coverage.chain_id=$1::numeric
-      AND coverage.stage='native_balance' AND coverage.stage_version=1 AND coverage.configuration_digest=''
-      AND coverage.covered @> numrange(observation.block_number+1,$2::numeric+1,'[)')
-))
+JOIN canonical_blocks target ON target.chain_id=$3::numeric
+    AND target.number=$1::numeric AND target.block_hash=$4
+LEFT JOIN browsing_coverage coverage ON coverage.chain_id=target.chain_id
+    AND coverage.stage='native_balance' AND coverage.stage_version=2 AND coverage.configuration_digest=''
+LEFT JOIN LATERAL (
+    SELECT o.balance, o.block_number
+    FROM native_balance_observations o
+    JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
+    WHERE o.chain_id=$3::numeric AND o.address=requested.address
+      AND o.block_number<=$1::numeric AND o.canonical
+      AND ((o.rpc_exact AND NOT EXISTS (
+              SELECT 1 FROM native_balance_conflicts conflict
+              WHERE conflict.chain_id=o.chain_id AND conflict.block_number=o.block_number
+                AND conflict.block_hash=o.block_hash AND o.address=ANY(conflict.disputed_addresses)))
+           OR (o.indexed_generation IS NOT NULL AND EXISTS (
+              SELECT 1 FROM published_block_stage_results p
+              WHERE p.chain_id=o.chain_id AND p.block_number=o.block_number AND p.block_hash=o.block_hash
+                AND p.stage='native_balance' AND p.stage_version=2 AND p.state='complete'
+                AND p.job_generation=o.indexed_generation AND p.details->>'outcome'='indexed')))
+    ORDER BY o.block_number DESC LIMIT 1
+) latest ON TRUE
+LEFT JOIN native_balance_genesis genesis ON latest.block_number IS NULL AND genesis.chain_id=target.chain_id
+LEFT JOIN genesis_account_observations allocation ON allocation.chain_id=genesis.chain_id
+    AND allocation.block_hash=genesis.block_hash AND allocation.address=requested.address
+)
+SELECT observation.address::bytea AS address,
+       COALESCE(observation.block_number::text, '')::text AS baseline,
+       CASE WHEN observation.block_number=$1::numeric
+              OR (observation.block_number IS NOT NULL AND observation.covered @>
+                  numrange(observation.block_number+1,$1::numeric+1,'[)'))
+            THEN observation.balance::text ELSE '' END::text AS balance
+FROM observation
 `
 
 type NativeBalanceReadParams struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
 	Addresses   [][]byte       `db:"addresses" json:"addresses"`
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
 }
 
 type NativeBalanceReadRow struct {
-	Address []byte `db:"address" json:"address"`
-	Balance string `db:"balance" json:"balance"`
+	Address  []byte `db:"address" json:"address"`
+	Baseline string `db:"baseline" json:"baseline"`
+	Balance  string `db:"balance" json:"balance"`
 }
 
 func (q *Queries) NativeBalanceRead(ctx context.Context, arg NativeBalanceReadParams) ([]NativeBalanceReadRow, error) {
 	rows, err := q.db.Query(ctx, nativeBalanceRead,
-		arg.ChainID,
 		arg.BlockNumber,
-		arg.BlockHash,
 		arg.Addresses,
+		arg.ChainID,
+		arg.BlockHash,
 	)
 	if err != nil {
 		return nil, err
@@ -222,7 +223,7 @@ func (q *Queries) NativeBalanceRead(ctx context.Context, arg NativeBalanceReadPa
 	items := []NativeBalanceReadRow{}
 	for rows.Next() {
 		var i NativeBalanceReadRow
-		if err := rows.Scan(&i.Address, &i.Balance); err != nil {
+		if err := rows.Scan(&i.Address, &i.Baseline, &i.Balance); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

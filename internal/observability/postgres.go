@@ -6,20 +6,23 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/islishude/etherview/internal/billing"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type durableSnapshot struct {
-	jobs                map[pair]uint64
-	verification        map[string]uint64
-	repairs             map[pair]uint64
-	billingSettling     map[pair]uint64
-	repairOldestSeconds float64
+	balanceIndexedThrough, balanceGapRanges *uint64
+	jobs                                    map[pair]uint64
+	verification                            map[string]uint64
+	repairs                                 map[pair]uint64
+	billingSettling                         map[pair]uint64
+	repairOldestSeconds                     float64
 }
 
 type durableSnapshotSource interface {
@@ -63,6 +66,25 @@ func (source *PostgresMetricSource) Snapshot(ctx context.Context) (durableSnapsh
 	snapshot := durableSnapshot{
 		jobs: make(map[pair]uint64), verification: make(map[string]uint64),
 		repairs: make(map[pair]uint64), billingSettling: make(map[pair]uint64),
+	}
+	// Both gauges must reflect the very same canonical snapshot.
+	coverage, err := dbgen.New(source.db).NativeBalanceCoverage(ctx, source.chainID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return durableSnapshot{}, fmt.Errorf("read native balance coverage: %w", err)
+	}
+	if err == nil {
+		gaps, err := strconv.ParseUint(coverage.GapRanges, 10, 64)
+		if err != nil {
+			return durableSnapshot{}, errors.New("invalid native balance gap count")
+		}
+		snapshot.balanceGapRanges = &gaps
+		if coverage.GenesisComplete {
+			height, err := strconv.ParseUint(coverage.IndexedThrough, 10, 64)
+			if err != nil {
+				return durableSnapshot{}, errors.New("invalid native balance height")
+			}
+			snapshot.balanceIndexedThrough = &height
+		}
 	}
 	seenSnapshot := false
 	for _, row := range rows {
@@ -209,6 +231,8 @@ func (registry *Registry) replaceDurableSnapshot(snapshot durableSnapshot, colle
 		billingSettling[bounded] += float64(count)
 	}
 	registry.mu.Lock()
+	registry.balanceIndexedThrough = snapshot.balanceIndexedThrough
+	registry.balanceGapRanges = snapshot.balanceGapRanges
 	registry.durableJobs = jobs
 	registry.jobsPending = pending
 	registry.verificationCurrent = verification

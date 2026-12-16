@@ -188,6 +188,12 @@ func NewPool(endpoints []Endpoint, options PoolOptions) (*Pool, error) {
 // cooling down, the one eligible soonest is returned so callers can make
 // progress rather than deadlock.
 func (p *Pool) Acquire(purpose Purpose) (*Endpoint, error) {
+	return p.AcquireFor(purpose)
+}
+
+// AcquireFor excludes endpoints known to lack all of the requested
+// capabilities while retaining the same rotation and cooldown as Acquire.
+func (p *Pool) AcquireFor(purpose Purpose, capabilities ...string) (*Endpoint, error) {
 	if !ValidPurpose(purpose) {
 		return nil, fmt.Errorf("invalid RPC purpose %q", purpose)
 	}
@@ -202,18 +208,27 @@ func (p *Pool) Acquire(purpose Purpose) (*Endpoint, error) {
 	selected := -1
 	for offset := range candidates {
 		index := (start + offset) % len(candidates)
-		if !candidates[index].unavailableUntil.After(now) {
+		candidate := candidates[index]
+		eligible := len(capabilities) == 0
+		for _, capability := range capabilities {
+			if candidate.endpoint.Capabilities.Status(capability) != AvailabilityUnavailable {
+				eligible = true
+				break
+			}
+		}
+		if !eligible {
+			continue
+		}
+		if !candidate.unavailableUntil.After(now) {
 			selected = index
 			break
 		}
+		if selected < 0 || candidate.unavailableUntil.Before(candidates[selected].unavailableUntil) {
+			selected = index
+		}
 	}
 	if selected < 0 {
-		selected = 0
-		for index := 1; index < len(candidates); index++ {
-			if candidates[index].unavailableUntil.Before(candidates[selected].unavailableUntil) {
-				selected = index
-			}
-		}
+		return nil, fmt.Errorf("no capable RPC endpoint for purpose %q", purpose)
 	}
 	p.next[purpose] = (selected + 1) % len(candidates)
 	endpoint := cloneEndpoint(candidates[selected].endpoint)

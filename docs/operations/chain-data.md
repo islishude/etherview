@@ -222,29 +222,69 @@ hashes.
 Amsterdam block responses expose exact decimal `slot_number` and
 `block_access_list_hash` when present in the authenticated execution header.
 Pre-upgrade blocks omit them and cause no BAL RPC or capability probes.
-The always-on `native_balance@1` stage requests acquisition after authenticating a
-header with `BlockAccessListHash`. Sync requests `eth_getBlockAccessListRaw` by
-hash and falls back to `eth_getBlockAccessList` only for method-not-found.
-Endpoint selection honors pool health. A transport failure or missing body
-tries another state endpoint with the same exact hash; transport failures
-remain retryable when no endpoint supplies a valid body.
-The body must match the header hash and pass protocol validation before atomic
-publication of balance changes and block-end values. Empty valid BALs contribute
-coverage; unsupported, missing, malformed and pre-BAL bodies do not.
 
-Address summaries and Etherscan native balance methods use published exact
-observations or a baseline followed by uninterrupted BAL coverage. Unknown
-addresses and coverage gaps trigger an exact EIP-1898 state request; zero values
-are persisted too. This is request-driven, not a periodic balance scan. Token
-balances, nonce and code retain their existing state paths. Unsupported BAL
-methods are cached per endpoint for one minute without disabling state RPC.
-Etherscan `balance` and `balancemulti` queue missing balances in PostgreSQL.
-Sync reads each batch at its exact canonical block hash. API waiters share the
-result and expire within the server request timeout.
-After enabling a BAL-capable endpoint, use `reindex --stage native_balance`
-for a reviewed canonical range to retry unavailable blocks. Replay and reorg
-revoke coverage; retained authenticated bodies can be replayed without RPC.
-No Engine JWT is supplied to Etherview.
+Use a fresh database and matching binaries for `native_balance@2`. Import the
+authenticated Genesis allocation to support arbitrary addresses. Enable
+`features.state_diff: true` (`ETHERVIEW_FEATURE_STATE_DIFF=true`) in every
+layout and run Sync, Enrich and the trace role. Call trees can remain off.
+Historical construction may require an archive-capable provider with
+`debug_traceBlockByHash` and `prestateTracer`. A successful call tree probe
+alone does not demonstrate this capability.
+
+Sync tries `eth_getBlockAccessListRaw` by hash and uses
+`eth_getBlockAccessList` on method-not-found. A valid commitment covers the
+block even when the BAL is empty. A pruned BAL or unsupported method permits
+State Diff fallback. An invalid BAL fails that attempt. Sync retains only a
+temporary block-end projection. A replay acquires the input again.
+
+Inspect `native_balance` in status. `highest_indexed_block` can exceed the
+continuous `indexed_through`. Start with `first_gap`, verify the provider and
+canonical branch, then review a bounded range. Examples below include
+`--allow-finalized` for an explicitly approved finalized range.
+
+```sh
+etherview reindex --config /etc/etherview/config.yaml \
+  --stage native_balance --from 12000000 --to 12000010 --only-missing \
+  --allow-finalized --reason "fill missing historical ETH balances"
+```
+
+Completion here means the maintenance request scheduled work. Check
+`gap_ranges` and `indexed_through` again after processing. If the required
+State Diff failed, restore the provider and run the following for the
+affected blocks. Missing-only repair never forces a terminal upstream replay.
+
+```sh
+etherview reindex --config /etc/etherview/config.yaml \
+  --stage state_diff --from 12000000 --to 12000010 \
+  --allow-finalized --reason "rebuild missing transaction state evidence"
+```
+
+For a specific block compare attempts and effective proof on the writer.
+
+```sql
+SELECT j.requested_generation, j.status, j.last_error, j.result->'details' AS attempt,
+       p.job_generation AS serving_generation, p.details->>'source' AS source,
+       x.reason AS conflict
+FROM durable_jobs j
+LEFT JOIN effective_native_balances p ON p.durable_job_id=j.id
+LEFT JOIN native_balance_conflicts x ON x.job_id=j.id
+WHERE j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
+  AND j.chain_id=1 AND j.payload->>'block_number'='12000000';
+```
+
+Ordinary refresh keeps a valid generation available. State Diff withdrawal
+removes only dependent coverage. A conflict withdraws the proof and suppresses
+disputed exact baselines. Compare the complete changed-address set and exact
+Wei values against independent evidence at the same canonical hash. Correct
+the upstream source first. To authorize a new audited attempt, repeat the
+native balance command for the affected block without `--only-missing` and
+record the investigation in `--reason`. Check the effective source, coverage
+and conflict again. Never clear quarantine by editing database rows.
+
+`GET /api/v1/addresses/{address}/balance` accepts exactly one of
+`block_number` and `block_hash`. It never calls RPC or submits acquisition
+work. Gaps can yield HTTP 503. Address summaries and latest Etherscan balance
+methods may still request exact state from Sync. No Engine JWT is required.
 Block gas utilization uses the maximum of the execution/state dimensions;
 execution fees and base-fee burn use
 receipt charged gas. The active enrichment versions are stats@4, token@2,

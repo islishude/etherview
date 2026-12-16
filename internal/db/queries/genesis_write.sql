@@ -1,3 +1,7 @@
+-- name: GenesisBalanceStatusEvent :exec
+INSERT INTO runtime_events(chain_id,event_type,payload)
+VALUES(sqlc.arg(chain_id)::text::numeric,'status','{"reason":"genesis_balance_complete"}'::jsonb);
+
 -- name: GenesisWriteCompletedRemoteImportStatement1 :one
 SELECT
 imported.xmin::text,

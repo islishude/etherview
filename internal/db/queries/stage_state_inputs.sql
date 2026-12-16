@@ -31,11 +31,11 @@ UPDATE state_input_groups SET endpoint=CASE WHEN endpoint='' THEN sqlc.arg(endpo
 SELECT endpoint FROM state_input_groups WHERE id=$1;
 
 -- name: RecordSyncCapabilities :exec
-INSERT INTO sync_capabilities(chain_id,historical_state,trace) VALUES($1,$2,$3)
-ON CONFLICT(chain_id) DO UPDATE SET historical_state=EXCLUDED.historical_state,trace=EXCLUDED.trace;
+INSERT INTO sync_capabilities(chain_id,historical_state,trace,state_diff) VALUES($1,$2,$3,$4)
+ON CONFLICT(chain_id) DO UPDATE SET historical_state=EXCLUDED.historical_state,trace=EXCLUDED.trace,state_diff=EXCLUDED.state_diff;
 
 -- name: ReadSyncCapabilities :one
-SELECT historical_state,trace FROM sync_capabilities WHERE chain_id=$1;
+SELECT historical_state,trace,state_diff FROM sync_capabilities WHERE chain_id=$1;
 
 -- A group may switch upstreams until its first retained response. Serializing
 -- this update with completion prevents responses from two nodes being combined.

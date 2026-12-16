@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,20 +26,26 @@ import (
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/indexer"
 	"github.com/islishude/etherview/internal/maintenance"
+	"github.com/islishude/etherview/internal/observability"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/syncer"
 	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/sync/errgroup"
 )
 
 type balanceRPC struct {
-	bodies map[common.Hash]hexutil.Bytes
-	calls  int
+	bodies           map[common.Hash]hexutil.Bytes
+	calls            int
+	transportFailure bool
 }
 
 func (s *balanceRPC) GetBlockAccessListRaw(_ context.Context, hash common.Hash) (hexutil.Bytes, error) {
 	s.calls++
+	if s.transportFailure {
+		return nil, errors.New("temporary transport failure")
+	}
 	return s.bodies[hash], nil
 }
 
@@ -105,7 +113,7 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	}
 	queue, _ := enrich.NewPostgresJobQueue(db)
 	collector := syncer.BALCollector{DB: db, ChainID: "1", Fetcher: &ethrpc.BALFetcher{Pool: pool}, Timeout: time.Second}
-	processor, _ := enrich.NewPostgresNativeBalanceProcessor(db)
+	processor, _ := enrich.NewPostgresNativeBalanceProcessor(db, false)
 	worker, err := enrich.NewWorker(queue, []enrich.Processor{processor}, enrich.WorkerOptions{ID: "balance-test", LeaseDuration: time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +161,7 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	publish(one, "one")
 	read(one, address, "0")
 	read(three, address, "")
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_changes`, 2)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE indexed_generation IS NOT NULL`, 1)
 	publish(three, "three")
 	read(three, address, "") // a missing middle block is not continuity
 	publish(two, "two")
@@ -168,8 +176,6 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`UPDATE native_balance_observations SET balance=1 WHERE balance=0`,
-		`UPDATE native_balance_changes SET balance=1 WHERE balance=0`,
-		`UPDATE native_balance_blocks SET raw='"0xc0"'::jsonb`,
 	} {
 		if _, err := db.Exec(ctx, statement); err == nil {
 			t.Fatalf("mutable evidence: %s", statement)
@@ -185,23 +191,32 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	read(three, address, "0")
 	var journal json.RawMessage
 	var jobID, generation int64
-	if err := db.QueryRow(ctx, `DELETE FROM block_journals WHERE block_hash=$1 AND stage='native_balance@1' RETURNING payload,durable_job_id,job_generation`, two.Block.Hash().Bytes()).Scan(&journal, &jobID, &generation); err != nil {
+	if err := db.QueryRow(ctx, `DELETE FROM block_journals WHERE block_hash=$1 AND stage='native_balance@2' RETURNING payload,durable_job_id,job_generation`, two.Block.Hash().Bytes()).Scan(&journal, &jobID, &generation); err != nil {
 		t.Fatal(err)
 	}
 	read(three, address, "")
-	if _, err := db.Exec(ctx, `INSERT INTO block_journals(chain_id,block_hash,stage,sequence,payload,canonical,durable_job_id,job_generation) VALUES(1,$1,'native_balance@1',1,$2,true,$3,$4)`, two.Block.Hash().Bytes(), journal, jobID, generation); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO block_journals(chain_id,block_hash,stage,sequence,payload,canonical,durable_job_id,job_generation) VALUES(1,$1,'native_balance@2',1,$2,true,$3,$4)`, two.Block.Hash().Bytes(), journal, jobID, generation); err != nil {
 		t.Fatal(err)
 	}
 	read(three, address, "0")
 
-	calls := service.calls
-	job := enqueue(two, "replay")
-	read(three, address, "")
-	process()
-	read(three, address, "0")
-	if service.calls != calls {
-		t.Fatal("replay ignored retained authenticated BAL")
+	refresh := func() {
+		t.Helper()
+		calls := service.calls
+		read(three, address, "0")
+		process()
+		read(three, address, "0")
+		if found, err := collector.CollectOne(ctx); err != nil || !found || service.calls != calls+1 {
+			t.Fatalf("refresh acquisition found=%v err=%v calls=%d", found, err, service.calls)
+		}
+		read(three, address, "0")
+		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+		process()
+		read(three, address, "0")
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions`, 0)
 	}
+	job := enqueue(two, "replay")
+	refresh()
 	if _, err := processor.Process(ctx, job); !errors.Is(err, enrich.ErrAtomicPublicationRequired) {
 		t.Fatalf("unleased=%v", err)
 	}
@@ -216,12 +231,24 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	read(three, address, "")
+	refresh()
+	// A complete empty block needs no trace after the BAL transport budget
+	// runs out. A new request must not reuse this terminal acquisition.
+	enqueue(two, "transient")
 	process()
-	read(three, address, "0")
-	if service.calls != calls {
-		t.Fatal("maintenance replay ignored retained authenticated BAL")
+	service.transportFailure = true
+	for attempt := 1; attempt <= 4; attempt++ {
+		found, err := collector.CollectOne(ctx)
+		if !found || (attempt < 4 && !errors.Is(err, ethrpc.ErrTransport)) || (attempt == 4 && err != nil) {
+			t.Fatalf("transport attempt %d: %v, %v", attempt, found, err)
+		}
+		execFixture(t, ctx, db, `UPDATE bal_acquisitions SET lease_until='-infinity' WHERE code='pending'`)
 	}
+	service.transportFailure = false
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+	process()
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE block_number=2 AND details->>'source'='protocol_only'`, 1)
+	read(three, address, "0")
 	replacement := makeBlock(genesis, "replacement", false)
 	// Hold a query on a genuinely missing address while its chosen tip is replaced.
 	waiting := make(chan error, 1)
@@ -243,14 +270,29 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	enqueue(one, "detach-with-active-lease")
+	process()
+	if found, err := collector.CollectOne(ctx); err != nil || !found {
+		t.Fatal("collect before reorg", err)
+	}
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+	stale, found, err := queue.Claim(ctx, "reorg", []enrich.StageID{enrich.NativeBalanceStage}, time.Minute)
+	if err != nil || !found {
+		t.Fatal("claim before reorg", err)
+	}
+	read(three, address, "0")
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{one, two, three}, []chainbundle.Bundle{replacement}, "balance replacement")
+	if result, err := processor.ProcessLease(ctx, stale, queue); err != nil || result.Details["outcome"] != "stale_canonical_skipped" {
+		t.Fatalf("stale publication=%v,err=%v", result, err)
+	}
+
 	if err := <-waiting; !errors.Is(err, publicquery.ErrNotReady) {
 		t.Fatalf("query returned stale branch: %v", err)
 	}
 	read(three, address, "")
 	read(replacement, address, "")
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_changes WHERE canonical`, 0)
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_changes`, 2)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_publications`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE indexed_generation IS NOT NULL`, 1)
 	publish(replacement, "replacement")
 	read(replacement, address, "")
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{one, two, three}, "balance reattach")
@@ -259,10 +301,9 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	publish(two, "reattach-two")
 	publish(three, "reattach-three")
 	read(three, address, "0")
-	var raw json.RawMessage
-	if err := db.QueryRow(ctx, `SELECT raw FROM native_balance_blocks WHERE block_hash=$1`, one.Block.Hash().Bytes()).Scan(&raw); err != nil || len(raw) == 0 {
-		t.Fatalf("retained raw=%s error=%v", raw, err)
-	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM pg_class WHERE relname IN ('native_balance_blocks','native_balance_changes') AND relnamespace=current_schema()::regnamespace`, 0)
+
 }
 
 type exactBalanceRPC struct {
@@ -507,4 +548,385 @@ func TestSyncBalanceDemandReplay(t *testing.T) {
 		t.Fatalf("oversize input = %v", err)
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM balance_acquisitions`, 0)
+}
+
+// Model the authenticated Sync handoff independently of the BAL codec. The
+// worker and database use production leases and the real publication protocol.
+func TestNativeBalanceFencedRefresh(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	repo, _ := store.NewPostgresRepository(db)
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	address, other := testAddress(70), testAddress(71)
+	genesis, err := newIntegrationBundle(integrationBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := newIntegrationBundle(integrationBundleOptions{Number: 1, ParentHash: genesis.Block.Hash(), Amsterdam: true, Transactions: []integrationTransactionOptions{{To: &address}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis, block}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	queue, _ := enrich.NewPostgresJobQueue(db)
+	metrics := observability.NewRegistry("test", "enrich")
+	queue.BalanceCommitted = metrics.ObserveNativeBalanceCommit
+	worker := balanceTestWorker(t, db, queue, false)
+	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+	ref := state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}
+	read := func(want string) {
+		t.Helper()
+		got, err := cache.Read(ctx, ref, []common.Address{address, other})
+		if err != nil || got[address] != want || got[other] != "31" {
+			t.Fatalf("read %v, err %v want %q and 31", got, err, want)
+		}
+	}
+	if err := cache.Save(ctx, ref, map[common.Address]string{other: "31"}); err != nil {
+		t.Fatal(err)
+	}
+	member := func(a common.Address, b byte) []byte { return append(a.Bytes(), common.LeftPadBytes([]byte{b}, 32)...) }
+	prepare := func(code string, body []byte) {
+		t.Helper()
+		processOne(t, ctx, worker)
+		execFixture(t, ctx, db, `UPDATE bal_acquisitions SET code=$1,observations=$2`, code, body)
+		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+	}
+	run := func(key, code string, body []byte) enrich.Job {
+		t.Helper()
+		job := enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, key)
+		prepare(code, body)
+		processOne(t, ctx, worker)
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions`, 0)
+		return job
+	}
+	initial := run("initial", "ready", member(address, 43))
+	read("43")
+	for _, code := range []string{"unavailable", "invalid"} {
+		run(code, code, nil)
+		assertJobStatus(t, ctx, db, initial.ID, "failed")
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE job_generation=1`, 1)
+		read("43")
+	}
+	// A successful verification can use the original journal even though
+	// multiple later attempts failed. Disabled acquisition permits retained data.
+	diff := json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x2a"}},"post":{"%s":{"balance":"0x2b"}}}`, address, address))
+	publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: diff})
+	run("verify", "unavailable", nil)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_stage_publications WHERE details->>'outcome'='verified_existing' AND details->>'retained_generation'='1'`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE job_generation=1`, 1)
+	read("43")
+	// The verification exception in the deferred terminal constraint is
+	// conditional on the retained proof still being present at commit.
+	verifyTx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = verifyTx.Rollback(context.Background()) }()
+	if _, err = verifyTx.Exec(ctx, `SET LOCAL etherview.enrichment_publication_protocol = '2';
+        DELETE FROM block_journals WHERE stage='native_balance@2';
+        UPDATE durable_jobs SET updated_at=now() WHERE stage='native_balance'`); err != nil {
+		t.Fatal(err)
+	}
+	if err = verifyTx.Commit(ctx); err == nil || !strings.Contains(err.Error(), "verified balance lacks retained BAL proof") {
+		t.Fatalf("missing retained proof: %v", err)
+	}
+	read("43")
+	run("invalid-with-complete-diff", "invalid", nil)
+	assertJobStatus(t, ctx, db, initial.ID, "failed")
+	read("43")
+	// Refresh must not hide a difference when cardinality happens to match.
+	bad := run("mismatch", "ready", member(other, 31))
+	assertJobStatus(t, ctx, db, bad.ID, "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='membership'`, 1)
+	read("")
+	executor, err := maintenance.NewReindexExecutor("1", repo, queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.Reindex(ctx, maintenance.Request{ID: 7, ChainID: "1", Operation: maintenance.OperationReindex, Stage: "native_balance", FromBlock: 1, ToBlock: 1, OnlyMissing: true, Reason: "fill gaps"}); err != nil {
+		t.Fatal(err)
+	}
+	assertJobStatus(t, ctx, db, bad.ID, "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE repair_generation IS NULL`, 1)
+	run("automatic", "ready", member(address, 43))
+	read("")
+	repair := func(body []byte) {
+		t.Helper()
+		if err := queue.Requeue(ctx, initial); err != nil {
+			t.Fatal(err)
+		}
+		prepare("ready", body)
+		processOne(t, ctx, worker)
+	}
+	repair(member(address, 43))
+	read("43")
+	if err := cache.Save(ctx, ref, map[common.Address]string{address: "43"}); err != nil {
+		t.Fatal(err)
+	}
+	run("exact-conflict", "ready", member(address, 42))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='rpc_exact' AND disputed_addresses=ARRAY[$1::bytea]`, 1, address.Bytes())
+	read("")
+	repair(member(address, 43))
+	read("43")
+	// An expired collector and a previous generation cannot mutate a fresh claim.
+	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "fences")
+	processOne(t, ctx, worker)
+	q := dbgen.New(db)
+	var chain pgtype.Numeric
+	if err := chain.Scan("1"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := q.BALDemandClaim(ctx, 60000, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE bal_acquisitions SET lease_until=now()-interval '1 second'`)
+	second, err := q.BALDemandClaim(ctx, 60000, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := dbgen.BALDemandFinishParams{ChainID: chain, BlockHash: first.BlockHash, BlockNumber: first.BlockNumber, Attempts: first.Attempts, Generation: first.Generation, Code: "ready", Observations: member(address, 42)}
+	if n, err := q.BALDemandFinish(ctx, finish); err != nil || n != 0 {
+		t.Fatalf("old attempt affected %d rows: %v", n, err)
+	}
+	finish.Attempts = second.Attempts
+	finish.Generation--
+	if n, err := q.BALDemandFinish(ctx, finish); err != nil || n != 0 {
+		t.Fatalf("old generation affected %d rows: %v", n, err)
+	}
+	finish.Generation++
+	if n, err := q.BALDemandFinish(ctx, finish); err != nil || n != 1 {
+		t.Fatalf("current attempt affected %d rows: %v", n, err)
+	}
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+	lease, ok, err := queue.Claim(ctx, "late", []enrich.StageID{enrich.NativeBalanceStage}, time.Minute)
+	if err != nil || !ok {
+		t.Fatal("claim", err)
+	}
+	processor, _ := enrich.NewPostgresNativeBalanceProcessor(db, false)
+	lease.Token = "wrong"
+	if _, err := processor.ProcessLease(ctx, lease, queue); !errors.Is(err, enrich.ErrLeaseLost) {
+		t.Fatalf("wrong token: %v", err)
+	}
+	read("43")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions WHERE code='ready'`, 1)
+	snapshot := metrics.Gather()
+	for _, want := range []string{
+		`etherview_native_balance_publications_total{source="bal"} 3`,
+		`etherview_native_balance_refresh_total{result="verified_existing"} 1`,
+		`etherview_native_balance_refresh_total{result="integrity_conflict"} 2`,
+		`etherview_native_balance_integrity_conflicts_total 2`,
+	} {
+		if !strings.Contains(snapshot, want+"\n") {
+			t.Fatalf("missing metric %s:\n%s", want, snapshot)
+		}
+	}
+	// Stop the statement between observation writes and the final CAS. The
+	// first worker loses its lease. Neither its new membership nor its input
+	// cleanup may become visible. A replacement consumes the retained projection.
+	execFixture(t, ctx, db, `UPDATE bal_acquisitions SET observations=$1`, member(address, 43))
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET lease_expires_at=now()-interval '1 second' WHERE stage='native_balance'`)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	claim := func() enrich.Lease {
+		t.Helper()
+		l, found, err := queue.Claim(ctx, "balance-restart", []enrich.StageID{enrich.NativeBalanceStage}, time.Minute)
+		if err != nil || !found {
+			t.Fatalf("reclaim=%v err=%v", found, err)
+		}
+		return l
+	}
+	old := claim()
+	const barrier = 715237
+	lock, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err = lock.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, barrier); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `CREATE FUNCTION pause_balance_write() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock(715237); RETURN NEW; END $$`)
+	execFixture(t, ctx, db, `CREATE TRIGGER pause_balance_write AFTER UPDATE ON native_balance_observations
+ FOR EACH ROW WHEN (NEW.indexed_generation IS DISTINCT FROM OLD.indexed_generation)
+ EXECUTE FUNCTION pause_balance_write()`)
+	done := make(chan error, 1)
+	go func() {
+		_, err := processor.ProcessLease(ctx, old, queue)
+		done <- err
+	}()
+	waitForAdvisoryWaiter(t, ctx, db, barrier)
+	read("43")
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET lease_expires_at=now()-interval '1 second' WHERE stage='native_balance'`)
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, enrich.ErrLeaseLost) {
+		t.Fatalf("expired publication: %v", err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions WHERE code='ready'`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE indexed_generation=$1`, 0, old.Job.Generation)
+	read("43")
+	replacement := claim()
+	// Race the independent save and upstream replay with BAL replacement. The
+	// block remains covered, whichever operation takes its lock first.
+	var group errgroup.Group
+	group.Go(func() error {
+		_, err := processor.ProcessLease(ctx, replacement, queue)
+		return err
+	})
+	group.Go(func() error { return cache.Save(ctx, ref, map[common.Address]string{address: "43"}) })
+	group.Go(func() error {
+		_, err := queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.StateDiffStage, ChainID: "1", BlockHash: ref.Hash, BlockNumber: 1, Replay: enrich.ReplaySource{Kind: "balance-test", Key: "simultaneous-withdrawal"}})
+		return err
+	})
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations o JOIN effective_native_balances p USING(chain_id,block_number,block_hash) WHERE o.rpc_exact AND o.indexed_generation=p.job_generation AND p.job_generation=$1`, 1, replacement.Job.Generation)
+	read("43")
+	// Exhaustion records a failed attempt without discarding the last
+	// complete generation, even when the input had already been acquired.
+	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "exhaust")
+	prepare("ready", member(address, 43))
+	expired := claim()
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET max_attempts=attempts,lease_expires_at=now()-interval '1 second' WHERE id=$1`, expired.Job.ID)
+	if _, ok, err := queue.Claim(ctx, "balance-reap", []enrich.StageID{enrich.NativeBalanceStage}, time.Minute); err != nil || ok {
+		t.Fatalf("reaped lease claim=%v err=%v", ok, err)
+	}
+	assertJobStatus(t, ctx, db, expired.Job.ID, "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE job_generation=$1`, 1, replacement.Job.Generation)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions`, 0)
+	read("43")
+
+	// A failed explicit repair can dispute another independent RPC value.
+	// Neither baseline is safe until one authorized candidate covers both.
+	run("repeated-conflict", "ready", member(address, 42))
+	repair(member(other, 32))
+	assertJobStatus(t, ctx, db, initial.ID, "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts
+		WHERE previous_generation=$1 AND disputed_addresses=ARRAY[$2::bytea,$3::bytea]`,
+		1, replacement.Job.Generation, address.Bytes(), other.Bytes())
+	if got, err := cache.Read(ctx, ref, []common.Address{address, other}); err != nil || len(got) != 0 {
+		t.Fatalf("disputed exact balances after failed repair: %v, %v", got, err)
+	}
+	repair(append(member(address, 43), member(other, 32)...))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE cardinality(disputed_addresses)=2`, 1)
+	repair(member(address, 43))
+	assertJobStatus(t, ctx, db, initial.ID, "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	repair(append(member(address, 43), member(other, 31)...))
+	assertJobStatus(t, ctx, db, initial.ID, "succeeded")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts`, 0)
+	read("43")
+}
+
+func TestNativeBalanceRecoveryAfterMissingDiff(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	repo, _ := store.NewPostgresRepository(db)
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	genesis, err := newIntegrationBundle(integrationBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := testAddress(75)
+	block, err := newIntegrationBundle(integrationBundleOptions{Number: 1, ParentHash: genesis.Block.Hash(), Transactions: []integrationTransactionOptions{{To: &address}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis, block}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	queue, _ := enrich.NewPostgresJobQueue(db)
+	job := enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "missing")
+	worker := balanceTestWorker(t, db, queue, true)
+	processOne(t, ctx, worker)
+	assertJobStatus(t, ctx, db, job.ID, "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	diff := json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x2a"}},"post":{"%s":{"balance":"0x2b"}}}`, address, address))
+	publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: diff})
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE job_generation=2 AND details->>'source'='state_diff'`, 1)
+
+	// Superseding the active generation must discard every candidate write,
+	// while retaining the serving generation for ordinary replay.
+	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "refresh")
+	lease, ok, err := queue.Claim(ctx, "balance-superseded", []enrich.StageID{enrich.NativeBalanceStage}, time.Minute)
+	if err != nil || !ok {
+		t.Fatal("claim", err)
+	}
+	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "supersede")
+	processor, _ := enrich.NewPostgresNativeBalanceProcessor(db, true)
+	if _, err := processor.ProcessLease(ctx, lease, queue); err != nil {
+		t.Fatal(err)
+	}
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_stage_publications WHERE job_id=$1 AND job_generation=3 AND state='superseded'`, 1, job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE indexed_generation=2`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE job_generation=2`, 1)
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE job_generation=4`, 1)
+
+	// A maintenance request can retain a snapshot from before a competing
+	// repair. Both replays must withdraw the generation actually serving.
+	captured, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
+		Stage: enrich.StateDiffStage, ChainID: "1", BlockNumber: 1, BlockHash: block.Block.Hash(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for generation := 2; generation <= 3; generation++ {
+		if err := queue.Requeue(ctx, captured.Job); err != nil {
+			t.Fatal(err)
+		}
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_publications`, 0)
+		assertJobStatus(t, ctx, db, job.ID, "queued")
+		publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: diff})
+		processOne(t, ctx, worker)
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances
+			WHERE (details->>'state_diff_generation')::bigint=$1`, 1, generation)
+	}
+
+	// State Diff recovers between the balance worker's missing-input read
+	// and its terminal failure. Neither side may lose the recovery wake.
+	if err := queue.Requeue(ctx, captured.Job); err != nil {
+		t.Fatal(err)
+	}
+	diffLease, ok, err := queue.Claim(ctx, "diff-unavailable", []enrich.StageID{enrich.StateDiffStage}, time.Minute)
+	if err != nil || !ok {
+		t.Fatal("claim State Diff", err)
+	}
+	if err := queue.Finish(ctx, diffLease, enrich.StageResult{State: enrich.ResultUnavailable, Error: "fixture unavailable"}); err != nil {
+		t.Fatal(err)
+	}
+	balanceLease, ok, err := queue.Claim(ctx, "balance-racing-recovery", []enrich.StageID{enrich.NativeBalanceStage}, time.Minute)
+	if err != nil || !ok {
+		t.Fatal("claim balance", err)
+	}
+	_, missing := processor.ProcessLease(ctx, balanceLease, queue)
+	if missing == nil || missing.Error() != "native_balance_state_diff_unavailable" {
+		t.Fatalf("missing dependency: %v", missing)
+	}
+	if err := queue.Requeue(ctx, captured.Job); err != nil {
+		t.Fatal(err)
+	}
+	publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: diff})
+	if err := queue.Finish(ctx, balanceLease, enrich.StageResult{State: enrich.ResultUnavailable, Error: missing.Error()}); err != nil {
+		t.Fatal(err)
+	}
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'state_diff_generation'='5'`, 1)
 }

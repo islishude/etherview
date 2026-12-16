@@ -641,6 +641,12 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 		{name: "malformed JSON", raw: json.RawMessage(`{"pre":`)},
 		{name: "missing post", raw: json.RawMessage(`{"pre":{}}`)},
 		{name: "invalid address", raw: json.RawMessage(`{"pre":{"0x1":{}},"post":{}}`)},
+		{name: "null account", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"balance":"0x1"}},"post":{"` + address + `":null}}`,
+		)},
+		{name: "null balance", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"balance":"0x1"}},"post":{"` + address + `":{"balance":null}}}`,
+		)},
 		{name: "invalid quantity", raw: json.RawMessage(
 			`{"pre":{"` + address + `":{"balance":"1"}},"post":{}}`,
 		)},

@@ -1018,12 +1018,12 @@ func TestABIStageSelectsNumericCodeAndProxyObservationHeights(t *testing.T) {
 	publishABIGenericProxy(
 		t, ctx, db, ref99, proxy, proxyRuntime, oldImplementation, oldImplementationRuntime,
 	)
+	publishABIStateDiff(t, ctx, db, ref100, map[common.Address][]byte{direct: currentDirectRuntime})
 	publishABIGenericProxy(
 		t, ctx, db, ref100, proxy, proxyRuntime, currentImplementation, currentImplementationRuntime,
 	)
 	insertABIVerifiedContract(t, ctx, db, direct, currentDirectCode)
 	insertABIVerifiedContract(t, ctx, db, currentImplementation, currentImplementationCode)
-	publishABIStateDiff(t, ctx, db, ref100, map[common.Address][]byte{direct: currentDirectRuntime})
 
 	result, err := processor.Process(ctx, abiIntegrationJob(t, ref100))
 	if err != nil {

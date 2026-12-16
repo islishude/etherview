@@ -12,6 +12,10 @@ See [operator procedures](../operations/observability.md) and
 
 ## Lease-fenced stage publication
 
+The [V2 balance publication rules](native-balances.md#publication-state-machine)
+separate the serving generation from the latest refresh attempt. Other stages
+keep the lease and replay rules below.
+
 - Proxy/code, ABI, token, statistics, normalized-trace, state-difference, and
   UserOperation production processors atomically persist their block-local
   output, exact durable-job

@@ -298,10 +298,12 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 		)
 		webHandler := webui.NewHandler(webui.Options{TurnstileEnabled: cfg.Turnstile.Enabled})
 		handler, err := httpapi.New(httpapi.Options{
-			BoundGenesisHash: assembly.boundGenesisHash,
-			ConsensusReader:  writerReader,
-			RequestsReader:   writerReader,
-			Config:           cfg, Reader: publicReader, TransactionReader: transactionReader, AddressActivities: reader,
+			BoundGenesisHash:      assembly.boundGenesisHash,
+			BalanceHistory:        state.BalanceHistory{DB: db, ChainID: cfg.Chain.ID},
+			ObserveBalanceHistory: registry.ObserveNativeBalanceHistory,
+			ConsensusReader:       writerReader,
+			RequestsReader:        writerReader,
+			Config:                cfg, Reader: publicReader, TransactionReader: transactionReader, AddressActivities: reader,
 			AddressEnrichment: catalogReader, AddressNames: addressNames,
 			DelegationBindings: delegationBindings, DelegationHistory: catalogReader,
 			Genesis: reader, Catalog: catalogReader, DeFi: defiReader, UserOperations: reader, NativeTransfers: writerReader, Web: webHandler,

@@ -552,7 +552,9 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 	h.enterPhase("RPC outage recovery")
 	{
 		before := h.canonicalHash(ctx, h.fixture.finalHeight)
+		oracle := h.historyOracle(ctx)
 		h.compose(ctx, "pause", "runtime-fixture")
+		h.assertOfflineHistory(ctx, oracle)
 		response := h.requireHTTPStatus(ctx, "/api/v1/status", http.StatusOK)
 		_ = response.Body.Close()
 		if after := h.canonicalHash(ctx, h.fixture.finalHeight); after != before {
@@ -686,6 +688,9 @@ func runtimeEnvironment(root string, baseTimestamp uint64, userOperations bool) 
 		"ETHERVIEW_CHAIN_GENESIS_HASH":              "",
 		"ETHERVIEW_ADAPTER_NAMESPACE":               "runtime-e2e",
 		"ETHERVIEW_RUNTIME_SERVER_WRITE_TIMEOUT":    runtimeServerWriteTimeout.String(),
+		"ETHERVIEW_RUNTIME_FEATURE_TRACE":           "true",
+		"ETHERVIEW_RUNTIME_FEATURE_STATE_DIFF":      "true",
+		"ETHERVIEW_RUNTIME_FEATURE_ENS":             "true",
 		"ETHERVIEW_RUNTIME_FEATURE_USER_OPERATIONS": strconv.FormatBool(userOperations),
 		"ETHERVIEW_PORT":                            "0",
 		"ETHERVIEW_METRICS_PORT":                    "0",
@@ -1720,6 +1725,7 @@ func assertRuntimeAuthorization(
 }
 
 type receiptProxy struct {
+	balanceRequests   atomic.Uint64
 	executionRequests atomic.Uint64
 	websocketRequests atomic.Uint64
 	websocketProxy    http.Handler
@@ -1792,6 +1798,9 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 	if err != nil || len(body) > maximumBody {
 		http.Error(writer, "bounded JSON-RPC request required", http.StatusBadRequest)
 		return
+	}
+	if bytes.Contains(body, []byte(`"eth_getBalance"`)) {
+		p.balanceRequests.Add(1)
 	}
 	requestMethod := rpcRequestMethod(body)
 	if requestMethod == "eth_call" && p.ensOffline.Load() {

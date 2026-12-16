@@ -60,7 +60,7 @@ func productionComponentKeys(cfg config.Config, roles []components.Role, wakeEna
 				}
 			}
 		case components.RoleSync:
-			if cfg.Features.Trace {
+			if cfg.Features.Trace || cfg.Features.StateDiff {
 				add("16-trace-inputs")
 			}
 			if cfg.Consensus.Enabled {
@@ -97,7 +97,7 @@ func productionComponentKeys(cfg config.Config, roles []components.Role, wakeEna
 			add("30-enrichment-outbox")
 			addWorkerComponentKeys(add, "35-core-enrichment", cfg.Runtime.WorkerCount)
 		case components.RoleTrace:
-			if cfg.Features.Trace {
+			if cfg.Features.Trace || cfg.Features.StateDiff {
 				addWorkerComponentKeys(add, "37-trace-enrichment", cfg.Runtime.WorkerCount)
 			} else {
 				add("50-role-trace")

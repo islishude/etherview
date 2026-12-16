@@ -177,6 +177,32 @@ func TestENSWorkerAutonomousResolutionAndTerminalBudget(t *testing.T) {
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_jobs WHERE failure_code LIKE '%private%'`, 0)
 }
 
+// The late log extends the chain. Preserve the original exact state for
+// unrelated jobs while the forward replacement resolves at the new tip.
+type ensWorkerChainRPC struct {
+	*ensWorkerRPC
+	original *ensWorkerRPC
+}
+
+func (s *ensWorkerChainRPC) at(hash *common.Hash) *ensWorkerRPC {
+	if hash != nil && *hash == s.original.block.Block.Hash() {
+		return s.original
+	}
+	return s.ensWorkerRPC
+}
+
+func (s *ensWorkerChainRPC) GetBlockByHash(hash common.Hash, full bool) (*types.Header, error) {
+	return s.at(&hash).GetBlockByHash(hash, full)
+}
+
+func (s *ensWorkerChainRPC) GetCode(address common.Address, block rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
+	return s.at(block.BlockHash).GetCode(address, block)
+}
+
+func (s *ensWorkerChainRPC) Call(request map[string]json.RawMessage, block rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
+	return s.at(block.BlockHash).Call(request, block)
+}
+
 func TestENSWorkerLateRelevantLogSchedulesReplacement(t *testing.T) {
 	f := newENSCollectorFixture(t)
 	ctx := t.Context()
@@ -197,7 +223,10 @@ func TestENSWorkerLateRelevantLogSchedulesReplacement(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{genesis: f.genesis.Block.Header(), block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
+	workerRPC := func() *ensWorkerRPC {
+		return &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{genesis: f.genesis.Block.Header(), block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
+	}
+	service := &ensWorkerChainRPC{ensWorkerRPC: workerRPC(), original: workerRPC()}
 	server := rpc.NewServer()
 	if e = server.RegisterName("eth", service); e != nil {
 		t.Fatal(e)
@@ -262,6 +291,10 @@ func TestENSWorkerLateRelevantLogSchedulesReplacement(t *testing.T) {
 		t.Fatal(e)
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM runtime_events WHERE id>$1 AND event_type='names' AND payload->>'invalidated'='true'`, 1, eventFloor)
+	// Unrelated primary retries still target the original canonical block.
+	// Make them due now so the interleaving does not depend on database speed.
+	execFixture(t, ctx, f.db, `UPDATE ens_sync_jobs SET retry_at=now()
+		WHERE target_hash=$1 AND state='queued' AND failure_code='forward_mismatch'`, f.original.Block.Hash().Bytes())
 	for range 20 {
 		worked, err := worker.Step(ctx)
 		if err != nil {

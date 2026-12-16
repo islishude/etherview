@@ -30,6 +30,7 @@ var (
 )
 
 const (
+	NativeBalanceMissingReplay   = "native-balance-missing"
 	DefaultJobKind               = "enrichment"
 	DefaultEnrichmentMaxAttempts = uint32(10)
 	maxPostgresInteger           = int64(1<<31 - 1)
@@ -54,8 +55,22 @@ type JobEnqueuer interface {
 // per-job advisory lock, and only then revalidate/lock the durable row. This
 // single order prevents publisher/replay/reaper deadlocks.
 type PostgresJobQueue struct {
-	db     dbaccess.Database
-	random io.Reader
+	// BalanceCommitted receives confirmed terminal outcomes, including
+	// reaped leases. Install before starting the shared worker pool.
+	BalanceCommitted func(generation uint64, source, outcome string)
+	db               dbaccess.Database
+	random           io.Reader
+}
+
+func (queue *PostgresJobQueue) observeBalanceCommit(job Job, result StageResult) {
+	if job.Stage != NativeBalanceStage || queue.BalanceCommitted == nil {
+		return
+	}
+	outcome := result.Details["outcome"]
+	if outcome == "" {
+		outcome = string(result.State)
+	}
+	queue.BalanceCommitted(job.Generation, result.Details["source"], outcome)
 }
 
 func NewPostgresJobQueue(db dbaccess.Database) (*PostgresJobQueue, error) {
@@ -120,27 +135,30 @@ func (queue *PostgresJobQueue) Requeue(ctx context.Context, job Job) error {
 	if err := lockPublicationJobTx(ctx, tx, id); err != nil {
 		return err
 	}
-	result, err := func() (int64, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return 0, err
-		}
-		if job.Stage.Version > 2147483647 {
-			return 0, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).EnrichLegacyRequeueJob(ctx, dbgen.EnrichLegacyRequeueJobParams{ID: id, ChainID: queryValue0, Stage: job.Stage.Name, StageVersion: int32(job.Stage.Version), IdempotencyKey: idempotencyKey})
-	}()
-	if err != nil {
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return err
+	}
+	if job.Stage.Version > math.MaxInt32 {
+		return errors.New("invalid stored query value")
+	}
+	q := dbgen.New(tx)
+	generation, err := q.EnrichLegacyRequeueJob(ctx, dbgen.EnrichLegacyRequeueJobParams{
+		ID: id, ChainID: chain, Stage: job.Stage.Name, StageVersion: int32(job.Stage.Version), IdempotencyKey: idempotencyKey,
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("requeue enrichment job: %w", err)
 	}
-	affected := result
-	if affected == 1 {
-		if job.Generation >= uint64(math.MaxInt64) {
-			return errors.New("enrichment replay generation is out of range")
+	if err == nil {
+		if job.Stage == NativeBalanceStage {
+			if err := q.NativeBalanceAuthorizeRepair(ctx, id); err != nil {
+				return err
+			}
 		}
-		replayed := job
-		replayed.Generation++
-		if err := clearStageReplayStateTx(ctx, tx, replayed); err != nil {
+		// Another replay may have completed since the caller read this job.
+		// Invalidate dependencies against the generation allocated under lock.
+		job.Generation = uint64(generation)
+		if err := clearStageReplayStateTx(ctx, tx, job); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -148,16 +166,8 @@ func (queue *PostgresJobQueue) Requeue(ctx context.Context, job Job) error {
 		}
 		return nil
 	}
-	var status string
-	if err := func() error {
-
-		queryRow, err := dbgen.New(tx).EnrichLegacyEnrichmentJobStatus(ctx, id)
-		if err != nil {
-			return err
-		}
-		status = queryRow
-		return nil
-	}(); err != nil {
+	status, err := q.EnrichLegacyEnrichmentJobStatus(ctx, id)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errors.New("enrichment job disappeared before replay")
 		}
@@ -232,7 +242,7 @@ func requestDependentStageReplayForKindTx(
 	if target.ChainID != source.ChainID || target.Stage != dependent || target.BlockHash != source.BlockHash {
 		return false, errors.New("dependent enrichment replay target identity changed")
 	}
-	return requestLockedJobReplayTx(ctx, tx, target, status, replaySource)
+	return requestLockedJobReplayTx(ctx, tx, target, status, replaySource, source.Stage)
 }
 
 func requestJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, source ReplaySource) (bool, error) {
@@ -262,10 +272,28 @@ func requestJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, source Repla
 	if locked.ChainID != target.ChainID || locked.Stage != target.Stage || locked.BlockHash != target.BlockHash || locked.BlockNumber != target.BlockNumber {
 		return false, errors.New("enrichment replay target identity changed")
 	}
-	return requestLockedJobReplayTx(ctx, tx, locked, status, source)
+	if source.Kind == NativeBalanceMissingReplay {
+		// Recheck under both locks. Active jobs already own this work.
+		if status == "leased" || status == "queued" {
+			return false, nil
+		}
+		canonical, err := lockCanonicalBlock(ctx, tx, locked)
+		if err != nil || !canonical {
+			return false, err
+		}
+		var chain pgtype.Numeric
+		if err := chain.Scan(locked.ChainID); err != nil {
+			return false, err
+		}
+		missing, err := dbgen.New(tx).NativeBalanceMissing(ctx, chain, dbaccess.NumericFromUint64(locked.BlockNumber), locked.BlockHash[:])
+		if err != nil || !missing {
+			return false, err
+		}
+	}
+	return requestLockedJobReplayTx(ctx, tx, locked, status, source, StageID{})
 }
 
-func requestLockedJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, status string, source ReplaySource) (bool, error) {
+func requestLockedJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, status string, source ReplaySource, origin StageID) (bool, error) {
 	if err := source.Validate(); err != nil {
 		return false, err
 	}
@@ -309,7 +337,7 @@ func requestLockedJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, status
 	if status != "leased" {
 		invalidated := target
 		invalidated.Generation = uint64(nextGeneration)
-		if err := clearStageReplayStateTx(ctx, tx, invalidated); err != nil {
+		if err := clearStageReplayStateFromTx(ctx, tx, invalidated, origin); err != nil {
 			return false, err
 		}
 	}
@@ -336,6 +364,15 @@ func replaySourceForStageKind(source Job, kind string) (ReplaySource, error) {
 }
 
 func clearStageReplayStateTx(ctx context.Context, tx pgx.Tx, job Job) error {
+	return clearStageReplayStateFromTx(ctx, tx, job, StageID{})
+}
+
+func clearStageReplayStateFromTx(ctx context.Context, tx pgx.Tx, job Job, origin StageID) error {
+	// The serving generation outlives a refresh. Core detach and State Diff
+	// withdrawal explicitly remove the pointer in their own transactions.
+	if job.Stage == NativeBalanceStage {
+		return nil
+	}
 	jobID, generation, err := durableJobGeneration(job)
 	if err != nil {
 		return err
@@ -368,7 +405,8 @@ func clearStageReplayStateTx(ctx context.Context, tx pgx.Tx, job Job) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("lock enrichment stage result for replay: %w", err)
 	}
-	if err == nil && !replayMarkerOwned(resultJobID, resultGeneration, jobID, generation) {
+	hadResult := err == nil
+	if hadResult && !replayMarkerOwned(resultJobID, resultGeneration, jobID, generation) {
 		return ErrStagePublicationConflict
 	}
 
@@ -462,26 +500,28 @@ func clearStageReplayStateTx(ctx context.Context, tx pgx.Tx, job Job) error {
 			return fmt.Errorf("clear replayed UserOperation output: %w", err)
 		}
 	}
-	if err := requestInvalidatedEvidenceDependentsTx(ctx, tx, job); err != nil {
-		return err
+	// State Diff already requests Proxy and ABI under the originating event.
+	// A superseded trace lease without a result has no evidence to withdraw.
+	if job.Stage == TraceStage && (origin == StateDiffStage || !hadResult) {
+		return nil
 	}
-	return nil
+	return requestInvalidatedEvidenceDependentsTx(ctx, tx, job)
 }
 
 // requestInvalidatedEvidenceDependentsTx withdraws downstream publications in
 // the same transaction that withdraws an evidence-producing stage generation.
-// Trace is a direct source for both immutable-args Clone authentication and ABI
-// observations. StateDiff owns the transaction-time EIP-7702 execution-code
-// evidence consumed by Trace, so withdrawing it first withdraws Trace; Trace
-// then fans out to Proxy and ABI. Repeated invalidation for the same source
-// generation is idempotent.
+// State Diff and Trace each supply independent Proxy and ABI evidence.
+// The job, generation and event identify one replay per consumer.
 func requestInvalidatedEvidenceDependentsTx(ctx context.Context, tx pgx.Tx, source Job) error {
 	var dependents []StageID
 	switch source.Stage {
 	case ConsensusStage:
 		dependents = []StageID{BlobStage}
 	case StateDiffStage:
-		dependents = []StageID{TraceStage}
+		if err := withdrawBalanceDependency(ctx, tx, source); err != nil {
+			return err
+		}
+		dependents = []StageID{TraceStage, ProxyStage, ABIStage}
 	case TraceStage:
 		dependents = []StageID{ProxyStage, ABIStage}
 	default:
@@ -619,6 +659,17 @@ func (queue *PostgresJobQueue) enqueueTx(ctx context.Context, tx pgx.Tx, request
 		return EnqueueResult{}, fmt.Errorf("enqueue enrichment job: %w", scanErr)
 	}
 	replayed := false
+	if created && request.Replay.Kind == NativeBalanceMissingReplay {
+		// Both installations and conflicts reference a prior durable job.
+		// A new identity can only race a canonical switch.
+		canonical, err := lockCanonicalBlock(ctx, tx, job)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+		if !canonical {
+			return EnqueueResult{}, errors.New("native balance canonical identity changed")
+		}
+	}
 	if created && request.Replay != (ReplaySource{}) {
 		jobID, generation, identityErr := durableJobGeneration(job)
 		if identityErr != nil {
@@ -661,6 +712,9 @@ func validateEnqueueRequest(request EnqueueRequest) error {
 	}
 	if len(request.Payload) > 0 && !json.Valid(request.Payload) {
 		return errors.New("enrichment job payload is not valid JSON")
+	}
+	if request.Replay.Kind == NativeBalanceMissingReplay && request.Stage != NativeBalanceStage {
+		return errors.New("missing-only replay requires native balance")
 	}
 	if err := request.Replay.Validate(); err != nil {
 		return err
@@ -883,6 +937,7 @@ func (queue *PostgresJobQueue) terminalizeOneExhausted(
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit exhausted enrichment job: %w", err)
 	}
+	queue.observeBalanceCommit(job, result)
 	return true, nil
 }
 
@@ -955,6 +1010,11 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 	if err := enablePublicationProtocolTx(ctx, tx); err != nil {
 		return err
 	}
+	if lease.Job.Stage == NativeBalanceStage {
+		if err := lockBalancePeer(ctx, tx, lease.Job, StateDiffStage); err != nil {
+			return err
+		}
+	}
 	if err := lockPublicationJobTx(ctx, tx, identity.jobID); err != nil {
 		return err
 	}
@@ -999,6 +1059,11 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 		if err := persistDurablePublicationTx(ctx, tx, lease.Job, stageResult, identity, string(stageResult.State)); err != nil {
 			return err
 		}
+		if lease.Job.Stage == NativeBalanceStage {
+			if err := wakeBalanceAfterDiff(ctx, tx, lease.Job); err != nil {
+				return err
+			}
+		}
 	} else {
 		if err := persistPublishedStageResultTx(ctx, tx, lease.Job, stageResult, identity); err != nil {
 			return err
@@ -1006,6 +1071,9 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit finished enrichment job: %w", err)
+	}
+	if !replayPending {
+		queue.observeBalanceCommit(lease.Job, stageResult)
 	}
 	return nil
 }
@@ -1092,6 +1160,9 @@ func (queue *PostgresJobQueue) retryOnce(ctx context.Context, lease Lease, retry
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit enrichment job retry: %w", err)
+	}
+	if !replayPending && status == "failed" {
+		queue.observeBalanceCommit(lease.Job, StageResult{State: ResultFailed})
 	}
 	return nil
 }

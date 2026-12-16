@@ -1,12 +1,17 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/islishude/etherview/internal/balanceprojection"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -16,24 +21,67 @@ import (
 )
 
 type PostgresNativeBalanceProcessor struct {
-	db dbaccess.Database
+	db               dbaccess.Database
+	stateDiffEnabled bool
 }
 
-func NewPostgresNativeBalanceProcessor(db dbaccess.Database) (*PostgresNativeBalanceProcessor, error) {
+func NewPostgresNativeBalanceProcessor(db dbaccess.Database, stateDiffEnabled bool) (*PostgresNativeBalanceProcessor, error) {
 	if db == nil {
 		return nil, errors.New("native balance processor requires database")
 	}
-	return &PostgresNativeBalanceProcessor{db: db}, nil
+	return &PostgresNativeBalanceProcessor{db: db, stateDiffEnabled: stateDiffEnabled}, nil
 }
 func (*PostgresNativeBalanceProcessor) Stage() StageID { return NativeBalanceStage }
 func (p *PostgresNativeBalanceProcessor) ProcessLease(ctx context.Context, lease Lease, queue *PostgresJobQueue) (StageResult, error) {
 	return p.Process(ctx, bindStagePublication(lease.Job, lease, queue))
 }
 
-type nativeBalanceChange struct {
-	Address     string `json:"address"`
-	AccessIndex uint32 `json:"access_index"`
-	Balance     string `json:"balance"`
+type balanceCandidate struct {
+	source                    string
+	values                    map[common.Address]string
+	exact                     map[common.Address]bool
+	endpoint                  string
+	diffJobID, diffGeneration int64
+}
+
+type balanceMember struct {
+	Address string `json:"address"`
+	Balance string `json:"balance"`
+	Exact   bool   `json:"exact"`
+}
+
+func (p *PostgresNativeBalanceProcessor) candidate(ctx context.Context, job Job, block *types.Block, chain, number pgtype.Numeric) (balanceCandidate, error) {
+	if block.Header().BlockAccessListHash != nil {
+		id, err := publicationIdentity(job.publication.lease)
+		if err != nil {
+			return balanceCandidate{}, err
+		}
+		demand, err := dbgen.New(p.db).BALDemandSubmit(ctx, dbgen.BALDemandSubmitParams{
+			ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:],
+			JobID: id.jobID, Token: job.publication.lease.Token, Generation: id.generation,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return balanceCandidate{}, ErrLeaseLost
+		}
+		if err != nil {
+			return balanceCandidate{}, err
+		}
+		switch demand.Code {
+		case "ready":
+			values, err := balanceprojection.Decode(demand.Observations, block.GasLimit())
+			if err != nil {
+				return balanceCandidate{}, Permanent(ethrpc.ErrBALInvalid)
+			}
+			return balanceCandidate{source: "bal", values: values}, nil
+		case "pending":
+			return balanceCandidate{}, errInputPending
+		case "unavailable":
+			// A pruned body can be reconstructed from this block's own evidence.
+		default:
+			return balanceCandidate{}, Permanent(ethrpc.ErrBALInvalid)
+		}
+	}
+	return p.fallbackBalances(ctx, job, block)
 }
 
 func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
@@ -42,6 +90,9 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 	}
 	if job.Stage != NativeBalanceStage {
 		return StageResult{}, Permanent(errors.New("invalid native balance stage"))
+	}
+	if job.publication == nil {
+		return StageResult{}, ErrAtomicPublicationRequired
 	}
 	var chain, number pgtype.Numeric
 	if err := chain.Scan(job.ChainID); err != nil {
@@ -57,114 +108,145 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 	if err != nil || bundle.Block.Hash() != job.BlockHash || bundle.Block.NumberU64() != job.BlockNumber {
 		return StageResult{}, Permanent(ethrpc.ErrBALInvalid)
 	}
-	applicable := bundle.Block.Header().BlockAccessListHash != nil
 	canonical, err := q.StateIsCanonical(ctx, chain, number, job.BlockHash[:])
 	if err != nil {
 		return StageResult{}, err
 	}
-	var result ethrpc.BALResult
-	if applicable && canonical {
-		// All reads above and below are completed statements, never live snapshots
-		// across the external request. Retained bodies are independently revalidated.
-		stored, readErr := q.NativeBalanceBody(ctx, chain, job.BlockHash[:], number)
-		switch {
-		case readErr == nil:
-			result, err = ethrpc.DecodeBAL(stored.Raw, stored.Method, bundle.Block)
-		case errors.Is(readErr, pgx.ErrNoRows):
-			code, submitErr := q.BALDemandSubmit(ctx, dbgen.BALDemandSubmitParams{ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:], Generation: int64(job.Generation)})
-			if submitErr != nil {
-				return StageResult{}, submitErr
-			}
-			switch code {
-			case "unavailable":
-				err = ethrpc.ErrBALUnavailable
-			case "invalid":
-				err = ethrpc.ErrBALInvalid
-			default:
-				return StageResult{}, errInputPending
-			}
-		default:
-			return StageResult{}, readErr
-		}
-		if errors.Is(err, ethrpc.ErrBALUnavailable) {
-			return StageResult{}, Unavailable(err)
-		}
-		if errors.Is(err, ethrpc.ErrBALInvalid) {
-			return StageResult{}, Permanent(err)
-		}
+	var c balanceCandidate
+	if job.BlockNumber > 0 && canonical {
+		c, err = p.candidate(ctx, job, bundle.Block, chain, number)
 		if err != nil {
 			return StageResult{}, err
 		}
 	}
 	return runStageTransaction(ctx, p.db, job, func(ctx context.Context, tx pgx.Tx) (StageResult, error) {
-		valid, err := lockCanonicalBlock(ctx, tx, job)
-		if err != nil {
-			return StageResult{}, err
-		}
-		if !valid || !canonical {
-			return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "stale_canonical_skipped"}}, nil
-		}
-		if !applicable {
-			return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "not_applicable"}}, nil
+		if job.BlockNumber == 0 {
+			return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "genesis"}}, nil
 		}
 		q := dbgen.New(tx)
-		count, err := q.NativeBalanceInsertBody(ctx, dbgen.NativeBalanceInsertBodyParams{ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:], Raw: result.Raw, Method: result.Method})
+		_, err := q.NativeBalanceLockPublication(ctx, chain, number, job.BlockHash[:])
+		if errors.Is(err, pgx.ErrNoRows) || !canonical && err == nil {
+			return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "stale_canonical_skipped"}}, nil
+		}
 		if err != nil {
 			return StageResult{}, err
 		}
-		if count != 1 {
-			return StageResult{}, Permanent(ethrpc.ErrBALInvalid)
-		}
-		changes := make([]nativeBalanceChange, 0, 256)
-		ends := make([]nativeBalanceChange, 0, 256)
-		flush := func(final bool) error {
-			if len(changes) > 0 && (final || len(changes) >= 256) {
-				data, e := json.Marshal(changes)
-				if e != nil {
-					return e
-				}
-				n, e := q.NativeBalanceInsertChanges(ctx, dbgen.NativeBalanceInsertChangesParams{ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:], Changes: data})
-				if e != nil {
-					return e
-				}
-				if n != int64(len(changes)) {
-					return Permanent(ethrpc.ErrBALInvalid)
-				}
-				changes = changes[:0]
-			}
-			if len(ends) > 0 && (final || len(ends) >= 256) {
-				data, e := json.Marshal(ends)
-				if e != nil {
-					return e
-				}
-				n, e := q.NativeBalanceInsertEnds(ctx, dbgen.NativeBalanceInsertEndsParams{ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:], Observations: data})
-				if e != nil {
-					return e
-				}
-				if n != int64(len(ends)) {
-					return Permanent(ethrpc.ErrBALInvalid)
-				}
-				ends = ends[:0]
-			}
-			return nil
-		}
-		total := 0
-		for _, account := range result.List {
-			for i, c := range account.BalanceChanges {
-				row := nativeBalanceChange{Address: hex.EncodeToString(account.Address[:]), AccessIndex: c.BlockAccessIndex, Balance: c.PostBalance.Dec()}
-				changes = append(changes, row)
-				total++
-				if i == len(account.BalanceChanges)-1 {
-					ends = append(ends, row)
-				}
-				if err := flush(false); err != nil {
-					return StageResult{}, err
-				}
-			}
-		}
-		if err := flush(true); err != nil {
+		return c.publish(ctx, q, job, chain, number)
+	})
+}
+
+// publish runs under the upstream and balance publication locks and an
+// exclusive canonical mapping lock shared with exact observation writers.
+func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job, chain, number pgtype.Numeric) (StageResult, error) {
+	hash := job.BlockHash[:]
+	generation := int64(job.Generation)
+	details := map[string]string{"outcome": "indexed", "source": c.source, "addresses": strconv.Itoa(len(c.values))}
+	if c.source == "state_diff" {
+		valid, err := q.NativeBalanceDiffStillPublished(ctx, dbgen.NativeBalanceDiffStillPublishedParams{ChainID: chain, BlockNumber: number, BlockHash: hash, JobID: c.diffJobID, Generation: c.diffGeneration})
+		if err != nil {
 			return StageResult{}, err
 		}
-		return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "indexed", "changes": strconv.Itoa(total)}}, nil
-	})
+		if !valid {
+			return StageResult{}, errInputPending
+		}
+		details["state_diff_job_id"] = strconv.FormatInt(c.diffJobID, 10)
+		details["state_diff_generation"] = strconv.FormatInt(c.diffGeneration, 10)
+	}
+	serving, err := q.NativeBalanceEffective(ctx, chain, number, hash)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return StageResult{}, err
+	}
+	addresses := make([][]byte, 0, len(c.values))
+	for address := range c.values {
+		addresses = append(addresses, address.Bytes())
+	}
+	slices.SortFunc(addresses, bytes.Compare)
+	prior, err := q.NativeBalancePrior(ctx, dbgen.NativeBalancePriorParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Generation: serving.JobGeneration, Addresses: addresses})
+	if err != nil {
+		return StageResult{}, err
+	}
+	reason, disputed := c.compare(serving, prior)
+	if reason != "" {
+		details["outcome"] = "integrity_conflict"
+		details["reason"] = reason
+		if serving.JobGeneration > 0 {
+			details["previous_generation"] = strconv.FormatInt(serving.JobGeneration, 10)
+		}
+		return StageResult{State: ResultFailed, Error: "balance_integrity_conflict", Details: details, balanceDisputes: disputed}, nil
+	}
+	// A candidate that cannot restore the block can still contradict
+	// another exact baseline. Quarantine all new disputes before deciding
+	// whether this generation is authorized and complete enough to repair.
+	conflict, err := q.NativeBalanceConflict(ctx, chain, number, hash)
+	if err == nil {
+		if conflict.RepairGeneration != generation {
+			return StageResult{}, Permanent(errors.New("balance_quarantined"))
+		}
+		for _, address := range conflict.DisputedAddresses {
+			if _, ok := c.values[common.BytesToAddress(address)]; !ok {
+				return StageResult{}, Permanent(errors.New("balance_repair_incomplete"))
+			}
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return StageResult{}, err
+	}
+	membership := generation
+	if serving.Source == "bal" && c.source == "state_diff" {
+		details["outcome"] = "verified_existing"
+		details["retained_source"] = "bal"
+		details["retained_generation"] = strconv.FormatInt(serving.JobGeneration, 10)
+		membership = serving.JobGeneration
+	}
+	for batch := range slices.Chunk(addresses, 256) {
+		members := make([]balanceMember, 0, len(batch))
+		for _, raw := range batch {
+			address := common.Address(raw)
+			if membership != generation && !c.exact[address] {
+				continue
+			}
+			members = append(members, balanceMember{hex.EncodeToString(raw), c.values[address], c.exact[address]})
+		}
+		if len(members) == 0 {
+			continue
+		}
+		encoded, err := json.Marshal(members)
+		if err != nil {
+			return StageResult{}, err
+		}
+		rows, err := q.NativeBalanceWriteMembers(ctx, dbgen.NativeBalanceWriteMembersParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Generation: membership, Endpoint: c.endpoint, Members: encoded})
+		if err != nil {
+			return StageResult{}, err
+		}
+		if rows != int64(len(members)) {
+			return StageResult{}, ErrStagePublicationConflict
+		}
+	}
+	return StageResult{State: ResultComplete, Details: details}, nil
+}
+
+// Equality needs both the complete prior membership and all candidate
+// addresses. An unrelated exact observation is never a member on its own.
+func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior []dbgen.NativeBalancePriorRow) (string, [][]byte) {
+	matched := 0
+	reason := ""
+	disputed := make([][]byte, 0)
+	for _, row := range prior {
+		value, exists := c.values[common.Address(row.Address)]
+		if row.Member && exists {
+			matched++
+		}
+		if exists && value != row.Balance {
+			reason = "balance"
+			if row.RpcExact {
+				disputed = append(disputed, row.Address)
+			}
+		}
+	}
+	if len(disputed) > 0 {
+		return "rpc_exact", disputed
+	}
+	if serving.JobGeneration != 0 && (matched != len(c.values) || matched != int(serving.Addresses)) {
+		return "membership", disputed
+	}
+	return reason, disputed
 }

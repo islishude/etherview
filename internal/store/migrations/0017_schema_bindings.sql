@@ -3,7 +3,7 @@
 
 -- Views
 
-CREATE VIEW published_block_stage_results AS
+CREATE VIEW current_block_stage_results AS
  SELECT result.chain_id,
     result.block_number,
     result.block_hash,
@@ -22,6 +22,46 @@ CREATE VIEW published_block_stage_results AS
           WHERE ((pending_attach.chain_id = result.chain_id) AND (pending_attach.topic = 'core.block.canonical'::text) AND (pending_attach.message_key = ('0x'::text || encode(result.block_hash, 'hex'::text))) AND (pending_attach.published_at IS NULL))))) AND (((job.status = 'succeeded'::text) AND (result.state = 'complete'::text) AND (EXISTS ( SELECT 1
            FROM block_journals journal
           WHERE ((journal.chain_id = result.chain_id) AND (journal.block_hash = result.block_hash) AND (journal.stage = ((result.stage || '@'::text) || (result.stage_version)::text)) AND (journal.sequence = (1)::numeric) AND (journal.durable_job_id = result.durable_job_id) AND (journal.job_generation = result.job_generation))))) OR ((job.status = 'failed'::text) AND (result.state = ANY (ARRAY['failed'::text, 'unavailable'::text])))) AND (COALESCE((job.result -> 'details'::text), '{}'::jsonb) = result.details) AND (NOT ((job.result ->> 'error'::text) IS DISTINCT FROM result.last_error)));
+
+-- A failed or in-flight refresh cannot displace a previously proven balance.
+-- The original job still owns the exact block, but the ledger and journal
+-- identify its serving generation independently of the latest attempt.
+CREATE VIEW effective_native_balances AS
+SELECT p.chain_id,p.block_number,p.block_hash,l.stage,l.stage_version,l.state,l.details,
+       l.last_error,l.committed_at AS completed_at,l.job_id AS durable_job_id,l.job_generation
+FROM native_balance_publications p
+JOIN canonical_blocks c ON c.chain_id=p.chain_id AND c.number=p.block_number AND c.block_hash=p.block_hash
+JOIN durable_jobs j ON j.id=p.job_id AND j.chain_id=p.chain_id AND j.kind='enrichment'
+  AND j.stage='native_balance' AND j.stage_version=2
+  AND j.payload->>'block_hash'='0x'||encode(p.block_hash,'hex')
+  AND j.payload->>'block_number'=p.block_number::text
+JOIN durable_stage_publications l ON l.job_id=p.job_id AND l.job_generation=p.published_generation
+  AND l.chain_id=p.chain_id AND l.block_number=p.block_number AND l.block_hash=p.block_hash
+  AND l.stage=j.stage AND l.stage_version=j.stage_version AND l.state='complete'
+  AND l.details->>'outcome'='indexed' AND l.details->>'source'=p.source
+  AND l.details->>'addresses'=p.address_count::text
+  AND l.details->>'state_diff_job_id' IS NOT DISTINCT FROM p.state_diff_job_id::text
+  AND l.details->>'state_diff_generation' IS NOT DISTINCT FROM p.state_diff_generation::text
+JOIN block_journals b ON b.chain_id=p.chain_id AND b.block_hash=p.block_hash AND b.canonical
+  AND b.stage='native_balance@2' AND b.sequence=1 AND b.durable_job_id=p.job_id
+  AND b.job_generation=p.published_generation
+WHERE NOT EXISTS (SELECT 1 FROM transactional_outbox a WHERE a.chain_id=p.chain_id
+    AND a.topic='core.block.canonical' AND a.message_key=j.payload->>'block_hash' AND a.published_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.chain_id=p.chain_id
+    AND x.block_number=p.block_number AND x.block_hash=p.block_hash)
+  AND (p.source<>'state_diff' OR EXISTS (
+      SELECT 1 FROM current_block_stage_results d
+      JOIN durable_stage_publications dl ON dl.job_id=d.durable_job_id AND dl.job_generation=d.job_generation
+        AND dl.stage=d.stage AND dl.stage_version=d.stage_version AND dl.state=d.state
+        AND dl.chain_id=d.chain_id AND dl.block_number=d.block_number AND dl.block_hash=d.block_hash
+        AND dl.details=d.details
+      WHERE d.chain_id=p.chain_id AND d.block_number=p.block_number AND d.block_hash=p.block_hash
+        AND d.stage='state_diff' AND d.stage_version=3 AND d.state='complete' AND d.details->>'outcome'='complete'
+        AND d.durable_job_id=p.state_diff_job_id AND d.job_generation=p.state_diff_generation));
+
+CREATE VIEW published_block_stage_results AS
+SELECT * FROM current_block_stage_results WHERE stage<>'native_balance'
+UNION ALL SELECT * FROM effective_native_balances;
 
 CREATE VIEW canonical_diamond_selector_intervals AS
  WITH ordered AS (

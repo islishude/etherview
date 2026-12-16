@@ -105,6 +105,8 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 		}
 	}
 
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events WHERE chain_id=777 AND event_type='status'
+		AND payload->>'reason'='genesis_balance_complete'`, 1)
 	var (
 		balance, nonce                   string
 		code, codeHash, storageRootBytes []byte
@@ -238,6 +240,8 @@ func TestGenesisStateImportRollsBackOnExactCodeConflict(t *testing.T) {
 	if err == nil || err.Error() != "genesis code observation conflicts with an existing exact fact" {
 		t.Fatalf("conflicting import error = %v", err)
 	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events WHERE chain_id=777 AND event_type='status'
+		AND payload->>'reason'='genesis_balance_complete'`, 0)
 	var imports, accounts, jobs int
 	if err := db.QueryRow(ctx, `
 		SELECT

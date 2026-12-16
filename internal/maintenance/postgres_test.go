@@ -15,7 +15,7 @@ func TestPostgresClaimGuardCompleteIsLeaseOwnedAndIdempotent(t *testing.T) {
 	t.Parallel()
 	db := maintenanceDatabase(t,
 		sqlStep{
-			kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(12),
+			kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(13),
 			rows: [][]any{maintenanceCandidate(7, "queued", false, "50")},
 			check: func(arguments []any) error {
 				if len(arguments) != 6 || arguments[5] != int32(claimBatchSize) || arguments[0] != false {
@@ -59,7 +59,7 @@ func TestPostgresClaimGuardCompleteIsLeaseOwnedAndIdempotent(t *testing.T) {
 func TestPostgresClaimRejectsFinalizedRangeAndRecordsFailure(t *testing.T) {
 	t.Parallel()
 	db := maintenanceDatabase(t,
-		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(12), rows: [][]any{maintenanceCandidate(7, "queued", false, "150")}},
+		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(13), rows: [][]any{maintenanceCandidate(7, "queued", false, "150")}},
 		advisoryStep(7, true),
 		sqlStep{
 			kind: "exec", contains: "SET status = 'failed'", affected: 1,
@@ -83,7 +83,7 @@ func TestPostgresClaimSkipsOwnedRunningRequestAndCanRecoverReleasedOne(t *testin
 	t.Parallel()
 	db := maintenanceDatabase(t,
 		sqlStep{
-			kind: "query", contains: "CASE request.status WHEN 'queued' THEN 0 ELSE 1 END", columns: maintenanceColumns(12),
+			kind: "query", contains: "CASE request.status WHEN 'queued' THEN 0 ELSE 1 END", columns: maintenanceColumns(13),
 			rows: [][]any{maintenanceCandidate(7, "running", false, nil), maintenanceCandidate(8, "queued", false, nil)},
 		},
 		advisoryStep(7, false),
@@ -105,7 +105,7 @@ func TestPostgresClaimKeysetDoesNotStarveBeyondOwnedBatch(t *testing.T) {
 	t.Parallel()
 	firstBatch := make([][]any, 0, claimBatchSize)
 	steps := []sqlStep{{
-		kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(12), rows: firstBatch,
+		kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(13), rows: firstBatch,
 	}}
 	for id := int64(1); id <= claimBatchSize; id++ {
 		firstBatch = append(firstBatch, maintenanceCandidate(id, "running", false, nil))
@@ -114,7 +114,7 @@ func TestPostgresClaimKeysetDoesNotStarveBeyondOwnedBatch(t *testing.T) {
 	steps[0].rows = firstBatch
 	steps = append(steps,
 		sqlStep{
-			kind: "query", contains: ") > ($2::integer, $3::timestamptz, $4::bigint)", columns: maintenanceColumns(12),
+			kind: "query", contains: ") > ($2::integer, $3::timestamptz, $4::bigint)", columns: maintenanceColumns(13),
 			rows: [][]any{maintenanceCandidate(65, "running", false, nil)},
 			check: func(arguments []any) error {
 				if len(arguments) != 6 || arguments[0] != true || arguments[1] != int32(1) || arguments[3] != int64(64) {
@@ -141,7 +141,7 @@ func TestPostgresClaimKeysetDoesNotStarveBeyondOwnedBatch(t *testing.T) {
 func TestPostgresGuardCatchesFinalityAdvanceBeforeExecution(t *testing.T) {
 	t.Parallel()
 	db := maintenanceDatabase(t,
-		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(12), rows: [][]any{maintenanceCandidate(7, "queued", false, "50")}},
+		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(13), rows: [][]any{maintenanceCandidate(7, "queued", false, "50")}},
 		advisoryStep(7, true),
 		sqlStep{kind: "exec", contains: "SET status = 'running'", affected: 1},
 		sqlStep{kind: "query", contains: "WHERE request.id = $1", columns: maintenanceColumns(2), rows: [][]any{{"running", "150"}}},
@@ -174,7 +174,7 @@ func TestPostgresExplicitFinalityOverrideStillVerifiesRunningLease(t *testing.T)
 	t.Parallel()
 	candidate := maintenanceCandidate(7, "queued", true, "150")
 	db := maintenanceDatabase(t,
-		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(12), rows: [][]any{candidate}},
+		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(13), rows: [][]any{candidate}},
 		advisoryStep(7, true),
 		sqlStep{kind: "exec", contains: "SET status = 'running'", affected: 1},
 		sqlStep{kind: "query", contains: "WHERE request.id = $1", columns: maintenanceColumns(2), rows: [][]any{{"running", "150"}}},
@@ -198,7 +198,7 @@ func TestPostgresFailureIsBoundedValidUTF8AndIdempotent(t *testing.T) {
 	t.Parallel()
 	candidate := maintenanceCandidate(7, "queued", true, nil)
 	db := maintenanceDatabase(t,
-		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(12), rows: [][]any{candidate}},
+		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(13), rows: [][]any{candidate}},
 		advisoryStep(7, true),
 		sqlStep{kind: "exec", contains: "SET status = 'running'", affected: 1},
 		sqlStep{
@@ -235,7 +235,7 @@ func TestPostgresInvalidPersistedRequestIsFailedNotDispatched(t *testing.T) {
 	candidate := maintenanceCandidate(7, "queued", false, nil)
 	candidate[4] = "18446744073709551616"
 	db := maintenanceDatabase(t,
-		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(12), rows: [][]any{candidate}},
+		sqlStep{kind: "query", contains: "FOR UPDATE OF request SKIP LOCKED", columns: maintenanceColumns(13), rows: [][]any{candidate}},
 		advisoryStep(7, true),
 		sqlStep{
 			kind: "exec", contains: "SET status = 'failed'", affected: 1,
@@ -261,7 +261,7 @@ func maintenanceCandidate(id int64, status string, allowFinalized bool, finalize
 		statusRank = 1
 	}
 	return []any{
-		id, "1", "repair", "core", "100", "199", allowFinalized,
+		id, "1", "repair", "core", "100", "199", allowFinalized, false,
 		"operator requested gap repair", status, finalized, statusRank,
 		time.Date(2026, 7, 20, 10, 0, int(id), 0, time.UTC),
 	}

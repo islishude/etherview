@@ -94,7 +94,7 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 	}
 	var r Request
 	switch method {
-	case "eth_getCode", "eth_getStorageAt":
+	case "eth_getCode", "eth_getStorageAt", "eth_getBalance":
 		address, ok := args[0].(common.Address)
 		if !ok {
 			return s.record(ErrInvalid)
@@ -113,6 +113,8 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 			r.Kind = "storage"
 		} else if len(args) != 2 {
 			return s.record(ErrInvalid)
+		} else if method == "eth_getBalance" {
+			r.Kind = "balance"
 		}
 	case "eth_call":
 		object, ok := args[0].(map[string]any)
@@ -161,6 +163,14 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 	case "reverted":
 		return Reverted{Data: row.Result}
 	case "ready":
+		if r.Kind == "balance" {
+			quantity, ok := result.(*hexutil.Big)
+			if !ok || quantity == nil || len(row.Result) != common.HashLength {
+				return s.record(ErrInvalid)
+			}
+			quantity.ToInt().SetBytes(row.Result)
+			return nil
+		}
 		encoded, err := json.Marshal(hexutil.Bytes(row.Result))
 		if err != nil {
 			return s.record(err)

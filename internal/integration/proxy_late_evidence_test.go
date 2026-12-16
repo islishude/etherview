@@ -38,6 +38,11 @@ func (service *proxyStateDiffService) TraceBlockByHash(
 }
 
 func TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots(t *testing.T) {
+	t.Run("with trace", func(t *testing.T) { testStateDiffProxyReplay(t, true) })
+	t.Run("without trace", func(t *testing.T) { testStateDiffProxyReplay(t, false) })
+}
+
+func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
@@ -91,11 +96,20 @@ func TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	traceJob, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
-		Stage: enrich.TraceStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number,
+	abiJob, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
+		Stage: enrich.ABIStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var traceJob enrich.EnqueueResult
+	if withTrace {
+		traceJob, err = queue.Enqueue(ctx, enrich.EnqueueRequest{
+			Stage: enrich.TraceStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	proxyLease, found, err := queue.Claim(ctx, "state-diff-proxy-one", []enrich.StageID{enrich.ProxyStage}, time.Minute)
 	if err != nil || !found {
@@ -137,7 +151,7 @@ func TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ordinary.Details["proxy_relevant_changes"] != "0" || ordinary.Details["trace_requeued"] != "true" {
+	if ordinary.Details["proxy_relevant_changes"] != "0" || (ordinary.Details["trace_requeued"] == "true") != withTrace {
 		t.Fatalf("ordinary StateDiff result=%+v", ordinary)
 	}
 	assertPublishedGeneration(t, ctx, db, stateJob.Job.ID, 1)
@@ -171,12 +185,13 @@ func TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if relevant.Details["proxy_relevant_changes"] != "4" || relevant.Details["trace_requeued"] != "true" {
+	if relevant.Details["proxy_relevant_changes"] != "4" || (relevant.Details["trace_requeued"] == "true") != withTrace {
 		t.Fatalf("proxy-relevant StateDiff result=%+v", relevant)
 	}
 	assertPublishedGeneration(t, ctx, db, stateJob.Job.ID, 2)
-	assertReplayGeneration(t, ctx, db, traceJob.Job.ID, replayGenerationState{
-		Status: "queued", Requested: 4, Claimed: 0, Completed: 0,
+	// Completion, withdrawal and replacement each reach ABI exactly once.
+	assertReplayGeneration(t, ctx, db, abiJob.Job.ID, replayGenerationState{
+		Status: "queued", Requested: 4,
 	})
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM transaction_state_changes
@@ -186,43 +201,50 @@ func TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots(t *testing.T) {
 		mustBytes(t, reference.Hash), enrich.EIP1967ImplementationSlot.Bytes(),
 		enrich.EIP1967BeaconSlot.Bytes(), enrich.EIP1967AdminSlot.Bytes())
 
-	traceRaw := traceStageCallTracerResponse(t, block.Block.Transactions()[0])
-	tracePool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
-		Name: "state-diff-trace", Client: newIntegrationRPCClient(t, "debug", &traceStageService{
-			blockHash: block.Block.Hash(),
-			hashes:    []common.Hash{block.Block.Transactions()[0].Hash()},
-			raw:       traceRaw,
-		}),
-		Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeTrace: true},
-		Capabilities: ethrpc.CapabilityReport{Methods: map[string]ethrpc.Availability{
-			ethrpc.CapabilityDebugTrace: ethrpc.AvailabilityAvailable,
-		}},
-	}}, ethrpc.PoolOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	traceProcessor, err := enrich.NewTraceRPCProcessor(db, tracePool, enrich.TraceLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	traceLease, found, err := queue.Claim(ctx, "state-diff-trace-two", []enrich.StageID{enrich.TraceStage}, time.Minute)
-	if err != nil || !found || traceLease.Job.Generation != 4 {
-		t.Fatalf("claim state-dependent Trace: lease=%+v found=%t err=%v", traceLease, found, err)
-	}
-	if _, err := traceProcessor.ProcessLease(ctx, traceLease, queue); err != nil {
-		t.Fatalf("publish state-dependent Trace: %v", err)
-	}
+	expectedGeneration := uint64(4)
+	traceCoverage, historyCoverage := "missing", "event_only"
+	if withTrace {
+		assertReplayGeneration(t, ctx, db, traceJob.Job.ID, replayGenerationState{Status: "queued", Requested: 4})
+		expectedGeneration++
+		traceCoverage, historyCoverage = "complete", "complete"
+		traceRaw := traceStageCallTracerResponse(t, block.Block.Transactions()[0])
+		tracePool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
+			Name: "state-diff-trace", Client: newIntegrationRPCClient(t, "debug", &traceStageService{
+				blockHash: block.Block.Hash(),
+				hashes:    []common.Hash{block.Block.Transactions()[0].Hash()},
+				raw:       traceRaw,
+			}),
+			Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeTrace: true},
+			Capabilities: ethrpc.CapabilityReport{Methods: map[string]ethrpc.Availability{
+				ethrpc.CapabilityDebugTrace: ethrpc.AvailabilityAvailable,
+			}},
+		}}, ethrpc.PoolOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		traceProcessor, err := enrich.NewTraceRPCProcessor(db, tracePool, enrich.TraceLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		traceLease, found, err := queue.Claim(ctx, "state-diff-trace-two", []enrich.StageID{enrich.TraceStage}, time.Minute)
+		if err != nil || !found || traceLease.Job.Generation != 4 {
+			t.Fatalf("claim state-dependent Trace: lease=%+v found=%t err=%v", traceLease, found, err)
+		}
+		if _, err := traceProcessor.ProcessLease(ctx, traceLease, queue); err != nil {
+			t.Fatalf("publish state-dependent Trace: %v", err)
+		}
 
+	}
 	proxyLease, found, err = queue.Claim(
 		ctx, "state-diff-proxy-two", []enrich.StageID{enrich.ProxyStage}, time.Minute,
 	)
-	if err != nil || !found || proxyLease.Job.Generation != 5 {
+	if err != nil || !found || proxyLease.Job.Generation != expectedGeneration {
 		t.Fatalf("claim silent-upgrade Proxy: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
 	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
 		t.Fatalf("publish silent-upgrade Proxy: %v", err)
 	}
-	assertPublishedGeneration(t, ctx, db, proxyJob.Job.ID, 5)
+	assertPublishedGeneration(t, ctx, db, proxyJob.Job.ID, int64(expectedGeneration))
 	assertCanonicalProxyImplementation(
 		t, ctx, db, block, implementationAddress, silentImplementation, "eip1967", nil,
 	)
@@ -231,8 +253,8 @@ func TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots(t *testing.T) {
 		WHERE chain_id = 1 AND block_hash = $1 AND emitter_address = $2`, 0,
 		mustBytes(t, reference.Hash), implementationAddress.Bytes())
 	assertStageDetail(t, ctx, db, word, "proxy", "state_diff_coverage", "complete")
-	assertStageDetail(t, ctx, db, word, "proxy", "trace_coverage", "complete")
-	assertStageDetail(t, ctx, db, word, "proxy", "history_coverage", "complete")
+	assertStageDetail(t, ctx, db, word, "proxy", "trace_coverage", traceCoverage)
+	assertStageDetail(t, ctx, db, word, "proxy", "history_coverage", historyCoverage)
 	if service.calls != 4 {
 		t.Fatalf("StateDiff RPC calls=%d want=4", service.calls)
 	}

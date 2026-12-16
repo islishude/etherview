@@ -82,7 +82,7 @@ BEGIN
     IF target_chain IS NULL OR target_number IS NULL THEN RETURN; END IF;
     singleton := nummultirange(numrange(target_number, target_number + 1, '[)'));
     -- A stable order is shared by every trigger and role.
-    FOR target IN SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_transfer', 1), ('native_balance', 1), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version) WHERE name = target_stage ORDER BY name LOOP
+    FOR target IN SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_transfer', 1), ('native_balance', 2), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version) WHERE name = target_stage ORDER BY name LOOP
         PERFORM pg_advisory_xact_lock(hashtextextended('browsing:' || target_chain::text || ':' || target.name, 0));
         SELECT block_hash INTO canonical_hash FROM canonical_blocks
         WHERE chain_id = target_chain AND number = target_number;
@@ -214,8 +214,11 @@ BEGIN
         IF target_number IS NULL THEN CONTINUE; END IF;
         INSERT INTO browsing_refresh_work(chain_id, block_number, stage)
         SELECT (source->>'chain_id')::numeric, target_number, name
-        FROM (VALUES ('core',1),('abi',5),('native_transfer',1),('native_balance',1),('token',2),('trace',4),('userop',1)) AS stages(name,version)
+        FROM (VALUES ('core',1),('abi',5),('native_transfer',1),('native_balance',2),('token',2),('trace',4),('userop',1)) AS stages(name,version)
         WHERE TG_TABLE_NAME = 'canonical_blocks'
+           OR (name='native_balance' AND (
+                TG_TABLE_NAME LIKE 'native_balance_publications%' OR TG_TABLE_NAME='native_balance_conflicts'
+                OR source->>'stage' IN ('state_diff','state_diff@3')))
            OR (TG_TABLE_NAME = 'transactional_outbox' AND name IN ('core','native_balance'))
            OR (TG_TABLE_NAME = 'block_journals' AND name = 'native_balance'
                AND source->>'stage' = name || '@' || version::text)
@@ -226,8 +229,52 @@ BEGIN
 END
 $$;
 
+CREATE TRIGGER browsing_balance AFTER INSERT OR UPDATE OR DELETE ON native_balance_publications FOR EACH ROW EXECUTE FUNCTION refresh_browsing_source();
+CREATE TRIGGER browsing_conflicts AFTER INSERT OR UPDATE OR DELETE ON native_balance_conflicts FOR EACH ROW EXECUTE FUNCTION refresh_browsing_source();
 CREATE TRIGGER browsing_canonical AFTER INSERT OR UPDATE OR DELETE ON canonical_blocks FOR EACH ROW EXECUTE FUNCTION refresh_browsing_source();
 CREATE TRIGGER browsing_jobs AFTER INSERT OR UPDATE OR DELETE ON durable_jobs FOR EACH ROW EXECUTE FUNCTION refresh_browsing_source();
 CREATE TRIGGER browsing_results AFTER INSERT OR UPDATE OR DELETE ON block_stage_results FOR EACH ROW EXECUTE FUNCTION refresh_browsing_source();
 CREATE TRIGGER browsing_journals AFTER INSERT OR UPDATE OR DELETE ON block_journals FOR EACH ROW EXECUTE FUNCTION refresh_browsing_source();
 CREATE TRIGGER browsing_outbox AFTER INSERT OR UPDATE OR DELETE ON transactional_outbox FOR EACH ROW EXECUTE FUNCTION refresh_browsing_source();
+
+-- Genesis absence is a proof of zero only for the verified allocation bound
+-- to this chain's canonical block zero. Share the predicate with status.
+CREATE VIEW native_balance_genesis AS
+SELECT i.chain_id, i.block_hash
+FROM genesis_state_imports i
+JOIN chains network ON network.chain_id=i.chain_id AND network.genesis_hash=i.block_hash
+JOIN canonical_blocks c ON c.chain_id=i.chain_id AND c.number=0 AND c.block_hash=i.block_hash
+JOIN blocks b ON b.chain_id=c.chain_id AND b.number=0 AND b.hash=c.block_hash
+WHERE i.state='complete' AND lower(b.raw->>'stateRoot')='0x' || encode(i.state_root,'hex');
+
+-- The local tip can be isolated above a gap. Count disjoint missing ranges
+-- from height one, independent of the configured Core start and readiness.
+CREATE VIEW native_balance_coverage AS
+WITH bounds AS (
+    SELECT network.chain_id, (genesis.chain_id IS NOT NULL) AS genesis_complete,
+           COALESCE(tip.number,0) AS tip,
+           nummultirange(numrange(1,COALESCE(tip.number,0)+1,'[)')) AS wanted,
+           COALESCE(coverage.covered,'{}'::nummultirange) AS covered
+    FROM chains network
+    LEFT JOIN native_balance_genesis genesis ON genesis.chain_id=network.chain_id
+    LEFT JOIN LATERAL (
+        SELECT c.number FROM canonical_blocks c WHERE c.chain_id=network.chain_id
+        ORDER BY c.number DESC LIMIT 1
+    ) tip ON TRUE
+    LEFT JOIN browsing_coverage coverage ON coverage.chain_id=network.chain_id
+        AND coverage.stage='native_balance' AND coverage.stage_version=2 AND coverage.configuration_digest=''
+), ranges AS (
+    SELECT chain_id, genesis_complete, tip, wanted-covered AS missing, wanted*covered AS present
+    FROM bounds
+)
+SELECT chain_id, genesis_complete,
+       CASE WHEN genesis_complete THEN COALESCE(lower(missing)-1, tip)::text ELSE '' END AS indexed_through,
+       COALESCE((upper(present)-1)::text, '') AS highest_indexed_block,
+       (genesis_complete AND isempty(missing)) AS coverage_complete,
+       COALESCE(lower(missing)::text,'') AS first_gap,
+       (SELECT count(*) FROM unnest(missing))::text AS gap_ranges
+FROM ranges;
+
+CREATE INDEX native_balance_pending_inputs ON durable_jobs (chain_id, (payload->>'block_hash'))
+WHERE kind='enrichment' AND status IN ('queued','leased')
+  AND ((stage='native_balance' AND stage_version=2) OR (stage='state_diff' AND stage_version=3));
