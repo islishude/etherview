@@ -15,7 +15,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "ipfs --timeout=5s cat /ipfs/bafybeibnsoufr2renqzsh347nrx54wcubt5lgkeivez63xvivplfwhtpym/metadata.json >/dev/null",
+          "ipfs --api=/ip4/127.0.0.1/tcp/5001 --timeout=5s cat /ipfs/bafybeibnsoufr2renqzsh347nrx54wcubt5lgkeivez63xvivplfwhtpym/metadata.json >/dev/null",
         ]
       interval: 5s
       timeout: 6s
