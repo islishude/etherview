@@ -44,11 +44,17 @@ func (h *harness) assertLocalGateway(ctx context.Context) {
 	}
 	h.assertToolRoundtrip(ctx)
 	h.assertGatewayTLS(ctx)
-	// Initialization and seeding must work again against the same repo. Restart
-	// the proxy too so its upstream DNS is refreshed after any container change.
-	if _, err := h.project.Run(ctx, "restart", "ipfs", "preview-gateway"); err != nil {
+	// Run the deployed probe against the seeded volume without a daemon.
+	// A standalone read can report success and take the repo lock as root.
+	probe := commandOutput(ctx, h.root, dockerCommand(), "inspect", "--format", "{{index .Config.Healthcheck.Test 1}}", container)
+	if _, err := h.project.Run(ctx, "stop", "ipfs", "preview-gateway"); err != nil {
 		h.t.Fatal(err)
 	}
+	if _, err := h.project.Run(ctx, "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", "ipfs",
+		"-c", `if sh -c "$1"; then echo "IPFS probe succeeded without a daemon" >&2; exit 1; fi`, "sh", probe); err != nil {
+		h.t.Fatal(err)
+	}
+	// Restart the proxy too so its upstream DNS is refreshed.
 	if _, err := h.project.Run(ctx, "up", "-d", "--no-build", "--wait", "--wait-timeout", "120", "ipfs", "preview-gateway"); err != nil {
 		h.t.Fatal(err)
 	}
