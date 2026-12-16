@@ -1347,6 +1347,39 @@ func (e DeFiDeploymentStatusState) Valid() bool {
 	}
 }
 
+// Defines values for DeFiFilter.
+const (
+	FilterClaimable  DeFiFilter = "claimable"
+	FilterLending    DeFiFilter = "lending"
+	FilterLiquidity  DeFiFilter = "liquidity"
+	FilterOutOfRange DeFiFilter = "out_of_range"
+	FilterStaking    DeFiFilter = "staking"
+	FilterUnresolved DeFiFilter = "unresolved"
+	FilterWithdrawal DeFiFilter = "withdrawal"
+)
+
+// Valid indicates whether the value is a known member of the DeFiFilter enum.
+func (e DeFiFilter) Valid() bool {
+	switch e {
+	case FilterClaimable:
+		return true
+	case FilterLending:
+		return true
+	case FilterLiquidity:
+		return true
+	case FilterOutOfRange:
+		return true
+	case FilterStaking:
+		return true
+	case FilterUnresolved:
+		return true
+	case FilterWithdrawal:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DeFiPositionKind.
 const (
 	DeFiBorrow       DeFiPositionKind = "borrow"
@@ -5676,6 +5709,9 @@ type DeFiDeploymentStatus struct {
 // DeFiDeploymentStatusState defines model for DeFiDeploymentStatus.State.
 type DeFiDeploymentStatusState string
 
+// DeFiFilter defines model for DeFiFilter.
+type DeFiFilter string
+
 // DeFiPosition defines model for DeFiPosition.
 type DeFiPosition struct {
 	Assets []DeFiAsset `json:"assets"`
@@ -5715,10 +5751,11 @@ type DeFiPosition struct {
 	Range    *DeFiRange   `json:"range,omitempty"`
 
 	// ReceiptAmount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	ReceiptAmount *Quantity         `json:"receipt_amount,omitempty"`
-	ReceiptAsset  *DeFiAsset        `json:"receipt_asset,omitempty"`
-	State         DeFiPositionState `json:"state"`
-	TickSpacing   *int              `json:"tick_spacing,omitempty"`
+	ReceiptAmount  *Quantity         `json:"receipt_amount,omitempty"`
+	ReceiptAsset   *DeFiAsset        `json:"receipt_asset,omitempty"`
+	RequestedAsset *DeFiAsset        `json:"requested_asset,omitempty"`
+	State          DeFiPositionState `json:"state"`
+	TickSpacing    *int              `json:"tick_spacing,omitempty"`
 
 	// TokenId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	TokenId       *Quantity   `json:"token_id,omitempty"`
@@ -5735,6 +5772,9 @@ type DeFiPositionState string
 type DeFiPositionsPage struct {
 	Deployments []DeFiDeploymentStatus `json:"deployments"`
 	Positions   []DeFiPosition         `json:"positions"`
+
+	// Summary Counts across all published positions for this address and optional protocol before filter and cursor. Coverage is determined by deployments. Claimable counts ready withdrawal requests only. Unresolved counts unsupported or unavailable positions.
+	Summary DeFiSummary `json:"summary"`
 }
 
 // DeFiPositionsResponse defines model for DeFiPositionsResponse.
@@ -5755,6 +5795,36 @@ type DeFiRange struct {
 	// SqrtPriceX96 A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	SqrtPriceX96 Quantity `json:"sqrt_price_x96"`
 	UpperTick    int      `json:"upper_tick"`
+}
+
+// DeFiSummary Counts across all published positions for this address and optional protocol before filter and cursor. Coverage is determined by deployments. Claimable counts ready withdrawal requests only. Unresolved counts unsupported or unavailable positions.
+type DeFiSummary struct {
+	// Claimable A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Claimable Quantity `json:"claimable"`
+
+	// Lending A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Lending Quantity `json:"lending"`
+
+	// Liquidity A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Liquidity Quantity `json:"liquidity"`
+
+	// OutOfRange A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	OutOfRange Quantity `json:"out_of_range"`
+
+	// Positions A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Positions Quantity `json:"positions"`
+
+	// Protocols A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Protocols Quantity `json:"protocols"`
+
+	// Staking A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Staking Quantity `json:"staking"`
+
+	// Unresolved A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Unresolved Quantity `json:"unresolved"`
+
+	// Withdrawal A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Withdrawal Quantity `json:"withdrawal"`
 }
 
 // Decimal A canonical non-negative fixed-point decimal with at most 18 fractional digits.
@@ -6961,8 +7031,10 @@ type ProxyVerificationState string
 // PublicConfig defines model for PublicConfig.
 type PublicConfig struct {
 	// ChainId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	ChainId        Quantity               `json:"chain_id"`
-	ChainName      string                 `json:"chain_name"`
+	ChainId   Quantity `json:"chain_id"`
+	ChainName string   `json:"chain_name"`
+
+	// Features The ethereum_mainnet_token_icons feature enables local Mainnet token marks only when the bound chain ID and genesis hash both match Ethereum Mainnet.
 	Features       map[string]bool        `json:"features"`
 	NativeDecimals int                    `json:"native_decimals"`
 	NativeName     string                 `json:"native_name"`
@@ -8632,6 +8704,9 @@ type ListAddressDeFiPositionsParams struct {
 	Cursor   *Cursor       `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit    *Limit        `form:"limit,omitempty" json:"limit,omitempty"`
 	Protocol *DeFiProtocol `form:"protocol,omitempty" json:"protocol,omitempty"`
+
+	// Filter Provide a single nonempty category or attention condition before pagination. Empty or repeated filters return invalid_filter.
+	Filter *DeFiFilter `form:"filter,omitempty" json:"filter,omitempty"`
 }
 
 // ListAddressDelegationsParams defines parameters for ListAddressDelegations.

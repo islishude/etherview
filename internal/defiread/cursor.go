@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -14,6 +15,8 @@ import (
 	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/deficontract"
 )
+
+const cursorVersion = 2
 
 var cursorDeployment = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
@@ -31,8 +34,13 @@ func encodeCursor(c cursor) (string, error) {
 	if len(key) != 3 || !common.IsHexAddress(key[0]) || !strings.EqualFold(key[2], c.Owner) {
 		return "", deficontract.ErrCursor
 	}
+	filter := slices.Index(deficontract.Filters(), c.Filter)
+	if filter < 0 {
+		return "", deficontract.ErrCursor
+	}
 	var b bytes.Buffer
-	b.WriteByte(1)
+	b.WriteByte(cursorVersion)
+	b.WriteByte(byte(filter))
 	b.Write(common.HexToAddress(c.Owner).Bytes())
 	b.WriteByte(protocolIndex(c.Protocol))
 	b.Write(digest)
@@ -77,7 +85,14 @@ func decodeCursor(text string) (cursor, error) {
 		}
 		return b
 	}
-	c.Version = int(read(1)[0])
+	if read(1)[0] != cursorVersion {
+		return c, deficontract.ErrCursor
+	}
+	filter := int(read(1)[0])
+	if filter >= len(deficontract.Filters()) {
+		return c, deficontract.ErrCursor
+	}
+	c.Filter = deficontract.Filters()[filter]
 	c.Owner = strings.ToLower(common.BytesToAddress(read(20)).Hex())
 	p := read(1)[0]
 	c.Digest = hex.EncodeToString(read(32))
@@ -117,7 +132,7 @@ func decodeCursor(text string) (cursor, error) {
 		return c, deficontract.ErrCursor
 	}
 	c.AfterKey = strings.ToLower(contract.Hex()) + ":" + id + ":" + c.Owner
-	if e != nil || r.Len() != 0 || c.Version != 1 {
+	if e != nil || r.Len() != 0 {
 		return c, deficontract.ErrCursor
 	}
 	return c, nil

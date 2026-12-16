@@ -459,6 +459,9 @@ export type PublicConfig = {
     native_decimals: number;
     turnstile?: PublicTurnstileConfig;
     wallet_add_chain?: WalletAddChainConfig;
+    /**
+     * The ethereum_mainnet_token_icons feature enables local Mainnet token marks only when the bound chain ID and genesis hash both match Ethereum Mainnet.
+     */
     features: {
         [key: string]: boolean;
     };
@@ -978,6 +981,7 @@ export type DeFiPosition = {
     fee?: number;
     tick_spacing?: number;
     liquidity?: Quantity;
+    requested_asset?: DeFiAsset;
     receipt_asset?: DeFiAsset;
     receipt_amount?: Quantity;
     range?: DeFiRange;
@@ -1004,7 +1008,25 @@ export type DeFiDeploymentStatus = {
     failure_code?: string;
 };
 
+export type DeFiFilter = 'liquidity' | 'lending' | 'staking' | 'withdrawal' | 'out_of_range' | 'claimable' | 'unresolved';
+
+/**
+ * Counts across all published positions for this address and optional protocol before filter and cursor. Coverage is determined by deployments. Claimable counts ready withdrawal requests only. Unresolved counts unsupported or unavailable positions.
+ */
+export type DeFiSummary = {
+    protocols: Quantity;
+    positions: Quantity;
+    liquidity: Quantity;
+    lending: Quantity;
+    staking: Quantity;
+    withdrawal: Quantity;
+    out_of_range: Quantity;
+    claimable: Quantity;
+    unresolved: Quantity;
+};
+
 export type DeFiPositionsPage = {
+    summary: DeFiSummary;
     positions: Array<DeFiPosition>;
     deployments: Array<DeFiDeploymentStatus>;
 };
@@ -5010,6 +5032,10 @@ export type ListAddressDeFiPositionsData = {
         cursor?: OpaqueCursor;
         limit?: number;
         protocol?: DeFiProtocol;
+        /**
+         * Provide a single nonempty category or attention condition before pagination. Empty or repeated filters return invalid_filter.
+         */
+        filter?: DeFiFilter;
     };
     url: '/addresses/{address}/defi-positions';
 };

@@ -288,6 +288,8 @@ func observeLido(ctx context.Context, s *State, d Deployment, c Candidate, p *de
 			return deficontract.ErrIntegrity
 		}
 		claim, _ := word(result, 2)
+		requested := asset(steth, amount)
+		p.RequestedAsset = &requested
 		p.State = "claimable"
 		p.Claimable = append(p.Claimable, asset(common.Address{}, claim))
 		return nil

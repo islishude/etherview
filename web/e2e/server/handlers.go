@@ -22,7 +22,8 @@ func registerCoreHandlers(mux *http.ServeMux, homeStreams *homeStreamHub) {
 				"rpc_urls": []string{"http://localhost:8545"},
 			},
 			"features": map[string]bool{
-				"trace": true, "mempool": true, "historical_state": true,
+				"ethereum_mainnet_token_icons": true,
+				"trace":                        true, "mempool": true, "historical_state": true,
 				"verification": false, "nft_metadata": true, "pricing": false,
 				"sourcify": false, "user_operations": true,
 			},

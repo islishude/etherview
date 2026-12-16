@@ -70,12 +70,45 @@ LEFT JOIN LATERAL (
 WHERE s.id=ANY(@source_ids::text[]) ORDER BY s.protocol,s.deployment;
 
 -- name: ListDeFiPositions :many
-SELECT o.position,s.protocol,s.deployment,o.key FROM defi_observations o
-JOIN defi_runs r ON r.id=o.run_id JOIN defi_sources s ON s.id=r.source_id
-JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=r.block_number AND c.block_hash=r.block_hash AND c.updated_at=r.attachment
-WHERE o.run_id=ANY(@run_ids::text[]) AND o.owner= @owner AND o.state<>'closed' AND r.state='complete'
-AND (s.protocol,s.deployment,o.key)>(@after_protocol::text,@after_deployment::text,@after_key::text)
-ORDER BY s.protocol,s.deployment,o.key LIMIT @row_limit;
+WITH portfolio AS (
+ SELECT o.run_id, o.key, s.protocol, s.deployment,
+   CASE o.position->>'kind'
+     WHEN 'liquidity-nft' THEN 'liquidity'
+     WHEN 'supply' THEN 'lending'
+     WHEN 'borrow' THEN 'lending'
+     ELSE o.position->>'kind'
+   END AS category,
+   CASE
+     WHEN o.state IN ('unsupported','unavailable') THEN 'unresolved'
+     WHEN o.state='claimable' AND o.position->>'kind'='withdrawal' THEN 'claimable'
+     WHEN o.position->'range'->>'in_range'='false' THEN 'out_of_range'
+     ELSE ''
+   END AS attention
+ FROM defi_observations o
+ JOIN defi_runs r ON r.id=o.run_id JOIN defi_sources s ON s.id=r.source_id
+ JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=r.block_number AND c.block_hash=r.block_hash AND c.updated_at=r.attachment
+ WHERE o.run_id=ANY(@run_ids::text[]) AND o.owner= @owner AND o.state<>'closed' AND r.state='complete'
+), totals AS (
+ SELECT count(DISTINCT protocol) AS protocols, count(*) AS positions,
+   count(*) FILTER (WHERE category='liquidity') AS liquidity,
+   count(*) FILTER (WHERE category='lending') AS lending,
+   count(*) FILTER (WHERE category='staking') AS staking,
+   count(*) FILTER (WHERE category='withdrawal') AS withdrawal,
+   count(*) FILTER (WHERE attention='out_of_range') AS out_of_range,
+   count(*) FILTER (WHERE attention='claimable') AS claimable,
+   count(*) FILTER (WHERE attention='unresolved') AS unresolved
+ FROM portfolio
+), selected AS (
+ SELECT run_id,key,protocol,deployment FROM portfolio
+ WHERE (@position_filter::text='' OR category= @position_filter OR attention= @position_filter)
+ AND (protocol,deployment,key)>(@after_protocol::text,@after_deployment::text,@after_key::text)
+ ORDER BY protocol,deployment,key LIMIT @row_limit
+)
+SELECT totals.*, o.position, COALESCE(p.protocol,'')::text AS protocol,
+ COALESCE(p.deployment,'')::text AS deployment, COALESCE(p.key,'')::text AS key
+FROM totals LEFT JOIN selected p ON true
+LEFT JOIN defi_observations o ON o.run_id=p.run_id AND o.key=p.key
+ORDER BY p.protocol,p.deployment,p.key;
 
 -- name: FailDeFiSource :execrows
 UPDATE defi_sources SET failure_code= @failure_code,failures=failures+1,lease_token=NULL,lease_until=NULL,next_run_at=clock_timestamp()+interval '30 seconds'

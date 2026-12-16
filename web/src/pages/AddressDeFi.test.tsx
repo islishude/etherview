@@ -1,7 +1,9 @@
-import { screen, within, waitFor } from "@testing-library/react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { act, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { markBrowsingQuery } from "@/api/browsingState";
 import {
   completeness,
   configResponse,
@@ -17,11 +19,26 @@ const hash = `0x${"ab".repeat(32)}`;
 let data: DeFiPositionsPage;
 let requests: URL[];
 let failure: boolean;
+let pending: Promise<void> | undefined;
+let nextCursor: string | undefined;
 beforeEach(async () => {
   await i18n.changeLanguage("en");
   requests = [];
   failure = false;
+  pending = undefined;
+  nextCursor = undefined;
   data = {
+    summary: {
+      protocols: "1",
+      positions: "1",
+      liquidity: "0",
+      lending: "1",
+      staking: "0",
+      withdrawal: "0",
+      out_of_range: "0",
+      claimable: "0",
+      unresolved: "0",
+    },
     deployments: [
       {
         protocol: "aave-v3",
@@ -66,12 +83,15 @@ beforeEach(async () => {
           completeness: completeness(),
         });
       if (url.pathname.endsWith("/defi-positions")) {
+        await pending;
         if (failure)
           return Response.json(
             { error: { code: "query_failed", message: "Unavailable", request_id: "test" } },
             { status: 503 },
           );
-        return envelope(data);
+        return envelope(data, {
+          next_cursor: url.searchParams.has("cursor") ? undefined : nextCursor,
+        });
       }
       if (url.pathname.endsWith("/erc20-balances")) return envelope([]);
       return notFound();
@@ -94,9 +114,11 @@ it.each(["scanning", "partial", "unavailable", "not_configured"] as const)(
   "never claims no assets for %s coverage",
   async (state) => {
     data.positions = [];
+    data.summary.positions = "0";
     data.deployments[0]!.state = state;
     renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
-    await screen.findByRole("heading", { name: "Aave V3" });
+    expect(await screen.findByRole("status")).toBeVisible();
+    expect(screen.queryByText("Positions")).not.toBeInTheDocument();
     expect(
       screen.queryByText("No positions in the selected completed snapshots."),
     ).not.toBeInTheDocument();
@@ -170,6 +192,11 @@ it.each([
       debts: kind === "borrow" ? data.positions[0]!.debts : [],
     };
     renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+    await screen.findByRole("article");
+    if (protocol === "aave-v3") {
+      expect(screen.getByText(label)).not.toBeVisible();
+      await userEvent.click(screen.getByLabelText("Position details"));
+    }
     expect(await screen.findByRole("heading", { name: label })).toBeVisible();
     expect(screen.getByText("12.345", { exact: true })).toBeVisible();
     const card = screen.getByRole("article");
@@ -229,6 +256,13 @@ it.each(["pending", "claimable"] as const)(
   "shows Lido %s requests without ERC-20 receipts",
   async (state) => {
     data.deployments[0]!.protocol = "lido";
+    const requested = {
+      kind: "erc20" as const,
+      address: token,
+      amount: "1500000000000000000",
+      decimals: 18,
+      symbol: "stETH",
+    };
     data.positions[0] = {
       ...data.positions[0]!,
       protocol: "lido",
@@ -236,28 +270,28 @@ it.each(["pending", "claimable"] as const)(
       token_id: "42",
       state,
       debts: [],
-      assets:
-        state === "pending"
-          ? [
-              {
-                kind: "erc20",
-                address: token,
-                amount: "2000000000000000000",
-                decimals: 18,
-                symbol: "stETH",
-              },
-            ]
-          : [],
-      claimable: state === "claimable" ? [{ kind: "native", amount: "1800000000000000000" }] : [],
+      assets: state === "pending" ? [requested] : [],
+      receipt_amount: requested.amount,
+      requested_asset: state === "claimable" ? requested : undefined,
+      claimable: state === "claimable" ? [{ kind: "native", amount: "1498000000000000000" }] : [],
     };
     renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
-    expect(await screen.findByText("Position NFT #42")).toBeVisible();
-    expect(
-      screen.getByRole("heading", {
-        name: state === "pending" ? "Requested amount" : "Recorded claimable",
-      }),
-    ).toBeVisible();
-    if (state === "claimable") expect(screen.getByText("1.8", { exact: true })).toBeVisible();
+    expect(await screen.findByText("Withdrawal request #42")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Requested amount" })).toBeVisible();
+    if (state === "claimable") {
+      await userEvent.click(screen.getByLabelText("Position details"));
+      const terms = screen.getAllByRole("term");
+      for (const [role, raw] of [
+        ["Requested amount · stETH", token + " · 1500000000000000000 Raw units"],
+        ["Recorded claimable · ETH", "1498000000000000000 Raw units"],
+      ] as const) {
+        expect(
+          terms.find((term) => term.textContent === role)?.nextElementSibling,
+        ).toHaveTextContent(raw);
+      }
+    } else {
+      expect(screen.queryByRole("heading", { name: "Recorded claimable" })).not.toBeInTheDocument();
+    }
     expect(screen.queryByRole("heading", { name: "Receipt tokens held" })).not.toBeInTheDocument();
   },
 );
@@ -279,6 +313,17 @@ it("keeps unknown precision atomic and distinguishes same-symbol token addresses
   ).toEqual(expect.arrayContaining([`/token/${token}`, `/token/${owner}`]));
 });
 
+it("keeps matching token addresses visible on chain ID 1 without confirmed Mainnet identity", async () => {
+  const usdc = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+  data.positions[0]!.debts = [
+    { kind: "erc20", address: usdc, amount: "1000000", decimals: 6, symbol: "USDC" },
+  ];
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+  const article = await screen.findByRole("article");
+  expect(within(article).getByText("0xa0b869…06eb48")).toBeVisible();
+  expect(article.querySelector("img")).toBeNull();
+});
+
 it("does not invent pair assets for unsupported hooks", async () => {
   data.deployments[0]!.protocol = "uniswap-v4";
   data.positions[0] = {
@@ -297,4 +342,206 @@ it("does not invent pair assets for unsupported hooks", async () => {
   expect(
     within(screen.getByRole("article")).queryByText("0", { exact: true }),
   ).not.toBeInTheDocument();
+});
+
+it("uses the full summary across pages and scopes alert and category queries", async () => {
+  const user = userEvent.setup();
+  nextCursor = "another-page";
+  data.summary = { ...data.summary, positions: "103", liquidity: "102", out_of_range: "2" };
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+  expect(await screen.findByText("103")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  await screen.findByRole("button", { name: "Previous page" });
+  expect(requests.at(-1)?.searchParams.get("cursor")).toBe("another-page");
+  expect(screen.getByText("103")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "2 out of range" }));
+  await waitFor(() => expect(requests.at(-1)?.searchParams.get("filter")).toBe("out_of_range"));
+  expect(requests.at(-1)?.searchParams.has("cursor")).toBe(false);
+  await user.selectOptions(screen.getByLabelText("Protocol"), "uniswap-v3");
+  await user.click(screen.getByRole("tab", { name: "Liquidity" }));
+  await waitFor(() => expect(requests.at(-1)?.searchParams.get("filter")).toBe("liquidity"));
+  expect(requests.at(-1)?.searchParams.get("protocol")).toBe("uniswap-v3");
+});
+
+it("quotes the pool from Q96 and keeps the exclusive upper tick outside when inverted", async () => {
+  data.deployments[0]!.protocol = "uniswap-v3";
+  data.positions[0] = {
+    ...data.positions[0]!,
+    protocol: "uniswap-v3",
+    kind: "liquidity-nft",
+    debts: [],
+    assets: [
+      { kind: "erc20", address: token, amount: "0", decimals: 8, symbol: "AAA" },
+      { kind: "erc20", address: owner, amount: "1", decimals: 6, symbol: "BBB" },
+    ],
+    range: {
+      lower_tick: -60,
+      upper_tick: 0,
+      current_tick: 0,
+      in_range: false,
+      sqrt_price_x96: "79228162514264337593543950336",
+    },
+  };
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+  expect(await screen.findByText("Above range")).toBeVisible();
+  expect(screen.getByText("Current ≈ 100 BBB / AAA")).toBeVisible();
+  await userEvent.click(screen.getByLabelText("Invert price quote"));
+  expect(screen.getByText("Below range")).toBeVisible();
+  expect(screen.getByText("Current ≈ 0.01 AAA / BBB")).toBeVisible();
+});
+
+it("positions the quote within one tick and distinguishes the raw balance roles", async () => {
+  const asset = {
+    kind: "erc20" as const,
+    address: token,
+    amount: "101",
+    decimals: 6,
+    symbol: "AAA",
+  };
+  data.deployments[0]!.protocol = "uniswap-v3";
+  data.positions[0] = {
+    ...data.positions[0]!,
+    protocol: "uniswap-v3",
+    kind: "liquidity-nft",
+    debts: [],
+    assets: [asset, { ...asset, address: owner, symbol: "BBB" }],
+    unsettled_fees: [{ ...asset, amount: "202" }],
+    claimable: [{ ...asset, amount: "303" }],
+    limitations: ["recorded_claimable_may_include_principal"],
+    range: {
+      lower_tick: 0,
+      upper_tick: 1,
+      current_tick: 0,
+      in_range: true,
+      sqrt_price_x96: "79231331640764908167047692094",
+    },
+  };
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+  const article = await screen.findByRole("article");
+  expect(within(article).getByText("Current ≈ 1.00008 BBB / AAA")).toBeVisible();
+  // The square root encodes a price 80% through this tick on the log axis.
+  const fraction = () => {
+    const band = article.querySelector("rect[x][width$='%']")!;
+    const x = parseFloat(article.querySelector("circle[cx$='%']")!.getAttribute("cx")!);
+    return (x - parseFloat(band.getAttribute("x")!)) / parseFloat(band.getAttribute("width")!);
+  };
+  expect(fraction()).toBeCloseTo(0.8, 3);
+  await userEvent.click(screen.getByLabelText("Invert price quote"));
+  expect(fraction()).toBeCloseTo(0.2, 3);
+  await userEvent.click(screen.getByLabelText("Position details"));
+  for (const [role, raw] of [
+    ["Underlying assets", "101"],
+    ["Unsettled fees", "202"],
+    ["Recorded claimable", "303"],
+  ] as const) {
+    const term = within(article)
+      .getAllByRole("term")
+      .find((el) => el.textContent === role + " · AAA");
+    expect(term?.nextElementSibling).toHaveTextContent(token + " · " + raw);
+  }
+});
+
+it("keeps focus through a pending attention query and clearing its filter in Chinese", async () => {
+  await i18n.changeLanguage("zh");
+  const user = userEvent.setup();
+  data.summary.out_of_range = "2";
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+  const button = await screen.findByRole("button", { name: "2 个仓位超出区间" });
+  let release!: () => void;
+  pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  button.focus();
+  await user.keyboard("{Enter}");
+  const panel = screen.getByRole("tabpanel", { name: "超出区间" });
+  expect(panel).toHaveFocus();
+  release();
+  await within(panel).findByRole("article");
+  expect(panel).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(screen.getByRole("button", { name: "超出区间 · 清除筛选" })).toHaveFocus();
+  await user.tab({ shift: true });
+  await user.tab({ shift: true });
+  expect(screen.getByRole("tab", { name: "全部仓位" })).toHaveFocus();
+  expect(panel).toHaveAccessibleName("超出区间");
+  await user.tab();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "超出区间 · 清除筛选" })).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("tabpanel", { name: "全部仓位" })).toHaveFocus();
+});
+
+function renderPortfolioWithClient() {
+  let client!: QueryClient;
+  function CaptureClient() {
+    client = useQueryClient();
+    return null;
+  }
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`, <CaptureClient />);
+  return client;
+}
+
+it("reveals the remaining compact position when a collapsed group refreshes", async () => {
+  data.deployments[0]!.protocol = "uniswap-v2";
+  const lp = {
+    ...data.positions[0]!,
+    protocol: "uniswap-v2" as const,
+    kind: "liquidity" as const,
+    assets: data.positions[0]!.debts,
+    debts: [],
+  };
+  data.positions = [lp, { ...lp, id: "other" }];
+  const client = renderPortfolioWithClient();
+  await userEvent.click(await screen.findByRole("button", { name: "Uniswap V2" }));
+  expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  data.positions = [lp];
+  await act(() => client.refetchQueries({ queryKey: ["address", owner, "defi-positions"] }));
+  expect(await screen.findByRole("article")).toBeVisible();
+});
+
+it("keeps the final page in response order with page-local counts after publication", async () => {
+  nextCursor = "page-two";
+  const pool = {
+    ...data.positions[0]!,
+    protocol: "uniswap-v2" as const,
+    deployment: "v2",
+    kind: "liquidity" as const,
+    assets: data.positions[0]!.debts,
+    debts: [],
+  };
+  data.deployments = [
+    { ...data.deployments[0]!, protocol: "uniswap-v2", deployment: "v2" },
+    { ...data.deployments[0]!, protocol: "curve", deployment: "curve" },
+  ];
+  data.positions = Array.from({ length: 25 }, (_, i) => ({
+    ...pool,
+    protocol: "curve",
+    deployment: "curve",
+    id: String(i),
+  }));
+  data.summary = {
+    ...data.summary,
+    protocols: "2",
+    positions: "27",
+    lending: "0",
+    liquidity: "27",
+  };
+  const client = renderPortfolioWithClient();
+  const panel = await screen.findByRole("tabpanel", { name: "All positions" });
+  const next = await within(panel).findByRole("button", { name: "Next page" });
+  data.positions = [
+    { ...pool, protocol: "curve", deployment: "curve", id: "25" },
+    { ...pool, id: "26" },
+  ];
+  await userEvent.click(next);
+  await within(panel).findByRole("button", { name: "Previous page" });
+  const active = client.getQueryCache().findAll({
+    queryKey: ["address", owner, "defi-positions"],
+    type: "active",
+  });
+  await act(async () => active.forEach((query) => markBrowsingQuery(query)));
+  expect(within(panel).queryByRole("button", { name: "Previous page" })).not.toBeInTheDocument();
+  expect(within(panel).getAllByText("1 on this page")).toHaveLength(2);
+  const groups = within(panel).getAllByRole("heading", { level: 3 });
+  expect(groups.map((heading) => heading.textContent)).toEqual(["Curve", "Uniswap V2"]);
 });

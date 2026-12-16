@@ -278,7 +278,7 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		verificationReader: verificationReader, verificationSubmitter: verificationSubmitter,
 		compatibilityVerification: compatibilityVerification, sourcify: sourcify,
 		lifecycle: lifecycle, componentRegistry: componentRegistry,
-		databaseHealth: databaseHealth, chainID: chainID,
+		databaseHealth: databaseHealth, chainID: chainID, boundGenesisHash: databaseIdentity.GenesisHash,
 	}
 	if roleSet[components.RoleSync] {
 		if err := assembly.registerSyncComponents(rpcBuild); err != nil {

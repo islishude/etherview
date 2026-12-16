@@ -1,134 +1,504 @@
+.defi-results,
 .address-defi {
-  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
 }
-.defi-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-bottom: 0.75rem;
-}
-.defi-toolbar .select-control {
-  max-width: 18rem;
-}
-.defi-protocol-group {
-  border-top: 1px solid var(--line);
-  padding-block: 1rem;
-}
-.defi-group-heading,
-.defi-position-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.75rem;
-}
-.defi-group-heading h3,
-.defi-position-heading h4 {
+.address-defi :is(h2, h3, h4, h5, p, dl, dd) {
   margin: 0;
+}
+.address-defi h2 {
+  font-size: 1.375rem;
+}
+.address-defi h3 {
+  font-size: 1.125rem;
+}
+.address-defi h4 {
   font-size: 1rem;
 }
-.defi-group-heading > span {
-  font-size: 0.75rem;
+.address-defi h5,
+.defi-overview dt,
+.defi-note,
+.defi-snapshot time,
+.defi-details dt,
+.defi-range-labels,
+.defi-title span,
+.defi-coverage p {
   color: var(--text-soft);
-}
-.defi-position {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  padding: 1rem;
-  margin-top: 0.75rem;
-  min-width: 0;
-}
-.defi-position-heading {
-  font-size: 0.875rem;
-  margin-bottom: 0.75rem;
-  overflow-wrap: anywhere;
-}
-.defi-amount-group {
-  display: grid;
-  grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr);
-  gap: 1rem;
-}
-.defi-amount-group h5 {
-  margin-block: 0.4rem;
   font-size: 0.8125rem;
-  color: var(--text-soft);
+  font-weight: 500;
 }
-.defi-amount-group ul {
-  list-style: none;
-  margin: 0;
+.defi-title,
+.defi-toolbar,
+.defi-attention,
+.defi-attention strong,
+.defi-title span,
+.defi-group-heading,
+.defi-pair,
+.defi-flow,
+.defi-amount,
+.defi-range-title,
+.defi-source,
+.defi-coverage summary {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.defi-title,
+.defi-toolbar,
+.defi-coverage summary,
+.defi-flow {
+  justify-content: space-between;
+}
+.defi-title span,
+.defi-attention strong,
+.defi-amount {
+  gap: 0.4rem;
+}
+.defi-overview {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 1.25rem 0;
+}
+.defi-overview > div {
+  padding-inline: clamp(0.85rem, 2.5vw, 2rem);
+}
+.defi-overview > div + div {
+  border-left: 1px solid var(--line);
+}
+.defi-overview dd {
+  margin-top: 0.25rem;
+  font-size: 1.875rem;
+  line-height: 1.25;
+  font-weight: 650;
+}
+.defi-warning {
+  color: var(--warning);
+}
+.defi-attention button {
+  font-size: 0.875rem;
+}
+.defi-attention button[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+.defi-coverage-note span {
+  display: block;
+  margin-top: 0.25rem;
+}
+.defi-toolbar .select-control {
+  width: 10rem;
+}
+.defi-toolbar [data-slot="tabs"] {
+  flex: 1 1 28rem;
+}
+.defi-toolbar [data-slot="tabs-list"] {
+  gap: 1.25rem;
+  border: 0;
   padding: 0;
 }
-.defi-amount-group li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 0.75rem;
-  padding-block: 0.4rem;
+.defi-toolbar [data-slot="tabs-trigger"] {
+  font-weight: 600;
+  padding-inline: 0.125rem;
 }
-.defi-quantity {
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+.defi-toolbar + button {
+  justify-self: start;
 }
-.defi-position details {
-  margin-top: 0.75rem;
+.defi-group-heading {
+  padding: 0.9rem 1.25rem;
+  gap: 0.625rem;
 }
-.defi-position summary {
-  cursor: pointer;
-  font-size: 0.875rem;
+.defi-group-heading img,
+.address-defi .defi-amount img,
+.address-defi h4 img {
+  border-radius: 50%;
+  vertical-align: middle;
+  flex-shrink: 0;
 }
-.defi-details {
-  display: grid;
-  grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr);
-  gap: 0.5rem 1rem;
+.defi-group-heading button[aria-expanded="true"] svg,
+.address-defi details[open] > summary svg {
+  transform: rotate(180deg);
+}
+.defi-snapshot {
+  margin-left: auto;
+  text-align: right;
   font-size: 0.8125rem;
 }
-.defi-details dd {
-  margin: 0;
-  overflow-wrap: anywhere;
+.defi-snapshot time {
+  display: block;
+  font-size: 0.75rem;
 }
-.defi-details dt {
-  color: var(--text-soft);
+.defi-group-heading + .defi-position,
+.defi-position + .defi-position,
+.defi-loans,
+.defi-source {
+  border-top: 1px solid var(--line);
 }
-@media (max-width: 600px) {
-  .defi-amount-group,
-  .defi-details {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.25rem;
-  }
-  .defi-amount-group + .defi-amount-group {
-    margin-top: 0.5rem;
-  }
-}
-
-.defi-position-heading h4 {
-  flex: 1 1 12rem;
-  line-height: 1.5;
-}
-.defi-position-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1rem;
-  color: var(--text-soft);
-  font-size: 0.8125rem;
-  overflow-wrap: anywhere;
-}
-.defi-position-facts:not(:empty) {
-  margin-bottom: 0.75rem;
-}
-.defi-holding {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-.defi-asset-identity {
+.defi-position {
+  position: relative;
   min-width: 0;
-  overflow-wrap: anywhere;
+  padding: 1.125rem 1.25rem;
+}
+.defi-main {
+  padding-right: 2.5rem;
+}
+.defi-pair {
+  font-size: 0.8125rem;
+  color: var(--text-soft);
+  gap: 0.625rem;
+}
+.defi-pair h4 {
+  color: var(--text);
+}
+.defi-pair h4 img,
+.defi-flow h4 img {
+  margin-right: 0.375rem;
+}
+.defi-pair + .defi-concentrated {
+  margin-top: 0.875rem;
+}
+.defi-concentrated {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 1.5rem;
+}
+.defi-balances {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  row-gap: 0.75rem;
+}
+.defi-balances > div {
+  padding-right: 0.75rem;
+}
+.defi-balances > div + div {
+  padding-left: 1rem;
+  border-left: 1px solid var(--line);
+}
+.defi-amounts {
+  min-width: 0;
+}
+.defi-amounts h5 {
+  margin-bottom: 0.3rem;
+}
+.defi-amount {
+  font-weight: 600;
+  font-size: 0.9375rem;
+  row-gap: 0;
+}
+.defi-asset-identity a {
+  color: inherit;
+  text-decoration: none;
+}
+.defi-asset-identity a:hover {
+  color: var(--brand);
+  text-decoration: underline;
 }
 .defi-token-address {
   display: block;
+  font-size: 0.6875rem;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-weight: 400;
   color: var(--text-soft);
 }
 .defi-quantity {
+  font-variant-numeric: tabular-nums;
+}
+.defi-quantity small {
+  font-weight: 400;
+}
+.defi-success,
+.defi-positive {
+  color: var(--success);
+}
+.defi-positive {
+  background: var(--success-soft);
+}
+.defi-range-title {
+  gap: 0.625rem;
+  font-size: 0.8125rem;
+}
+.defi-range-title strong {
+  padding-right: 0.75rem;
+  border-right: 1px solid var(--line);
+}
+.defi-range > svg {
+  display: block;
+  margin-block: 0.4rem 0.125rem;
+}
+.defi-range-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.defi-range-labels span:last-child {
   text-align: right;
+}
+.defi-loans {
+  display: flex;
+  flex-wrap: wrap;
+}
+.defi-loans > section {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+.defi-loans > section + section {
+  border-left: 1px solid var(--line);
+}
+.defi-loans h4 {
+  margin: 1rem 1.25rem 0;
+}
+.defi-loans .defi-position {
+  padding-top: 0.75rem;
+}
+
+.defi-flow > h4,
+.defi-flow > .defi-amounts {
+  flex: 1;
+}
+.defi-flow > .defi-amounts:last-child {
+  flex: 1.5;
+}
+.defi-flow > .defi-amounts:last-child .defi-amount {
+  display: inline-flex;
+  margin-right: 1rem;
+}
+.defi-position summary,
+.defi-coverage summary {
+  list-style: none;
+  cursor: pointer;
+}
+.address-defi summary::-webkit-details-marker {
+  display: none;
+}
+.defi-position summary {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  width: 2rem;
+  height: 2rem;
+  color: var(--text-soft);
+  border-radius: var(--radius-sm);
+}
+.defi-position summary:hover {
+  background: var(--surface-strong);
+}
+.defi-position details[open] {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+  padding-top: 1rem;
+  font-size: 0.8125rem;
+}
+.defi-position details .defi-amounts {
+  margin-bottom: 0.75rem;
+}
+.defi-details {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, 4fr);
+  gap: 0.5rem 1rem;
+}
+.defi-details dd {
+  font-family: var(--font-mono);
+}
+.defi-position .defi-note,
+.defi-position details p {
+  margin-top: 0.625rem;
+  font-size: 0.75rem;
+}
+.defi-coverage {
+  padding: 0.875rem 1.25rem;
+}
+.defi-coverage summary {
+  font-weight: 600;
+}
+.defi-coverage p {
+  margin-block: 0.875rem;
+}
+.defi-source {
+  padding-block: 0.625rem;
+  font-size: 0.8125rem;
+}
+.defi-source time {
+  margin-left: auto;
+  color: var(--text-soft);
+}
+@media (min-width: 1024px) {
+  .defi-compact {
+    display: grid;
+    grid-template-columns: 15rem minmax(0, 1fr);
+    align-items: start;
+  }
+  .defi-compact .defi-group-heading {
+    align-content: center;
+    min-height: 5.5rem;
+  }
+  .defi-compact .defi-snapshot {
+    margin-left: 0;
+    flex-basis: 100%;
+    text-align: left;
+    padding-left: 2.625rem;
+  }
+  .defi-compact .defi-position {
+    border: 0;
+  }
+  .defi-compact h3 {
+    font-size: 1rem;
+  }
+  .defi-compact .defi-group-heading img {
+    width: 26px;
+    height: 26px;
+  }
+  .defi-compact .defi-flow > h4 {
+    font-size: 0.875rem;
+  }
+}
+@media (max-width: 1023px) {
+  .defi-concentrated {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .defi-loans > section {
+    flex-basis: 100%;
+  }
+  .defi-loans > section + section {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .defi-flow {
+    gap: 0.65rem;
+  }
+  .defi-toolbar [data-slot="tabs-list"] {
+    gap: 1rem;
+  }
+}
+@media (max-width: 767px) {
+  .address-defi {
+    gap: 0.75rem;
+  }
+  .defi-overview {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    padding: 0.875rem 0;
+    row-gap: 1rem;
+  }
+  .defi-overview > div {
+    grid-column: span 2;
+    padding-inline: 0.625rem;
+  }
+  .defi-overview > div:nth-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .defi-overview > div:nth-child(3) {
+    border-left: 0;
+  }
+  .defi-overview dt {
+    font-size: 0.75rem;
+  }
+  .defi-overview dd {
+    font-size: 1.25rem;
+  }
+  .defi-attention {
+    display: grid;
+    gap: 0.2rem;
+    padding: 0.75rem;
+  }
+  .defi-attention button {
+    justify-content: space-between;
+    padding: 0;
+  }
+  .defi-toolbar {
+    gap: 0.625rem;
+  }
+  .defi-toolbar .select-control {
+    width: 100%;
+  }
+  .defi-group-heading,
+  .defi-position,
+  .defi-coverage {
+    padding: 0.875rem;
+  }
+  .defi-group-heading h3 {
+    font-size: 1rem;
+  }
+  .defi-group-heading img {
+    width: 26px;
+    height: 26px;
+  }
+  .defi-group-heading button {
+    margin-left: auto;
+  }
+  .defi-snapshot {
+    order: 1;
+    flex-basis: 100%;
+    text-align: left;
+  }
+  .defi-snapshot time {
+    display: inline;
+    margin-left: 0.5rem;
+  }
+  .defi-main {
+    padding-right: 0;
+  }
+  .defi-position summary {
+    right: 0.5rem;
+    top: 0.55rem;
+  }
+  .defi-pair,
+  .defi-flow {
+    padding-right: 1.75rem;
+  }
+  .defi-flow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .defi-flow > .ui-icon {
+    transform: rotate(90deg);
+  }
+  .defi-balances {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .defi-balances > div:nth-child(odd) {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .defi-balances > div:nth-child(even) {
+    padding-right: 0;
+    padding-left: 0.625rem;
+  }
+  .defi-amount {
+    font-size: 0.875rem;
+  }
+  .defi-details {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.25rem;
+  }
+  .defi-source time {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .defi-range-title {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.2rem;
+  }
+  .defi-range-title strong {
+    grid-column: 1/-1;
+    border: 0;
+  }
+  .defi-group-heading .defi-warning {
+    order: 2;
+    flex-basis: 100%;
+  }
+  .defi-toolbar [data-slot="tabs-list"] {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .defi-toolbar [data-slot="tabs-trigger"] {
+    padding-block: 0.4rem;
+  }
 }

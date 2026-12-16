@@ -214,6 +214,9 @@ func (s *State) displayMetadata(ctx context.Context, p *deficontract.Position) {
 		}
 		a.Decimals, a.Symbol = metadata.Decimals, metadata.Symbol
 	}
+	if p.RequestedAsset != nil {
+		fill(p.RequestedAsset)
+	}
 	if p.ReceiptAsset != nil {
 		fill(p.ReceiptAsset)
 	}

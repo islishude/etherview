@@ -14,16 +14,22 @@ func (h *Handler) defiPositions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	protocol := deficontract.Protocol(r.URL.Query().Get("protocol"))
+	query := r.URL.Query()
+	protocol := deficontract.Protocol(query.Get("protocol"))
 	if protocol != "" && !protocol.Valid() {
 		writeError(w, r, http.StatusBadRequest, "invalid_protocol", "Unsupported DeFi protocol", nil)
+		return
+	}
+	filter := deficontract.Filter(query.Get("filter"))
+	if values, present := query["filter"]; present && (len(values) != 1 || filter == "" || !filter.Valid()) {
+		writeError(w, r, http.StatusBadRequest, "invalid_filter", "Unsupported DeFi filter", nil)
 		return
 	}
 	reader := h.defi
 	if reader == nil {
 		reader = &defiread.Reader{}
 	}
-	page, e := reader.Positions(r.Context(), deficontract.Request{Owner: owner, Limit: limit, Cursor: cursor, Protocol: protocol})
+	page, e := reader.Positions(r.Context(), deficontract.Request{Owner: owner, Limit: limit, Cursor: cursor, Protocol: protocol, Filter: filter})
 	if e != nil {
 		switch {
 		case errors.Is(e, deficontract.ErrCursor):

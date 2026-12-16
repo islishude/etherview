@@ -401,17 +401,51 @@ func (q *Queries) ListDeFiCandidates(ctx context.Context, runID string, afterKey
 }
 
 const listDeFiPositions = `-- name: ListDeFiPositions :many
-SELECT o.position,s.protocol,s.deployment,o.key FROM defi_observations o
-JOIN defi_runs r ON r.id=o.run_id JOIN defi_sources s ON s.id=r.source_id
-JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=r.block_number AND c.block_hash=r.block_hash AND c.updated_at=r.attachment
-WHERE o.run_id=ANY($1::text[]) AND o.owner= $2 AND o.state<>'closed' AND r.state='complete'
-AND (s.protocol,s.deployment,o.key)>($3::text,$4::text,$5::text)
-ORDER BY s.protocol,s.deployment,o.key LIMIT $6
+WITH portfolio AS (
+ SELECT o.run_id, o.key, s.protocol, s.deployment,
+   CASE o.position->>'kind'
+     WHEN 'liquidity-nft' THEN 'liquidity'
+     WHEN 'supply' THEN 'lending'
+     WHEN 'borrow' THEN 'lending'
+     ELSE o.position->>'kind'
+   END AS category,
+   CASE
+     WHEN o.state IN ('unsupported','unavailable') THEN 'unresolved'
+     WHEN o.state='claimable' AND o.position->>'kind'='withdrawal' THEN 'claimable'
+     WHEN o.position->'range'->>'in_range'='false' THEN 'out_of_range'
+     ELSE ''
+   END AS attention
+ FROM defi_observations o
+ JOIN defi_runs r ON r.id=o.run_id JOIN defi_sources s ON s.id=r.source_id
+ JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=r.block_number AND c.block_hash=r.block_hash AND c.updated_at=r.attachment
+ WHERE o.run_id=ANY($1::text[]) AND o.owner= $2 AND o.state<>'closed' AND r.state='complete'
+), totals AS (
+ SELECT count(DISTINCT protocol) AS protocols, count(*) AS positions,
+   count(*) FILTER (WHERE category='liquidity') AS liquidity,
+   count(*) FILTER (WHERE category='lending') AS lending,
+   count(*) FILTER (WHERE category='staking') AS staking,
+   count(*) FILTER (WHERE category='withdrawal') AS withdrawal,
+   count(*) FILTER (WHERE attention='out_of_range') AS out_of_range,
+   count(*) FILTER (WHERE attention='claimable') AS claimable,
+   count(*) FILTER (WHERE attention='unresolved') AS unresolved
+ FROM portfolio
+), selected AS (
+ SELECT run_id,key,protocol,deployment FROM portfolio
+ WHERE ($3::text='' OR category= $3 OR attention= $3)
+ AND (protocol,deployment,key)>($4::text,$5::text,$6::text)
+ ORDER BY protocol,deployment,key LIMIT $7
+)
+SELECT totals.protocols, totals.positions, totals.liquidity, totals.lending, totals.staking, totals.withdrawal, totals.out_of_range, totals.claimable, totals.unresolved, o.position, COALESCE(p.protocol,'')::text AS protocol,
+ COALESCE(p.deployment,'')::text AS deployment, COALESCE(p.key,'')::text AS key
+FROM totals LEFT JOIN selected p ON true
+LEFT JOIN defi_observations o ON o.run_id=p.run_id AND o.key=p.key
+ORDER BY p.protocol,p.deployment,p.key
 `
 
 type ListDeFiPositionsParams struct {
 	RunIds          []string `db:"run_ids" json:"run_ids"`
 	Owner           []byte   `db:"owner" json:"owner"`
+	PositionFilter  string   `db:"position_filter" json:"position_filter"`
 	AfterProtocol   string   `db:"after_protocol" json:"after_protocol"`
 	AfterDeployment string   `db:"after_deployment" json:"after_deployment"`
 	AfterKey        string   `db:"after_key" json:"after_key"`
@@ -419,6 +453,15 @@ type ListDeFiPositionsParams struct {
 }
 
 type ListDeFiPositionsRow struct {
+	Protocols  int64  `db:"protocols" json:"protocols"`
+	Positions  int64  `db:"positions" json:"positions"`
+	Liquidity  int64  `db:"liquidity" json:"liquidity"`
+	Lending    int64  `db:"lending" json:"lending"`
+	Staking    int64  `db:"staking" json:"staking"`
+	Withdrawal int64  `db:"withdrawal" json:"withdrawal"`
+	OutOfRange int64  `db:"out_of_range" json:"out_of_range"`
+	Claimable  int64  `db:"claimable" json:"claimable"`
+	Unresolved int64  `db:"unresolved" json:"unresolved"`
 	Position   []byte `db:"position" json:"position"`
 	Protocol   string `db:"protocol" json:"protocol"`
 	Deployment string `db:"deployment" json:"deployment"`
@@ -429,6 +472,7 @@ func (q *Queries) ListDeFiPositions(ctx context.Context, arg ListDeFiPositionsPa
 	rows, err := q.db.Query(ctx, listDeFiPositions,
 		arg.RunIds,
 		arg.Owner,
+		arg.PositionFilter,
 		arg.AfterProtocol,
 		arg.AfterDeployment,
 		arg.AfterKey,
@@ -442,6 +486,15 @@ func (q *Queries) ListDeFiPositions(ctx context.Context, arg ListDeFiPositionsPa
 	for rows.Next() {
 		var i ListDeFiPositionsRow
 		if err := rows.Scan(
+			&i.Protocols,
+			&i.Positions,
+			&i.Liquidity,
+			&i.Lending,
+			&i.Staking,
+			&i.Withdrawal,
+			&i.OutOfRange,
+			&i.Claimable,
+			&i.Unresolved,
 			&i.Position,
 			&i.Protocol,
 			&i.Deployment,

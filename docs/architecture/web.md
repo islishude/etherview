@@ -80,6 +80,28 @@ their own bounded identity-recovery state for the complete transaction identity.
   forbids inline/evaluated script. Optional Turnstile adds only its fixed
   script/frame origin to shell responses when enabled.
 
+### Address DeFi portfolio
+
+The DeFi tab reads one generated-client page with a publication-wide summary.
+Protocol selection scopes both the counts and results. Category and attention
+filters reset pagination and restrict the rows. While an attention filter is
+active, moving focus through the category tabs preserves it until activation.
+Group counts and order stay page-local even when a publication disables
+cursor navigation on the last page. Incomplete coverage cannot establish an
+empty portfolio. Counts describe published observations, including unresolved
+positions. Receipt tokens and wrapped equivalents describe the same position.
+
+Concentrated liquidity charts use the published half-open tick range for
+status. Approximate pool quotes use the squared Q96 square-root price and
+both token precisions. The chart falls back to ticks without unambiguous
+units. Details retain exact ticks, Q96, addresses, and atomic amounts.
+
+The API enables `features.ethereum_mainnet_token_icons` in public configuration
+only for a bound Ethereum Mainnet chain ID and genesis hash. Both all-role and
+split API processes use the identity bound in PostgreSQL. Only then may the UI
+show local ETH and allowlisted contract marks. Without confirmation, token
+addresses remain visible. Symbols never select a logo.
+
 ## Private watchlists and bounded exports
 
 Watches and notifications require a SIWE session. CSV exports require

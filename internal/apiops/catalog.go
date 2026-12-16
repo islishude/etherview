@@ -237,7 +237,7 @@ var catalog = []Spec{
 		pathParameter("address", ParameterAddress),
 		cursorParameter(), limitParameter("25")),
 	spec("listAddressDeFiPositions", "GET", "/addresses/{address}/defi-positions", true,
-		pathParameter("address", ParameterAddress), cursorParameter(), limitParameter("25"), queryParameter("protocol", ParameterText)),
+		pathParameter("address", ParameterAddress), cursorParameter(), queryParameter("filter", ParameterText), limitParameter("25"), queryParameter("protocol", ParameterText)),
 	spec("listAddressERC20Balances", "GET", "/addresses/{address}/erc20-balances", true,
 		pathParameter("address", ParameterAddress),
 		cursorParameter(), limitParameter("25")),
