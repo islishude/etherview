@@ -251,7 +251,10 @@ etherview reindex --config /etc/etherview/config.yaml \
 Completion here means the maintenance request scheduled work. Check
 `gap_ranges` and `indexed_through` again after processing. If the required
 State Diff failed, restore the provider and run the following for the
-affected blocks. Missing-only repair never forces a terminal upstream replay.
+affected blocks. This starts a new State Diff generation, reacquires its
+primary input and pins any required full prestate to that same endpoint.
+A subsequent complete publication wakes missing balance work. Missing-only
+repair never forces a terminal upstream replay.
 
 ```sh
 etherview reindex --config /etc/etherview/config.yaml \
@@ -280,6 +283,17 @@ the upstream source first. To authorize a new audited attempt, repeat the
 native balance command for the affected block without `--only-missing` and
 record the investigation in `--reason`. Check the effective source, coverage
 and conflict again. Never clear quarantine by editing database rows.
+
+A same-hash Core refresh preserves quarantine. Reclaiming an interrupted
+request reuses its authorization. After an unsuccessful repair, investigate
+the rejected evidence and submit a new reasoned request for the exact range.
+Only an invalidated observation lacking an independent RPC proof can change
+amount. Inspect `native_balance_retirements` by job and repair generation for
+the prior amount. A conflicting independent proof or an address missing
+from the new candidate stays quarantined. If the disputed address did not
+change, or the dispute is at Genesis, ordinary range reindex cannot prove
+it. Keep the affected range unavailable and investigate the independent
+provider and authenticated chain data before rebuilding a clean database.
 
 `GET /api/v1/addresses/{address}/balance` accepts exactly one of
 `block_number` and `block_hash`. It never calls RPC or submits acquisition

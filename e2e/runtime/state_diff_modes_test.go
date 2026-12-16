@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/testcompose"
+	"github.com/nats-io/nats.go"
 )
 
 // Restart against the same database so disabled workers cannot silently
@@ -23,7 +25,7 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 	for _, mode := range []string{"monolith", "distributed"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
-			project := testcompose.NewQuiet(root, testcompose.UniqueProjectName("etherview-trace-"+mode), "deploy/compose.yaml", "e2e/runtime/compose.yaml")
+			project := testcompose.NewQuiet(root, testcompose.UniqueProjectName("etherview-trace-"+mode), "deploy/compose.yaml", "e2e/runtime/compose.yaml", "e2e/runtime/state_diff_modes.compose.yaml")
 			project.Profiles = []string{mode}
 			project.Env = runtimeEnvironment(root, base, false)
 			project.Env["ETHERVIEW_RUNTIME_FEATURE_ENS"] = "false"
@@ -42,9 +44,19 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 				h.apiService = "api"
 				services = []string{"api", "sync", "enrich", "trace"}
 			}
-			if err := project.Up(ctx, "runtime-fixture"); err != nil {
+			if err := project.Up(ctx, "runtime-fixture", "nats"); err != nil {
 				t.Fatal(err)
 			}
+			broker, err := project.Port(ctx, "nats", 4222)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var observer *nats.Conn
+			waitFor(t, ctx, "jobs wake observer", func() (bool, string, error) {
+				observer, err = nats.Connect("nats://"+broker, nats.Timeout(time.Second))
+				return err == nil, fmt.Sprint(err), nil
+			})
+			t.Cleanup(observer.Close)
 			binding, err := project.Port(ctx, "runtime-fixture", 8545)
 			if err != nil {
 				t.Fatal(err)
@@ -65,9 +77,6 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 				h.enterPhase(fmt.Sprintf("trace=%v diff=%v", flags.trace, flags.diff))
 				project.Env["ETHERVIEW_RUNTIME_FEATURE_TRACE"] = strconv.FormatBool(flags.trace)
 				project.Env["ETHERVIEW_RUNTIME_FEATURE_STATE_DIFF"] = strconv.FormatBool(flags.diff)
-				h.sendTransaction(ctx, map[string]any{"from": accounts[0], "to": nativeTransferTarget, "value": "0xb", "gas": "0x5208", "gasPrice": "0x3b9aca00"})
-				h.mine(ctx, base+uint64(i)+1)
-				hash := common.HexToHash(h.latestBlock(ctx).Hash)
 				args := []string{"up", "-d", "--wait", "--wait-timeout", "90"}
 				if i > 0 {
 					args = append(args, "--no-deps")
@@ -76,6 +85,18 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 				h.connectDatabase(ctx)
 				h.resolveAPI(ctx)
 				h.waitReady(ctx)
+				// Observe a fresh job hint from the production dispatcher in
+				// every mode, including when the Trace role is idle.
+				jobs, err := observer.SubscribeSync(project.Env["ETHERVIEW_ADAPTER_NAMESPACE"] + ".1.wake.jobs")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := observer.Flush(); err != nil {
+					t.Fatal(err)
+				}
+				h.sendTransaction(ctx, map[string]any{"from": accounts[0], "to": nativeTransferTarget, "value": "0xb", "gas": "0x5208", "gasPrice": "0x3b9aca00"})
+				h.mine(ctx, base+uint64(i)+1)
+				hash := common.HexToHash(h.latestBlock(ctx).Hash)
 				waitFor(t, ctx, h.phase, func() (bool, string, error) {
 					var trace, diff, balance, retained, traceInput, diffInput, terminal bool
 					err := h.db.QueryRow(ctx, `
@@ -91,7 +112,17 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 					return err == nil && terminal && trace == flags.trace && diff == flags.diff && balance == flags.diff && retained && traceInput == flags.trace && diffInput == flags.diff,
 						fmt.Sprintf("trace=%v diff=%v balance=%v retained=%v inputs=%v,%v", trace, diff, balance, retained, traceInput, diffInput), err
 				})
+				if _, err := jobs.NextMsg(5 * time.Second); err != nil {
+					t.Fatalf("%s missing jobs wake: %v", h.phase, err)
+				}
+				if err := jobs.Unsubscribe(); err != nil {
+					t.Fatal(err)
+				}
 				h.compose(ctx, append([]string{"stop", "--timeout", "20"}, services...)...)
+				status, err := project.Run(ctx, append([]string{"ps", "--all", "--format", "{{.State}}:{{.ExitCode}}"}, services...)...)
+				if err != nil || strings.Count(string(status), "exited:0") != len(services) {
+					t.Fatalf("%s shutdown: %s %v", h.phase, status, err)
+				}
 			}
 		})
 	}

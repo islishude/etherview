@@ -113,6 +113,45 @@ func (q *Queries) BalanceStateDiffDependency(ctx context.Context, arg BalanceSta
 	return i, err
 }
 
+const balanceSubmittedInputs = `-- name: BalanceSubmittedInputs :many
+SELECT s.request FROM stage_state_inputs s JOIN state_input_groups g ON g.id=s.group_id
+WHERE g.chain_id=$1 AND g.block_number=$2 AND g.block_hash=$3 AND g.consumer=$4
+`
+
+type BalanceSubmittedInputsParams struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	Consumer    string         `db:"consumer" json:"consumer"`
+}
+
+// Keep an in-flight exact request authoritative across lease yields. An RPC
+// baseline that arrived meanwhile must be compared against its result.
+func (q *Queries) BalanceSubmittedInputs(ctx context.Context, arg BalanceSubmittedInputsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, balanceSubmittedInputs,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.Consumer,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var request []byte
+		if err := rows.Scan(&request); err != nil {
+			return nil, err
+		}
+		items = append(items, request)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const balanceTransactionChanges = `-- name: BalanceTransactionChanges :many
 SELECT address, transaction_index, transaction_hash,
        COALESCE(before_value,'0')::text AS before_balance,

@@ -3,11 +3,14 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +26,8 @@ import (
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/syncer"
+	"github.com/islishude/etherview/internal/testpgx"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 )
@@ -36,6 +41,10 @@ type gethBalanceBlock struct {
 
 type gethBalanceNode struct {
 	blocks           map[common.Hash]gethBalanceBlock
+	unsupportedRaw   atomic.Bool
+	jsonCalls        atomic.Int32
+	jsonBlock        common.Hash
+	jsonBAL          json.RawMessage
 	pruned           atomic.Bool
 	traces, requests atomic.Int32
 }
@@ -50,10 +59,21 @@ func (n *gethBalanceNode) TraceBlockByHash(_ context.Context, hash common.Hash, 
 
 func (n *gethBalanceNode) GetBlockAccessListRaw(_ context.Context, hash common.Hash) (json.RawMessage, error) {
 	n.requests.Add(1)
+	if n.unsupportedRaw.Load() {
+		return nil, &integrationRPCError{code: -32601, message: "unsupported"}
+	}
 	if n.pruned.Load() {
 		return json.RawMessage("null"), nil
 	}
 	return n.blocks[hash].BAL, nil
+}
+
+func (n *gethBalanceNode) GetBlockAccessList(_ context.Context, hash common.Hash) (json.RawMessage, error) {
+	n.jsonCalls.Add(1)
+	if hash != n.jsonBlock {
+		return nil, &integrationRPCError{code: -32601, message: "unsupported"}
+	}
+	return n.jsonBAL, nil
 }
 
 func enqueueBalanceStage(t *testing.T, q *enrich.PostgresJobQueue, chain string, b chainbundle.Bundle, stage enrich.StageID, replay string) enrich.Job {
@@ -109,6 +129,12 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 		node.blocks[b.Block.Hash()] = f
 	}
 	const chain = "1337"
+	// Execution-APIs JSON representation of the same captured first-block RLP.
+	node.jsonBlock = blocks[0].Block.Hash()
+	node.jsonBAL, err = os.ReadFile("testdata/geth-balance-2-bal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	repo, _ := store.NewPostgresRepository(db)
 	if err := repo.ConfigureIndex(ctx, chain, blocks[0].Block.NumberU64()); err != nil {
 		t.Fatal(err)
@@ -177,10 +203,16 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	// one wait on a scheduled diff and check it consumes no failure budget.
 	node.pruned.Store(true)
 	for i, b := range slices.Backward(blocks) {
+		node.unsupportedRaw.Store(i == len(blocks)-1)
 		d := enqueueBalanceStage(t, q, chain, b, enrich.StateDiffStage, "diff")
 		n := enqueueBalanceStage(t, q, chain, b, enrich.NativeBalanceStage, "reverse")
 		collect()
 		if i == len(blocks)-1 {
+			if node.jsonCalls.Load() != 1 {
+				t.Fatal("did not exhaust both unsupported BAL methods")
+			}
+			// The next block uses a provider supporting raw BAL again.
+			bal.Fetcher = &ethrpc.BALFetcher{Pool: pool}
 			processOne(t, ctx, worker)
 			assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='queued' AND attempts=0`, 1, n.ID)
 		}
@@ -208,11 +240,18 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	traces := node.traces.Load()
 	node.pruned.Store(false)
 	for i, b := range blocks {
+		node.unsupportedRaw.Store(i == 0)
 		n := enqueueBalanceStage(t, q, chain, b, enrich.NativeBalanceStage, "forward")
 		collect()
 		processOne(t, ctx, worker)
 		assertJobStatus(t, ctx, db, n.ID, "succeeded")
 		verify(i, "bal")
+		if i == 0 {
+			if node.jsonCalls.Load() != 2 {
+				t.Fatal("JSON BAL did not win over retained State Diff")
+			}
+			bal.Fetcher = &ethrpc.BALFetcher{Pool: pool}
+		}
 	}
 
 	// An explicit refresh with disabled acquisition uses the retained
@@ -252,6 +291,9 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 		t.Fatalf("trace repeated on refresh: %d -> %d", traces, node.traces.Load())
 	}
 	enqueueBalanceStage(t, q, chain, blocks[2], enrich.StateDiffStage, "after-bal")
+	verify(2, "bal")
+	processOne(t, ctx, diffWorker)
+	assertJobStatus(t, ctx, db, d.ID, "succeeded")
 	verify(2, "bal")
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE stage='native_balance' AND status='queued'`, 0)
 }
@@ -341,16 +383,7 @@ func TestNativeBalanceProtocolExactInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	collector := syncer.StateInputCollector{DB: db, ChainID: chain, Pool: pool, Timeout: time.Second, PollInterval: time.Millisecond}
-	collectorCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- collector.Run(collectorCtx) }()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
+	startExactCollector(t, db, pool)
 	q, _ := enrich.NewPostgresJobQueue(db)
 	worker := balanceTestWorker(t, db, q, false)
 	run := func(block chainbundle.Bundle, expectedStatus string, n int) {
@@ -358,18 +391,7 @@ func TestNativeBalanceProtocolExactInputs(t *testing.T) {
 		job := enqueueBalanceStage(t, q, chain, block, enrich.NativeBalanceStage, "protocol")
 		processOne(t, ctx, worker)
 		assertJobStatus(t, ctx, db, job.ID, "queued")
-		wait, stop := context.WithTimeout(ctx, 5*time.Second)
-		defer stop()
-		for {
-			var ready bool
-			if err := db.QueryRow(wait, `SELECT count(*)=$1 FROM stage_state_inputs WHERE outcome<>''`, n).Scan(&ready); err != nil {
-				t.Fatal(err)
-			}
-			if ready {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		waitExactInputs(t, db, n)
 		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
 		processOne(t, ctx, worker)
 		assertJobStatus(t, ctx, db, job.ID, expectedStatus)
@@ -398,5 +420,243 @@ func TestNativeBalanceProtocolExactInputs(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE block_number=1007`, 0)
 	if got := node.requests.Load(); got != 5 {
 		t.Fatalf("exact requests %d, want 5", got)
+	}
+}
+
+// Anvil 1.10.1, Paris. Fund a pre-existing contract with 45,678 Wei and
+// execute SELFDESTRUCT before EIP-6780. The parent and child reference values
+// are independent eth_getBalance({blockHash,requireCanonical:true}) reads.
+func TestNativeBalanceStateDiffReacquisition(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	raw, err := os.ReadFile("testdata/anvil-paris-deletion.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture gethBalanceBlock
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	block, err := chainbundle.DecodeBlock(fixture.Block, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err = block.WithReceipts(fixture.Receipts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const chain = "31337"
+	repo, _ := store.NewPostgresRepository(db)
+	if err := repo.ConfigureIndex(ctx, chain, block.Block.NumberU64()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, chain, []chainbundle.Bundle{block}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	hash := block.Block.Hash()
+	q, _ := enrich.NewPostgresJobQueue(db)
+	processor, _ := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+	diffs, err := enrich.NewWorker(q, []enrich.Processor{processor}, enrich.WorkerOptions{ID: "diff", LeaseDuration: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	balances := balanceTestWorker(t, db, q, true)
+	run := func(phase string, response json.RawMessage, want string) {
+		t.Helper()
+		f := fixture
+		f.Diff = response
+		node := &gethBalanceNode{blocks: map[common.Hash]gethBalanceBlock{hash: f}}
+		pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: phase, Client: newIntegrationRPCClient(t, "debug", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeTrace: true}}}, ethrpc.PoolOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector := enrich.TraceInputCollector{DB: db, ChainID: chain, StateDiff: true, Pool: pool, Timeout: time.Second}
+		job := enqueueBalanceStage(t, q, chain, block, enrich.StateDiffStage, phase)
+		processOne(t, ctx, diffs)
+		if found, err := collector.CollectOne(ctx); err != nil || !found {
+			t.Fatalf("%s did not acquire fresh input: %v", phase, err)
+		}
+		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='state_diff'`)
+		processOne(t, ctx, diffs)
+		assertJobStatus(t, ctx, db, job.ID, want)
+	}
+	run("pruned", json.RawMessage(fmt.Sprintf(`[{"txHash":"%s","error":"historical state pruned"}]`, block.Block.Transactions()[0].Hash())), "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE error_code='trace_input_unavailable' AND NOT (evidence ? 'calls')`, 1)
+	job := enqueueBalanceStage(t, q, chain, block, enrich.NativeBalanceStage, "expired")
+	processOne(t, ctx, balances)
+	assertJobStatus(t, ctx, db, job.ID, "failed")
+	run("malformed", bytes.Replace(fixture.Diff, []byte(`"0xb26e"`), []byte("null"), 1), "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	run("restored", fixture.Diff, "succeeded")
+	// A real Sync publication must wake the terminal balance job.
+	processOne(t, ctx, balances)
+	assertJobStatus(t, ctx, db, job.ID, "succeeded")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'source'='state_diff'`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations`, len(fixture.Balances))
+	for address, value := range fixture.Balances {
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_hash=$1 AND address=$2 AND balance::text=$3 AND indexed_generation IS NOT NULL`, 1, hash[:], address[:], value.ToInt().String())
+	}
+}
+
+// Mainnet #1010, one uncle (#1008) with the same beneficiary. dRPC
+// hash-pinned balances at #1009 and #1010 include both issuance credits.
+func TestNativeBalanceOverlappingPoWRewards(t *testing.T) {
+	raw, err := os.ReadFile("testdata/mainnet-pow-1010.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		Block    json.RawMessage
+		Uncles   []json.RawMessage
+		Balances map[common.Address]hexutil.Big
+	}
+	if err := json.Unmarshal(raw, &sample); err != nil {
+		t.Fatal(err)
+	}
+	pow, err := chainbundle.DecodeBlock(sample.Block, sample.Uncles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pow, err = pow.WithReceipts([]json.RawMessage{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	miner, hash := pow.Block.Coinbase(), pow.Block.Hash()
+	expected := sample.Balances[miner]
+	for _, conflict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conflict=%v", conflict), func(t *testing.T) {
+			ctx := t.Context()
+			db := newMigratedPostgres(t)
+			const chain = "1"
+			repo, _ := store.NewPostgresRepository(db)
+			if err := repo.ConfigureIndex(ctx, chain, 1010); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.BindChainIdentity(ctx, db, chain, params.MainnetGenesisHash); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.CommitCanonicalSegment(ctx, chain, []chainbundle.Bundle{pow}); err != nil {
+				t.Fatal(err)
+			}
+			execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+			q, _ := enrich.NewPostgresJobQueue(db)
+			w := balanceTestWorker(t, db, q, false)
+			job := enqueueBalanceStage(t, q, chain, pow, enrich.NativeBalanceStage, "overlap")
+			processOne(t, ctx, w)
+			if !conflict {
+				// Supersede while queued on a pending request, before Sync claims it.
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome=''`, 1)
+				enqueueBalanceStage(t, q, chain, pow, enrich.NativeBalanceStage, "supersede-waiter")
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM state_input_groups`, 0)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs`, 0)
+				processOne(t, ctx, w)
+			}
+			node := &protocolBalanceRPC{values: map[common.Hash]map[common.Address]hexutil.Big{hash: sample.Balances}}
+			pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "exact", Client: newIntegrationRPCClient(t, "eth", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			startExactCollector(t, db, pool)
+			waitExactInputs(t, db, 1)
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome='ready'`, 1)
+			if conflict {
+				cache := state.PostgresNativeBalances{DB: db, ChainID: chain}
+				if err := cache.Save(ctx, state.CanonicalRef{Number: 1010, Hash: hash}, map[common.Address]string{miner: "1"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+			processOne(t, ctx, w)
+			if conflict {
+				assertJobStatus(t, ctx, db, job.ID, "failed")
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE $1=ANY(disputed_addresses)`, 1, miner[:])
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+				return
+			}
+			assertJobStatus(t, ctx, db, job.ID, "succeeded")
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_hash=$1 AND address=$2 AND balance::text=$3 AND rpc_exact AND indexed_generation IS NOT NULL`, 1, hash[:], miner[:], expected.ToInt().String())
+		})
+	}
+}
+
+func startExactCollector(t *testing.T, db *pgxpool.Pool, pool *ethrpc.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	const chain = "1"
+	collector := syncer.StateInputCollector{DB: db, ChainID: chain, Pool: pool, Timeout: time.Second, PollInterval: time.Millisecond}
+	collectorCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- collector.Run(collectorCtx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}
+func waitExactInputs(t *testing.T, db *pgxpool.Pool, n int) {
+	t.Helper()
+	ctx := t.Context()
+	wait, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	for {
+		var ready bool
+		if err := db.QueryRow(wait, `SELECT count(*)=$1 FROM stage_state_inputs WHERE outcome<>''`, n).Scan(&ready); err != nil {
+			t.Fatal(err)
+		}
+		if ready {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Measure the exact generated query against unrelated block data. A single
+// block still needs an address/index sort, but it must not scan the partition.
+func TestNativeBalanceTransactionPlan(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	repo, _ := store.NewPostgresRepository(db)
+	const chain = "1"
+	if err := repo.ConfigureIndex(ctx, chain, 1); err != nil {
+		t.Fatal(err)
+	}
+	blocks := make([]chainbundle.Bundle, 32)
+	var parent common.Hash
+	for i := range blocks {
+		recipient := testAddress(uint64(i + 1))
+		b, err := newIntegrationBundle(integrationBundleOptions{Number: uint64(i + 1), ParentHash: parent, Transactions: []integrationTransactionOptions{{To: &recipient}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocks[i], parent = b, b.Block.Hash()
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, chain, blocks); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `INSERT INTO transaction_state_changes
+	(chain_id,block_number,block_hash,transaction_hash,transaction_index,address,field_kind,before_value,after_value,canonical)
+	SELECT chain_id,block_number,block_hash,tx_hash,tx_index,substring(sha256(n::text::bytea),1,20),'balance','0','1',true
+	FROM transaction_inclusions CROSS JOIN LATERAL generate_series(1,CASE block_number WHEN 1 THEN 2 WHEN 2 THEN 2048 ELSE 1024 END) AS n;
+	ANALYZE transaction_state_changes;
+	ANALYZE transaction_state_changes_p_0_1000000;`)
+	statement := testpgx.Statement("BalanceTransactionChanges")
+	for i, want := range []int{2, 2048} {
+		b := blocks[i].Block
+		args := []any{chain, fmt.Sprint(b.NumberU64()), b.Hash().Bytes(), enrich.DefaultStateDiffLimits().MaxBlockAccounts + 1}
+		rows, err := db.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+statement, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := strings.Join(lines, "\n")
+		t.Logf("%d changes:\n%s", want, plan)
+		if strings.Contains(plan, "Seq Scan on transaction_state_changes") {
+			t.Fatal("full transaction partition scanned")
+		}
 	}
 }

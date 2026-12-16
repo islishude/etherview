@@ -186,7 +186,10 @@ Repair and reindex intentionally have different authority. `repair --stage
 core` can rewrite a known block's core bundle after an RPC refetch, but the
 database rechecks canonical identity and finality inside one chain-locked
 transaction. Refreshing a finalized height requires an explicit audited
-override and still cannot replace its hash or parent.
+override and still cannot replace its hash or parent. Same-hash Core repair
+withdraws the serving balance reference and preserves observations, independent
+RPC proofs and existing quarantine. Only an explicit balance reindex can
+authorize correction of withdrawn index-only observations.
 
 `reindex --stage requests|consensus|blob|native_balance|native_transfer|proxy|abi|token|stats|trace|state_diff|userop|holder` schedules or
 replays immutable block-hash-scoped jobs. Existing queued or leased jobs remain
@@ -244,5 +247,8 @@ that survives ordinary refresh failures. Detaching a block or invalidating
 the referenced State Diff removes its coverage. Historical queries require an
 exact observation or a baseline with continuous coverage through the target.
 Latest reads may additionally acquire exact EIP-1898 state through Sync.
+State Diff reindex acquires both prestate modes together for the new
+generation as needed, so a repaired provider can replace invalid evidence.
+A balance-only reindex reuses any still-valid published State Diff.
 See the
 [chain-data runbook](../operations/chain-data.md#amsterdam-protocol-data).

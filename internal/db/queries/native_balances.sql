@@ -10,7 +10,7 @@ WHERE native_balance_observations.balance=EXCLUDED.balance
 -- name: NativeBalanceLockCanonical :one
 SELECT block_hash FROM canonical_blocks
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND number=sqlc.arg(block_number)::numeric
-  AND block_hash=sqlc.arg(block_hash) FOR SHARE;
+  AND block_hash=sqlc.arg(block_hash) FOR UPDATE;
 
 -- name: NativeBalanceRead :many
 WITH requested AS (SELECT DISTINCT unnest(sqlc.arg(addresses)::bytea[]) AS address), observation AS (
@@ -93,3 +93,33 @@ SELECT genesis_complete::boolean AS genesis_complete, indexed_through::text AS i
        highest_indexed_block::text AS highest_indexed_block, coverage_complete::boolean AS coverage_complete,
        first_gap::text AS first_gap, gap_ranges::text AS gap_ranges
 FROM native_balance_coverage WHERE chain_id=sqlc.arg(chain_id)::numeric;
+
+-- name: NativeBalanceLateConflict :execrows
+-- An RPC read may have started before the index publisher took ownership.
+-- Withdraw under the same canonical lock, preserving the original ledger.
+WITH withdrawn AS (
+ DELETE FROM native_balance_publications
+ WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
+ AND block_hash=sqlc.arg(block_hash)::bytea RETURNING job_id,published_generation
+)
+INSERT INTO native_balance_conflicts AS x
+ (chain_id,block_number,block_hash,job_id,job_generation,previous_generation,reason,disputed_addresses,late_exact)
+SELECT o.chain_id,o.block_number,o.block_hash,p.job_id,p.published_generation,p.published_generation,
+ 'rpc_exact',ARRAY[o.address],CASE WHEN o.rpc_exact THEN '{}'::jsonb ELSE
+ jsonb_build_object(encode(o.address,'hex'),jsonb_build_object('balance',sqlc.arg(amount)::text,
+ 'endpoint',sqlc.narg(endpoint)::text)) END
+FROM native_balance_observations o LEFT JOIN withdrawn p ON true
+WHERE o.chain_id=sqlc.arg(chain_id) AND o.block_number=sqlc.arg(block_number)
+ AND o.block_hash=sqlc.arg(block_hash) AND o.address=sqlc.arg(address)
+ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET
+ disputed_addresses=x.disputed_addresses || EXCLUDED.disputed_addresses,
+ late_exact=EXCLUDED.late_exact || x.late_exact,repair_generation=NULL
+WHERE NOT (sqlc.arg(address)::bytea=ANY(x.disputed_addresses));
+
+-- name: NativeBalanceRestoreLateProof :exec
+UPDATE native_balance_observations o SET rpc_exact=true,
+ acquisition_endpoint=x.late_exact->encode(o.address,'hex')->>'endpoint'
+FROM native_balance_conflicts x WHERE x.job_id=sqlc.arg(job_id)::bigint
+ AND x.repair_generation=sqlc.arg(generation)::bigint
+ AND o.chain_id=x.chain_id AND o.block_number=x.block_number AND o.block_hash=x.block_hash
+ AND o.balance::text=x.late_exact->encode(o.address,'hex')->>'balance' AND NOT o.rpc_exact;

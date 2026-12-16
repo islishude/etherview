@@ -44,6 +44,33 @@ func (q *Queries) BalanceDemandClaim(ctx context.Context, leaseMs int64, chainID
 	return i, err
 }
 
+const balanceDemandDisputed = `-- name: BalanceDemandDisputed :one
+SELECT EXISTS (
+    SELECT 1 FROM native_balance_conflicts
+    WHERE chain_id=$1::numeric AND block_number=$2::numeric
+      AND block_hash=$3::bytea AND disputed_addresses && $4::bytea[]
+)
+`
+
+type BalanceDemandDisputedParams struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	Addresses   [][]byte       `db:"addresses" json:"addresses"`
+}
+
+func (q *Queries) BalanceDemandDisputed(ctx context.Context, arg BalanceDemandDisputedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, balanceDemandDisputed,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.Addresses,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const balanceDemandExpire = `-- name: BalanceDemandExpire :exec
 DELETE FROM balance_acquisitions WHERE chain_id=$1::numeric AND expires_at <= now()
 `

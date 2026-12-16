@@ -71,18 +71,27 @@ func (s PostgresNativeBalances) Save(ctx context.Context, ref CanonicalRef, valu
 		return err
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	if err := saveNativeBalances(ctx, dbgen.New(tx), chain, number, ref, values, ""); err != nil {
+	conflict, err := saveNativeBalances(ctx, dbgen.New(tx), chain, number, ref, values, "")
+	if err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if conflict {
+		return ErrNativeBalanceIntegrity
+	}
+	return nil
 }
 
-func saveNativeBalances(ctx context.Context, q *dbgen.Queries, chain, number pgtype.Numeric, ref CanonicalRef, values map[common.Address]string, endpoint string) error {
+func saveNativeBalances(ctx context.Context, q *dbgen.Queries, chain, number pgtype.Numeric, ref CanonicalRef, values map[common.Address]string, endpoint string) (bool, error) {
+	conflict := false
+	rejected := false
 	if _, err := q.NativeBalanceLockCanonical(ctx, chain, number, ref.Hash[:]); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return publicquery.ErrNotReady
+			return false, publicquery.ErrNotReady
 		}
-		return err
+		return false, err
 	}
 	// All batch writers take account row locks in address order.
 	addresses := make([]common.Address, 0, len(values))
@@ -96,21 +105,30 @@ func saveNativeBalances(ctx context.Context, q *dbgen.Queries, chain, number pgt
 	}
 	for _, a := range addresses {
 		if !decimal.ValidUint256(values[a]) {
-			return ErrNativeBalanceIntegrity
+			return false, ErrNativeBalanceIntegrity
 		}
 		var balance pgtype.Numeric
 		if err := balance.Scan(values[a]); err != nil {
-			return err
+			return false, err
 		}
 		n, err := q.NativeBalanceInsertObservation(ctx, dbgen.NativeBalanceInsertObservationParams{ChainID: chain, BlockNumber: number, BlockHash: ref.Hash[:], Address: a[:], Balance: balance, RpcExact: true, AcquisitionEndpoint: source})
 		if err != nil {
-			return err
+			return false, err
 		}
 		if n != 1 {
-			return ErrNativeBalanceIntegrity
+			// Do not return an error until the withdrawal has committed.
+			changed, err := q.NativeBalanceLateConflict(ctx, dbgen.NativeBalanceLateConflictParams{ChainID: chain, BlockNumber: number, BlockHash: ref.Hash[:], Address: a[:], Amount: values[a], Endpoint: source})
+			if err != nil {
+				return false, err
+			}
+			rejected = true
+			conflict = conflict || changed > 0
 		}
 	}
-	return nil
+	if rejected && !conflict && endpoint == "" {
+		return false, ErrNativeBalanceIntegrity
+	}
+	return conflict, nil
 }
 
 // nativeStateBatch combines only missing balances with the caller's other state

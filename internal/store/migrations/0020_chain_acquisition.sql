@@ -40,12 +40,21 @@ BEGIN
       AND b.block_hash=decode(substr(NEW.payload->>'block_hash',3),'hex')
       AND (b.generation<NEW.requested_generation OR NEW.status='cancelled')
       AND b.generation IS DISTINCT FROM NEW.leased_generation;
+    -- Superseded queued generations have no worker left to consume them.
+    -- An active owner keeps its group until it releases the lease.
+    DELETE FROM state_input_groups g
+    WHERE g.chain_id=NEW.chain_id AND g.block_hash=decode(substr(NEW.payload->>'block_hash',3),'hex')
+      AND g.consumer IN ('native_balance@2/' || OLD.requested_generation::text,
+                         'native_balance@2/' || OLD.leased_generation::text)
+      AND (NEW.status='cancelled' OR g.consumer <> 'native_balance@2/' || NEW.requested_generation::text)
+      AND g.consumer IS DISTINCT FROM 'native_balance@2/' || NEW.leased_generation::text;
     RETURN NULL;
 END
 $$;
-CREATE TRIGGER retire_balance_input AFTER UPDATE OF requested_generation,status ON durable_jobs
+CREATE TRIGGER retire_balance_input AFTER UPDATE OF requested_generation,status,leased_generation ON durable_jobs
 FOR EACH ROW WHEN (NEW.kind='enrichment' AND NEW.stage='native_balance' AND NEW.stage_version=2
-    AND (OLD.requested_generation<>NEW.requested_generation OR NEW.status='cancelled'))
+    AND (OLD.requested_generation<>NEW.requested_generation OR NEW.status='cancelled'
+         OR (OLD.leased_generation < NEW.requested_generation AND OLD.leased_generation IS DISTINCT FROM NEW.leased_generation)))
 EXECUTE FUNCTION retire_balance_input();
 
 CREATE TABLE block_inputs (
@@ -96,7 +105,7 @@ CREATE TABLE state_input_groups (
 );
 CREATE TABLE stage_state_inputs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    group_id bigint NOT NULL REFERENCES state_input_groups(id),
+    group_id bigint NOT NULL REFERENCES state_input_groups(id) ON DELETE CASCADE,
     request bytea NOT NULL CHECK(octet_length(request) BETWEEN 1 AND 263168),
     request_hash bytea GENERATED ALWAYS AS (sha256(request)) STORED,
     lease_generation bigint NOT NULL DEFAULT 0,

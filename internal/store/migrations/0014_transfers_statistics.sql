@@ -637,10 +637,13 @@ CREATE TABLE native_balance_conflicts (
     chain_id numeric(78,0) NOT NULL,
     block_number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL,
-    job_id bigint NOT NULL,
-    job_generation bigint NOT NULL,
+    -- Two competing exact RPC reads can precede the first index publication.
+    job_id bigint REFERENCES durable_jobs(id),
+    job_generation bigint,
+    CHECK (job_generation IS NULL OR job_id IS NOT NULL),
+    late_exact jsonb NOT NULL DEFAULT '{}'::jsonb,
     previous_generation bigint,
-    repair_generation bigint CHECK (repair_generation>job_generation),
+    repair_generation bigint CHECK (repair_generation IS NULL OR (repair_generation>COALESCE(job_generation,0) AND job_id IS NOT NULL)),
     reason text NOT NULL CHECK (reason IN ('membership','balance','rpc_exact')),
     disputed_addresses bytea[] NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -648,6 +651,20 @@ CREATE TABLE native_balance_conflicts (
     FOREIGN KEY(chain_id,block_number,block_hash) REFERENCES blocks(chain_id,number,hash),
     FOREIGN KEY(job_id,job_generation) REFERENCES durable_stage_publications(job_id,job_generation),
     FOREIGN KEY(job_id,previous_generation) REFERENCES durable_stage_publications(job_id,job_generation)
+);
+
+-- Preserve only evidence actually retired by an authorized correction.
+-- The immutable ledger identifies the block and the authorizing generation.
+CREATE TABLE native_balance_retirements (
+    job_id bigint NOT NULL,
+    repair_generation bigint NOT NULL,
+    retired_generation bigint NOT NULL CHECK (retired_generation < repair_generation),
+    address bytea NOT NULL CHECK (octet_length(address)=20),
+    balance numeric(78,0) NOT NULL,
+    PRIMARY KEY (job_id,repair_generation,address),
+    FOREIGN KEY(job_id,retired_generation) REFERENCES durable_stage_publications(job_id,job_generation),
+    FOREIGN KEY(job_id,repair_generation) REFERENCES durable_stage_publications(job_id,job_generation)
+        DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE TABLE native_balance_observations (

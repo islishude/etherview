@@ -1100,6 +1100,14 @@ type DurableStagePublication struct {
 	CommittedAt   pgtype.Timestamptz `db:"committed_at" json:"committed_at"`
 }
 
+type EffectiveBalanceStateDiff struct {
+	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
+	DurableJobID  *int64         `db:"durable_job_id" json:"durable_job_id"`
+	JobGeneration *int64         `db:"job_generation" json:"job_generation"`
+}
+
 type EffectiveNativeBalance struct {
 	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	BlockNumber   pgtype.Numeric     `db:"block_number" json:"block_number"`
@@ -2060,8 +2068,9 @@ type NativeBalanceConflict struct {
 	ChainID            pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	BlockNumber        pgtype.Numeric     `db:"block_number" json:"block_number"`
 	BlockHash          []byte             `db:"block_hash" json:"block_hash"`
-	JobID              int64              `db:"job_id" json:"job_id"`
-	JobGeneration      int64              `db:"job_generation" json:"job_generation"`
+	JobID              *int64             `db:"job_id" json:"job_id"`
+	JobGeneration      *int64             `db:"job_generation" json:"job_generation"`
+	LateExact          []byte             `db:"late_exact" json:"late_exact"`
 	PreviousGeneration *int64             `db:"previous_generation" json:"previous_generation"`
 	RepairGeneration   *int64             `db:"repair_generation" json:"repair_generation"`
 	Reason             string             `db:"reason" json:"reason"`
@@ -2157,6 +2166,14 @@ type NativeBalancePublicationsP01000000 struct {
 	StateDiffGeneration *int64             `db:"state_diff_generation" json:"state_diff_generation"`
 	AddressCount        int32              `db:"address_count" json:"address_count"`
 	PublishedAt         pgtype.Timestamptz `db:"published_at" json:"published_at"`
+}
+
+type NativeBalanceRetirement struct {
+	JobID             int64          `db:"job_id" json:"job_id"`
+	RepairGeneration  int64          `db:"repair_generation" json:"repair_generation"`
+	RetiredGeneration int64          `db:"retired_generation" json:"retired_generation"`
+	Address           []byte         `db:"address" json:"address"`
+	Balance           pgtype.Numeric `db:"balance" json:"balance"`
 }
 
 type NativeTransfer struct {

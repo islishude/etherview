@@ -75,12 +75,10 @@ func (d *BalanceDemand) Read(ctx context.Context, ref CanonicalRef, addresses []
 		if len(missing) == 0 {
 			return result, nil
 		}
-		if !submitted {
-			if err := d.submit(ctx, ref, missing); err != nil {
-				return nil, err
-			}
-			submitted = true
+		if err := d.awaitProof(ctx, ref, missing, submitted); err != nil {
+			return nil, err
 		}
+		submitted = true
 		select {
 		case <-ctx.Done():
 			return nil, CapabilityError{Code: "endpoint_unavailable"}
@@ -89,17 +87,34 @@ func (d *BalanceDemand) Read(ctx context.Context, ref CanonicalRef, addresses []
 	}
 }
 
-func (d *BalanceDemand) submit(ctx context.Context, ref CanonicalRef, missing []common.Address) error {
+func (d *BalanceDemand) awaitProof(ctx context.Context, ref CanonicalRef, missing []common.Address, submitted bool) error {
 	slices.SortFunc(missing, func(a, b common.Address) int { return bytes.Compare(a[:], b[:]) })
-	addresses := make([]byte, 0, len(missing)*common.AddressLength)
-	for _, a := range slices.Compact(missing) {
-		addresses = append(addresses, a[:]...)
+	missing = slices.Compact(missing)
+	addresses := make([][]byte, len(missing))
+	for i := range missing {
+		addresses[i] = missing[i][:]
 	}
 	var chain, number pgtype.Numeric
 	if err := chain.Scan(d.Store.ChainID); err != nil {
 		return err
 	}
 	number = dbaccess.NumericFromUint64(ref.Number)
+	// Only explicit repair can restore a disputed exact proof. A gap
+	// earlier in history still allows an independent read at this hash.
+	disputed, err := dbgen.New(d.Store.DB).BalanceDemandDisputed(ctx, dbgen.BalanceDemandDisputedParams{
+		ChainID: chain, BlockNumber: number, BlockHash: ref.Hash[:], Addresses: addresses,
+	})
+	if err != nil {
+		return err
+	}
+	if disputed {
+		return CapabilityError{Code: "balance_integrity_conflict"}
+	}
+	// The request that initiated acquisition must also observe a
+	// conflict committed by Sync instead of waiting for its timeout.
+	if submitted {
+		return nil
+	}
 	return dbaccess.WithTransaction(ctx, d.Store.DB, func(q *dbgen.Queries) error {
 		if err := q.BalanceDemandLock(ctx, d.Store.ChainID); err != nil {
 			return err
@@ -107,7 +122,7 @@ func (d *BalanceDemand) submit(ctx context.Context, ref CanonicalRef, missing []
 		if err := q.BalanceDemandExpire(ctx, chain); err != nil {
 			return err
 		}
-		rows, err := q.BalanceDemandSubmit(ctx, dbgen.BalanceDemandSubmitParams{ChainID: chain, BlockNumber: number, BlockHash: ref.Hash[:], Addresses: addresses})
+		rows, err := q.BalanceDemandSubmit(ctx, dbgen.BalanceDemandSubmitParams{ChainID: chain, BlockNumber: number, BlockHash: ref.Hash[:], Addresses: bytes.Join(addresses, nil)})
 		if err == nil && rows == 0 {
 			return CapabilityError{Code: "endpoint_unavailable"}
 		}
@@ -116,10 +131,11 @@ func (d *BalanceDemand) submit(ctx context.Context, ref CanonicalRef, missing []
 }
 
 type BalanceCollector struct {
-	Store   PostgresNativeBalances
-	Pool    *ethrpc.Pool
-	Timeout time.Duration
-	Logger  *slog.Logger
+	Store           PostgresNativeBalances
+	Pool            *ethrpc.Pool
+	Timeout         time.Duration
+	Logger          *slog.Logger
+	BalanceConflict func()
 }
 
 func (*BalanceCollector) Name() string { return "balance-acquisition" }
@@ -192,20 +208,33 @@ func (c *BalanceCollector) collect(ctx context.Context, chain pgtype.Numeric) er
 	if err != nil && !errors.Is(err, publicquery.ErrNotReady) {
 		return err
 	}
-	stale := errors.Is(err, publicquery.ErrNotReady)
+	// A stale canonical reference has no values. Retire only the demand.
 	fresh := make(map[common.Address]string, len(balances))
 	for i, v := range balances {
 		fresh[missing[i]] = v
 	}
-	var height pgtype.Numeric
-	if err := height.Scan(job.Number); err != nil {
-		return err
-	}
-	return dbaccess.WithTransaction(ctx, c.Store.DB, func(q *dbgen.Queries) error {
-		n, err := q.BalanceDemandFinish(ctx, job.ID, job.Generation)
-		if err != nil || n == 0 || stale || len(fresh) == 0 {
+	return c.finish(ctx, chain, ref, fresh, source, func(q *dbgen.Queries) (int64, error) {
+		return q.BalanceDemandFinish(ctx, job.ID, job.Generation)
+	})
+}
+
+// Finish the exact claim and its observations atomically. Account summaries
+// and balance batches count a newly committed dispute once per block, even
+// if multiple addresses disagree. Expired claims and rollbacks count nothing.
+func (c *BalanceCollector) finish(ctx context.Context, chain pgtype.Numeric, ref CanonicalRef,
+	fresh map[common.Address]string, source string, complete func(*dbgen.Queries) (int64, error),
+) error {
+	var conflict bool
+	err := dbaccess.WithTransaction(ctx, c.Store.DB, func(q *dbgen.Queries) error {
+		n, err := complete(q)
+		if err != nil || n == 0 || len(fresh) == 0 {
 			return err
 		}
-		return saveNativeBalances(ctx, q, chain, height, ref, fresh, source)
+		conflict, err = saveNativeBalances(ctx, q, chain, dbaccess.NumericFromUint64(ref.Number), ref, fresh, source)
+		return err
 	})
+	if err == nil && conflict && c.BalanceConflict != nil {
+		c.BalanceConflict()
+	}
+	return err
 }

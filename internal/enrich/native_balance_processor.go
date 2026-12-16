@@ -165,7 +165,26 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 	if err != nil {
 		return StageResult{}, err
 	}
-	reason, disputed := c.compare(serving, prior)
+	conflict, err := q.NativeBalanceConflict(ctx, chain, number, hash)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return StageResult{}, err
+	}
+	quarantined := err == nil
+	authorized := quarantined && conflict.RepairGeneration == generation
+	reason, disputed, retire := c.compare(serving, prior)
+	jobID, _, err := durableJobGeneration(job)
+	if err != nil {
+		return StageResult{}, err
+	}
+	if len(retire) > 0 && reason == "" && !quarantined {
+		authorized, err = q.NativeBalanceExplicitRepair(ctx, jobID, generation)
+		if err != nil {
+			return StageResult{}, err
+		}
+		if !authorized {
+			reason = "balance"
+		}
+	}
 	if reason != "" {
 		details["outcome"] = "integrity_conflict"
 		details["reason"] = reason
@@ -177,9 +196,8 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 	// A candidate that cannot restore the block can still contradict
 	// another exact baseline. Quarantine all new disputes before deciding
 	// whether this generation is authorized and complete enough to repair.
-	conflict, err := q.NativeBalanceConflict(ctx, chain, number, hash)
-	if err == nil {
-		if conflict.RepairGeneration != generation {
+	if quarantined {
+		if !authorized {
 			return StageResult{}, Permanent(errors.New("balance_quarantined"))
 		}
 		for _, address := range conflict.DisputedAddresses {
@@ -187,8 +205,26 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 				return StageResult{}, Permanent(errors.New("balance_repair_incomplete"))
 			}
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return StageResult{}, err
+		var late map[string]struct{ Balance string }
+		if err := json.Unmarshal(conflict.LateExact, &late); err != nil {
+			return StageResult{}, err
+		}
+		for address, proof := range late {
+			if c.values[common.HexToAddress(address)] != proof.Balance {
+				return StageResult{}, Permanent(errors.New("balance_repair_incomplete"))
+			}
+		}
+	}
+	if len(retire) > 0 {
+		// Only the authorized transaction can retire invalidated, index-only
+		// values. Audit, deletion, replacement and final lease CAS are atomic.
+		count, err := q.NativeBalanceRetire(ctx, dbgen.NativeBalanceRetireParams{JobID: jobID, Generation: generation, ChainID: chain, BlockNumber: number, BlockHash: hash, Addresses: retire})
+		if err != nil {
+			return StageResult{}, err
+		}
+		if count != int64(len(retire)) {
+			return StageResult{}, ErrStagePublicationConflict
+		}
 	}
 	membership := generation
 	if serving.Source == "bal" && c.source == "state_diff" {
@@ -221,12 +257,18 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 			return StageResult{}, ErrStagePublicationConflict
 		}
 	}
+	if quarantined {
+		if err := q.NativeBalanceRestoreLateProof(ctx, jobID, generation); err != nil {
+			return StageResult{}, err
+		}
+	}
 	return StageResult{State: ResultComplete, Details: details}, nil
 }
 
 // Equality needs both the complete prior membership and all candidate
 // addresses. An unrelated exact observation is never a member on its own.
-func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior []dbgen.NativeBalancePriorRow) (string, [][]byte) {
+func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior []dbgen.NativeBalancePriorRow) (string, [][]byte, [][]byte) {
+	var retire [][]byte
 	matched := 0
 	reason := ""
 	disputed := make([][]byte, 0)
@@ -236,6 +278,10 @@ func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior
 			matched++
 		}
 		if exists && value != row.Balance {
+			if !row.Member && !row.RpcExact && serving.JobGeneration == 0 {
+				retire = append(retire, row.Address)
+				continue
+			}
 			reason = "balance"
 			if row.RpcExact {
 				disputed = append(disputed, row.Address)
@@ -243,10 +289,10 @@ func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior
 		}
 	}
 	if len(disputed) > 0 {
-		return "rpc_exact", disputed
+		return "rpc_exact", disputed, nil
 	}
 	if serving.JobGeneration != 0 && (matched != len(c.values) || matched != int(serving.Addresses)) {
-		return "membership", disputed
+		return "membership", disputed, nil
 	}
-	return reason, disputed
+	return reason, disputed, retire
 }

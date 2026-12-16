@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const balanceStateInputGroup = `-- name: BalanceStateInputGroup :one
+INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer)
+SELECT j.chain_id,(j.payload->>'block_number')::numeric,decode(substr(j.payload->>'block_hash',3),'hex'),
+       'native_balance@2/' || j.leased_generation::text
+FROM durable_jobs j WHERE j.id=$1::bigint
+  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
+  AND j.status='leased' AND j.requested_generation=$2::bigint
+  AND j.leased_generation=j.requested_generation AND j.lease_token=$3::text
+  AND j.lease_expires_at>clock_timestamp()
+FOR SHARE OF j
+ON CONFLICT(chain_id,block_hash,consumer) DO UPDATE SET consumer=EXCLUDED.consumer
+RETURNING id
+`
+
+// A stale worker cannot recreate an already retired input group.
+func (q *Queries) BalanceStateInputGroup(ctx context.Context, jobID int64, generation int64, token string) (int64, error) {
+	row := q.db.QueryRow(ctx, balanceStateInputGroup, jobID, generation, token)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockStateInputGroup = `-- name: LockStateInputGroup :one
 SELECT endpoint FROM state_input_groups WHERE id=$1 FOR UPDATE
 `

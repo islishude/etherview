@@ -3,6 +3,7 @@ package enrich
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -86,19 +87,39 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 	if err != nil {
 		return balanceCandidate{}, err
 	}
-	for _, row := range rows {
-		addr := common.BytesToAddress(row.Address)
-		c.values[addr] = row.Balance
-		delete(needed, addr)
-	}
-	if len(needed) == 0 {
-		return c, nil
-	}
-
-	// A generation can resume the same pinned group after a lease yield. A
-	// new repair must acquire its own evidence, especially after a conflict.
 	consumer := job.Stage.String() + "/" + strconv.FormatUint(job.Generation, 10)
-	session, err := chaininput.Open(ctx, p.db, chain, height, job.BlockHash, consumer)
+	if len(rows) > 0 {
+		// A previously submitted exact read must finish and be compared under
+		// the publication lock even if a concurrent demand just filled the cache.
+		submitted, err := q.BalanceSubmittedInputs(ctx, dbgen.BalanceSubmittedInputsParams{
+			ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:], Consumer: consumer})
+		if err != nil {
+			return balanceCandidate{}, err
+		}
+		for _, row := range rows {
+			addr := common.BytesToAddress(row.Address)
+			c.values[addr] = row.Balance
+			delete(needed, addr)
+		}
+		for _, encoded := range submitted {
+			var request chaininput.Request
+			if json.Unmarshal(encoded, &request) != nil || request.Kind != "balance" {
+				return balanceCandidate{}, Permanent(chaininput.ErrInvalid)
+			}
+			needed[request.Address] = true
+		}
+		if len(needed) == 0 {
+			return c, nil
+		}
+	}
+	id, err := publicationIdentity(job.publication.lease)
+	if err != nil {
+		return balanceCandidate{}, err
+	}
+	session, err := chaininput.OpenBalance(ctx, q, job.BlockHash, id.jobID, id.generation, job.publication.lease.Token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return balanceCandidate{}, ErrLeaseLost
+	}
 	if err != nil {
 		return balanceCandidate{}, err
 	}

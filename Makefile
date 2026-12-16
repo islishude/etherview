@@ -315,7 +315,7 @@ preview-e2e-check: preview-cert-check
 
 test-preview-metadata-prebuilt: preview-e2e-check
 	@PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
-		$(GO) test -count=1 -v -tags=previewmetadatae2e -run TestPreviewLocalNFTMetadata ./e2e/previewmetadata
+		$(GO) test -count=1 -v -tags=previewmetadatae2e -run '^(TestPreviewLocalNFTMetadata|TestPreviewBalanceHistory)$$' ./e2e/previewmetadata
 
 .PHONY: test-preview-x402 test-preview-x402-prebuilt
 

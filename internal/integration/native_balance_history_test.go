@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/islishude/etherview/internal/config"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/httpapi"
+	"github.com/islishude/etherview/internal/observability"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
@@ -80,7 +82,7 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 		}
 		blocks[i] = block
 	}
-	if _, err := repo.CommitCanonicalSegment(ctx, "1", blocks); err != nil {
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", blocks[:1]); err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
@@ -94,12 +96,34 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	cfg.Tracer = reorg
 	readonly := testpgx.Pool(t, cfg, 1)
 	defer readonly.Close()
-	reader, err := query.NewPostgresReader(readonly, query.Options{ChainID: 1})
+	var latest uint64
+	reader, err := query.NewPostgresReader(readonly, query.Options{
+		ChainID: 1, LatestBlock: func(context.Context) (uint64, error) { return latest, nil },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	metrics := observability.NewRegistry("integration", "all")
+	source, err := observability.NewPostgresMetricSource(db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector, err := observability.NewDurableCollector(source, metrics, observability.DurableCollectorOptions{Interval: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectorCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- collector.Run(collectorCtx) }()
+	t.Cleanup(func() {
+		stop()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("metric collector stopped: %v", err)
+		}
+	})
 	handler, err := httpapi.New(httpapi.Options{
-		Config: config.Default(), Reader: reader, BalanceHistory: state.BalanceHistory{DB: readonly, ChainID: 1},
+		ObserveBalanceHistory: metrics.ObserveNativeBalanceHistory,
+		Config:                config.Default(), Reader: reader, BalanceHistory: state.BalanceHistory{DB: readonly, ChainID: 1},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +166,9 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 			}
 			return *v
 		}
+		if !snapshot.CoreReady {
+			t.Fatalf("Core became unavailable at head %d with native coverage %+v", latest, snapshot.NativeBalance)
+		}
 		c := snapshot.NativeBalance
 		if c.GenesisComplete != (through != "") || c.CoverageComplete != complete || optional(c.IndexedThrough) != through || optional(c.HighestIndexedBlock) != highest || optional(c.FirstGap) != firstGap || c.GapRanges != gaps {
 			data, _ := json.Marshal(c)
@@ -150,14 +177,36 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	}
 	missing(unseen, "block_number=5", 404, "not_found", "")
 	missing(unseen, "block_number=0", 503, "capability_unavailable", "balance_baseline_missing")
-	coverage(false, "", "", "1", "1")
+	coverage(false, "", "", "", "0")
 	execFixture(t, ctx, db, `UPDATE chains SET genesis_hash=$1 WHERE chain_id=1`, hash(0).Bytes())
-	execFixture(t, ctx, db, `INSERT INTO genesis_state_imports (chain_id,block_hash,state_root,state,document_sha256,account_count,imported_at)
-		VALUES(1,$1,$2,'complete',$3,1,now())`, hash(0).Bytes(), blocks[0].Block.Root().Bytes(), make([]byte, 32))
-	execFixture(t, ctx, db, `INSERT INTO genesis_account_observations (chain_id,address,block_hash,balance,nonce,code_hash,code,storage_root)
-		VALUES(1,$1,$2,42,0,$3,'',$3)`, changed.Bytes(), hash(0).Bytes(), make([]byte, 32))
+	importGenesis := func(root common.Hash) {
+		t.Helper()
+		execFixture(t, ctx, db, `INSERT INTO genesis_state_imports (chain_id,block_hash,state_root,state,document_sha256,account_count,imported_at)
+			VALUES(1,$1,$2,'complete',$3,1,now())`, hash(0).Bytes(), root.Bytes(), make([]byte, 32))
+		execFixture(t, ctx, db, `INSERT INTO genesis_account_observations (chain_id,address,block_hash,balance,nonce,code_hash,code,storage_root)
+			VALUES(1,$1,$2,42,0,$3,'',$3)`, changed.Bytes(), hash(0).Bytes(), make([]byte, 32))
+	}
+	// Neither allocation nor absence can be trusted on a mismatched root.
+	importGenesis(testHash(789))
+	for _, address := range []common.Address{changed, unseen} {
+		missing(address, "block_number=0", 503, "capability_unavailable", "balance_baseline_missing")
+	}
+	coverage(false, "", "", "", "0")
+	execFixture(t, ctx, db, `DELETE FROM genesis_account_observations WHERE chain_id=1`)
+	execFixture(t, ctx, db, `DELETE FROM genesis_state_imports WHERE chain_id=1`)
+	importGenesis(blocks[0].Block.Root())
+	execFixture(t, ctx, db, `UPDATE chains SET genesis_hash=$1 WHERE chain_id=1`, hash(1).Bytes())
+	missing(unseen, "block_number=0", 503, "capability_unavailable", "balance_baseline_missing")
+	execFixture(t, ctx, db, `UPDATE chains SET genesis_hash=$1 WHERE chain_id=1`, hash(0).Bytes())
 	known(changed, 0, "42")
 	known(unseen, 0, "0")
+	coverage(true, "0", "", "", "0")
+
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", blocks[1:]); err != nil {
+		t.Fatal(err)
+	}
+	latest = 4
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
 	coverage(false, "0", "", "1", "1")
 	missing(unseen, "block_number=1", 503, "capability_unavailable", "balance_coverage_incomplete")
 
@@ -169,6 +218,7 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	queue.BalanceCommitted = metrics.ObserveNativeBalanceCommit
 	processor, err := enrich.NewPostgresNativeBalanceProcessor(db, true)
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +248,13 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 		}
 		processOne(t, ctx, worker)
 		assertJobStatus(t, ctx, db, enqueued.Job.ID, "succeeded")
+		if i == 3 {
+			coverage(false, "1", "3", "2", "2")
+			waitForMetrics(t, metrics, func(snapshot string) bool {
+				return scalarMetricValue(snapshot, "etherview_native_balance_coverage_gaps") == 2 &&
+					scalarMetricValue(snapshot, "etherview_native_balance_indexed_through") == 1
+			})
+		}
 		if i == 4 {
 			// A disabled State Diff worker can leave upstream jobs queued.
 			// Only a live balance job can promise an answer for this gap.
@@ -221,6 +278,10 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 		}
 	}
 	coverage(true, "4", "4", "", "0")
+	waitForMetrics(t, metrics, func(snapshot string) bool {
+		return scalarMetricValue(snapshot, "etherview_native_balance_coverage_gaps") == 0 &&
+			scalarMetricValue(snapshot, "etherview_native_balance_indexed_through") == 4
+	})
 	var sources string
 	if err := db.QueryRow(ctx, `SELECT string_agg(details->>'source',',' ORDER BY block_number) FROM effective_native_balances WHERE chain_id=1`).Scan(&sources); err != nil || sources != "state_diff,protocol_only,bal,protocol_only" {
 		t.Fatalf("sources %s, %v", sources, err)
@@ -236,9 +297,14 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 		return n
 	}
 	before := stateCounts()
+	const queryMetric = `etherview_native_balance_history_queries_total{result="known"}`
+	beforeQueries := scalarMetric(t, metrics.Gather(), queryMetric)
 	for i, balance := range []string{"42", "43", "43", "0", "0"} {
 		known(changed, i, balance)
 		known(unseen, i, "0")
+	}
+	if delta := scalarMetric(t, metrics.Gather(), queryMetric) - beforeQueries; delta != 20 {
+		t.Fatalf("known historical queries: %.0f, want 5 blocks × 2 addresses × 2 selectors", delta)
 	}
 	if after := stateCounts(); after != before {
 		t.Fatalf("history changed observations or inputs: %v -> %v", before, after)
@@ -249,12 +315,38 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	if err := cache.Save(ctx, state.CanonicalRef{Number: 3, Hash: hash(3)}, map[common.Address]string{changed: "0", rpcOnly: "7"}); err != nil {
 		t.Fatal(err)
 	}
-	execFixture(t, ctx, db, `INSERT INTO native_balance_conflicts(chain_id,block_number,block_hash,job_id,job_generation,reason,disputed_addresses)
-		SELECT chain_id,block_number,block_hash,job_id,published_generation,'rpc_exact',ARRAY[$1::bytea]
-		FROM native_balance_publications WHERE block_number=3`, changed.Bytes())
+	refresh := enqueueBalanceStage(t, queue, "1", blocks[3], enrich.NativeBalanceStage, "conflicting-balance")
+	processOne(t, ctx, worker)
+	execFixture(t, ctx, db, `UPDATE bal_acquisitions SET code='ready', observations=$1 WHERE block_number=3`,
+		append(changed.Bytes(), common.LeftPadBytes([]byte{1}, 32)...))
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE id=$1`, refresh.ID)
+	processOne(t, ctx, worker)
+	assertJobStatus(t, ctx, db, refresh.ID, "failed")
 	missing(changed, "block_number=3", 503, "capability_unavailable", "balance_integrity_conflict")
 	known(rpcOnly, 4, "7")
 	coverage(false, "2", "4", "3", "1")
+	observed := waitForMetrics(t, metrics, func(snapshot string) bool {
+		return scalarMetricValue(snapshot, "etherview_native_balance_coverage_gaps") == 1 &&
+			scalarMetricValue(snapshot, "etherview_native_balance_indexed_through") == 2
+	})
+	for name, kind := range map[string]string{
+		"indexed_through": "gauge", "coverage_gaps": "gauge",
+		"publications_total": "counter", "refresh_total": "counter",
+		"integrity_conflicts_total": "counter", "history_queries_total": "counter",
+	} {
+		if !strings.Contains(observed, "# TYPE etherview_native_balance_"+name+" "+kind+"\n") {
+			t.Errorf("missing metric %s with type %s", name, kind)
+		}
+	}
+	for metric, want := range map[string]float64{
+		`publications_total{source="bal"}`: 1, `publications_total{source="state_diff"}`: 1,
+		`publications_total{source="protocol_only"}`: 2, `integrity_conflicts_total`: 1,
+		`refresh_total{result="integrity_conflict"}`: 1, `history_queries_total{result="balance_integrity_conflict"}`: 1,
+	} {
+		if got := scalarMetric(t, observed, "etherview_native_balance_"+metric); got != want {
+			t.Errorf("%s=%v, want %v", metric, got, want)
+		}
+	}
 
 	replacement, err := newIntegrationBundle(integrationBundleOptions{Number: 4, ParentHash: hash(3), ExtraData: []byte("new branch")})
 	if err != nil {

@@ -78,22 +78,23 @@ stream. Fixture coverage remains distinct from complete live history.
 pinned Reth Amsterdam Preview chain, authenticates its BAL against the header,
 compares indexed native balances to exact EIP-1898 reads in all/split roles,
 and checks exact transaction/address API amounts above JavaScript's safe
-integer range. For [native balance history](../architecture/native-balances.md)
-it forces a missing BAL, checks the effective State Diff generation, restores
-BAL access and indexes another transfer with new State Diff acquisition
-disabled. An ordinary reindex of that transfer loses both sources. The
-fixture holds the BAL request open while checking both selectors, the serving
-generation and continuous coverage, then repeats those reads through failure.
+integer range. This Lighthouse smoke test switches its running project to
+`serve --roles=all` and checks newly mined transfers again.
 
-With execution RPC blocked, the fixture compares both selectors with separate
-EIP-1898 samples at every height from Genesis. The reports distinguish
-background polling from balance requests. Temporary PostgreSQL triggers count
-committed input and balance writes, including updates and transient insert/delete
-pairs. The harness retains `{distributed,monolith}-balance-{oracle,offline}.json`
-in the reported diagnostics directory. After the first run it stops the split workers
-in its disposable project, recreates the API as `serve --roles=all`, and checks
-newly mined transfers through the same contracts. The normal production runtime,
-Hardhat and Foundry suites continue to cover their pinned Prague fixtures.
+The [historical ETH balance fixture](../../preview/docs/testing.md#historical-eth-balances)
+starts an independent Reth chain and fresh PostgreSQL database per layout.
+Both build from Genesis through the Amsterdam transition with the same image.
+The fixture exercises State Diff before the fork, authenticated BAL, controlled
+pruning and restored BAL with Trace and State Diff disabled. Reads must keep
+working across a consistent replacement and a refresh that loses both sources.
+
+With execution RPC blocked, the cold API must match independent EIP-1898
+samples by both selectors at every height with zero RPC attempts. PostgreSQL
+triggers count committed input and balance writes, including updates and
+transient insert/delete pairs. The reported diagnostics retain
+`{distributed,monolith}-balance-{oracle,responses,offline}.json`.
+The production runtime, Hardhat and Foundry suites continue to cover their
+pinned Prague fixtures.
 
 The chainbundle test retains a real Geth contract-creation block whose charged
 receipt gas exceeds the header's maximum execution/state dimension. Integration

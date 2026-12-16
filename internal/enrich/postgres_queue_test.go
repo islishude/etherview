@@ -606,9 +606,9 @@ func TestDependentReplayGenerationPersistsAcrossActiveLeaseWithoutStealing(t *te
 	backend := &fakeSQLBackend{
 		query: func(query string, _ []any) (pgx.Rows, error) {
 			switch {
-			case strings.Contains(query, "SELECT id") && !strings.Contains(query, "FOR UPDATE"):
+			case strings.Contains(query, "-- name: EnrichLegacySelectDependentReplayTargetID "):
 				return &testpgx.Rows{ColumnNames: []string{"id"}, ValuesList: [][]any{{int64(30)}}}, nil
-			case strings.Contains(query, "FROM durable_jobs") && strings.Contains(query, "FOR UPDATE"):
+			case strings.Contains(query, "-- name: EnrichLegacySelectReplayTargetByID "):
 				return replayTargetRow(30, 1, requestedGeneration, ABIStage, hash, 29, "leased"), nil
 			default:
 				return nil, fmt.Errorf("unexpected query: %s", query)

@@ -215,69 +215,110 @@ retains its release security, capacity, recovery and other existing gates.
 
 ### Native balances, 2026-12-17
 
-The cross-module gate `VITEST_MAX_WORKERS=3 GOMAXPROCS=5 make check` passed
-with 1,044 web tests, Go unit and race suites, generated sources, deployment
-and security checks. `pnpm audit --audit-level=high` reported two moderate
-advisories. `make lint-go` passed again after the fixture changes.
-`make test-hardhat3-e2e` and `make test-foundry-e2e` passed in both layouts
-with the shared overlay and dedicated local image tags.
+On disposable PostgreSQL 19 databases, `make test-integration` and
+`make test-integration-race` each passed all four shards with 670 distinct
+top-level passes (175, 170, 165 and 160). Both suites ran identical test
+sets. Build shared inputs once with `make web-build compiler-install`,
+then run each target with `make -o web-build -o compiler-install <target>
+INTEGRATION_SHARD=<n> INTEGRATION_SHARDS=4` for n from 1 to 4, using
+one database per shard. The deadlock child, dynamic Vyper matrix and
+rendered Helm helper skip outside their own harnesses.
 
-The full managed integration run reached its 15-minute package limit.
-Using disposable PostgreSQL 19 databases with the repository's four-shard
-split, `make test-integration` and `make test-integration-race` each passed
-all four shards (`INTEGRATION_SHARDS=4`, `INTEGRATION_SHARD=1…4`). Each
-suite logged 662 top-level passes. The managed deadlock child, dynamic
-Vyper matrix and rendered Helm helper skip outside their own harnesses.
-The first runs exposed missing Proxy replay in ABI tests, a terminal
-publication assertion using the wrong view and a late ENS fixture that
-lost its earlier canonical hash. Those regressions were fixed and rerun.
-After isolated connection and scheduling failures, the affected shards
-were repeated in full without changing timeouts.
+`make check` passed, including generated contracts, Go unit and race
+suites, 1,044 web tests, deployment and security checks. The high-severity
+pnpm audit gate passed with two moderate findings. Production gates
+`make IMAGE=etherview:nbfix-runtime test-runtime-e2e`,
+`make IMAGE=etherview:nbfix-hardhat-final HARDHAT3_IMAGE=etherview-hardhat3:nbfix-final test-hardhat3-e2e`
+and `make IMAGE=etherview:nbfix-gates FOUNDRY_IMAGE=etherview-foundry:nbfix test-foundry-e2e`
+passed both layouts. The [M7 results](P30-contract-verification.md#balance-operations-and-offline-reference-tests-2026-12-17)
+record the separate cold-reader acceptance.
 
-- P20-T36 (C01–C08). `TestProductionTraceAndStateDiffModes` passed both
-  production layouts with all four feature combinations. It checks actual
-  inputs, publications and retained balances through restarts. Independent
-  capability and routing checks passed in `go test -race ./internal/app
-  ./internal/config ./internal/ethrpc ./internal/enrich`. Managed PostgreSQL
-  race tests included `TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots`
-  with and without Trace, block-item failure and complete prestate.
-- P20-T37 (A01–A10). `make IMAGE=etherview:native-balance-v2 test-schema-e2e`
-  passed. `TestPostgresPartitionLifecycle*` passed under `-race`.
-  `go test ./internal/balanceprojection ./internal/ethrpc` exercised malformed
-  and empty handoffs, exact uint256 boundaries and authenticated Reth inputs.
-  `TestAcquisitionRejectsMismatchedStoredBlock`, `TestNativeBalanceFencedRefresh`
-  and `TestNativeBalancePublicationCoverageReplayAndReorg` checked restart,
-  expiry, rollback, cleanup, commitment-only retention and orphan membership.
-- P20-T38 (B01–B18). `TestNativeBalanceGethFallbackAndBAL` used five consecutive
-  Geth 1.17.11 Amsterdam blocks, captured BAL, transaction receipts, both
-  prestate modes and independent exact values. The reverse, forward and
-  shuffled concurrent builds agreed on every member and amount. The fixture
-  covers transfers, creation, failed execution, self-destruction and an
-  internal call. The null response simulates pruning. `TestNativeBalanceProtocolExactInputs`
-  exercised real Mainnet issuance, grouped withdrawals and missing reads.
-  `TestNativeBalanceTransactionBoundaries`, `TestNativeBalanceProtocolCredits`,
-  `TestNativeBalanceMainnetDAO` and State Diff normalization and budget
-  regressions cover cancellation, zero, omitted fields, null input, order,
-  identity and overflow. The acquisition regression covers unsupported methods,
-  exhausted transport retries and an invalid BAL with a complete alternative.
-  See [Mainnet samples](../reviews/native-balance-mainnet-samples.md).
-- P20-T39 (D01–D18). `go test -race -tags integration ./internal/integration
-  -run 'Test(NativeBalance|HistoricalNativeBalance|AcquisitionRejectsMismatchedStoredBlock)'`
-  against disposable PostgreSQL 19 covered lease loss with an output barrier,
-  supersession, delayed collectors, wrong tokens, failed refresh, exhausted
-  attempts, equal-size membership differences, exact conflicts, quarantine,
-  explicit repair and concurrent exact save, replay and BAL replacement.
-  The focused race rerun added repeated disputes during incomplete repair,
-  stale requeue after a newer dependency was installed, and State Diff
-  publication between the balance worker's read and its terminal commit.
-  `TestPublicationReplayAndRenewConcurrent` checks unavailable attempts
-  against the current result and their absence from effective publications.
-  Reattachment dispatch takes producer locks before consumers.
-  Verification fails without its retained journal. Removing the source takes
-  out only dependent coverage. Reattaching the old hash requires republication.
-  `go test -race ./internal/enrich` covers ambiguous commits through the shared
-  atomic publisher. Evidence describes local fixtures and separate checks,
-  not a full production backfill.
+**P20-T36 / M1**
+
+- C01–C05, C08. `TestProductionTraceAndStateDiffModes` ran the four Trace
+  and State Diff combinations in both production layouts. It inspected
+  actual inputs and publications, retained prior coverage after restarts,
+  received job notifications from a real NATS broker and verified clean
+  service exits. Reth block 7 in [M7](P30-contract-verification.md#balance-operations-and-offline-reference-tests-2026-12-17)
+  published BAL with both features off and no trace inputs or jobs.
+- C06–C07. `TestProbeStateDiffRequiresHistoricalDiffMode` rejected unsupported
+  historical diff capability. `TestStateDiffReplaysProxyAndAffectedConsumers`
+  and `TestStateDiffReplayPreservesIndependentTrace` checked direct replay
+  and withdrawal with Trace disabled and preservation of unaffected call
+  trees. The block-item and full-prestate tests rejected partial evidence.
+
+**P20-T37 / M2**
+
+- A01. `make IMAGE=etherview:nbfix-final test-schema-e2e` and
+  `TestPostgresPartitionLifecycle*` passed against the fresh schema.
+- A02, A08–A09. `TestNativeBalancePublicationCoverageReplayAndReorg`
+  authenticated a real RLP handoff, searched persisted inputs and job
+  payloads, and resumed in a separate process using only PostgreSQL. The
+  exact 52-byte member survived restart. `TestNativeBalanceFencedRefresh`
+  verified rollback and atomic cleanup. M7 separately scanned Reth data.
+- A03–A06. Reth blocks 1 and 4 retained the same 17 Wei member after two
+  opposing changes. `TestNativeBalanceTransactionBoundaries` and the
+  `internal/balanceprojection` suite checked omitted unchanged fields,
+  non-balance activity, zero and maximum uint256.
+- A07, A10. `go test ./internal/balanceprojection ./internal/ethrpc` covered
+  malformed, bounded and empty projections. `TestAcquisitionRejectsMismatchedStoredBlock`
+  and the fenced refresh test rejected mismatched blocks and stale claims.
+
+**P20-T38 / M3**
+
+- B01–B07. `TestNativeBalanceGethFallbackAndBAL` exercised raw and JSON
+  BAL with a complete alternative, controlled pruning, both methods
+  unsupported, reuse and waiting. The publication and fenced refresh tests
+  covered bounded transport failure and invalid BAL with a complete diff. `TestBALHeaderGateAndMethodFallback`, `TestBALRejectsInvalidRPCEnvelope`
+  and `TestRethBALTransportsAuthenticateIdentically` checked header gating,
+  response identity, shape, size and equivalent projections. Invalid data
+  did not silently downgrade to State Diff.
+- B08–B09. `TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads`
+  covered duplicate fields and malformed results. The five Geth 1.17.11
+  Amsterdam blocks and Anvil Paris deletion fixture in `internal/integration/testdata`
+  exercised transaction ordering, omitted fields, creation, deletion,
+  transfers, internal calls, gas and reverts against independent balances.
+- B10–B15. `TestNativeBalanceProtocolCredits`, `TestNativeBalanceProtocolExactInputs`,
+  `TestNativeBalanceOverlappingPoWRewards` and `TestNativeBalanceMainnetDAO`
+  checked grouped withdrawals, exact inputs, unavailable evidence, unknown
+  rules and [Mainnet transitions](../reviews/native-balance-mainnet-samples.md).
+  At 1010 one exact read covered a shared miner and uncle beneficiary.
+  Supersession removed the old exact-input group. An intervening RPC save
+  still required consistency with ready inputs. M7 covered the empty block.
+- B16–B18. Forward, reverse and shuffled concurrent Geth builds agreed on
+  every address and amount without parent state, including independent BAL
+  and State Diff runs. `TestNativeBalanceTransactionPlan` used
+  `EXPLAIN (ANALYZE, BUFFERS)` against 32,770 changes. Both the 2-row
+  and 2,048-row cases used `transaction_state_changes_p_0_1000000_pkey`.
+
+**P20-T39 / M4**
+
+- D01, D06, D12–D13, D17. `TestNativeBalanceAuditedCorrection` observed
+  the complete old pair from another connection immediately before commit
+  and the new generation afterward. It rejected missing and extra members,
+  quarantined a late RPC disagreement and retained unrelated proof. Reclaim
+  of the same explicit request could not authorize another attempt. A stop
+  before commit retained 43 Wei and no audit. A fresh authorized correction
+  published 42 Wei with matching proof and the previous value in
+  `native_balance_retirements`. After a same-hash Core withdrawal with no
+  open dispute, a new explicit request rebuilt the index-only 9 Wei member
+  at 10 Wei. The audit linked both generations and the 42 Wei independent
+  proof survived. Lost replies after PostgreSQL commit confirmed terminal
+  outcomes without a second publication.
+- D02–D05, D07, D09, D13. `TestNativeBalanceFencedRefresh` checked tokens,
+  expiry, supersession, rollback, equal-sized different sets, verification
+  with a retained BAL journal and failure through retry exhaustion. The M7
+  CLI barriers measured continuous reads across replacement and failure.
+- D08, D10–D11, D14–D16. `TestNativeBalanceGethFallbackAndBAL` and
+  `TestNativeBalancePublicationCoverageReplayAndReorg` exercised dependency
+  removal, withdrawal and republication, loss of journal identity, orphan
+  retention and fencing. The dispatcher required a new attachment and
+  publication for the original hash. Reth reproduced the reattachment.
+- D18. `TestNativeBalanceFirstDiffPublication` used a PostgreSQL lock
+  barrier and `pg_blocking_pids` during first State Diff publication.
+  The correction and fenced refresh tests raced replay, matching and
+  conflicting exact writes, upstream invalidation and replacement.
+  Readers saw no stale success or partial candidate.
 
 P20-T34 completed locally on 2026-11-12 in the working tree based on `ddacb5a5`.
 BAL/state regressions and `make test-integration-race` passed, including partition

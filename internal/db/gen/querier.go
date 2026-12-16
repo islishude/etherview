@@ -61,12 +61,18 @@ type Querier interface {
 	BALDemandFinish(ctx context.Context, arg BALDemandFinishParams) (int64, error)
 	BALDemandSubmit(ctx context.Context, arg BALDemandSubmitParams) (BALDemandSubmitRow, error)
 	BalanceDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BalanceDemandClaimRow, error)
+	BalanceDemandDisputed(ctx context.Context, arg BalanceDemandDisputedParams) (bool, error)
 	BalanceDemandExpire(ctx context.Context, chainID pgtype.Numeric) error
 	BalanceDemandFinish(ctx context.Context, iD int64, generation int64) (int64, error)
 	BalanceDemandLock(ctx context.Context, chain string) error
 	BalanceDemandSubmit(ctx context.Context, arg BalanceDemandSubmitParams) (int64, error)
 	BalanceProtocolExact(ctx context.Context, arg BalanceProtocolExactParams) ([]BalanceProtocolExactRow, error)
 	BalanceStateDiffDependency(ctx context.Context, arg BalanceStateDiffDependencyParams) (BalanceStateDiffDependencyRow, error)
+	// A stale worker cannot recreate an already retired input group.
+	BalanceStateInputGroup(ctx context.Context, jobID int64, generation int64, token string) (int64, error)
+	// Keep an in-flight exact request authoritative across lease yields. An RPC
+	// baseline that arrived meanwhile must be compared against its result.
+	BalanceSubmittedInputs(ctx context.Context, arg BalanceSubmittedInputsParams) ([][]byte, error)
 	BalanceTransactionChanges(ctx context.Context, arg BalanceTransactionChangesParams) ([]BalanceTransactionChangesRow, error)
 	BeaconNetworkConflict(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	BeginBillingTopupSettlement(ctx context.Context, arg BeginBillingTopupSettlementParams) (pgtype.UUID, error)
@@ -77,8 +83,11 @@ type Querier interface {
 	// A processor may discover that a slot has moved, or an acquired blob has
 	// disappeared from the archive. Preserve the lease counter and retry budget.
 	BlockInputRejectEvidence(ctx context.Context, arg BlockInputRejectEvidenceParams) (int64, error)
+	// Primary and supplementary prestate are a single acquisition. A new
+	// State Diff generation can switch providers, even if the rejected
+	// response looked successful to Sync. Fence late supplementary replies.
 	BlockInputSubmit(ctx context.Context, arg BlockInputSubmitParams) error
-	BlockInputTraceEndpoint(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (string, error)
+	BlockInputTraceEndpoint(ctx context.Context, arg BlockInputTraceEndpointParams) (string, error)
 	BlockInputTransactionHashes(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([][]byte, error)
 	BrowsingStatus(ctx context.Context, arg BrowsingStatusParams) (BrowsingStatusRow, error)
 	BytecodeDBActiveLookups(ctx context.Context, serviceID []byte) (int64, error)
@@ -356,6 +365,8 @@ type Querier interface {
 	EnrichLegacyRetryOutbox(ctx context.Context, lastError *string, retryMicroseconds int64, iD int64) (int64, error)
 	EnrichLegacySelectDependentReplayTargetID(ctx context.Context, arg EnrichLegacySelectDependentReplayTargetIDParams) (int64, error)
 	EnrichLegacySelectExistingJob(ctx context.Context, chainID pgtype.Numeric, kind string, idempotencyKey string) (EnrichLegacySelectExistingJobRow, error)
+	// Replay never changes the durable identity. A late exact read can already
+	// own the canonical mapping when its quarantine FK needs KEY SHARE here.
 	EnrichLegacySelectReplayTargetByID(ctx context.Context, id int64) (EnrichLegacySelectReplayTargetByIDRow, error)
 	EnrichLegacySelectStageJournalPublications(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, stage string) ([]EnrichLegacySelectStageJournalPublicationsRow, error)
 	EnrichLegacySelectStageResultPublication(ctx context.Context, arg EnrichLegacySelectStageResultPublicationParams) (EnrichLegacySelectStageResultPublicationRow, error)
@@ -669,15 +680,19 @@ type Querier interface {
 	NativeBalanceAuthorizeRepair(ctx context.Context, jobID int64) error
 	NativeBalanceCanonicalHash(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (string, error)
 	NativeBalanceCanonicalNumber(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric) ([]byte, error)
-	NativeBalanceConfirmedConflict(ctx context.Context, jobID int64, jobGeneration int64) (bool, error)
+	NativeBalanceConfirmedTerminal(ctx context.Context, arg NativeBalanceConfirmedTerminalParams) (bool, error)
 	NativeBalanceConflict(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (NativeBalanceConflictRow, error)
 	NativeBalanceConsume(ctx context.Context, arg NativeBalanceConsumeParams) error
 	NativeBalanceCoverage(ctx context.Context, chainID pgtype.Numeric) (NativeBalanceCoverageRow, error)
 	NativeBalanceDiffStillPublished(ctx context.Context, arg NativeBalanceDiffStillPublishedParams) (bool, error)
 	NativeBalanceEffective(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (NativeBalanceEffectiveRow, error)
+	NativeBalanceExplicitRepair(ctx context.Context, jobID int64, requestedGeneration int64) (bool, error)
 	NativeBalanceInsertObservation(ctx context.Context, arg NativeBalanceInsertObservationParams) (int64, error)
 	NativeBalanceInstall(ctx context.Context, jobID int64, generation int64) (int64, error)
 	NativeBalanceInvalidateDiff(ctx context.Context, arg NativeBalanceInvalidateDiffParams) (int64, error)
+	// An RPC read may have started before the index publisher took ownership.
+	// Withdraw under the same canonical lock, preserving the original ledger.
+	NativeBalanceLateConflict(ctx context.Context, arg NativeBalanceLateConflictParams) (int64, error)
 	NativeBalanceLockCanonical(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	NativeBalanceLockPublication(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	// Inspect only unresolved proofs. The first missing height is an indexed
@@ -691,6 +706,8 @@ type Querier interface {
 	NativeBalanceQuarantine(ctx context.Context, arg NativeBalanceQuarantineParams) error
 	NativeBalanceRead(ctx context.Context, arg NativeBalanceReadParams) ([]NativeBalanceReadRow, error)
 	NativeBalanceReadyReplaySource(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, blockNumber pgtype.Numeric) (NativeBalanceReadyReplaySourceRow, error)
+	NativeBalanceRestoreLateProof(ctx context.Context, jobID int64, generation int64) error
+	NativeBalanceRetire(ctx context.Context, arg NativeBalanceRetireParams) (int64, error)
 	NativeBalanceWakeWaiters(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) error
 	NativeBalanceWriteMembers(ctx context.Context, arg NativeBalanceWriteMembersParams) (int64, error)
 	NativeTransferActivation(ctx context.Context, chainID pgtype.Numeric, indexStart pgtype.Numeric, snapshotNumber pgtype.Numeric) (string, error)

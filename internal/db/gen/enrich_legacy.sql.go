@@ -1981,7 +1981,7 @@ SELECT id, chain_id::text, stage, stage_version, attempts, max_attempts, payload
        requested_generation, status
 FROM durable_jobs
 WHERE id = $1
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type EnrichLegacySelectReplayTargetByIDRow struct {
@@ -1996,6 +1996,8 @@ type EnrichLegacySelectReplayTargetByIDRow struct {
 	Status              string `db:"status" json:"status"`
 }
 
+// Replay never changes the durable identity. A late exact read can already
+// own the canonical mapping when its quarantine FK needs KEY SHARE here.
 func (q *Queries) EnrichLegacySelectReplayTargetByID(ctx context.Context, id int64) (EnrichLegacySelectReplayTargetByIDRow, error) {
 	row := q.db.QueryRow(ctx, enrichLegacySelectReplayTargetByID, id)
 	var i EnrichLegacySelectReplayTargetByIDRow
@@ -2049,7 +2051,8 @@ func (q *Queries) EnrichLegacySelectStageJournalPublications(ctx context.Context
 }
 
 const enrichLegacySelectStageResultPublication = `-- name: EnrichLegacySelectStageResultPublication :one
-SELECT durable_job_id, job_generation
+SELECT durable_job_id, job_generation,
+       COALESCE(details->>'execution_resolutions' <> '0', false)::boolean AS has_executions
 FROM block_stage_results
 WHERE chain_id = $1::numeric
   AND block_hash = $2
@@ -2068,6 +2071,7 @@ type EnrichLegacySelectStageResultPublicationParams struct {
 type EnrichLegacySelectStageResultPublicationRow struct {
 	DurableJobID  *int64 `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration *int64 `db:"job_generation" json:"job_generation"`
+	HasExecutions bool   `db:"has_executions" json:"has_executions"`
 }
 
 func (q *Queries) EnrichLegacySelectStageResultPublication(ctx context.Context, arg EnrichLegacySelectStageResultPublicationParams) (EnrichLegacySelectStageResultPublicationRow, error) {
@@ -2078,7 +2082,7 @@ func (q *Queries) EnrichLegacySelectStageResultPublication(ctx context.Context, 
 		arg.StageVersion,
 	)
 	var i EnrichLegacySelectStageResultPublicationRow
-	err := row.Scan(&i.DurableJobID, &i.JobGeneration)
+	err := row.Scan(&i.DurableJobID, &i.JobGeneration, &i.HasExecutions)
 	return i, err
 }
 

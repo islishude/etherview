@@ -170,7 +170,12 @@ func (c *TraceInputCollector) collectBlock(ctx context.Context, chain pgtype.Num
 	var ep *ethrpc.Endpoint
 	var err error
 	if row.Kind == fullPrestateKind {
-		name, e := q.BlockInputTraceEndpoint(ctx, chain, row.BlockNumber, row.BlockHash)
+		name, e := q.BlockInputTraceEndpoint(ctx, dbgen.BlockInputTraceEndpointParams{
+			ChainID: chain, BlockNumber: row.BlockNumber, BlockHash: row.BlockHash, Generation: row.Generation,
+		})
+		if errors.Is(e, pgx.ErrNoRows) {
+			return input, Unavailable(errTraceRPCUnavailable)
+		}
 		if e != nil {
 			return input, e
 		}
@@ -186,15 +191,15 @@ func (c *TraceInputCollector) collectBlock(ctx context.Context, chain pgtype.Num
 	input.Endpoint = ep.Name
 	caller := traceCapture{input: &input, caller: ep}
 	hash := common.BytesToHash(row.BlockHash)
+	hashes, err := q.BlockInputTransactionHashes(ctx, chain, row.BlockNumber, row.BlockHash)
+	if err != nil {
+		return input, err
+	}
+	expected := make([]common.Hash, len(hashes))
+	for i, h := range hashes {
+		expected[i] = common.BytesToHash(h)
+	}
 	if row.Kind == TraceStage.String() {
-		hashes, e := q.BlockInputTransactionHashes(ctx, chain, row.BlockNumber, row.BlockHash)
-		if e != nil {
-			return input, e
-		}
-		expected := make([]common.Hash, len(hashes))
-		for i, h := range hashes {
-			expected[i] = common.BytesToHash(h)
-		}
 		input.Source, err = collectCallTrace(ctx, caller, ep.Capabilities, hash, expected)
 	} else {
 		input.Source = "prestateTracer"
@@ -202,6 +207,26 @@ func (c *TraceInputCollector) collectBlock(ctx context.Context, chain pgtype.Num
 		err = caller.CallContext(ctx, &raw, debugTraceBlockByHashMethod, hash, ethrpc.PrestateOptions(row.Kind != fullPrestateKind))
 		if len(raw) > DefaultStateDiffLimits().MaxBlockPayloadBytes {
 			return input, Permanent(errors.New("state_diff_payload_limit"))
+		}
+		if err == nil {
+			// A successful HTTP response may still contain per-transaction
+			// errors. Retain only a stable diagnostic for these replies.
+			items, decodeErr := decodeBlockTraceResults(raw, expected)
+			if decodeErr != nil {
+				return input, Permanent(decodeErr)
+			}
+			for i, item := range items {
+				if item.err != nil {
+					failure := item.err
+					if !traceCapabilityUnavailable(failure) {
+						failure = Permanent(failure)
+					}
+					return input, withStageDiagnostic(failure, StageDiagnostic{
+						Code: "state_diff_transaction_failed", Phase: "rpc",
+						TransactionHash: expected[i], TransactionIndex: uint64(i), HasTransaction: true,
+					})
+				}
+			}
 		}
 	}
 	if err != nil {
@@ -274,7 +299,7 @@ func loadTraceInput(ctx context.Context, db dbaccess.Database, job Job, kind str
 	key := dbgen.BlockInputReadParams{ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:], Kind: kind}
 	row, err := q.BlockInputRead(ctx, key)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && row.ErrorCode != "" && generation > row.Generation:
+	case errors.Is(err, pgx.ErrNoRows), err == nil && generation > row.Generation && (row.ErrorCode != "" || job.Stage == StateDiffStage):
 		err = q.BlockInputSubmit(ctx, dbgen.BlockInputSubmitParams{ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:], Kind: key.Kind, Generation: generation})
 		if err != nil {
 			return nil, err

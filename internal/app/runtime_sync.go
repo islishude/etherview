@@ -108,7 +108,10 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 		return err
 	}
 	if err := componentRegistry.Register(components.RoleSync, "11-balance-acquisition", func() (components.Service, error) {
-		return &state.BalanceCollector{Store: state.PostgresNativeBalances{DB: db, ChainID: chainID}, Pool: rpcBuild.Pool, Timeout: cfg.RPC.RequestTimeout, Logger: logger}, nil
+		return &state.BalanceCollector{
+			Store: state.PostgresNativeBalances{DB: db, ChainID: chainID}, Pool: rpcBuild.Pool,
+			Timeout: cfg.RPC.RequestTimeout, Logger: logger, BalanceConflict: registry.RecordNativeBalanceConflict,
+		}, nil
 	}); err != nil {
 		return err
 	}

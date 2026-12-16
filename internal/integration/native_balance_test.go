@@ -4,10 +4,15 @@ package integration_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"math/big"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -50,6 +55,25 @@ func (s *balanceRPC) GetBlockAccessListRaw(_ context.Context, hash common.Hash) 
 }
 
 func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
+	const restartSchema = "ETHERVIEW_TEST_BALANCE_RESTART_SCHEMA"
+	if schema := os.Getenv(restartSchema); schema != "" {
+		cfg, err := pgxpool.ParseConfig(os.Getenv(testDatabaseEnvironment))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ConnConfig.RuntimeParams["search_path"] = schema
+		restarted, err := pgxpool.NewWithConfig(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restarted.Close()
+		queue, err := enrich.NewPostgresJobQueue(restarted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		processOne(t, t.Context(), balanceTestWorker(t, restarted, queue, false))
+		return
+	}
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
 	repository, _ := store.NewPostgresRepository(db)
@@ -158,7 +182,35 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM browsing_blocks WHERE stage='native_balance' AND complete`, 0)
 	read(one, address, "")
-	publish(one, "one")
+	enqueue(one, "one")
+	process()
+	if found, err := collector.CollectOne(ctx); err != nil || !found {
+		t.Fatalf("collect before restart: %v, %v", found, err)
+	}
+	body := service.bodies[one.Block.Hash()]
+	// Inspect handoff, input and job payloads for the complete RLP body in
+	// either JSON encoding. The child receives only the schema and database.
+	rawHex, rawBase64 := hex.EncodeToString(body), base64.StdEncoding.EncodeToString(body)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions
+     WHERE code='ready' AND observations=$1 AND octet_length(observations)=52`, 1, append(address.Bytes(), make([]byte, 32)...))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM (
+      SELECT to_jsonb(j)::text AS data FROM durable_jobs j
+      UNION ALL SELECT to_jsonb(b)::text FROM block_inputs b
+      UNION ALL SELECT to_jsonb(a)::text FROM bal_acquisitions a
+      UNION ALL SELECT to_jsonb(s)::text FROM stage_state_inputs s
+      UNION ALL SELECT to_jsonb(a)::text FROM account_inputs a
+    ) inputs WHERE strpos(data,$1)>0 OR strpos(data,$2)>0`, 0, rawHex, rawBase64)
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(ctx, binary, "-test.run=^TestNativeBalancePublicationCoverageReplayAndReorg$")
+	child.Env = append(os.Environ(), restartSchema+"="+db.Config().ConnConfig.RuntimeParams["search_path"])
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("restart: %v %s", err, output)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions`, 0)
 	read(one, address, "0")
 	read(three, address, "")
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE indexed_generation IS NOT NULL`, 1)
@@ -171,9 +223,6 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(three, unknown, "0")
-	if err := cache.Save(ctx, ref(one), map[common.Address]string{address: "99"}); !errors.Is(err, state.ErrNativeBalanceIntegrity) {
-		t.Fatalf("conflict=%v", err)
-	}
 	for _, statement := range []string{
 		`UPDATE native_balance_observations SET balance=1 WHERE balance=0`,
 	} {
@@ -297,9 +346,32 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	read(replacement, address, "")
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{one, two, three}, "balance reattach")
 	read(one, address, "")
-	publish(one, "reattach-one")
-	publish(two, "reattach-two")
-	publish(three, "reattach-three")
+	dispatcher, err := enrich.NewOutboxDispatcher(db, queue, enrich.OutboxDispatcherOptions{Stages: []enrich.StageID{enrich.NativeBalanceStage}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 12 {
+		dispatch, err := dispatcher.DispatchOne(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dispatch.State == enrich.OutboxIdle {
+			break
+		}
+		if dispatch.State != enrich.OutboxPublished {
+			t.Fatalf("reattach dispatch: %+v", dispatch)
+		}
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM transactional_outbox WHERE topic='core.block.canonical' AND generation>1 AND published_at IS NOT NULL`, 3)
+	read(one, address, "")
+	for range 6 {
+		process()
+		if _, err := collector.CollectOne(ctx); err != nil {
+			t.Fatal(err)
+		}
+		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE job_generation>1`, 3)
 	read(three, address, "0")
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM pg_class WHERE relname IN ('native_balance_blocks','native_balance_changes') AND relnamespace=current_schema()::regnamespace`, 0)

@@ -19,6 +19,8 @@ solely for the independent comparisons. The indexer never needs them.
 | -------- | -------------------------------------------------------------------- | --------------------------- |
 | 1004     | `0x3aa173397b610df7f96ad29f76a3868890b5d6ac09fdf139bd5a7a57360f89c2` | Reward reference            |
 | 1005     | `0x2ea79610a03aac625168b914446b9d069b48985a1a43a5d9b1d4f034a5b26d4b` | Miner and uncle             |
+| 1009     | `0x80b2105c40a693d5dbd4b23fbe5ae02dbbd4c19c5e905b7205e9ae262fd424b6` | Overlap reference           |
+| 1010     | `0x1c0e469dea30b15ac9eb59e3eca5dd590eb57c33dfdbcd17856242907ad6a673` | Miner also paid for uncle   |
 | 1919999  | `0xa218e2c611f21232d857e3c8cecdcdf1f65f25a4477f98f6f47e4063807f2308` | DAO membership              |
 | 1920000  | `0x4985f5ca3d2afbec36529aa96f74de3cc10a2a4a6c44f2157a57d2c6059a11bb` | DAO transition              |
 | 15537393 | `0x55b11b918355b1ef9c5db810302ebad0bf2544255b530cdce90674d5887bb286` | Last PoW block              |
@@ -37,6 +39,14 @@ includes the authenticated block and uncle headers and the two end values.
 | -------------------------------------------- | ---------------------: | ---------------------: | ------------------: |
 | `0xbb7b8287f3f0a933474a79eae42cbca977791171` | 2224062500000000000000 | 2229218750000000000000 | 5156250000000000000 |
 | `0x1b7047b4338acf65be94c1a3e8c5c9338ad7d67c` |  575312500000000000000 |  579062500000000000000 | 3750000000000000000 |
+
+In the [overlapping beneficiary fixture](../../internal/integration/testdata/mainnet-pow-1010.json)
+the miner and the beneficiary of the uncle at height 1008 are both
+`0xbb7b8287f3f0a933474a79eae42cbca977791171`. The independent exact
+balance rose from 2239375000000000000000 Wei at 1009 to
+2248281250000000000000 Wei at 1010. `TestNativeBalanceOverlappingPoWRewards`
+checks one exact input and one published member. A competing RPC observation
+after acquisition instead yields quarantine and no effective publication.
 
 For [EIP-779](https://eips.ethereum.org/EIPS/eip-779), the sample included every
 address in go-ethereum v1.17.11 `params.DAODrainList()` and the refund contract

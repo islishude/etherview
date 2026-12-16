@@ -68,6 +68,16 @@ func Open(ctx context.Context, db dbaccess.Database, chain, height pgtype.Numeri
 	return &Session{q: q, group: group, hash: hash}, nil
 }
 
+// OpenBalance binds the exact-input group to a live balance owner. Its SQL
+// fence serializes creation with replay and generation cleanup.
+func OpenBalance(ctx context.Context, q *dbgen.Queries, hash common.Hash, jobID, generation int64, token string) (*Session, error) {
+	group, err := q.BalanceStateInputGroup(ctx, jobID, generation, token)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{q: q, group: group, hash: hash}, nil
+}
+
 // Err reports an incomplete input even when an optional probe swallowed its error.
 // The caller checks it before committing any projection or checkpoint.
 func (s *Session) Err() error {

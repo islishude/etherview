@@ -53,3 +53,17 @@ SELECT id FROM state_input_groups WHERE chain_id=$1 AND block_number=$2 AND bloc
 -- name: StageInputRetry :exec
 UPDATE stage_state_inputs SET lease_until=clock_timestamp()+interval '1 second'
 WHERE id=$1 AND lease_generation=$2 AND outcome='' AND lease_until>clock_timestamp();
+
+-- name: BalanceStateInputGroup :one
+-- A stale worker cannot recreate an already retired input group.
+INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer)
+SELECT j.chain_id,(j.payload->>'block_number')::numeric,decode(substr(j.payload->>'block_hash',3),'hex'),
+       'native_balance@2/' || j.leased_generation::text
+FROM durable_jobs j WHERE j.id=sqlc.arg(job_id)::bigint
+  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
+  AND j.status='leased' AND j.requested_generation=sqlc.arg(generation)::bigint
+  AND j.leased_generation=j.requested_generation AND j.lease_token=sqlc.arg(token)::text
+  AND j.lease_expires_at>clock_timestamp()
+FOR SHARE OF j
+ON CONFLICT(chain_id,block_hash,consumer) DO UPDATE SET consumer=EXCLUDED.consumer
+RETURNING id;

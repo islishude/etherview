@@ -234,6 +234,14 @@ func (registry *Registry) RecordHTTPPanic(method, route string) {
 	registry.incrementPair(registry.httpPanics, boundedMethod(method), boundedRoute(route))
 }
 
+func validNativeBalanceSource(source string) bool {
+	switch source {
+	case "bal", "state_diff", "protocol_only":
+		return true
+	}
+	return false
+}
+
 // ObserveNativeBalanceCommit runs after the publication transaction. An
 // installation and its refresh are separate events for replay generations.
 func (registry *Registry) ObserveNativeBalanceCommit(generation uint64, source, outcome string) {
@@ -241,12 +249,10 @@ func (registry *Registry) ObserveNativeBalanceCommit(generation uint64, source, 
 	defer registry.mu.Unlock()
 	switch outcome {
 	case "indexed":
-		switch source {
-		case "bal", "state_diff", "protocol_only":
-			registry.balancePublications[source]++
-		default:
+		if !validNativeBalanceSource(source) {
 			return
 		}
+		registry.balancePublications[source]++
 	case "integrity_conflict":
 		registry.balanceConflicts++
 	case "verified_existing", "unavailable", "failed":
@@ -256,6 +262,14 @@ func (registry *Registry) ObserveNativeBalanceCommit(generation uint64, source, 
 	if generation > 1 {
 		registry.balanceRefresh[outcome]++
 	}
+}
+
+// RecordNativeBalanceConflict counts a committed disagreement discovered by
+// a late Sync read. This transaction is independent of any refresh attempt.
+func (registry *Registry) RecordNativeBalanceConflict() {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	registry.balanceConflicts++
 }
 
 // ObserveNativeBalanceHistory counts one completed request, including proof

@@ -30,6 +30,7 @@ var (
 )
 
 const (
+	NativeBalanceRepairReplay    = "native-balance-repair"
 	NativeBalanceMissingReplay   = "native-balance-missing"
 	DefaultJobKind               = "enrichment"
 	DefaultEnrichmentMaxAttempts = uint32(10)
@@ -95,6 +96,19 @@ func (queue *PostgresJobQueue) Enqueue(ctx context.Context, request EnqueueReque
 	result, err := queue.enqueueTx(ctx, tx, request)
 	if err != nil {
 		return EnqueueResult{}, err
+	}
+	if result.Created && request.Replay.Kind == NativeBalanceMissingReplay {
+		// Two exact RPC writers may already have disputed this block before
+		// its first index job. Roll back the tentative insert under the
+		// canonical lock held by enqueueTx, without creating a repair grant.
+		var chain pgtype.Numeric
+		if err := chain.Scan(request.ChainID); err != nil {
+			return EnqueueResult{}, err
+		}
+		missing, err := dbgen.New(tx).NativeBalanceMissing(ctx, chain, dbaccess.NumericFromUint64(request.BlockNumber), request.BlockHash[:])
+		if err != nil || !missing {
+			return EnqueueResult{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return EnqueueResult{}, fmt.Errorf("commit enqueue enrichment job: %w", err)
@@ -272,7 +286,7 @@ func requestJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, source Repla
 	if locked.ChainID != target.ChainID || locked.Stage != target.Stage || locked.BlockHash != target.BlockHash || locked.BlockNumber != target.BlockNumber {
 		return false, errors.New("enrichment replay target identity changed")
 	}
-	if source.Kind == NativeBalanceMissingReplay {
+	if source.Kind == NativeBalanceMissingReplay || source.Kind == NativeBalanceRepairReplay {
 		// Recheck under both locks. Active jobs already own this work.
 		if status == "leased" || status == "queued" {
 			return false, nil
@@ -280,6 +294,13 @@ func requestJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, source Repla
 		canonical, err := lockCanonicalBlock(ctx, tx, locked)
 		if err != nil || !canonical {
 			return false, err
+		}
+		if source.Kind == NativeBalanceRepairReplay {
+			replayed, err := requestLockedJobReplayTx(ctx, tx, locked, status, source, StageID{})
+			if err != nil || !replayed {
+				return false, err
+			}
+			return true, dbgen.New(tx).NativeBalanceAuthorizeRepair(ctx, id)
 		}
 		var chain pgtype.Numeric
 		if err := chain.Scan(locked.ChainID); err != nil {
@@ -378,6 +399,7 @@ func clearStageReplayStateFromTx(ctx context.Context, tx pgx.Tx, job Job, origin
 		return err
 	}
 	var resultJobID, resultGeneration pgtype.Int8
+	var hadExecutions bool
 	err = func() error {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(job.ChainID); err != nil {
@@ -390,6 +412,7 @@ func clearStageReplayStateFromTx(ctx context.Context, tx pgx.Tx, job Job, origin
 		if err != nil {
 			return err
 		}
+		hadExecutions = queryRow.HasExecutions
 		var resultValue0 pgtype.Int8
 		if queryRow.DurableJobID != nil {
 			resultValue0 = pgtype.Int8{Int64: *queryRow.DurableJobID, Valid: true}
@@ -505,14 +528,14 @@ func clearStageReplayStateFromTx(ctx context.Context, tx pgx.Tx, job Job, origin
 	if job.Stage == TraceStage && (origin == StateDiffStage || !hadResult) {
 		return nil
 	}
-	return requestInvalidatedEvidenceDependentsTx(ctx, tx, job)
+	return requestInvalidatedEvidenceDependentsTx(ctx, tx, job, hadExecutions)
 }
 
 // requestInvalidatedEvidenceDependentsTx withdraws downstream publications in
 // the same transaction that withdraws an evidence-producing stage generation.
 // State Diff and Trace each supply independent Proxy and ABI evidence.
 // The job, generation and event identify one replay per consumer.
-func requestInvalidatedEvidenceDependentsTx(ctx context.Context, tx pgx.Tx, source Job) error {
+func requestInvalidatedEvidenceDependentsTx(ctx context.Context, tx pgx.Tx, source Job, hadExecutions bool) error {
 	var dependents []StageID
 	switch source.Stage {
 	case ConsensusStage:
@@ -521,7 +544,12 @@ func requestInvalidatedEvidenceDependentsTx(ctx context.Context, tx pgx.Tx, sour
 		if err := withdrawBalanceDependency(ctx, tx, source); err != nil {
 			return err
 		}
-		dependents = []StageID{TraceStage, ProxyStage, ABIStage}
+		// Trace consumes execution identities only. Withdrawing an empty
+		// State Diff must preserve a valid trace even after Trace is disabled.
+		if hadExecutions {
+			dependents = append(dependents, TraceStage)
+		}
+		dependents = append(dependents, ProxyStage, ABIStage)
 	case TraceStage:
 		dependents = []StageID{ProxyStage, ABIStage}
 	default:
@@ -659,9 +687,9 @@ func (queue *PostgresJobQueue) enqueueTx(ctx context.Context, tx pgx.Tx, request
 		return EnqueueResult{}, fmt.Errorf("enqueue enrichment job: %w", scanErr)
 	}
 	replayed := false
-	if created && request.Replay.Kind == NativeBalanceMissingReplay {
-		// Both installations and conflicts reference a prior durable job.
-		// A new identity can only race a canonical switch.
+	if created && (request.Replay.Kind == NativeBalanceMissingReplay || request.Replay.Kind == NativeBalanceRepairReplay) {
+		// Fence both the first missing-only check and a first repair grant
+		// against a concurrent canonical switch or independent exact writer.
 		canonical, err := lockCanonicalBlock(ctx, tx, job)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -678,6 +706,11 @@ func (queue *PostgresJobQueue) enqueueTx(ctx context.Context, tx pgx.Tx, request
 		inserted, insertErr := dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{JobID: jobID, SourceKind: request.Replay.Kind, SourceKey: request.Replay.Key, RequestedGeneration: generation})
 		if insertErr != nil {
 			return EnqueueResult{}, fmt.Errorf("record initial enrichment replay source: %w", insertErr)
+		}
+		if request.Replay.Kind == NativeBalanceRepairReplay {
+			if err := dbgen.New(tx).NativeBalanceAuthorizeRepair(ctx, jobID); err != nil {
+				return EnqueueResult{}, err
+			}
 		}
 		if err := requireSingleUpdate(inserted, "record initial enrichment replay source"); err != nil {
 			return EnqueueResult{}, err
@@ -713,7 +746,7 @@ func validateEnqueueRequest(request EnqueueRequest) error {
 	if len(request.Payload) > 0 && !json.Valid(request.Payload) {
 		return errors.New("enrichment job payload is not valid JSON")
 	}
-	if request.Replay.Kind == NativeBalanceMissingReplay && request.Stage != NativeBalanceStage {
+	if (request.Replay.Kind == NativeBalanceMissingReplay || request.Replay.Kind == NativeBalanceRepairReplay) && request.Stage != NativeBalanceStage {
 		return errors.New("missing-only replay requires native balance")
 	}
 	if err := request.Replay.Validate(); err != nil {
@@ -934,7 +967,7 @@ func (queue *PostgresJobQueue) terminalizeOneExhausted(
 	if err := requireSingleUpdate(updated, "terminalize exhausted enrichment job"); err != nil {
 		return false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(ctx); err != nil && (job.Stage != NativeBalanceStage || !queue.confirmBalanceOutcome(ctx, identity, false, string(result.State), reason)) {
 		return false, fmt.Errorf("commit exhausted enrichment job: %w", err)
 	}
 	queue.observeBalanceCommit(job, result)
@@ -1069,7 +1102,7 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 			return err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(ctx); err != nil && (lease.Job.Stage != NativeBalanceStage || !queue.confirmBalanceOutcome(ctx, identity, replayPending, string(stageResult.State), stageResult.Error)) {
 		return fmt.Errorf("commit finished enrichment job: %w", err)
 	}
 	if !replayPending {
@@ -1158,7 +1191,7 @@ func (queue *PostgresJobQueue) retryOnce(ctx context.Context, lease Lease, retry
 	} else if status != "queued" {
 		return fmt.Errorf("retry enrichment job returned invalid status %q", status)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(ctx); err != nil && (lease.Job.Stage != NativeBalanceStage || (!replayPending && status != "failed") || !queue.confirmBalanceOutcome(ctx, identity, replayPending, string(ResultFailed), retry.Reason)) {
 		return fmt.Errorf("commit enrichment job retry: %w", err)
 	}
 	if !replayPending && status == "failed" {

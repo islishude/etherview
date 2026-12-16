@@ -150,21 +150,30 @@ retains its release security, capacity, recovery and other existing gates.
 
 ### Historical native balances, 2026-12-17
 
-P40-T37 (E01–E17). `make openapi-check`, `pnpm --dir web exec tsc -b`,
-`go test ./internal/httpapi ./internal/query ./internal/state` and the
-PostgreSQL 19 race tests `TestHistoricalNativeBalanceOfflineProofs` and
-`TestHistoricalNativeBalancePartitionPlan` passed. The first runs with
-SELECT-only privileges, exercises both selectors, Genesis, unseen accounts,
-exact zero and maximum Wei, three serving sources, missing and disputed
-evidence and a mid-read reorg. The second probes 19,999 observations across
-two partitions. Both heights used the address index and the coverage PK.
-`TestHistoricalBalanceSelectorsAndMetrics` covers malformed and duplicate
-selectors and controlled outcomes. The Anvil production tests compared
-pre-recorded reference balances by number and hash with execution paused in
-both layouts. A queued State Diff job alone cannot turn a gap into
-`not_ready`. The two `TestGenesisStateImport*` regressions passed under
-`-race` with a status event on completion and no event on rollback.
-P30-T161 records production sample scope separately.
+**P40-T37 / M5.** Reproduce E01–E17 with `make openapi-check`,
+`pnpm --dir web exec tsc -b`, `go test ./internal/httpapi ./internal/query ./internal/state`
+and the PostgreSQL [commands in P20](P20-enrichment.md#native-balances-2026-12-17).
+
+- E01–E09. `TestHistoricalNativeBalanceOfflineProofs` used SELECT-only
+  permissions for allocated and unseen accounts, missing Genesis, incorrect
+  root and chain Genesis hash, and verified zero. It exercised exact values
+  across earlier gaps, uninterrupted carry-forward, recovery for one address
+  and independent RPC evidence without block coverage. All three sources
+  contributed to the covered range.
+- E10–E15. The same test and `TestHistoricalBalanceSelectorsAndMetrics`
+  checked selector identity, malformed and duplicate input, orphan and
+  unknown blocks, maximum uint256 strings, snapshot isolation during a
+  reorg and typed unavailable responses. A queued State Diff job alone
+  did not turn a gap into `not_ready`. `TestNativeBalanceSummaryAndCoreRepairRespectQuarantine`
+  verified that cached nonce and code cannot return a withdrawn balance.
+  The two `TestGenesisStateImport*` cases checked status events on commit
+  and silence after rollback.
+- E16–E17. The [Reth comparison](../reviews/native-balance-offline.json)
+  matched every number and hash response with RPC disconnected. No
+  acquisition or balance mutation occurred. PostgreSQL hit and miss tests
+  used a SELECT-only role. `TestHistoricalNativeBalancePartitionPlan` probed
+  19,999 observations across two partitions and found the address index and
+  coverage primary key at both heights.
 
 P40-T01/P40-T02/P40-T03/P40-T04/P40-T05/P40-T06/P40-T07/P40-T08/
 P40-T09/P40-T10/P40-T12/P40-T15/P40-T17 passed generated-contract,

@@ -24,6 +24,7 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/jsonstrict"
 )
 
 var (
@@ -522,6 +523,9 @@ func decodeTransactionPrestate(
 	if len(raw) > limits.MaxPayloadBytes {
 		return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
 	}
+	if err := jsonstrict.Validate(raw, jsonstrict.Limits{MaxNodes: len(raw)}); err != nil {
+		return nil, normalizedStateDiffCounts{}, errors.New("invalid complete prestate JSON")
+	}
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &wire); err != nil || wire == nil {
 		return nil, normalizedStateDiffCounts{}, errors.New("invalid complete prestate JSON")
@@ -737,6 +741,11 @@ type normalizedStateDiffCounts struct {
 func normalizeStateDiff(raw json.RawMessage, limits StateDiffLimits) ([]stateChange, normalizedStateDiffCounts, error) {
 	if len(raw) > limits.MaxPayloadBytes {
 		return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
+	}
+	// Decoding into maps alone loses duplicate accounts or balances. The
+	// byte budget already bounds nodes, including legitimate large slot sets.
+	if err := jsonstrict.Validate(raw, jsonstrict.Limits{MaxNodes: len(raw)}); err != nil {
+		return nil, normalizedStateDiffCounts{}, errors.New("invalid state difference JSON")
 	}
 	var wire stateDiffWire
 	if err := json.Unmarshal(raw, &wire); err != nil {

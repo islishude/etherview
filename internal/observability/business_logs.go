@@ -570,8 +570,7 @@ func boundedEnrichmentSummary(stage string, details map[string]string) []slog.At
 		case "indexed", "verified_existing", "integrity_conflict", "stale_canonical_skipped", "genesis":
 			attributes = append(attributes, slog.String("outcome", value))
 		}
-		switch source := details["source"]; source {
-		case "bal", "state_diff", "protocol_only":
+		if source := details["source"]; validNativeBalanceSource(source) {
 			attributes = append(attributes, slog.String("source", source))
 		}
 		for _, key := range []string{"addresses", "retained_generation", "state_diff_generation"} {

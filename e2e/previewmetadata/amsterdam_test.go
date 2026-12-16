@@ -176,6 +176,14 @@ func (h *harness) assertAmsterdamMonolith(ctx context.Context) {
 	if _, err := h.project.Run(ctx, "stop", "sync", "enrich", "trace", "metadata", "maintenance", "verification"); err != nil {
 		h.t.Fatal(err)
 	}
+	h.project.Files = append(h.project.Files, h.monolithConfig())
+	if _, err := h.project.Run(ctx, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "180", "api"); err != nil {
+		h.t.Fatal(err)
+	}
+	h.assertPreviewRepair(ctx, h.assertAmsterdam(ctx, "0x1235"))
+}
+
+func (h *harness) monolithConfig() string {
 	override := filepath.Join(h.artifacts, "amsterdam-monolith.yaml")
 	config := `services:
   api:
@@ -198,9 +206,5 @@ func (h *harness) assertAmsterdamMonolith(ctx context.Context) {
 	if err := os.WriteFile(override, []byte(config), 0600); err != nil {
 		h.t.Fatal(err)
 	}
-	h.project.Files = append(h.project.Files, override)
-	if _, err := h.project.Run(ctx, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "180", "api"); err != nil {
-		h.t.Fatal(err)
-	}
-	h.assertPreviewRepair(ctx, h.assertAmsterdam(ctx, "0x1235"))
+	return override
 }

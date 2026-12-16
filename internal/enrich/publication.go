@@ -104,6 +104,13 @@ func (queue *PostgresJobQueue) publishSuccess(
 	if err := lockPublicationJobTx(ctx, tx, identity.jobID); err != nil {
 		return StageResult{}, err
 	}
+	// The first Diff job can appear after a balance publisher's peer lookup.
+	// Join the balance fence before taking any canonical or output row locks.
+	if lease.Job.Stage == StateDiffStage {
+		if err := lockBalancePeer(ctx, tx, lease.Job, NativeBalanceStage); err != nil {
+			return StageResult{}, err
+		}
+	}
 	if err := dbgen.New(tx).EnrichSavepointStageOutput(ctx); err != nil {
 		return StageResult{}, fmt.Errorf("create atomic stage output savepoint: %w", err)
 	}
@@ -161,10 +168,7 @@ func (queue *PostgresJobQueue) publishSuccess(
 		}
 		if err := tx.Commit(ctx); err != nil {
 			if conflict {
-				check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-				defer cancel()
-				confirmed, _ := dbgen.New(queue.db).NativeBalanceConfirmedConflict(check, identity.jobID, identity.generation)
-				if !confirmed {
+				if !queue.confirmBalanceOutcome(ctx, identity, false, string(result.State), result.Error) {
 					return StageResult{}, fmt.Errorf("commit balance quarantine: %w", err)
 				}
 			} else if !queue.confirmPublishedSuccess(ctx, identity) {
@@ -396,5 +400,16 @@ func (queue *PostgresJobQueue) confirmSupersededPublication(ctx context.Context,
 		confirmed = queryRow
 		return nil
 	}()
+	return err == nil && confirmed
+}
+
+func (queue *PostgresJobQueue) confirmBalanceOutcome(ctx context.Context, id durablePublicationIdentity, superseded bool, state, reason string) bool {
+	if superseded {
+		return queue.confirmSupersededPublication(ctx, id)
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	confirmed, err := dbgen.New(queue.db).NativeBalanceConfirmedTerminal(check, dbgen.NativeBalanceConfirmedTerminalParams{
+		JobID: id.jobID, JobGeneration: id.generation, State: state, Reason: reason})
 	return err == nil && confirmed
 }

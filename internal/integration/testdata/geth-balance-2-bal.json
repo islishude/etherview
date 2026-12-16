@@ -1,0 +1,93 @@
+[
+  {
+    "address": "0x00000961ef480eb55e80d19ad83579a64c007002",
+    "storageReads": [
+      "0x0",
+      "0x1",
+      "0x2",
+      "0x3"
+    ]
+  },
+  {
+    "address": "0x000064d678505ad48f8ccb093bc65613800e8282",
+    "storageReads": [
+      "0x0",
+      "0x1",
+      "0x2",
+      "0x3"
+    ]
+  },
+  {
+    "address": "0x0000bbddc7ce488642fb579f8b00f3a590007251",
+    "storageReads": [
+      "0x0",
+      "0x1",
+      "0x2",
+      "0x3"
+    ]
+  },
+  {
+    "address": "0x0000bff46984e3725691fa540a8c7589300d8282",
+    "storageReads": [
+      "0x0",
+      "0x1",
+      "0x2",
+      "0x3"
+    ]
+  },
+  {
+    "address": "0x0000f90827f1c53a10cb7a02335b175320002935",
+    "storageChanges": [
+      {
+        "key": "0x1",
+        "changes": [
+          {
+            "index": "0x0",
+            "value": "0xeadaba171016614480731001c134de4f1189be50941ced5d7e96846f3a4bb736"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "address": "0x000f3df6d732807ef1319fb7b8bb8522d0beac02",
+    "storageChanges": [
+      {
+        "key": "0x1fd3",
+        "changes": [
+          {
+            "index": "0x0",
+            "value": "0x6b2306a1"
+          }
+        ]
+      }
+    ],
+    "storageReads": [
+      "0x3fd2"
+    ]
+  },
+  {
+    "address": "0x1042bfbf1830e7d164c38c7df88688fc613a0909",
+    "balanceChanges": [
+      {
+        "index": "0x1",
+        "value": "0x12345"
+      }
+    ]
+  },
+  {
+    "address": "0x71562b71999873db5b286df957af199ec94617f7",
+    "balanceChanges": [
+      {
+        "index": "0x1",
+        "value": "0xfffffffffffffffffffffffffffffffffffffffffffffffffffed45f814a79ca"
+      }
+    ],
+    "nonceChanges": [
+      {
+        "index": "0x1",
+        "value": "0x2"
+      }
+    ]
+  }
+]

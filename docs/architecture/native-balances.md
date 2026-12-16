@@ -45,7 +45,9 @@ publications. Both layouts use identical persistence, enabled claim filters,
 manifest, NATS wake subscriptions, polling fallback, readiness and shutdown.
 
 State Diff completion and withdrawal reach Native Balance, Trace, Proxy and
-ABI directly. Only affected consumers replay. Trace still supplies its own
+ABI directly. Trace is replayed for execution identity changes. Withdrawing
+a State Diff with no execution identities preserves the existing call tree,
+including when Trace is disabled. Trace still supplies its own
 evidence to Proxy and ABI. Deduplicate repeated paths by origin job, generation
 and event. With Trace off, State Diff must still update code, proxy slot and
 execution identity consumers. Proxy history still needs both required sources
@@ -90,7 +92,8 @@ flowchart TD
    `eth_getBlockAccessList` only for method-not-found. Try healthy alternatives
    for missing bodies or transport failures at the same hash. Bound retries.
    Pruning, unsupported methods and exhausted transport retries allow fallback.
-   Invalid encoding, protocol violations and commitment mismatch fail explicitly.
+   Invalid JSON-RPC envelopes, mismatched response IDs, over-budget bodies,
+   invalid encoding, protocol violations and commitment mismatch fail explicitly.
    Verify the entire list before projection. Use each nonempty balance list's
    last post-balance, including post-execution changes. Never add rewards or
    withdrawals again. A valid empty BAL proves an empty set.
@@ -116,7 +119,12 @@ charging the failure budget. Retain this generation's BAL outcome. Wake on
 completion with bounded polling fallback. Missing unscheduled inputs with no
 producer, disabled acquisition with no evidence and terminal unavailability
 must not wait forever. Report dependency failure separately from unavailability.
-A later successful publication wakes affected missing balances. An effective BAL
+A later successful publication wakes affected missing balances.
+A State Diff reindex gets new primary and supplemental inputs for the new
+generation. Sync checks the ordered transaction identities and errors before
+retaining the response. Enrich rejects duplicate JSON keys and ambiguous
+account evidence. Successful earlier acquisition alone cannot justify
+reusing a rejected payload or pinning the repair to the old endpoint. An effective BAL
 publication has no ongoing dependency on State Diff.
 
 ### Protocol changes and exact reads
@@ -144,6 +152,11 @@ the address set. Use one endpoint per group, `eth_getBalance` with
 missing are distinct). No height or latest fallback. Enrich submits missing
 inputs, releases its lease and holds no snapshot during RPC. Retain successful
 independent observations as `rpc_exact`. The history API cannot enqueue work.
+Resume every submitted exact request for the current generation, including
+when an independent query populated an observation during the wait. Compare
+both values while holding the publication lock. Group creation requires an
+unexpired matching lease. Replay retires a queued generation's group and its
+requests together and excludes the live lease until handoff.
 
 ## PostgreSQL schema
 
@@ -157,7 +170,7 @@ Keep the header commitment in Core.
 ### Balance observations
 
 One row per chain, block and address in `native_balance_observations`.
-Both permanent balance tables use range partitions on `block_number`, a
+The observation and publication tables use range partitions on `block_number`, a
 default and initial range, and the standard partition lifecycle. Both have
 a composite FK to `blocks(chain_id, number, hash)`. All fields below are
 required unless marked nullable.
@@ -204,7 +217,8 @@ The append-only ledger proves successful publication history. FKs alone cannot
 prove current validity. Check the exact chain, number, hash, job, stage, version,
 generation, successful indexed outcome, source, matching journal, completed
 Core attachment and canonical mapping. Check the referenced State Diff against
-its **current** publication too. Keep latest attempt status in `durable_jobs`
+its **current** publication through `effective_balance_state_diffs`, shared
+by the serving view, final dependency check and recovery wake-up. Keep latest attempt status in `durable_jobs`
 and `block_stage_results`. Do not duplicate it on the pointer.
 
 ### Temporary input and control records
@@ -270,6 +284,10 @@ success. All other stages retain the [normal publication rules](publication.md).
    publication lock before the balance job lock, then canonical identity,
    then observation rows in address order. Recheck after locking. If a
    newly discovered dependency would invert the order, restart preparation.
+   The first State Diff publisher takes the balance peer lock before any
+   canonical lock, including when the balance worker began before the Diff
+   job existed. Replay uses a non-key-changing job row lock so that a late
+   writer can still record a conflict referencing that identity.
    Upstream invalidation uses the same order. Preserve independent heartbeats.
 3. Under the lease and output savepoint recheck requested, claimed and leased
    generations, token, expiry, Core attach generation, canonical hash, current
@@ -314,6 +332,35 @@ disputed value leaves the block quarantined. If another repair identifies a new 
 existing set and consume the repair authorization. The ledger retains the original
 failure and, when present, the disputed generation after repair.
 
+A withdrawn, index-only observation can be retired and reconstructed in
+the explicitly authorized repair transaction. Record the retired identity
+and value for audit. Never change the value in place, retire a current
+publication or discard an independent RPC proof. Roll back retirement
+with the candidate on any failure. A Core refresh at the same block hash
+preserves quarantine and independent evidence. Resuming a maintenance
+request cannot authorize another generation for the same job. Key the
+maintenance replay by job, kind and request ID. An ordinary operator reindex
+can also retire a withdrawn index-only value when the previous dependency
+was invalidated before any conflict was recorded.
+
+`native_balance_retirements` records the job, retired generation, repair
+generation, address and prior Wei amount for each correction. Both generations
+reference the immutable publication ledger. Only the new FK is deferred until
+the repair commits. Retired rows cannot supply observations or coverage.
+
+**Late exact reads.** A conflicting RPC writer holds the canonical mapping
+exclusively until withdrawal and quarantine commit. The conflict references
+the withdrawn generation, when present. Two independent reads can disagree
+before the first publication, so the original job and generation are nullable.
+For an indexed-only value the first contradictory exact amount and endpoint
+are retained in `native_balance_conflicts.late_exact`, keyed by address.
+The next authorized candidate must independently prove that amount before
+the index-only value can be retired and the matching RPC proof promoted.
+An existing independent proof remains immutable. The original waiter and
+subsequent requests report the conflict. Repeated reads do not renew a
+repair grant. Never add an unchanged account to the changed set to force a
+repair. Missing disputed evidence keeps the block quarantined.
+
 **Coverage.** Keep `browsing_blocks` and `browsing_coverage` on stage
 `native_balance` version 2 with empty configuration digest. Recompute from
 effective identity, including pointer changes, journal changes, upstream
@@ -347,7 +394,9 @@ Return the exact number and hash from that snapshot. Expose no job IDs,
 endpoint details or nested errors. The historical reader has no RPC pool,
 acquisition submitter or cache writer. A miss cannot generate work. Latest
 balance paths retain their existing exact RPC fallback after the shared local
-lookup. Batch history, charts and Etherscan `balancehistory` are outside V2.
+lookup. The account summary cache stores nonce and code separately from
+balance. Every summary resolves the current proof for its exact canonical
+hash, including after a cache hit. Batch history, charts and Etherscan `balancehistory` are outside V2.
 
 1. Find the most recent canonical observation B at or before H with matching
    effective index membership or undisputed `rpc_exact` evidence. An independent
@@ -408,7 +457,10 @@ to operators. Never derive coverage from the latest attempt or highest block.
 | `etherview_native_balance_integrity_conflicts_total` | Counter per committed conflict                                                     |
 | `etherview_native_balance_history_queries_total`     | Counter per historical request by `result`                                         |
 
-Collect publication events at Enrich and query outcomes at API. Use bounded
+Collect publication events at Enrich and query outcomes at API. Sync adds
+one integrity conflict per committed exact batch with new disputes. A repeated
+dispute, rollback or deferred acquisition adds no event. Late conflicts do
+not count as refreshes. Use bounded
 source and result enums only. Never label by address, block, RPC URL or raw
 error. Coalesced waits and retries do not count as additional publications.
 

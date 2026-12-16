@@ -141,14 +141,18 @@ func (executor *Executor) Reindex(ctx context.Context, request Request) error {
 			Stage: stage, ChainID: executor.chainID,
 			BlockHash: reference.Hash, BlockNumber: number,
 		}
-		if request.OnlyMissing {
-			work.Replay = stagecontract.ReplaySource{Kind: enrich.NativeBalanceMissingReplay, Key: strconv.FormatInt(request.ID, 10)}
+		if stage == stagecontract.NativeBalance {
+			kind := enrich.NativeBalanceRepairReplay
+			if request.OnlyMissing {
+				kind = enrich.NativeBalanceMissingReplay
+			}
+			work.Replay = stagecontract.ReplaySource{Kind: kind, Key: strconv.FormatInt(request.ID, 10)}
 		}
 		result, err := executor.queue.Enqueue(ctx, work)
 		if err != nil {
 			return fmt.Errorf("reindex %s block %d: enqueue durable job: %w", stage, number, err)
 		}
-		if request.OnlyMissing || result.Created {
+		if stage == stagecontract.NativeBalance || result.Created {
 			return nil
 		}
 		if err := executor.queue.Requeue(ctx, result.Job); err != nil && !errors.Is(err, enrich.ErrJobBusy) {

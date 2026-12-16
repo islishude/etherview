@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -75,6 +78,35 @@ func TestBALHeaderGateAndMethodFallback(t *testing.T) {
 	}
 	if !reflect.DeepEqual(methods, []string{BALRawMethod, BALJSONMethod, BALJSONMethod}) {
 		t.Fatalf("methods=%v", methods)
+	}
+}
+
+func TestBALRejectsInvalidRPCEnvelope(t *testing.T) {
+	block, _ := testBALBlock(t, json.RawMessage(`[]`))
+	for name, body := range map[string]string{
+		"wrong id":  `{"jsonrpc":"2.0","id":999,"result":null}`,
+		"truncated": `{"jsonrpc":"2.0","id":1,`,
+		"oversize":  strings.Repeat(" ", 129),
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(server.Close)
+			client, err := NewClient(t.Context(), server.URL, ClientOptions{MaxResponseBytes: 128})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			pool, err := NewPool([]Endpoint{{Name: "state", Client: client, Purposes: map[Purpose]bool{PurposeState: true}}}, PoolOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fetcher := BALFetcher{Pool: pool}
+			if _, err := fetcher.Fetch(t.Context(), block); !errors.Is(err, ErrBALInvalid) {
+				t.Fatalf("invalid RPC response could fall back to State Diff: %v", err)
+			}
+		})
 	}
 }
 

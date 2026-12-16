@@ -46,7 +46,7 @@ func finishBalancePublication(ctx context.Context, q *dbgen.Queries, job Job, re
 		}
 	case state == string(ResultFailed) && result.Details["outcome"] == "integrity_conflict":
 		if err := q.NativeBalanceQuarantine(ctx, dbgen.NativeBalanceQuarantineParams{ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:],
-			JobID: id.jobID, Generation: id.generation, Reason: result.Details["reason"], DisputedAddresses: result.balanceDisputes}); err != nil {
+			JobID: &id.jobID, Generation: &id.generation, Reason: result.Details["reason"], DisputedAddresses: result.balanceDisputes}); err != nil {
 			return err
 		}
 	}

@@ -1,12 +1,8 @@
 -- name: NativeBalanceConsume :exec
-WITH inputs AS (
- SELECT id FROM state_input_groups
- WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
-  AND block_hash=sqlc.arg(block_hash) AND consumer='native_balance@2/' || sqlc.arg(generation)::bigint::text
-), cleared AS (
- DELETE FROM stage_state_inputs WHERE group_id IN (SELECT id FROM inputs)
-), released AS (
- DELETE FROM state_input_groups WHERE id IN (SELECT id FROM inputs)
+WITH released AS (
+ DELETE FROM state_input_groups WHERE chain_id=sqlc.arg(chain_id)::numeric
+ AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)
+ AND consumer='native_balance@2/' || sqlc.arg(generation)::bigint::text
 )
 DELETE FROM bal_acquisitions b WHERE b.chain_id=sqlc.arg(chain_id)::numeric
  AND b.block_number=sqlc.arg(block_number)::numeric AND b.block_hash=sqlc.arg(block_hash)
@@ -81,13 +77,15 @@ SET disputed_addresses=ARRAY(
 ), repair_generation=NULL;
 
 -- name: NativeBalanceConflict :one
-SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,disputed_addresses
+SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,disputed_addresses,late_exact
 FROM native_balance_conflicts
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash);
 
 -- name: NativeBalanceAuthorizeRepair :exec
-UPDATE native_balance_conflicts x SET repair_generation=j.requested_generation
-FROM durable_jobs j WHERE x.job_id=j.id AND j.id=sqlc.arg(job_id);
+UPDATE native_balance_conflicts x SET job_id=j.id,repair_generation=j.requested_generation
+FROM durable_jobs j WHERE j.id=sqlc.arg(job_id) AND x.chain_id=j.chain_id
+AND x.block_number=(j.payload->>'block_number')::numeric
+AND x.block_hash=decode(substr(j.payload->>'block_hash',3),'hex');
 
 -- name: NativeBalanceInvalidateDiff :execrows
 DELETE FROM native_balance_publications
@@ -101,14 +99,10 @@ WHERE j.chain_id=sqlc.arg(chain_id)::numeric AND j.kind='enrichment' AND j.stage
  AND j.payload->>'block_hash'='0x'||encode(sqlc.arg(block_hash)::bytea,'hex') AND j.status='queued';
 
 -- name: NativeBalanceReadyReplaySource :one
-SELECT l.job_id::text AS job_id, l.job_generation
-FROM current_block_stage_results d
-JOIN durable_stage_publications l ON l.job_id=d.durable_job_id AND l.job_generation=d.job_generation
- AND l.chain_id=d.chain_id AND l.block_number=d.block_number AND l.block_hash=d.block_hash
- AND l.stage=d.stage AND l.stage_version=d.stage_version AND l.state=d.state AND l.details=d.details
+SELECT d.durable_job_id::text AS job_id, d.job_generation::bigint AS job_generation
+FROM effective_balance_state_diffs d
 WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.block_hash=sqlc.arg(block_hash)
- AND d.block_number=sqlc.arg(block_number)::numeric AND d.stage='state_diff' AND d.stage_version=3
- AND d.state='complete' AND d.details->>'outcome'='complete'
+ AND d.block_number=sqlc.arg(block_number)::numeric
  AND EXISTS (
  SELECT 1 FROM durable_jobs j WHERE j.chain_id=sqlc.arg(chain_id)::numeric
  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
@@ -116,24 +110,38 @@ WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.block_hash=sqlc.arg(block_has
  AND j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
  AND NOT EXISTS (SELECT 1 FROM native_balance_publications p WHERE p.chain_id=j.chain_id
   AND p.block_number=sqlc.arg(block_number)::numeric AND p.block_hash=sqlc.arg(block_hash))
- AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.job_id=j.id)
+ AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.chain_id=d.chain_id
+  AND x.block_number=d.block_number AND x.block_hash=d.block_hash)
 );
 
 -- name: NativeBalanceDiffStillPublished :one
 SELECT EXISTS (
- SELECT 1 FROM current_block_stage_results d
- JOIN durable_stage_publications l ON l.job_id=d.durable_job_id AND l.job_generation=d.job_generation
-  AND l.chain_id=d.chain_id AND l.block_number=d.block_number AND l.block_hash=d.block_hash
-  AND l.stage=d.stage AND l.stage_version=d.stage_version AND l.state=d.state AND l.details=d.details
+ SELECT 1 FROM effective_balance_state_diffs d
  WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.block_number=sqlc.arg(block_number)::numeric
  AND d.block_hash=sqlc.arg(block_hash) AND d.durable_job_id=sqlc.arg(job_id)::bigint
- AND d.job_generation=sqlc.arg(generation)::bigint AND d.stage='state_diff' AND d.stage_version=3
- AND d.state='complete' AND d.details->>'outcome'='complete'
+ AND d.job_generation=sqlc.arg(generation)::bigint
 );
 
--- name: NativeBalanceConfirmedConflict :one
+-- name: NativeBalanceConfirmedTerminal :one
 SELECT EXISTS(SELECT 1 FROM durable_stage_publications WHERE job_id=$1 AND job_generation=$2
-  AND state='failed' AND last_error='balance_integrity_conflict');
+  AND state=sqlc.arg(state)::text AND COALESCE(last_error,'')=sqlc.arg(reason)::text);
+
+-- name: NativeBalanceExplicitRepair :one
+SELECT EXISTS(SELECT 1 FROM durable_job_replay_requests
+ WHERE job_id=$1 AND requested_generation=$2 AND source_kind='native-balance-repair');
+
+-- name: NativeBalanceRetire :execrows
+WITH retired AS (
+ DELETE FROM native_balance_observations o
+ WHERE o.chain_id=sqlc.arg(chain_id)::numeric AND o.block_number=sqlc.arg(block_number)::numeric
+ AND o.block_hash=sqlc.arg(block_hash) AND NOT o.rpc_exact
+ AND o.address=ANY(sqlc.arg(addresses)::bytea[])
+ AND NOT EXISTS (SELECT 1 FROM effective_native_balances p WHERE p.chain_id=o.chain_id
+      AND p.block_number=o.block_number AND p.block_hash=o.block_hash)
+ RETURNING address,balance,indexed_generation
+)
+INSERT INTO native_balance_retirements(job_id,repair_generation,address,balance,retired_generation)
+SELECT sqlc.arg(job_id),sqlc.arg(generation),address,balance,indexed_generation FROM retired;
 
 -- name: NativeBalanceMissing :one
 -- The caller already owns the publication and exact canonical block locks.

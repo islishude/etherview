@@ -4,7 +4,7 @@ package balanceoracle
 
 import "fmt"
 
-const monitoredTables = "native_balance_observations,native_balance_publications,native_balance_conflicts," +
+const monitoredTables = "native_balance_observations,native_balance_publications,native_balance_conflicts,native_balance_retirements," +
 	"balance_acquisitions,bal_acquisitions,account_inputs,block_inputs,state_input_groups,stage_state_inputs," +
 	"genesis_account_observations,genesis_state_imports,block_stage_results,durable_stage_publications"
 
@@ -42,7 +42,9 @@ BEGIN
 				CONTINUE WHEN NOT EXISTS (SELECT FROM balance_monitor.groups WHERE id=r.group_id);
 			ELSIF TG_ARGV[0] IN ('genesis_account_observations','genesis_state_imports') THEN
 				CONTINUE WHEN r.chain_id<>%[1]d OR %[2]d<>0;
-			ELSE
+			-- Retirements carry job identity instead of block coordinates. No
+			-- repair may run anywhere in this disposable database during reads.
+			ELSIF TG_ARGV[0]<>'native_balance_retirements' THEN
 				CONTINUE WHEN r.chain_id<>%[1]d OR r.block_number NOT BETWEEN %[2]d AND %[3]d;
 				CASE TG_ARGV[0]
 				WHEN 'state_input_groups' THEN

@@ -206,71 +206,81 @@ P70 release gates remain independent.
 
 ### Balance operations and offline reference tests, 2026-12-17
 
-P30-T160 (F01–F10). The PostgreSQL 19 race suite included
-`TestCLIMissingNativeBalanceReindexSurvivesRestart`,
-`TestCLIReindexRequiresAuditedFinalizedOverride`, `TestNativeBalanceFencedRefresh`,
-`TestNativeBalanceRecoveryAfterMissingDiff`, `TestHistoricalNativeBalanceOfflineProofs`
-and `TestPostgresMetricSnapshotIsChainScopedAndRetainedAfterRefreshFailure`.
-These passed for disjoint ranges, gap repair, busy and quarantined jobs,
-State Diff wake-up, failed versus serving generations, committed counters and
-retained gauges. `go test -race ./internal/app ./internal/adminstore
-./internal/maintenance ./internal/observability ./internal/httpapi` covers
-admission, role selection, labels, redaction and query outcomes.
+**P30-T160 / M6.** Reproduce F01–F10 with the PostgreSQL normal and race
+[commands in P20](P20-enrichment.md#native-balances-2026-12-17)
+and `go test -race ./internal/app ./internal/adminstore ./internal/maintenance ./internal/observability ./internal/httpapi`.
 
-P30-T161 (2026-12-17). `make IMAGE=etherview:native-balance-preview-v2
-test-preview-metadata` passed on a new Reth v2.12.1 Preview project, chain 48815.
-The split run started from Genesis. The all-role run kept that chain
-and database, restarted the production API with `--roles=all` and mined new
-transfers to a different address. Each layout exercised actual State Diff
-fallback and restored BAL, with a controlled null response from the fixture.
-The CLI deliberately created and repaired a Core gap. The negative control
-returned `503 balance_coverage_incomplete` for an unseen account.
+- F01–F03, F09. `TestHistoricalNativeBalanceOfflineProofs` compared status
+  with actual historical responses. It covered missing and invalid Genesis,
+  Genesis alone and gaps at 2 and 4 with highest indexed block 3 and first
+  gap 2. The continuous height and gap count moved from 1/2 to 4/0 after
+  repair, then 2/1 on withdrawal. Core stayed ready.
+- F04–F05, F07. `TestCLIMissingNativeBalanceReindexSurvivesRestart` and
+  `TestCLIReindexRequiresAuditedFinalizedOverride` exercised persisted scope,
+  stage validation and finalized-range approval. `TestNativeBalanceAuditedCorrection`
+  and `TestNativeBalanceSummaryAndCoreRepairRespectQuarantine` reconstructed
+  maintenance executors, protected active leases and kept a repeated request,
+  missing-only repair and same-hash Core rebuild from granting a new repair.
+- F06, F08. `TestNativeBalanceStateDiffReacquisition` and
+  `TestStateDiffStageCompletePrestatePublishesNativeTransferProjection`
+  recovered from invalid primary and supplemental inputs with new acquisition
+  generations. `TestNativeBalanceRecoveryAfterMissingDiff` and
+  `TestNativeBalanceFencedRefresh` checked automatic wake-up, failed attempts
+  and the distinct earlier serving generation. The production CLI exercised
+  refresh failure during continuous historical reads in both layouts.
+- F10. `TestNativeBalanceSyncConflictCount` measured one committed event for
+  a batch with new disputes and none for a duplicate. The original waiter
+  and later reads reported conflict. The history, publication and snapshot
+  tests compared all six metric types and observed outcomes, including
+  retained gauges. Unit tests cover bounded labels and redacted logs.
 
-| Layout | Heights | BAL / State Diff / protocol-only | Offline matches | Refresh reads | Balance RPC attempts | Committed writes |
-| ------ | ------- | -------------------------------- | --------------- | ------------- | -------------------- | ---------------- |
-| Split  | 0–29    | 26 / 1 / 2                       | 180 / 180       | 16            | 0                    | 0                |
-| All    | 0–49    | 40 / 2 / 7                       | 300 / 300       | 14            | 0                    | 0                |
+**P30-T161 / M7.** `make IMAGE=etherview:nbfix-revalidation test-preview-metadata`
+passed `TestPreviewBalanceHistory` and the Lighthouse/Kubo Preview smoke.
+The [offline comparison](../reviews/native-balance-offline.json) retains
+the production image digest, chain 48815, Genesis and all canonical hashes,
+addresses, expected and actual decimal Wei amounts, sources and counters.
+Each layout used its own fresh database and Reth v2.12.1-749867f node.
+The two independent `eth_getBalance` reference captures agreed on all
+48 (hash, address) pairs. Both required canonical hashes.
 
-Every sampled height includes the funded developer, a recipient and a cold
-unseen address by number and by hash. Reference values came directly from
-Reth before the outage. A second transfer had no State Diff producer. While
-its new BAL fetch was held open and then failed, historical reads continued
-to match the oracle and the original effective generation stayed covered.
-The offline sweep saw zero mismatches. PostgreSQL triggers counted committed
-changes including transient inserts/deletes. Observation, exact acquisition,
-BAL acquisition and sampled account-input counts remained `9/0/0/1` in split
-and `15/0/0/1` in all. Split stopped Sync and recorded zero network attempts.
-The all-role proxy blocked 99 application requests including background activity.
-None called `eth_getBalance`. History uses a SELECT-only path with no RPC
-client. The fixture records all other traffic together in the shared process.
+| Layout    | Heights | BAL / State Diff / protocol only | Offline matches | Replacement / failed refresh reads | Execution RPC attempts | Committed writes |
+| --------- | ------- | -------------------------------- | --------------- | ---------------------------------- | ---------------------- | ---------------- |
+| Split     | 0–7     | 3 / 2 / 2                        | 96/96           | 56 / 56                            | 0                      | 0                |
+| All roles | 0–7     | 3 / 2 / 2                        | 96/96           | 40 / 48                            | 0                      | 0                |
 
-The retained reports are `{distributed,monolith}-balance-{oracle,offline}.json`
-in the diagnostic directory printed by the target. This run used
-`etherview-preview-metadata-2224584884`. Copies of just these reports are
-in `.local/native-balance-evidence/` in the test worktree.
+At 1 and 4 an internal transfer and return changed a contract balance
+from 17 to 0 and back to 17 Wei. A reverted transaction consumed gas.
+Blocks 2 and 3 isolated withdrawal-only and empty cases. BAL activated at 4.
+Block 5 detached and reattached with generation 1 replaced by 2. A controlled
+null BAL at 6 used real State Diff. BAL returned at 7 with Trace and State
+Diff disabled. The raw-body scan found no stored BAL. A deliberate Core
+gap returned HTTP 503 `balance_coverage_incomplete` before repair.
 
-`make IMAGE=etherview:native-balance-runtime-v2 test-runtime-e2e` passed,
-including the four Trace/State Diff combinations and both x402 layouts.
-`TestProductionComposeRuntimeE2E` passed with a separate new Anvil chain
-and database per layout. It paused execution RPC, compared both selectors
-from the first ordinary block through the test tip, rejected the detached
-hash with HTTP 404 and recovered across database and process restarts.
-Anvil funds accounts after Genesis setup. Reth covers Genesis and absence.
-The Geth fixtures and PostgreSQL tests in P20 cover transaction reversals,
-withdrawal grouping, replay and reattachment separately.
+Each serving process restarted after refresh. Split stopped Sync. All roles
+paused the background head poll. The proxy blocked and counted all methods
+during the offline sweep. Each of eight heights had six addresses and both
+selectors, including a funded address and an unseen address reserved for the
+offline API. The orphan hash returned 404. In both layouts the before/after
+counts for observations, exact acquisitions, BAL acquisitions and sampled
+account inputs stayed at `15/0/0/0`. The database write monitor also covered
+retirements. No request submitted work. The target emits
+`{distributed,monolith}-balance-{oracle,responses,offline}.json` in its
+diagnostics. The linked comparison groups those six reports by block.
 
-The trigger monitor runs only against disposable databases. An early
-teardown raced a worker reading the same tables in a different order.
-Setup and teardown now lock the entire table set with `NOWAIT`, rolling
-back the whole lock set before retry. A separate PostgreSQL 19 test held
-the last relation while reading the first. Both sessions completed and
-PostgreSQL recorded zero deadlocks.
+`make IMAGE=etherview:nbfix-runtime test-runtime-e2e` passed with both
+Anvil layouts, the Trace and State Diff matrix and both x402 layouts.
+`TestProductionComposeRuntimeE2E` compared both selectors with execution
+paused, rejected the detached hash and recovered after database and process
+restarts. Reth separately covered Genesis allocation and absence.
 
-P30-T161 uses [independent Mainnet samples](../reviews/native-balance-mainnet-samples.md)
-for PoW block 1005, DAO Fork 1920000, the Merge boundary and Shanghai.
-The samples record exact hashes and values. The operational oracle uses
-controlled BAL unavailability. Neither exercise establishes archival retention
-or continuous Mainnet coverage.
+**Limits.** The [Mainnet samples](../reviews/native-balance-mainnet-samples.md)
+cover PoW blocks 1005 and 1010, DAO Fork 1920000, Merge and Shanghai. They
+do not establish continuous Mainnet coverage or clear P70. The Reth fixture
+models BAL loss with a controlled response. Natural retention expiry was
+not measured. A changed-address index cannot resolve independent RPC
+disagreement at Genesis or for a disputed account absent from the candidate.
+The [recovery procedure](../operations/chain-data.md) keeps those disputes
+quarantined.
 
 P30-T159 completed locally on 2026-11-14 in the ARM64/Docker Desktop worktree
 based on `09623327`, using Reth v2.11.0 and Lighthouse v8.3.2. The complete tool

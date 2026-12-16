@@ -836,11 +836,13 @@ FROM durable_jobs
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND kind = sqlc.arg('kind') AND idempotency_key = sqlc.arg('idempotency_key');
 
 -- name: EnrichLegacySelectReplayTargetByID :one
+-- Replay never changes the durable identity. A late exact read can already
+-- own the canonical mapping when its quarantine FK needs KEY SHARE here.
 SELECT id, chain_id::text, stage, stage_version, attempts, max_attempts, payload,
        requested_generation, status
 FROM durable_jobs
 WHERE id = $1
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: EnrichLegacySelectStageJournalPublications :many
 SELECT durable_job_id, job_generation
@@ -852,7 +854,8 @@ ORDER BY sequence
 FOR UPDATE;
 
 -- name: EnrichLegacySelectStageResultPublication :one
-SELECT durable_job_id, job_generation
+SELECT durable_job_id, job_generation,
+       COALESCE(details->>'execution_resolutions' <> '0', false)::boolean AS has_executions
 FROM block_stage_results
 WHERE chain_id = sqlc.arg('chain_id')::numeric
   AND block_hash = sqlc.arg('block_hash')

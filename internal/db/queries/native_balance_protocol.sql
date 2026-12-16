@@ -33,3 +33,9 @@ WHERE o.chain_id=sqlc.arg(chain_id)::numeric AND o.block_number=sqlc.arg(block_n
     WHERE c.chain_id=o.chain_id AND c.block_number=o.block_number
       AND c.block_hash=o.block_hash AND o.address=ANY(c.disputed_addresses)
   );
+
+-- name: BalanceSubmittedInputs :many
+-- Keep an in-flight exact request authoritative across lease yields. An RPC
+-- baseline that arrived meanwhile must be compared against its result.
+SELECT s.request FROM stage_state_inputs s JOIN state_input_groups g ON g.id=s.group_id
+WHERE g.chain_id=$1 AND g.block_number=$2 AND g.block_hash=$3 AND g.consumer=$4;

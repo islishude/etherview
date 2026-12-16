@@ -1,6 +1,13 @@
 -- name: BalanceDemandLock :exec
 SELECT pg_advisory_xact_lock(hashtextextended('balance-acquisition:' || sqlc.arg(chain)::text, 0));
 
+-- name: BalanceDemandDisputed :one
+SELECT EXISTS (
+    SELECT 1 FROM native_balance_conflicts
+    WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
+      AND block_hash=sqlc.arg(block_hash)::bytea AND disputed_addresses && sqlc.arg(addresses)::bytea[]
+);
+
 -- name: BalanceDemandExpire :exec
 DELETE FROM balance_acquisitions WHERE chain_id=sqlc.arg(chain_id)::numeric AND expires_at <= now();
 

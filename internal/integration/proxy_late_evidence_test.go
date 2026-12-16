@@ -37,7 +37,7 @@ func (service *proxyStateDiffService) TraceBlockByHash(
 	})
 }
 
-func TestStateDiffRequeuesProxyOnlyForCodeAndExactERC1967Slots(t *testing.T) {
+func TestStateDiffReplaysProxyAndAffectedConsumers(t *testing.T) {
 	t.Run("with trace", func(t *testing.T) { testStateDiffProxyReplay(t, true) })
 	t.Run("without trace", func(t *testing.T) { testStateDiffProxyReplay(t, false) })
 }
@@ -461,4 +461,38 @@ func ordinaryNestedCallTrace(
 		t.Fatal(err)
 	}
 	return encoded
+}
+
+// State Diff carries no execution identities for an empty block. Once
+// Trace is switched off, replaying State Diff must leave the valid trace.
+func TestStateDiffReplayPreservesIndependentTrace(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	repo, _ := store.NewPostgresRepository(db)
+	block, err := newIntegrationBundle(integrationBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repo, block)
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	q, _ := enrich.NewPostgresJobQueue(db)
+	run := func(p enrich.Processor) {
+		t.Helper()
+		w, err := enrich.NewWorker(q, []enrich.Processor{p}, enrich.WorkerOptions{ID: "empty", LeaseDuration: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		processOne(t, ctx, w)
+	}
+	trace, _ := enrich.NewTraceRPCProcessor(db, nil, enrich.TraceLimits{})
+	diff, _ := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+	job := enqueueBalanceStage(t, q, "1", block, enrich.TraceStage, "initial")
+	run(trace)
+	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "initial")
+	run(diff)
+	assertPublishedGeneration(t, ctx, db, job.ID, 1)
+	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "after-disable")
+	assertPublishedGeneration(t, ctx, db, job.ID, 1)
+	run(diff)
+	assertPublishedGeneration(t, ctx, db, job.ID, 1)
 }

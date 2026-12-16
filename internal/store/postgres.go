@@ -714,9 +714,10 @@ func validateRefreshParentTx(ctx context.Context, tx pgx.Tx, chainID string, ref
 
 func deleteBundleFactsTx(ctx context.Context, tx pgx.Tx, chainID string, reference BlockRef) error {
 	// Invalidate bundle-derived rows and their undo journals for this exact
-	// identity. State-root observations (contract code, proxy and names) and
-	// cross-block token-contract knowledge remain stable under the same block
-	// hash. Other block hashes, including orphan inclusions, are outside every
+	// identity. Withdraw the balance publication but preserve observations
+	// and quarantine. A same-hash Core refresh cannot settle disputes. Other
+	// state-root evidence and cross-block token knowledge also remain stable.
+	// Other block hashes, including orphan inclusions, are outside every
 	// predicate. Repair never schedules enrichment: operators must explicitly
 	// reindex the affected ABI/token/stats/trace range after core refresh.
 	if err := func() error {

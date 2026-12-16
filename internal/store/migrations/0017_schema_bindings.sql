@@ -23,6 +23,15 @@ CREATE VIEW current_block_stage_results AS
            FROM block_journals journal
           WHERE ((journal.chain_id = result.chain_id) AND (journal.block_hash = result.block_hash) AND (journal.stage = ((result.stage || '@'::text) || (result.stage_version)::text)) AND (journal.sequence = (1)::numeric) AND (journal.durable_job_id = result.durable_job_id) AND (journal.job_generation = result.job_generation))))) OR ((job.status = 'failed'::text) AND (result.state = ANY (ARRAY['failed'::text, 'unavailable'::text])))) AND (COALESCE((job.result -> 'details'::text), '{}'::jsonb) = result.details) AND (NOT ((job.result ->> 'error'::text) IS DISTINCT FROM result.last_error)));
 
+-- One predicate for publication, dependency withdrawal and wake-up.
+CREATE VIEW effective_balance_state_diffs AS
+SELECT d.chain_id,d.block_number,d.block_hash,d.durable_job_id,d.job_generation
+FROM current_block_stage_results d
+JOIN durable_stage_publications l ON l.job_id=d.durable_job_id AND l.job_generation=d.job_generation
+ AND l.chain_id=d.chain_id AND l.block_number=d.block_number AND l.block_hash=d.block_hash
+ AND l.stage=d.stage AND l.stage_version=d.stage_version AND l.state=d.state AND l.details=d.details
+WHERE d.stage='state_diff' AND d.stage_version=3 AND d.state='complete' AND d.details->>'outcome'='complete';
+
 -- A failed or in-flight refresh cannot displace a previously proven balance.
 -- The original job still owns the exact block, but the ledger and journal
 -- identify its serving generation independently of the latest attempt.
@@ -50,13 +59,8 @@ WHERE NOT EXISTS (SELECT 1 FROM transactional_outbox a WHERE a.chain_id=p.chain_
   AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.chain_id=p.chain_id
     AND x.block_number=p.block_number AND x.block_hash=p.block_hash)
   AND (p.source<>'state_diff' OR EXISTS (
-      SELECT 1 FROM current_block_stage_results d
-      JOIN durable_stage_publications dl ON dl.job_id=d.durable_job_id AND dl.job_generation=d.job_generation
-        AND dl.stage=d.stage AND dl.stage_version=d.stage_version AND dl.state=d.state
-        AND dl.chain_id=d.chain_id AND dl.block_number=d.block_number AND dl.block_hash=d.block_hash
-        AND dl.details=d.details
+      SELECT 1 FROM effective_balance_state_diffs d
       WHERE d.chain_id=p.chain_id AND d.block_number=p.block_number AND d.block_hash=p.block_hash
-        AND d.stage='state_diff' AND d.stage_version=3 AND d.state='complete' AND d.details->>'outcome'='complete'
         AND d.durable_job_id=p.state_diff_job_id AND d.job_generation=p.state_diff_generation));
 
 CREATE VIEW published_block_stage_results AS

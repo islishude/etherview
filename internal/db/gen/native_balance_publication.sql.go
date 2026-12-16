@@ -12,8 +12,10 @@ import (
 )
 
 const nativeBalanceAuthorizeRepair = `-- name: NativeBalanceAuthorizeRepair :exec
-UPDATE native_balance_conflicts x SET repair_generation=j.requested_generation
-FROM durable_jobs j WHERE x.job_id=j.id AND j.id=$1
+UPDATE native_balance_conflicts x SET job_id=j.id,repair_generation=j.requested_generation
+FROM durable_jobs j WHERE j.id=$1 AND x.chain_id=j.chain_id
+AND x.block_number=(j.payload->>'block_number')::numeric
+AND x.block_hash=decode(substr(j.payload->>'block_hash',3),'hex')
 `
 
 func (q *Queries) NativeBalanceAuthorizeRepair(ctx context.Context, jobID int64) error {
@@ -21,20 +23,32 @@ func (q *Queries) NativeBalanceAuthorizeRepair(ctx context.Context, jobID int64)
 	return err
 }
 
-const nativeBalanceConfirmedConflict = `-- name: NativeBalanceConfirmedConflict :one
+const nativeBalanceConfirmedTerminal = `-- name: NativeBalanceConfirmedTerminal :one
 SELECT EXISTS(SELECT 1 FROM durable_stage_publications WHERE job_id=$1 AND job_generation=$2
-  AND state='failed' AND last_error='balance_integrity_conflict')
+  AND state=$3::text AND COALESCE(last_error,'')=$4::text)
 `
 
-func (q *Queries) NativeBalanceConfirmedConflict(ctx context.Context, jobID int64, jobGeneration int64) (bool, error) {
-	row := q.db.QueryRow(ctx, nativeBalanceConfirmedConflict, jobID, jobGeneration)
+type NativeBalanceConfirmedTerminalParams struct {
+	JobID         int64  `db:"job_id" json:"job_id"`
+	JobGeneration int64  `db:"job_generation" json:"job_generation"`
+	State         string `db:"state" json:"state"`
+	Reason        string `db:"reason" json:"reason"`
+}
+
+func (q *Queries) NativeBalanceConfirmedTerminal(ctx context.Context, arg NativeBalanceConfirmedTerminalParams) (bool, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceConfirmedTerminal,
+		arg.JobID,
+		arg.JobGeneration,
+		arg.State,
+		arg.Reason,
+	)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
 }
 
 const nativeBalanceConflict = `-- name: NativeBalanceConflict :one
-SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,disputed_addresses
+SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,disputed_addresses,late_exact
 FROM native_balance_conflicts
 WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3
 `
@@ -42,24 +56,21 @@ WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3
 type NativeBalanceConflictRow struct {
 	RepairGeneration  int64    `db:"repair_generation" json:"repair_generation"`
 	DisputedAddresses [][]byte `db:"disputed_addresses" json:"disputed_addresses"`
+	LateExact         []byte   `db:"late_exact" json:"late_exact"`
 }
 
 func (q *Queries) NativeBalanceConflict(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (NativeBalanceConflictRow, error) {
 	row := q.db.QueryRow(ctx, nativeBalanceConflict, chainID, blockNumber, blockHash)
 	var i NativeBalanceConflictRow
-	err := row.Scan(&i.RepairGeneration, &i.DisputedAddresses)
+	err := row.Scan(&i.RepairGeneration, &i.DisputedAddresses, &i.LateExact)
 	return i, err
 }
 
 const nativeBalanceConsume = `-- name: NativeBalanceConsume :exec
-WITH inputs AS (
- SELECT id FROM state_input_groups
- WHERE chain_id=$1::numeric AND block_number=$2::numeric
-  AND block_hash=$3 AND consumer='native_balance@2/' || $4::bigint::text
-), cleared AS (
- DELETE FROM stage_state_inputs WHERE group_id IN (SELECT id FROM inputs)
-), released AS (
- DELETE FROM state_input_groups WHERE id IN (SELECT id FROM inputs)
+WITH released AS (
+ DELETE FROM state_input_groups WHERE chain_id=$1::numeric
+ AND block_number=$2::numeric AND block_hash=$3
+ AND consumer='native_balance@2/' || $4::bigint::text
 )
 DELETE FROM bal_acquisitions b WHERE b.chain_id=$1::numeric
  AND b.block_number=$2::numeric AND b.block_hash=$3
@@ -85,14 +96,10 @@ func (q *Queries) NativeBalanceConsume(ctx context.Context, arg NativeBalanceCon
 
 const nativeBalanceDiffStillPublished = `-- name: NativeBalanceDiffStillPublished :one
 SELECT EXISTS (
- SELECT 1 FROM current_block_stage_results d
- JOIN durable_stage_publications l ON l.job_id=d.durable_job_id AND l.job_generation=d.job_generation
-  AND l.chain_id=d.chain_id AND l.block_number=d.block_number AND l.block_hash=d.block_hash
-  AND l.stage=d.stage AND l.stage_version=d.stage_version AND l.state=d.state AND l.details=d.details
+ SELECT 1 FROM effective_balance_state_diffs d
  WHERE d.chain_id=$1::numeric AND d.block_number=$2::numeric
  AND d.block_hash=$3 AND d.durable_job_id=$4::bigint
- AND d.job_generation=$5::bigint AND d.stage='state_diff' AND d.stage_version=3
- AND d.state='complete' AND d.details->>'outcome'='complete'
+ AND d.job_generation=$5::bigint
 )
 `
 
@@ -134,6 +141,18 @@ func (q *Queries) NativeBalanceEffective(ctx context.Context, chainID pgtype.Num
 	var i NativeBalanceEffectiveRow
 	err := row.Scan(&i.JobGeneration, &i.Source, &i.Addresses)
 	return i, err
+}
+
+const nativeBalanceExplicitRepair = `-- name: NativeBalanceExplicitRepair :one
+SELECT EXISTS(SELECT 1 FROM durable_job_replay_requests
+ WHERE job_id=$1 AND requested_generation=$2 AND source_kind='native-balance-repair')
+`
+
+func (q *Queries) NativeBalanceExplicitRepair(ctx context.Context, jobID int64, requestedGeneration int64) (bool, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceExplicitRepair, jobID, requestedGeneration)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const nativeBalanceInstall = `-- name: NativeBalanceInstall :execrows
@@ -300,8 +319,8 @@ type NativeBalanceQuarantineParams struct {
 	ChainID           pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber       pgtype.Numeric `db:"block_number" json:"block_number"`
 	BlockHash         []byte         `db:"block_hash" json:"block_hash"`
-	JobID             int64          `db:"job_id" json:"job_id"`
-	Generation        int64          `db:"generation" json:"generation"`
+	JobID             *int64         `db:"job_id" json:"job_id"`
+	Generation        *int64         `db:"generation" json:"generation"`
 	Reason            string         `db:"reason" json:"reason"`
 	DisputedAddresses [][]byte       `db:"disputed_addresses" json:"disputed_addresses"`
 }
@@ -322,14 +341,10 @@ func (q *Queries) NativeBalanceQuarantine(ctx context.Context, arg NativeBalance
 }
 
 const nativeBalanceReadyReplaySource = `-- name: NativeBalanceReadyReplaySource :one
-SELECT l.job_id::text AS job_id, l.job_generation
-FROM current_block_stage_results d
-JOIN durable_stage_publications l ON l.job_id=d.durable_job_id AND l.job_generation=d.job_generation
- AND l.chain_id=d.chain_id AND l.block_number=d.block_number AND l.block_hash=d.block_hash
- AND l.stage=d.stage AND l.stage_version=d.stage_version AND l.state=d.state AND l.details=d.details
+SELECT d.durable_job_id::text AS job_id, d.job_generation::bigint AS job_generation
+FROM effective_balance_state_diffs d
 WHERE d.chain_id=$1::numeric AND d.block_hash=$2
- AND d.block_number=$3::numeric AND d.stage='state_diff' AND d.stage_version=3
- AND d.state='complete' AND d.details->>'outcome'='complete'
+ AND d.block_number=$3::numeric
  AND EXISTS (
  SELECT 1 FROM durable_jobs j WHERE j.chain_id=$1::numeric
  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
@@ -337,7 +352,8 @@ WHERE d.chain_id=$1::numeric AND d.block_hash=$2
  AND j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
  AND NOT EXISTS (SELECT 1 FROM native_balance_publications p WHERE p.chain_id=j.chain_id
   AND p.block_number=$3::numeric AND p.block_hash=$2)
- AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.job_id=j.id)
+ AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.chain_id=d.chain_id
+  AND x.block_number=d.block_number AND x.block_hash=d.block_hash)
 )
 `
 
@@ -351,6 +367,44 @@ func (q *Queries) NativeBalanceReadyReplaySource(ctx context.Context, chainID pg
 	var i NativeBalanceReadyReplaySourceRow
 	err := row.Scan(&i.JobID, &i.JobGeneration)
 	return i, err
+}
+
+const nativeBalanceRetire = `-- name: NativeBalanceRetire :execrows
+WITH retired AS (
+ DELETE FROM native_balance_observations o
+ WHERE o.chain_id=$3::numeric AND o.block_number=$4::numeric
+ AND o.block_hash=$5 AND NOT o.rpc_exact
+ AND o.address=ANY($6::bytea[])
+ AND NOT EXISTS (SELECT 1 FROM effective_native_balances p WHERE p.chain_id=o.chain_id
+      AND p.block_number=o.block_number AND p.block_hash=o.block_hash)
+ RETURNING address,balance,indexed_generation
+)
+INSERT INTO native_balance_retirements(job_id,repair_generation,address,balance,retired_generation)
+SELECT $1,$2,address,balance,indexed_generation FROM retired
+`
+
+type NativeBalanceRetireParams struct {
+	JobID       int64          `db:"job_id" json:"job_id"`
+	Generation  int64          `db:"generation" json:"generation"`
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	Addresses   [][]byte       `db:"addresses" json:"addresses"`
+}
+
+func (q *Queries) NativeBalanceRetire(ctx context.Context, arg NativeBalanceRetireParams) (int64, error) {
+	result, err := q.db.Exec(ctx, nativeBalanceRetire,
+		arg.JobID,
+		arg.Generation,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.Addresses,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const nativeBalanceWakeWaiters = `-- name: NativeBalanceWakeWaiters :exec

@@ -1,0 +1,15 @@
+x-wake: &wake
+  ETHERVIEW_NATS_URL: nats://nats:4222
+
+services:
+  nats:
+    profiles: [monolith, distributed]
+    ports: ["127.0.0.1::4222"]
+  etherview:
+    environment: *wake
+  sync:
+    environment: *wake
+  enrich:
+    environment: *wake
+  trace:
+    environment: *wake

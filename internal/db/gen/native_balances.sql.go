@@ -101,10 +101,57 @@ func (q *Queries) NativeBalanceInsertObservation(ctx context.Context, arg Native
 	return result.RowsAffected(), nil
 }
 
+const nativeBalanceLateConflict = `-- name: NativeBalanceLateConflict :execrows
+WITH withdrawn AS (
+ DELETE FROM native_balance_publications
+ WHERE chain_id=$3::numeric AND block_number=$4::numeric
+ AND block_hash=$5::bytea RETURNING job_id,published_generation
+)
+INSERT INTO native_balance_conflicts AS x
+ (chain_id,block_number,block_hash,job_id,job_generation,previous_generation,reason,disputed_addresses,late_exact)
+SELECT o.chain_id,o.block_number,o.block_hash,p.job_id,p.published_generation,p.published_generation,
+ 'rpc_exact',ARRAY[o.address],CASE WHEN o.rpc_exact THEN '{}'::jsonb ELSE
+ jsonb_build_object(encode(o.address,'hex'),jsonb_build_object('balance',$1::text,
+ 'endpoint',$2::text)) END
+FROM native_balance_observations o LEFT JOIN withdrawn p ON true
+WHERE o.chain_id=$3 AND o.block_number=$4
+ AND o.block_hash=$5 AND o.address=$6
+ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET
+ disputed_addresses=x.disputed_addresses || EXCLUDED.disputed_addresses,
+ late_exact=EXCLUDED.late_exact || x.late_exact,repair_generation=NULL
+WHERE NOT ($6::bytea=ANY(x.disputed_addresses))
+`
+
+type NativeBalanceLateConflictParams struct {
+	Amount      string         `db:"amount" json:"amount"`
+	Endpoint    *string        `db:"endpoint" json:"endpoint"`
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	Address     []byte         `db:"address" json:"address"`
+}
+
+// An RPC read may have started before the index publisher took ownership.
+// Withdraw under the same canonical lock, preserving the original ledger.
+func (q *Queries) NativeBalanceLateConflict(ctx context.Context, arg NativeBalanceLateConflictParams) (int64, error) {
+	result, err := q.db.Exec(ctx, nativeBalanceLateConflict,
+		arg.Amount,
+		arg.Endpoint,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.Address,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const nativeBalanceLockCanonical = `-- name: NativeBalanceLockCanonical :one
 SELECT block_hash FROM canonical_blocks
 WHERE chain_id=$1::numeric AND number=$2::numeric
-  AND block_hash=$3 FOR SHARE
+  AND block_hash=$3 FOR UPDATE
 `
 
 func (q *Queries) NativeBalanceLockCanonical(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
@@ -232,4 +279,18 @@ func (q *Queries) NativeBalanceRead(ctx context.Context, arg NativeBalanceReadPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const nativeBalanceRestoreLateProof = `-- name: NativeBalanceRestoreLateProof :exec
+UPDATE native_balance_observations o SET rpc_exact=true,
+ acquisition_endpoint=x.late_exact->encode(o.address,'hex')->>'endpoint'
+FROM native_balance_conflicts x WHERE x.job_id=$1::bigint
+ AND x.repair_generation=$2::bigint
+ AND o.chain_id=x.chain_id AND o.block_number=x.block_number AND o.block_hash=x.block_hash
+ AND o.balance::text=x.late_exact->encode(o.address,'hex')->>'balance' AND NOT o.rpc_exact
+`
+
+func (q *Queries) NativeBalanceRestoreLateProof(ctx context.Context, jobID int64, generation int64) error {
+	_, err := q.db.Exec(ctx, nativeBalanceRestoreLateProof, jobID, generation)
+	return err
 }
