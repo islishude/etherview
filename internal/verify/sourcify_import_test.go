@@ -83,7 +83,7 @@ func TestSourcifyImportV2LocalEvidenceAndHostileSources(t *testing.T) {
 				t.Fatal("import replaced canonical evidence or scheduled external publication")
 			}
 			repository := &sourcifyCaptureRepository{}
-			service, _ := NewService(repository, 5<<20)
+			service, _ := NewService(repository, 5<<20, nil)
 			if _, _, err := service.SubmitV2(t.Context(), request); err != nil {
 				t.Fatalf("import could not enter local queue: %v", err)
 			}

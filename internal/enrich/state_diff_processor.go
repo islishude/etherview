@@ -170,9 +170,6 @@ type stateDiffBudget struct {
 }
 
 func (processor *StateDiffRPCProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process state difference stage using unconfigured processor")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}

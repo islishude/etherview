@@ -146,7 +146,7 @@ func newProxyVerificationBackend(t *testing.T, db *pgxpool.Pool) (*verify.Postgr
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := verify.NewService(repository, 1<<20)
+	service, err := verify.NewService(repository, 1<<20, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

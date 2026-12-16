@@ -53,7 +53,7 @@ func TestSourcifyImportPostgresLocalPublication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			service, _ := NewService(repository, 5<<20)
+			service, _ := NewService(repository, 5<<20, nil)
 			job, created, err := service.SubmitV2(t.Context(), request)
 			if err != nil || !created {
 				t.Fatalf("enqueue created=%t err=%v", created, err)

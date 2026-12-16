@@ -11,13 +11,6 @@ import (
 	"unicode/utf8"
 )
 
-func TestNewPostgresRepositoryRejectsNilDatabase(t *testing.T) {
-	t.Parallel()
-	if _, err := NewPostgresRepository(nil); err == nil {
-		t.Fatal("nil database was accepted")
-	}
-}
-
 func TestPostgresClaimGuardCompleteIsLeaseOwnedAndIdempotent(t *testing.T) {
 	t.Parallel()
 	db := maintenanceDatabase(t,

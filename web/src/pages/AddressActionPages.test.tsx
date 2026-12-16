@@ -166,13 +166,11 @@ it("requires retry after a failed watch read and explicitly confirms add and rem
   await userEvent.click(screen.getByRole("button", { name: "Watch address" }));
   const remove = await screen.findByRole("button", { name: "Remove watch" });
   expect(remove).toHaveAttribute("aria-pressed", "true");
-  expect(remove.querySelector(".lucide-bell-ring")).not.toBeNull();
   expect(await screen.findByRole("status")).toHaveTextContent("Address watched.");
   expect(document.querySelector(".address-watch-feedback")).toBeNull();
   await userEvent.click(remove);
   const add = await screen.findByRole("button", { name: "Watch address" });
   expect(add).toHaveAttribute("aria-pressed", "false");
-  expect(add.querySelector(".lucide-bell")).not.toBeNull();
   expect(await screen.findByRole("status")).toHaveTextContent("Address removed from watchlist.");
   expect(document.querySelector(".address-watch-feedback")).toBeNull();
   expect(mutations).toEqual(["POST", "DELETE"]);
@@ -265,17 +263,14 @@ it("preserves export choices on failure, downloads explicitly, and clears on log
   expect(screen.queryByRole("button", { name: "Download CSV" })).toBeNull();
 });
 
-it.each(["export"] as const)(
-  "shows disabled authentication on the %s page without private requests",
-  async (kind) => {
-    auth.enabled = false;
-    auth.session = { authenticated: false };
-    const view = setup(kind);
-    await screen.findByText("Sign-in is unavailable on this deployment.");
-    expect(view.fetcher.mock.calls.every(([path]) => String(path) === "/api/v1/config")).toBe(true);
-    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
-  },
-);
+it("shows disabled authentication on the export page without private requests", async () => {
+  auth.enabled = false;
+  auth.session = { authenticated: false };
+  const view = setup("export");
+  await screen.findByText("Sign-in is unavailable on this deployment.");
+  expect(view.fetcher.mock.calls.every(([path]) => String(path) === "/api/v1/config")).toBe(true);
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
 
 it("closes the login dialog after authentication without automatically watching", async () => {
   auth.session = { authenticated: false };
@@ -332,13 +327,11 @@ it.each([false, true])(
     expect(writes).toBe(1);
     expect(trigger).toBeDisabled();
     expect(trigger).toHaveAttribute("aria-busy", "true");
-    expect(trigger.querySelector(".lucide-loader-circle.query-loading-spinner")).not.toBeNull();
     await act(async () => {
       resolveSave();
     });
     await waitFor(() => expect(resolveRefresh).toBeDefined());
-    expect(trigger.querySelector(".lucide-loader-circle")).not.toBeNull();
-    expect(trigger.querySelector(".lucide-bell-ring")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-busy", "true");
     expect(trigger).toBeDisabled();
     await act(async () => {
       resolveRefresh();
@@ -348,10 +341,7 @@ it.each([false, true])(
     );
     expect(trigger).toBeEnabled();
     expect(trigger).toHaveAttribute("aria-busy", "false");
-    expect(trigger.querySelector(".lucide-loader-circle")).toBeNull();
-    expect(
-      trigger.querySelector(initiallyWatching ? ".lucide-bell" : ".lucide-bell-ring"),
-    ).not.toBeNull();
+    expect(trigger).toHaveAttribute("aria-pressed", String(!initiallyWatching));
     expect(document.querySelector(".address-watch-feedback")).toBeNull();
   },
 );
@@ -382,7 +372,7 @@ it("hides the watch button when authentication is disabled", async () => {
   expect(view.fetcher.mock.calls.every(([path]) => String(path) === "/api/v1/config")).toBe(true);
 });
 
-it("preserves the confirmed icon on failure and allows an explicit retry", async () => {
+it("preserves the confirmed watch state on failure and allows an explicit retry", async () => {
   let writes = 0;
   let watching = false;
   setup("watch", async (_path, init) => {
@@ -399,7 +389,6 @@ it("preserves the confirmed icon on failure and allows an explicit retry", async
   await userEvent.click(trigger);
   await screen.findByRole("alert");
   expect(trigger).toHaveAttribute("aria-pressed", "false");
-  expect(trigger.querySelector(".lucide-bell-ring")).toBeNull();
   expect(screen.queryByText("Address added to your watchlist.")).toBeNull();
   await userEvent.click(trigger);
   await screen.findByRole("button", { name: "Remove watch" });

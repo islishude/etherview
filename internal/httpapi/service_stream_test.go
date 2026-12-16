@@ -24,7 +24,7 @@ func TestServiceSSEWriteDeadlineIsPerFrameForHTTP1AndHTTP2(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			source := &durableEventFixture{}
 			first := source.append("head", map[string]string{"number": "1"})
-			broker, err := events.NewDurableBroker(8, source)
+			broker, err := events.NewDurableBroker(8, source, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +76,7 @@ func TestServiceSSEWriteDeadlineIsPerFrameForHTTP1AndHTTP2(t *testing.T) {
 func TestServiceCancellationClosesActiveHTTP2EventAndHomeStreams(t *testing.T) {
 	source := &durableEventFixture{}
 	event := source.append("head", map[string]string{"number": "1"})
-	broker, err := events.NewDurableBroker(8, source)
+	broker, err := events.NewDurableBroker(8, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func startStreamTestService(
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := NewService(cfg, handler)
+	service := NewService(cfg, handler, nil)
 	service.listen = func(_, _ string) (net.Listener, error) { return listener, nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

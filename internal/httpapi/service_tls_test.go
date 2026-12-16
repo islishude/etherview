@@ -34,7 +34,7 @@ func TestServiceServesHTTPSWithHTTP2AndGracefulShutdown(t *testing.T) {
 	}
 	service := NewService(cfg, http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.WriteHeader(http.StatusNoContent)
-	}))
+	}), nil)
 	service.listen = func(_, _ string) (net.Listener, error) { return listener, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -99,7 +99,7 @@ func TestServiceRejectsInvalidTLSBeforeListening(t *testing.T) {
 	cfg := config.Default()
 	cfg.Server.TLSCertFile = certificateFile
 	cfg.Server.TLSKeyFile = keyFile
-	service := NewService(cfg, http.NotFoundHandler())
+	service := NewService(cfg, http.NotFoundHandler(), nil)
 	var listenCalls atomic.Int32
 	service.listen = func(_, _ string) (net.Listener, error) {
 		listenCalls.Add(1)
@@ -139,7 +139,7 @@ func TestServiceRejectsPartialOrMismatchedTLSBeforeListening(t *testing.T) {
 			cfg := config.Default()
 			cfg.Server.TLSCertFile = test.certificateFile
 			cfg.Server.TLSKeyFile = test.keyFile
-			service := NewService(cfg, http.NotFoundHandler())
+			service := NewService(cfg, http.NotFoundHandler(), nil)
 			var listenCalls atomic.Int32
 			service.listen = func(_, _ string) (net.Listener, error) {
 				listenCalls.Add(1)

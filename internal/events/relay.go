@@ -56,9 +56,6 @@ func NewRelay(source PollSource, broker *Broker, options RelayOptions) (*Relay, 
 func (*Relay) Name() string { return "runtime-event-relay" }
 
 func (r *Relay) Run(ctx context.Context) error {
-	if r == nil || r.source == nil || r.broker == nil {
-		return errors.New("runtime event relay is not fully configured")
-	}
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 	for {

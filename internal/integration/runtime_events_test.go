@@ -130,11 +130,11 @@ func TestBoundedRuntimeReplayAndIndependentAPIReplicaRelays(t *testing.T) {
 		t.Fatal(err)
 	}
 	lastID := recent[len(recent)-1].ID
-	firstBroker, err := events.NewDurableBroker(3, firstStore)
+	firstBroker, err := events.NewDurableBroker(3, firstStore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondBroker, err := events.NewDurableBroker(3, secondStore)
+	secondBroker, err := events.NewDurableBroker(3, secondStore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

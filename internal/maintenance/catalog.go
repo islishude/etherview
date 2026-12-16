@@ -44,9 +44,6 @@ func (cleaner *PostgresCatalogCleaner) Sweep(
 	deleteBatch int,
 	now time.Time,
 ) (CatalogCleanupResult, error) {
-	if cleaner == nil || cleaner.db == nil {
-		return CatalogCleanupResult{}, errors.New("catalog maintenance database is nil")
-	}
 	if chainID == 0 || retentionGenerations < 1000 || retentionGenerations > 10_000_000 ||
 		deleteBatch <= 0 || deleteBatch > math.MaxInt32 || now.IsZero() {
 		return CatalogCleanupResult{}, errors.New("catalog maintenance sweep options are invalid")
@@ -142,9 +139,9 @@ func NewCatalogHousekeeper(
 	options.defaults()
 	options.ServiceName = strings.TrimSpace(options.ServiceName)
 	if options.ServiceName == "" || len(options.ServiceName) > 128 || options.ChainID == 0 ||
-		options.Interval <= 0 || options.RetryInterval <= 0 || options.RetryInterval > options.Interval ||
+		options.RetryInterval > options.Interval ||
 		options.RetentionGenerations < 1000 || options.RetentionGenerations > 10_000_000 ||
-		options.AdapterDeleteBatch <= 0 || options.AdapterDeleteBatch > 10_000 || options.Now == nil {
+		options.AdapterDeleteBatch <= 0 || options.AdapterDeleteBatch > 10_000 {
 		return nil, errors.New("catalog housekeeper options are invalid")
 	}
 	if logger == nil {
@@ -154,16 +151,10 @@ func NewCatalogHousekeeper(
 }
 
 func (housekeeper *CatalogHousekeeper) Name() string {
-	if housekeeper == nil || housekeeper.options.ServiceName == "" {
-		return "search-catalog-maintenance"
-	}
 	return housekeeper.options.ServiceName
 }
 
 func (housekeeper *CatalogHousekeeper) Run(ctx context.Context) error {
-	if housekeeper == nil || housekeeper.cleaner == nil {
-		return errors.New("run nil catalog housekeeper")
-	}
 	delay := time.Duration(0)
 	retry := housekeeper.options.RetryInterval
 	for {

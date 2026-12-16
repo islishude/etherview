@@ -335,8 +335,7 @@ func (w *BytecodeDBWorker) tryCandidate(ctx context.Context, task dbgen.Bytecode
 	if err != nil {
 		return "invalid_candidate", nil
 	}
-	service := Service{repository: w.repository, maxInputBytes: w.options.MaxInputBytes}
-	if err = service.prepareV2(ctx, &request); err != nil {
+	if err = prepareV2(&request, w.options.MaxInputBytes); err != nil {
 		return "unsupported_candidate", nil
 	}
 	var provenance CompilerProvenance

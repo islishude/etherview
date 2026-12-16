@@ -60,9 +60,6 @@ func NewPostgresImageSource(db dbaccess.Database, chainID string) (*PostgresImag
 }
 
 func (source *PostgresImageSource) SelectNFTImage(ctx context.Context, address common.Address, tokenID string) (NFTImageSelection, error) {
-	if source == nil || source.db == nil {
-		return NFTImageSelection{}, errors.New("select NFT media using nil PostgreSQL source")
-	}
 	addressBytes := address.Bytes()
 	if err := validateDecimal(tokenID, "media token ID"); err != nil {
 		return NFTImageSelection{}, err
@@ -165,9 +162,6 @@ func (source *PostgresImageSource) NFTImageCurrent(
 	tokenID string,
 	selection NFTImageSelection,
 ) (bool, error) {
-	if source == nil || source.db == nil {
-		return false, errors.New("validate NFT media using nil PostgreSQL source")
-	}
 	addressBytes := address.Bytes()
 	if err := validateDecimal(tokenID, "media token ID"); err != nil {
 		return false, err

@@ -30,8 +30,6 @@ type verifyMemoryRepository struct {
 	submitJob    VerificationJob
 	submitErr    error
 	submits      int
-	job          VerificationJob
-	jobFound     bool
 }
 
 func (repository *verifyMemoryRepository) Claim(
@@ -89,11 +87,12 @@ func (repository *verifyMemoryRepository) Fail(
 	return nil
 }
 
-func (repository *verifyMemoryRepository) Job(
-	context.Context,
-	string,
-) (VerificationJob, bool, error) {
-	return repository.job, repository.jobFound, nil
+func (*verifyMemoryRepository) JobSummary(context.Context, string) (JobSummary, bool, error) {
+	return JobSummary{}, false, nil
+}
+
+func (*verifyMemoryRepository) JobOutcome(context.Context, string) (json.RawMessage, error) {
+	return nil, nil
 }
 
 func (repository *verifyMemoryRepository) VerifiedContract(
@@ -269,7 +268,7 @@ func newVerifyTestWorker(
 
 func TestWorkerPublishesExactGeasAddressVerification(t *testing.T) {
 	request := validGeasSubmission()
-	if err := (&Service{maxInputBytes: 5 << 20}).prepareV2(t.Context(), &request); err != nil {
+	if err := prepareV2(&request, 5<<20); err != nil {
 		t.Fatal(err)
 	}
 	repository := &verifyMemoryRepository{
@@ -343,7 +342,7 @@ func TestWorkerPublishesGeasGenesisRuntimeOnlyVerification(t *testing.T) {
 	request.Bytecodes[0].Creation = ""
 	request.Target.CreationBytecode = ""
 	request.Target.GenesisPredeploy = true
-	if err := (&Service{maxInputBytes: 5 << 20}).prepareV2(t.Context(), &request); err != nil {
+	if err := prepareV2(&request, 5<<20); err != nil {
 		t.Fatal(err)
 	}
 	repository := &verifyMemoryRepository{
@@ -407,7 +406,7 @@ func TestWorkerPublishesSolidityGenesisRuntimeOnlyVerification(t *testing.T) {
 			GenesisPredeploy: true,
 		},
 	}
-	if err := (&Service{maxInputBytes: 5 << 20}).prepareV2(t.Context(), &request); err != nil {
+	if err := prepareV2(&request, 5<<20); err != nil {
 		t.Fatal(err)
 	}
 	repository := &verifyMemoryRepository{
@@ -497,7 +496,7 @@ func TestWorkerPublishesYulGenesisRuntimeOnlyVerification(t *testing.T) {
 			GenesisPredeploy: true,
 		},
 	}
-	if err := (&Service{maxInputBytes: 5 << 20}).prepareV2(t.Context(), &request); err != nil {
+	if err := prepareV2(&request, 5<<20); err != nil {
 		t.Fatal(err)
 	}
 	repository := &verifyMemoryRepository{
@@ -582,7 +581,7 @@ func TestWorkerClassifiesGeasCompilationAndMatchFailures(t *testing.T) {
 			request.Bytecodes[0].Creation = ""
 			request.Target.CreationBytecode = ""
 			request.Target.GenesisPredeploy = true
-			if err := (&Service{maxInputBytes: 5 << 20}).prepareV2(t.Context(), &request); err != nil {
+			if err := prepareV2(&request, 5<<20); err != nil {
 				t.Fatal(err)
 			}
 			repository := &verifyMemoryRepository{
@@ -708,7 +707,7 @@ func TestVerificationServiceUsesStableNonSensitiveErrors(t *testing.T) {
 	repository := &verifyMemoryRepository{
 		submitErr: errors.New("postgres://admin:secret@database"),
 	}
-	service, err := NewService(repository, 64<<10)
+	service, err := NewService(repository, 64<<10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

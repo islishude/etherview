@@ -239,7 +239,6 @@ describe("authentication pages", () => {
       expect(
         within(overview).queryByRole("heading", { name: "Administration" }),
       ).not.toBeInTheDocument();
-      expect(overview).toHaveClass("account-layout-single");
       if (role === "admin") {
         expect(screen.getByRole("link", { name: "Admin" })).toHaveAttribute(
           "href",

@@ -43,10 +43,7 @@ type PostgresABIProcessor struct {
 }
 
 func NewPostgresABIProcessor(db dbaccess.Database) (*PostgresABIProcessor, error) {
-	if db == nil {
-		return nil, errors.New("ABI processor requires a database")
-	}
-	return &PostgresABIProcessor{db: db, limits: abidecode.DefaultLimits()}, nil
+	return NewPostgresABIProcessorWithLimits(db, abidecode.DefaultLimits())
 }
 
 // NewPostgresABIProcessorWithProxyDependency is the production constructor.
@@ -83,9 +80,6 @@ func (processor *PostgresABIProcessor) ProcessLease(
 }
 
 func (processor *PostgresABIProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process ABI stage using nil database")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}

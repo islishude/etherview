@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -172,9 +173,9 @@ func TestMemoryLimiterBoundsBothIdentityClassesWithoutEarlyEviction(t *testing.T
 	t.Parallel()
 	now := time.Unix(100, 0)
 	limiter := NewMemoryLimiter(func() time.Time { return now })
-	limiter.maxAnonymousBuckets = 2
-	limiter.anonymousBucketTTL = time.Minute
-	limiter.authenticatedBucketTTL = time.Minute
+	limiter.anonymous.maximum = 2
+	limiter.anonymous.ttl = time.Minute
+	limiter.authenticated.ttl = time.Minute
 	limit := Limit{Rate: 1, Burst: 1}
 
 	if allowed, _ := limiter.Allow(context.Background(), "key:authenticated", limit); !allowed {
@@ -191,9 +192,6 @@ func TestMemoryLimiterBoundsBothIdentityClassesWithoutEarlyEviction(t *testing.T
 	if allowed, retry := limiter.Allow(context.Background(), "anonymous:192.0.2.3", limit); allowed || retry != time.Minute {
 		t.Fatalf("anonymous cardinality overflow allowed=%v retry=%s", allowed, retry)
 	}
-	if limiter.anonymousBuckets != 2 || len(limiter.buckets) != 3 {
-		t.Fatalf("bucket counts anonymous=%d total=%d", limiter.anonymousBuckets, len(limiter.buckets))
-	}
 	if allowed, _ := limiter.Allow(context.Background(), "key:authenticated", limit); allowed {
 		t.Fatal("anonymous churn reset the authenticated key bucket")
 	}
@@ -202,11 +200,8 @@ func TestMemoryLimiterBoundsBothIdentityClassesWithoutEarlyEviction(t *testing.T
 	if allowed, _ := limiter.Allow(context.Background(), "anonymous:192.0.2.4", limit); !allowed {
 		t.Fatal("new anonymous request was denied after expiry")
 	}
-	if limiter.anonymousBuckets != 1 {
-		t.Fatalf("expired anonymous buckets retained: %d", limiter.anonymousBuckets)
-	}
-	if len(limiter.buckets) != 1 {
-		t.Fatalf("inactive buckets retained after safe expiry: %d", len(limiter.buckets))
+	if len(limiter.authenticated.buckets) != 0 {
+		t.Fatal("anonymous traffic did not expire idle authenticated buckets")
 	}
 }
 
@@ -214,8 +209,8 @@ func TestMemoryLimiterAuthenticatedCardinalityPreservesExhaustedStateUntilRefill
 	t.Parallel()
 	now := time.Unix(100, 0)
 	limiter := NewMemoryLimiter(func() time.Time { return now })
-	limiter.maxAuthenticatedBuckets = 2
-	limiter.authenticatedBucketTTL = time.Millisecond
+	limiter.authenticated.maximum = 2
+	limiter.authenticated.ttl = time.Millisecond
 	limit := Limit{Rate: 1, Burst: 10}
 	for range limit.Burst {
 		if allowed, _ := limiter.Allow(context.Background(), "key:first", limit); !allowed {
@@ -240,35 +235,24 @@ func TestMemoryLimiterAuthenticatedCardinalityPreservesExhaustedStateUntilRefill
 	if allowed, _ := limiter.Allow(context.Background(), "key:third", limit); !allowed {
 		t.Fatal("authenticated bucket was not reusable after safe expiry")
 	}
-	if limiter.authenticatedBuckets != 1 || limiter.authenticatedOrder.Len() != 1 {
-		t.Fatalf(
-			"authenticated buckets/order = %d/%d, want 1/1",
-			limiter.authenticatedBuckets, limiter.authenticatedOrder.Len(),
-		)
-	}
 }
 
 func TestMemoryLimiterConcurrentAnonymousCardinalityRemainsBounded(t *testing.T) {
 	t.Parallel()
 	limiter := NewMemoryLimiter(func() time.Time { return time.Unix(100, 0) })
-	limiter.maxAnonymousBuckets = 64
+	limiter.anonymous.maximum = 64
 	limit := Limit{Rate: 1, Burst: 1}
+	var accepted atomic.Int32
 	var wait sync.WaitGroup
 	for index := range 1_000 {
 		wait.Go(func() {
-			limiter.Allow(context.Background(), "anonymous:client-"+time.Duration(index).String(), limit)
+			if allowed, _ := limiter.Allow(t.Context(), "anonymous:client-"+time.Duration(index).String(), limit); allowed {
+				accepted.Add(1)
+			}
 		})
 	}
 	wait.Wait()
-	limiter.mu.Lock()
-	defer limiter.mu.Unlock()
-	if limiter.anonymousBuckets > limiter.maxAnonymousBuckets ||
-		limiter.anonymousOrder.Len() != limiter.anonymousBuckets {
-		t.Fatalf(
-			"anonymous cardinality limit=%d buckets=%d order=%d",
-			limiter.maxAnonymousBuckets,
-			limiter.anonymousBuckets,
-			limiter.anonymousOrder.Len(),
-		)
+	if got := int(accepted.Load()); got != limiter.anonymous.maximum {
+		t.Fatalf("accepted %d distinct clients, want %d", got, limiter.anonymous.maximum)
 	}
 }

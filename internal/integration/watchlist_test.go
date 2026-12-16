@@ -43,7 +43,7 @@ func TestWatchlistOwnershipReorgAndExport(t *testing.T) {
 	commitCanonical(t, ctx, repo, genesis)
 	user, other := uuid.NewString(), uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES ($1,1,decode(repeat('11',20),'hex'),'user','active',now(),now()),($2,1,decode(repeat('22',20),'hex'),'user','active',now(),now())`, user, other)
-	service, e := watchlist.New(db, 1)
+	service, e := watchlist.New(db, 1, watchlist.PushOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -104,7 +104,7 @@ func TestWatchlistConcurrentLimit(t *testing.T) {
 	commitCanonical(t, ctx, repo, genesis)
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('33',20),'hex'),'user','active',now(),now())`, user)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	for i := 1; i <= 4; i++ {
 		_, e := service.Save(ctx, user, "", gen.WatchInput{Address: fmt.Sprintf("0x%040x", i), Kinds: []gen.WatchInputKinds{"transaction"}, Direction: "both", Enabled: true})
 		if e != nil {
@@ -151,7 +151,7 @@ func testWatchlistTokenReplay(t *testing.T, disabled bool) {
 	commitCanonical(t, ctx, repo, genesis)
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('44',20),'hex'),'user','active',now(),now())`, user)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	watched := common.Address{19: 2}
 	zero := common.Address{}
 	_, err := service.Save(ctx, user, "", gen.WatchInput{Address: watched.Hex(), Kinds: []gen.WatchInputKinds{"transaction", "erc20", "erc721", "erc1155"}, Direction: "both", Enabled: true})
@@ -220,7 +220,7 @@ func TestWatchlistReenableAndCSVBounds(t *testing.T) {
 	commitCanonical(t, ctx, repo, genesis)
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('55',20),'hex'),'user','active',now(),now())`, user)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	address := common.Address{19: 2}.Hex()
 	input := gen.WatchInput{Address: address, Kinds: []gen.WatchInputKinds{"transaction"}, Direction: "both", Enabled: true}
 	watch, err := service.Save(ctx, user, "", input)

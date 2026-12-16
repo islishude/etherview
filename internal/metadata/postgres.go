@@ -56,9 +56,6 @@ type durablePayload struct {
 }
 
 func (repository *PostgresRepository) EnqueueNFT(ctx context.Context, request NFTRequest) (EnqueueResult, error) {
-	if repository == nil || repository.db == nil {
-		return EnqueueResult{}, errors.New("enqueue NFT metadata using nil PostgreSQL repository")
-	}
 	if err := request.Validate(); err != nil {
 		return EnqueueResult{}, err
 	}
@@ -225,9 +222,6 @@ func (repository *PostgresRepository) EnqueueNFT(ctx context.Context, request NF
 }
 
 func (repository *PostgresRepository) Claim(ctx context.Context, workerID string, leaseFor time.Duration) (Lease, bool, error) {
-	if repository == nil || repository.db == nil {
-		return Lease{}, false, errors.New("claim NFT metadata using nil PostgreSQL repository")
-	}
 	if strings.TrimSpace(workerID) == "" || len(workerID) > 128 {
 		return Lease{}, false, errors.New("metadata worker ID must contain between 1 and 128 bytes")
 	}
@@ -303,9 +297,6 @@ func (repository *PostgresRepository) Claim(ctx context.Context, workerID string
 }
 
 func (repository *PostgresRepository) Renew(ctx context.Context, lease Lease, leaseFor time.Duration) error {
-	if repository == nil || repository.db == nil {
-		return errors.New("renew NFT metadata using nil PostgreSQL repository")
-	}
 	if err := lease.Validate(); err != nil {
 		return err
 	}
@@ -324,9 +315,6 @@ func (repository *PostgresRepository) Renew(ctx context.Context, lease Lease, le
 }
 
 func (repository *PostgresRepository) Current(ctx context.Context, lease Lease) (Current, error) {
-	if repository == nil || repository.db == nil {
-		return Current{}, errors.New("check NFT metadata using nil PostgreSQL repository")
-	}
 	if err := lease.Validate(); err != nil {
 		return Current{}, err
 	}
@@ -337,9 +325,6 @@ func (repository *PostgresRepository) Current(ctx context.Context, lease Lease) 
 }
 
 func (repository *PostgresRepository) Finish(ctx context.Context, lease Lease, outcome Outcome) error {
-	if repository == nil || repository.db == nil {
-		return errors.New("finish NFT metadata using nil PostgreSQL repository")
-	}
 	if err := lease.Validate(); err != nil {
 		return err
 	}
@@ -377,9 +362,6 @@ func (repository *PostgresRepository) Finish(ctx context.Context, lease Lease, o
 }
 
 func (repository *PostgresRepository) Retry(ctx context.Context, lease Lease, code, message string, after time.Duration) error {
-	if repository == nil || repository.db == nil {
-		return errors.New("retry NFT metadata using nil PostgreSQL repository")
-	}
 	if err := lease.Validate(); err != nil {
 		return err
 	}

@@ -77,9 +77,6 @@ func (processor *PostgresHolderProcessor) ProcessLease(
 }
 
 func (processor *PostgresHolderProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process holder stage using incomplete processor")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}

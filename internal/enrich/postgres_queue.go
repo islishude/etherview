@@ -72,9 +72,6 @@ type durableJobPayload struct {
 }
 
 func (queue *PostgresJobQueue) Enqueue(ctx context.Context, request EnqueueRequest) (EnqueueResult, error) {
-	if queue == nil || queue.db == nil {
-		return EnqueueResult{}, errors.New("enqueue using nil PostgreSQL enrichment queue")
-	}
 	tx, err := queue.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return EnqueueResult{}, fmt.Errorf("begin enqueue enrichment job: %w", err)
@@ -104,9 +101,6 @@ func (queue *PostgresJobQueue) EnqueueTx(
 // Requeue makes an existing immutable-block job eligible for explicit
 // operator-requested replay. It never steals an active lease.
 func (queue *PostgresJobQueue) Requeue(ctx context.Context, job Job) error {
-	if queue == nil || queue.db == nil {
-		return errors.New("requeue using nil PostgreSQL enrichment queue")
-	}
 	if err := job.Validate(); err != nil {
 		return err
 	}
@@ -543,7 +537,7 @@ func enablePublicationProtocolTx(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (queue *PostgresJobQueue) enqueueTx(ctx context.Context, tx pgx.Tx, request EnqueueRequest) (EnqueueResult, error) {
-	if queue == nil || queue.db == nil || tx == nil {
+	if tx == nil {
 		return EnqueueResult{}, errors.New("enqueue using nil PostgreSQL enrichment transaction")
 	}
 	if err := validateEnqueueRequest(request); err != nil {
@@ -698,9 +692,6 @@ func validateDatabaseStage(stage StageID) error {
 }
 
 func (queue *PostgresJobQueue) Claim(ctx context.Context, workerID string, stages []StageID, leaseFor time.Duration) (Lease, bool, error) {
-	if queue == nil || queue.db == nil {
-		return Lease{}, false, errors.New("claim using nil PostgreSQL enrichment queue")
-	}
 	if strings.TrimSpace(workerID) == "" || len(workerID) > 128 {
 		return Lease{}, false, errors.New("worker ID must contain between 1 and 128 bytes")
 	}
@@ -904,9 +895,6 @@ func durableIdentityForJob(job Job) (durablePublicationIdentity, error) {
 }
 
 func (queue *PostgresJobQueue) Renew(ctx context.Context, lease Lease, leaseFor time.Duration) error {
-	if queue == nil || queue.db == nil {
-		return errors.New("renew using nil PostgreSQL enrichment queue")
-	}
 	identity, err := publicationIdentity(lease)
 	if err != nil {
 		return err
@@ -938,9 +926,6 @@ func (queue *PostgresJobQueue) Finish(ctx context.Context, lease Lease, stageRes
 }
 
 func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stageResult StageResult) error {
-	if queue == nil || queue.db == nil {
-		return errors.New("finish using nil PostgreSQL enrichment queue")
-	}
 	identity, err := publicationIdentity(lease)
 	if err != nil {
 		return err
@@ -1032,9 +1017,6 @@ func (queue *PostgresJobQueue) Retry(ctx context.Context, lease Lease, retry Ret
 }
 
 func (queue *PostgresJobQueue) retryOnce(ctx context.Context, lease Lease, retry Retry) error {
-	if queue == nil || queue.db == nil {
-		return errors.New("retry using nil PostgreSQL enrichment queue")
-	}
 	identity, err := publicationIdentity(lease)
 	if err != nil {
 		return err

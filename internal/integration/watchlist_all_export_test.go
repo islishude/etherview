@@ -45,7 +45,7 @@ func TestWatchlistAllExport(t *testing.T) {
 	}
 	commitCanonical(t, ctx, repo, block)
 	execFixture(t, ctx, db, `INSERT INTO core_coverage_ranges(chain_id,range_start,range_end) VALUES(1,0,1)`)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	request := gen.AddressExportRequest{Address: address.Hex(), Kind: "all", Direction: "both", From: time.Unix(int64(stamp), 0), To: time.Unix(int64(stamp+11), 0)}
 	export := func(input gen.AddressExportRequest) (watchlist.Export, error) {
 		// Independent accounts keep these semantic cases separate from admission tests.

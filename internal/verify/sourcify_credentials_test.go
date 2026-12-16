@@ -100,7 +100,7 @@ func (r *sourcifyCaptureRepository) SubmitV2(_ context.Context, request Submissi
 func TestSourcifyCredentialsServiceNeverEnqueuesPlaintext(t *testing.T) {
 	repository := &sourcifyCaptureRepository{}
 	credentials := testSourcifyCredentials(t, "p")
-	service, _ := NewService(repository, 5<<20, ServiceOptions{SourcifyCredentials: credentials})
+	service, _ := NewService(repository, 5<<20, credentials)
 	request := SubmissionV2{Kind: JobSourcifyFromEtherscan, SourcifyRequest: json.RawMessage(credentialTestRequest), SourcifyAPIKey: SourcifyAPIKey(credentialTestSecret)}
 	var logs bytes.Buffer
 	slog.New(slog.NewJSONHandler(&logs, nil)).Info("test", "key", request.SourcifyAPIKey, "request", request)
@@ -126,7 +126,7 @@ func TestSourcifyCredentialsServiceNeverEnqueuesPlaintext(t *testing.T) {
 	if _, _, err := service.SubmitV2(context.Background(), repository.stored[0]); err == nil {
 		t.Fatal("public service accepted a supplied encrypted envelope")
 	}
-	noKey, _ := NewService(repository, 5<<20)
+	noKey, _ := NewService(repository, 5<<20, nil)
 	if _, _, err := noKey.SubmitV2(context.Background(), request); err == nil {
 		t.Fatal("missing encryption secret accepted")
 	}

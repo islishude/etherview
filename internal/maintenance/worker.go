@@ -74,23 +74,14 @@ func NewWorker(repository Repository, executor RangeExecutor, options WorkerOpti
 	if len(options.ServiceName) > 128 || len(options.WorkerID) > 128 {
 		return nil, errors.New("maintenance service or worker ID exceeds 128 bytes")
 	}
-	if options.PollInterval <= 0 {
-		return nil, errors.New("maintenance poll interval must be positive")
-	}
 	return &Worker{repository: repository, executor: executor, options: options}, nil
 }
 
 func (worker *Worker) Name() string {
-	if worker == nil || worker.options.ServiceName == "" {
-		return "maintenance-worker"
-	}
 	return worker.options.ServiceName
 }
 
 func (worker *Worker) Run(ctx context.Context) error {
-	if worker == nil || worker.repository == nil || worker.executor == nil {
-		return errors.New("run nil maintenance worker")
-	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -108,9 +99,6 @@ func (worker *Worker) Run(ctx context.Context) error {
 }
 
 func (worker *Worker) ProcessOne(ctx context.Context) (bool, error) {
-	if worker == nil || worker.repository == nil || worker.executor == nil {
-		return false, errors.New("process using nil maintenance worker")
-	}
 	lease, found, err := worker.repository.Claim(ctx, worker.options.WorkerID)
 	if err != nil || !found {
 		return found, err

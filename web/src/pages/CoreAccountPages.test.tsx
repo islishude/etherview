@@ -210,23 +210,16 @@ describe("core account and list pages", () => {
       "href",
       `/address/${delegatedAddress}?tab=delegation#code`,
     );
-    expect(delegationEntry).toHaveClass("transaction-tab");
-    expect(delegationEntry).not.toHaveClass("active", "contract-entry");
+    expect(delegationEntry).not.toHaveAttribute("aria-current");
     const user = userEvent.setup();
     await user.click(delegationEntry);
     const activeDelegationEntry = within(addressTabs).getByRole("link", { name: "Delegation" });
-    expect(activeDelegationEntry).toHaveClass("transaction-tab", "active");
-    expect(activeDelegationEntry).not.toHaveClass("contract-entry");
+    expect(activeDelegationEntry).toHaveAttribute("aria-current", "page");
 
-    const bindingHeading = await screen.findByRole("heading", {
+    await screen.findByRole("heading", {
       name: "EIP-7702 delegation binding",
     });
     const delegateLink = await screen.findByRole("link", { name: delegateAddress });
-    const bindingPanel = bindingHeading.closest("section");
-    if (!bindingPanel) throw new Error("delegation binding panel is missing");
-    expect(bindingPanel).toHaveClass("panel", "detail-card");
-    expect(bindingPanel.querySelector(".detail-grid")).not.toBeNull();
-    expect(bindingPanel.querySelectorAll(".detail-item")).toHaveLength(5);
     expect(delegateLink).toHaveAttribute("href", `/address/${delegateAddress}?tab=transactions`);
 
     const tabs = screen.getByRole("tablist", { name: "Delegated account sections" });
@@ -517,7 +510,6 @@ describe("core account and list pages", () => {
       "transferTokensWithAnIntentionallyLongMethodName(address,uint256)",
     );
     expect(method).toHaveTextContent("transferTokensWithAnIntentionallyLongMethodName");
-    expect(method).toHaveClass("transaction-method");
     expect(method).toHaveAttribute(
       "title",
       "transferTokensWithAnIntentionallyLongMethodName(address,uint256)",

@@ -76,13 +76,9 @@ func (service *Service) JobWithOutcome(ctx context.Context, id string) (Verifica
 	if err != nil || !found || len(job.Outcome) == 0 {
 		return job, found, err
 	}
-	if reader, ok := service.repository.(interface {
-		JobOutcome(context.Context, string) (json.RawMessage, error)
-	}); ok {
-		job.Outcome, err = reader.JobOutcome(ctx, id)
-		if err != nil {
-			return VerificationJob{}, false, ServiceError{Code: ServiceStorageFailure, cause: err}
-		}
+	job.Outcome, err = service.repository.JobOutcome(ctx, id)
+	if err != nil {
+		return VerificationJob{}, false, ServiceError{Code: ServiceStorageFailure, cause: err}
 	}
 	return job, found, nil
 }

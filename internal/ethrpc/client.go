@@ -102,10 +102,6 @@ type guardedRoundTripper struct {
 }
 
 func (transport *guardedRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
-	if transport == nil || transport.next == nil {
-		scrubRequestURL(request)
-		return nil, ErrTransport
-	}
 	expected, batch, err := requestIDs(request)
 	if err != nil {
 		scrubRequestURL(request)
@@ -417,13 +413,7 @@ func (limiter *requestLimiter) dispatchWaiters() {
 			<-after(wait)
 			continue
 		}
-		waiter, ok := front.Value.(*requestLimiterWaiter)
-		if !ok || waiter == nil {
-			limiter.waiters.Remove(front)
-			limiter.mu.Unlock()
-			continue
-		}
-		limiter.waiters.Remove(front)
+		waiter := limiter.waiters.Remove(front).(*requestLimiterWaiter)
 		waiter.element = nil
 		limiter.next = now.Add(limiter.interval)
 		close(waiter.ready)

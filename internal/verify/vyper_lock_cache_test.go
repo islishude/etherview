@@ -48,7 +48,7 @@ func lockedVyperClient(t *testing.T, downloads *atomic.Int32) *http.Client {
 }
 
 func TestVyperLockedCacheAuthenticatesAndRepairs(t *testing.T) {
-	fixture := newVyperTestCompiler(t)
+	fixture := newVyperTestHost(t)
 	recipe, err := vyper.Lookup("0.4.3")
 	if err != nil {
 		t.Fatal(err)

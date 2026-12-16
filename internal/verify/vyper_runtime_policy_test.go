@@ -44,7 +44,7 @@ func TestVyperRuntimePolicyCoverage(t *testing.T) {
 }
 
 func TestVyperLegacyMissingPreventsStartup(t *testing.T) {
-	c := newVyperTestCompiler(t)
+	c := readyVyperTestCompiler(t)
 	legacy := filepath.Join(c.SharedPath, "legacy")
 	if err := os.Chmod(legacy, 0700); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestVyperCrossRuntimePackageRejected(t *testing.T) {
 }
 
 func TestVyperBothRuntimesEnforceExecutionBounds(t *testing.T) {
-	fixture := newVyperTestCompiler(t)
+	fixture := newVyperTestHost(t)
 	for _, id := range []string{"modern", "legacy"} {
 		t.Run(id, func(t *testing.T) {
 			spec := vyperRuntimeSpecs[id]
@@ -139,8 +139,7 @@ func TestVyperBothRuntimesEnforceExecutionBounds(t *testing.T) {
 func TestVyperRuntimeChangeDisablesParent(t *testing.T) {
 	for _, id := range []string{"modern", "legacy"} {
 		t.Run(id, func(t *testing.T) {
-			compiler := newVyperTestCompiler(t)
-			compiler.PackagePath = ""
+			compiler := newVyperTestHost(t)
 			if err := compiler.ValidateRuntime(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -162,7 +161,7 @@ func TestVyperRuntimeChangeDisablesParent(t *testing.T) {
 }
 
 func TestVyperRuntimeDirectoriesCannotBeExchanged(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
+	compiler := readyVyperTestCompiler(t)
 	root := compiler.SharedPath
 	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)

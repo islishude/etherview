@@ -151,7 +151,7 @@ func TestDurableReplayAndRelayDeliveryAreDeduplicated(t *testing.T) {
 		{ID: 41, Type: "head", Time: now, Data: []byte(`{"number":"40"}`)},
 		{ID: 42, Type: "status", Time: now, Data: []byte(`{"ready":true}`)},
 	}
-	broker, err := NewDurableBroker(8, replayFixture{events: stored})
+	broker, err := NewDurableBroker(8, replayFixture{events: stored}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestDurableReplayAndRelayDeliveryAreDeduplicated(t *testing.T) {
 
 func TestDurableReplayHidesBackendDetails(t *testing.T) {
 	t.Parallel()
-	broker, err := NewDurableBroker(8, replayFixture{err: errors.New("postgres://user:secret@example")})
+	broker, err := NewDurableBroker(8, replayFixture{err: errors.New("postgres://user:secret@example")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestDurableReplayInvalidatesCacheBeforeExposingStoredEvent(t *testing.T) {
 func TestReplayForNewSubscriberDoesNotSuppressExistingLiveSubscriber(t *testing.T) {
 	t.Parallel()
 	source := &mutableReplayFixture{}
-	broker, err := NewDurableBroker(8, source)
+	broker, err := NewDurableBroker(8, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestSlowDurableReplayDoesNotBlockLivePublicationAndMergesExactlyOnce(t *tes
 	t.Parallel()
 	now := time.Now().UTC()
 	source := &blockingReplayFixture{}
-	broker, err := NewDurableBroker(8, source)
+	broker, err := NewDurableBroker(8, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestDurableReplayOverflowFailsClosedAndRemovesPreparingSubscriber(t *testin
 	source := &blockingReplayFixture{block: true, entered: make(chan struct{}, 1)}
 	release := make(chan struct{})
 	source.release = release
-	broker, err := NewDurableBroker(2, source)
+	broker, err := NewDurableBroker(2, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

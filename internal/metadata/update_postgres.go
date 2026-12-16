@@ -18,9 +18,6 @@ import (
 var ErrExactNFTUpdateConflict = errors.New("exact NFT metadata update observation conflicts with persisted log fact")
 
 func (repository *PostgresRepository) NextNFTUpdate(ctx context.Context) (NFTUpdateCandidate, bool, error) {
-	if repository == nil || repository.db == nil {
-		return NFTUpdateCandidate{}, false, errors.New("select NFT metadata update using nil PostgreSQL repository")
-	}
 	var (
 		blockNumber, standard                         string
 		blockHash, transactionHash, addressBytes, raw []byte
@@ -70,9 +67,6 @@ func (repository *PostgresRepository) NextNFTUpdate(ctx context.Context) (NFTUpd
 }
 
 func (repository *PostgresRepository) RecordNFTUpdate(ctx context.Context, observation NFTUpdateObservation) (bool, error) {
-	if repository == nil || repository.db == nil {
-		return false, errors.New("record NFT metadata update using nil PostgreSQL repository")
-	}
 	if err := observation.validate(); err != nil {
 		return false, err
 	}

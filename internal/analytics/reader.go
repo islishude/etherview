@@ -39,7 +39,7 @@ type DetailRequest struct {
 }
 
 func (reader *Reader) Detail(ctx context.Context, request DetailRequest) (Series, error) {
-	if reader == nil || reader.db == nil || !canonicalPositiveInteger(request.ChainID) {
+	if !canonicalPositiveInteger(request.ChainID) {
 		return Series{}, ErrInvalidInput
 	}
 	if _, ok := ParseMetric(string(request.Metric)); !ok {
@@ -118,7 +118,7 @@ func (reader *Reader) Detail(ctx context.Context, request DetailRequest) (Series
 }
 
 func (reader *Reader) Overview(ctx context.Context, chainID string, now time.Time) (Overview, error) {
-	if reader == nil || reader.db == nil || !canonicalPositiveInteger(chainID) {
+	if !canonicalPositiveInteger(chainID) {
 		return Overview{}, ErrInvalidInput
 	}
 	if now.IsZero() {

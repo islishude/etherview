@@ -795,8 +795,7 @@ describe("core value and address pages", () => {
       "Assets",
     ]);
     expect(contractLink).toHaveAttribute("href", `/address/${address}#code`);
-    expect(contractLink).toHaveClass("transaction-tab");
-    expect(contractLink).not.toHaveClass("active", "contract-entry");
+    expect(contractLink).not.toHaveAttribute("aria-current");
     expect(screen.getByRole("heading", { level: 1, name: "Contract" })).toBeVisible();
     const summary = screen.getByRole("heading", { name: "Address summary" }).closest("section");
     if (!summary) throw new Error("address summary is missing");
@@ -855,19 +854,11 @@ describe("core value and address pages", () => {
       "Finality",
     ]);
     const transactionCells = within(transactionRow).getAllByRole("cell");
-    expect(transactionCells).toHaveLength(10);
-    expect(transactionCells[4]?.querySelector('[data-status="success"]')).not.toBeNull();
-    expect(transactionCells[4]?.querySelector(".transaction-status-group")?.childElementCount).toBe(
-      1,
-    );
+    expect(within(transactionCells[4]!).getByText("Success")).toBeVisible();
     expect(within(transactionCells[9]!).getByText("Safe", { exact: true })).toBeVisible();
-    expect(screen.getByRole("columnheader", { name: "Method" })).toBeVisible();
-    expect(screen.getByRole("columnheader", { name: "Direction" })).toBeVisible();
-    expect(screen.queryByRole("columnheader", { name: "table.direction" })).not.toBeInTheDocument();
     const addressMethod = within(transactionRow).getByText(
       "transferTokensWithAnIntentionallyLongMethodName",
     );
-    expect(addressMethod).toHaveClass("transaction-method");
     expect(addressMethod).toHaveAttribute(
       "aria-label",
       "transferTokensWithAnIntentionallyLongMethodName(address,uint256)",

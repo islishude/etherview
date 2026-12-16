@@ -20,7 +20,7 @@ type PreparedPublication struct {
 // PreparePublicationTx finds or creates a job without requesting a replay or
 // changing existing generations. No caller evidence locks may precede this call.
 func (queue *PostgresJobQueue) PreparePublicationTx(ctx context.Context, tx pgx.Tx, request EnqueueRequest) (*PreparedPublication, error) {
-	if queue == nil || queue.db == nil || tx == nil || request.Replay != (ReplaySource{}) || (request.Kind != "" && request.Kind != DefaultJobKind) {
+	if tx == nil || request.Replay != (ReplaySource{}) || (request.Kind != "" && request.Kind != DefaultJobKind) {
 		return nil, errors.New("invalid publication preparation")
 	}
 	if err := validateEnqueueRequest(request); err != nil {
@@ -69,7 +69,7 @@ func (queue *PostgresJobQueue) PreparePublicationTx(ctx context.Context, tx pgx.
 // ReplayPreparedTx atomically records the publication's replay source. A job
 // created by preparation keeps generation one, just like an initial enqueue.
 func (queue *PostgresJobQueue) ReplayPreparedTx(ctx context.Context, tx pgx.Tx, prepared *PreparedPublication, request EnqueueRequest) error {
-	if prepared == nil || prepared.tx != tx || tx == nil || queue == nil || queue.db == nil || request.Replay == (ReplaySource{}) {
+	if prepared == nil || prepared.tx != tx || tx == nil || request.Replay == (ReplaySource{}) {
 		return errors.New("publication preparation transaction mismatch")
 	}
 	if err := validateEnqueueRequest(request); err != nil {

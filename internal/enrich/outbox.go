@@ -152,16 +152,10 @@ func NewOutboxDispatcher(db dbaccess.Database, enqueuer JobEnqueuer, options Out
 }
 
 func (dispatcher *OutboxDispatcher) Name() string {
-	if dispatcher == nil {
-		return "enrichment-outbox-dispatcher"
-	}
 	return dispatcher.options.ServiceName
 }
 
 func (dispatcher *OutboxDispatcher) Run(ctx context.Context) error {
-	if dispatcher == nil || dispatcher.db == nil || dispatcher.enqueuer == nil {
-		return errors.New("run nil outbox dispatcher")
-	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -216,9 +210,6 @@ type dispatchAudit struct {
 // generic enqueuer, crash recovery remains safe because enqueue is idempotent
 // and published_at is written only after every stage succeeds.
 func (dispatcher *OutboxDispatcher) DispatchOne(ctx context.Context) (OutboxDispatchResult, error) {
-	if dispatcher == nil || dispatcher.db == nil || dispatcher.enqueuer == nil {
-		return OutboxDispatchResult{}, errors.New("dispatch using nil outbox dispatcher")
-	}
 	var result OutboxDispatchResult
 	err := retryAbortedQueueTransaction(ctx, func() error {
 		var err error

@@ -655,7 +655,6 @@ describe("ContractArtifactPanel", () => {
     await user.click(screen.getByRole("button", { name: "Search" }));
     expect(document.querySelector(".cm-search")).not.toBeNull();
     const closeSearch = await screen.findByRole("button", { name: "Close" });
-    expect(closeSearch.querySelector("svg.lucide-x")).not.toBeNull();
     expect(closeSearch.textContent).toBe("");
     await user.click(closeSearch);
     expect(document.querySelector(".cm-search")).toBeNull();

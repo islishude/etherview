@@ -78,9 +78,6 @@ func (queue *PostgresJobQueue) publishSuccess(
 	lease Lease,
 	writer stageWriter,
 ) (StageResult, error) {
-	if queue == nil || queue.db == nil || writer == nil {
-		return StageResult{}, errors.New("atomic stage publication requires a PostgreSQL queue and writer")
-	}
 	identity, err := publicationIdentity(lease)
 	if err != nil {
 		return StageResult{}, err

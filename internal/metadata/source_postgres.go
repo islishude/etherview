@@ -19,9 +19,6 @@ import (
 var ErrExactNFTSourceConflict = errors.New("exact NFT metadata source observation conflicts with persisted block fact")
 
 func (repository *PostgresRepository) NextNFTSource(ctx context.Context) (NFTSourceCandidate, bool, error) {
-	if repository == nil || repository.db == nil {
-		return NFTSourceCandidate{}, false, errors.New("select NFT metadata source using nil PostgreSQL repository")
-	}
 	var (
 		addressBytes, hashBytes        []byte
 		tokenID, blockNumber, standard string
@@ -71,9 +68,6 @@ func (repository *PostgresRepository) NextNFTSource(ctx context.Context) (NFTSou
 }
 
 func (repository *PostgresRepository) NFTSourceCanonical(ctx context.Context, candidate NFTSourceCandidate) (bool, error) {
-	if repository == nil || repository.db == nil {
-		return false, errors.New("check NFT metadata source using nil PostgreSQL repository")
-	}
 	if err := candidate.validate(); err != nil {
 		return false, err
 	}
@@ -101,9 +95,6 @@ func (repository *PostgresRepository) NFTSourceCanonical(ctx context.Context, ca
 }
 
 func (repository *PostgresRepository) RecordNFTSource(ctx context.Context, observation NFTSourceObservation) error {
-	if repository == nil || repository.db == nil {
-		return errors.New("record NFT metadata source using nil PostgreSQL repository")
-	}
 	if err := observation.validate(); err != nil {
 		return err
 	}

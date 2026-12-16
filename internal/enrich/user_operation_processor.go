@@ -46,9 +46,6 @@ func (processor *PostgresUserOperationProcessor) ProcessLease(
 }
 
 func (processor *PostgresUserOperationProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process UserOperations using nil database")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}

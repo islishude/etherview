@@ -56,9 +56,8 @@ func (c *SourcifyClient) ImportV2(ctx context.Context, sourceChainID uint64, tar
 	request.StandardJSON = append(json.RawMessage(nil), contract.StandardJSON...)
 	// Apply the same bounded inline-source preparation before accepting remote
 	// data. The service prepares again at its normal public submission boundary.
-	service := Service{maxInputBytes: c.maxRequestBytes}
 	prepared := request
-	if service.prepareV2(ctx, &prepared) != nil {
+	if prepareV2(&prepared, c.maxRequestBytes) != nil {
 		return SubmissionV2{}, ErrSourcifyInvalidResponse
 	}
 	return request, nil

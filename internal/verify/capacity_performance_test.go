@@ -51,7 +51,7 @@ func BenchmarkVerificationCompactAdmissionAndStatus(b *testing.B) {
 			}()
 			defer func() { close(stop); <-stopped }()
 			repo, _ := NewPostgresRepository(workload, RepositoryOptions{})
-			service, _ := NewService(repo, 5<<20)
+			service, _ := NewService(repo, 5<<20, nil)
 			durations := make(chan time.Duration, 25)
 			failures := make(chan error, 25)
 			var wg sync.WaitGroup

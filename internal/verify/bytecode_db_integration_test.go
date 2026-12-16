@@ -245,7 +245,7 @@ func TestBytecodeDBManualPriorityAndSingleAutomaticCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, _ := NewService(w.repository, 5<<20)
+	service, _ := NewService(w.repository, 5<<20, nil)
 	manual, _, err := service.SubmitV2(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -402,7 +402,7 @@ func TestBytecodeDBAutomaticPublicationPreservesSubmittedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, _ := NewService(w.repository, 5<<20)
+	service, _ := NewService(w.repository, 5<<20, nil)
 	if _, _, err = service.SubmitV2(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}

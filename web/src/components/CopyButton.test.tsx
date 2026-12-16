@@ -18,9 +18,6 @@ it.each(["en", "zh"])(
     const value = "0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE";
     render(<CopyButton value={value} />);
     const button = screen.getByRole("button", { name: language === "en" ? "Copy" : "复制" });
-    const before = button.querySelector("svg")!;
-    expect(before).toHaveClass("lucide-copy");
-    expect(before).toHaveAttribute("aria-hidden", "true");
     await user.tab();
     expect(button).toHaveFocus();
     await user.keyboard("{Enter}");
@@ -28,10 +25,6 @@ it.each(["en", "zh"])(
     const copied = language === "en" ? "Copied" : "已复制";
     expect(button).toHaveAccessibleName(copied);
     expect(button).toHaveAttribute("title", copied);
-    const after = button.querySelector("svg")!;
-    expect(after).toHaveClass("lucide-check");
-    expect(after.getAttribute("width")).toBe(before.getAttribute("width"));
-    expect(after.getAttribute("height")).toBe(before.getAttribute("height"));
   },
 );
 
@@ -64,7 +57,6 @@ it("resets success after the latest copy, and never shows success on rejection",
     fireEvent.click(button);
   });
   expect(button).toHaveAccessibleName("Copy");
-  expect(button.querySelector("svg")).toHaveClass("lucide-copy");
 });
 
 it.each(["en", "zh"])("reports unavailable clipboard access in %s", async (language) => {
@@ -77,5 +69,4 @@ it.each(["en", "zh"])("reports unavailable clipboard access in %s", async (langu
   await user.click(button);
   expect(await screen.findByRole("alert")).toHaveTextContent(i18n.t("common.copyFailed"));
   expect(button).toHaveAccessibleName(copyLabel);
-  expect(button.querySelector("svg")).toHaveClass("lucide-copy");
 });

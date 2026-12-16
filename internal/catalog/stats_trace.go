@@ -18,9 +18,6 @@ import (
 )
 
 func (catalog *Postgres) BlockStats(ctx context.Context, request BlockStatsRequest) ([]BlockStat, error) {
-	if catalog == nil || catalog.db == nil {
-		return nil, errors.New("catalog database is nil")
-	}
 	if err := validateChainID(request.ChainID); err != nil {
 		return nil, err
 	}
@@ -258,9 +255,6 @@ func scanBlockStat(row dbgen.CatalogBlockStatsRow) (BlockStat, error) {
 }
 
 func (catalog *Postgres) AggregateStats(ctx context.Context, request AggregateStatsRequest) (AggregateStats, error) {
-	if catalog == nil || catalog.db == nil {
-		return AggregateStats{}, errors.New("catalog database is nil")
-	}
 	if err := validateChainID(request.ChainID); err != nil {
 		return AggregateStats{}, err
 	}

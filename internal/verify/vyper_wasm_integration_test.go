@@ -58,7 +58,7 @@ func newVyperWASMDatabase(t *testing.T) *pgxpool.Pool {
 
 func TestVyperApplicationLockToRealCompilation(t *testing.T) {
 	db := newVyperWASMDatabase(t)
-	fixture := newVyperTestCompiler(t)
+	fixture := newVyperTestHost(t)
 	catalog, err := NewCompilerCatalog(db, CompilerCatalogOptions{Sources: map[Language]string{LanguageSolidity: "https://binaries.soliditylang.org/wasm/list.json"}, AllowedOrigins: []string{"https://binaries.soliditylang.org"}})
 	if err != nil {
 		t.Fatal(err)

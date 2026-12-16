@@ -169,24 +169,16 @@ func TestCatalogHousekeeperRunsImmediatelyAfterEachRestart(t *testing.T) {
 	}
 }
 
-func TestCatalogHousekeeperValidatesDependenciesAndBounds(t *testing.T) {
-	cleaner := &scriptedCatalogCleaner{}
-	for _, test := range []struct {
-		cleaner CatalogCleaner
-		options CatalogHousekeeperOptions
-	}{
-		{nil, CatalogHousekeeperOptions{ChainID: 1}},
-		{cleaner, CatalogHousekeeperOptions{ChainID: 0}},
-		{cleaner, CatalogHousekeeperOptions{ChainID: 1, Interval: time.Second, RetryInterval: 2 * time.Second}},
-		{cleaner, CatalogHousekeeperOptions{ChainID: 1, RetentionGenerations: 999}},
-		{cleaner, CatalogHousekeeperOptions{ChainID: 1, AdapterDeleteBatch: 10_001}},
+func TestCatalogHousekeeperRejectsInvalidBounds(t *testing.T) {
+	for _, options := range []CatalogHousekeeperOptions{
+		{ChainID: 0},
+		{ChainID: 1, Interval: time.Second, RetryInterval: 2 * time.Second},
+		{ChainID: 1, RetentionGenerations: 999},
+		{ChainID: 1, AdapterDeleteBatch: 10_001},
 	} {
-		if _, err := NewCatalogHousekeeper(test.cleaner, nil, test.options); err == nil {
-			t.Fatalf("configuration=%+v cleaner=%T was accepted", test.options, test.cleaner)
+		if _, err := NewCatalogHousekeeper(&scriptedCatalogCleaner{}, nil, options); err == nil {
+			t.Fatalf("configuration=%+v was accepted", options)
 		}
-	}
-	if _, err := NewPostgresCatalogCleaner(nil); err == nil {
-		t.Fatal("nil PostgreSQL catalog cleaner database was accepted")
 	}
 }
 

@@ -53,9 +53,6 @@ func (processor *PostgresTokenProcessor) ProcessLease(
 }
 
 func (processor *PostgresTokenProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process token stage using nil database")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}
@@ -625,9 +622,6 @@ func (processor *PostgresStatsProcessor) ProcessLease(
 }
 
 func (processor *PostgresStatsProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process stats stage using nil database")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}

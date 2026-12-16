@@ -32,8 +32,7 @@ func (repository *PostgresRepository) SaveImportInput(ctx context.Context, lease
 	if input.Kind != JobAddress {
 		return VerificationJob{}, ErrSourcifyInvalidResponse
 	}
-	service := Service{maxInputBytes: repository.options.MaxInputBytes}
-	if err := service.prepareV2(ctx, &input); err != nil {
+	if err := prepareV2(&input, repository.options.MaxInputBytes); err != nil {
 		return VerificationJob{}, ErrSourcifyInvalidResponse
 	}
 	if err := validateCompilerInputs(input, repository.options.MaxInputBytes); err != nil {

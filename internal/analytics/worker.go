@@ -61,24 +61,17 @@ func NewRollupWorker(db dbaccess.Database, options RollupWorkerOptions) (*Rollup
 	}
 	options.defaults()
 	options.ServiceName = strings.TrimSpace(options.ServiceName)
-	if options.ServiceName == "" || len(options.ServiceName) > 128 || options.ChainID == 0 ||
-		options.PollInterval <= 0 || options.RetryInterval <= 0 || options.Now == nil {
+	if options.ServiceName == "" || len(options.ServiceName) > 128 || options.ChainID == 0 {
 		return nil, errors.New("analytics rollup worker options are invalid")
 	}
 	return &RollupWorker{db: db, options: options}, nil
 }
 
 func (worker *RollupWorker) Name() string {
-	if worker == nil || worker.options.ServiceName == "" {
-		return "historical-analytics-rollup"
-	}
 	return worker.options.ServiceName
 }
 
 func (worker *RollupWorker) Run(ctx context.Context) error {
-	if worker == nil || worker.db == nil {
-		return errors.New("run nil analytics rollup worker")
-	}
 	delay := time.Duration(0)
 	for {
 		if delay > 0 {
@@ -141,9 +134,6 @@ type RollupResult struct {
 }
 
 func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
-	if worker == nil || worker.db == nil {
-		return RollupResult{}, errors.New("run nil analytics rollup worker")
-	}
 	now := worker.options.Now().UTC()
 	tx, err := worker.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {

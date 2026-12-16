@@ -123,9 +123,6 @@ func (*traceBlockBudget) add(used *int, size, limit int, name string) error {
 }
 
 func (processor *TraceRPCProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process trace stage using unconfigured processor")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}

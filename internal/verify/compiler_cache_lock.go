@@ -53,7 +53,7 @@ func (locker *PostgresCompilerCacheInstallLocker) WithCompilerCacheInstallLock(
 	digest [sha256.Size]byte,
 	action func() error,
 ) (result error) {
-	if locker == nil || locker.db == nil || action == nil ||
+	if action == nil ||
 		digest == [sha256.Size]byte{} {
 		return errors.New("compiler cache install lock is invalid")
 	}

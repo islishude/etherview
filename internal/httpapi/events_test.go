@@ -58,7 +58,7 @@ func TestEventStreamReplaysContinuesAndReconnectsAcrossReorg(t *testing.T) {
 	t.Parallel()
 	source := &durableEventFixture{}
 	head := source.append("head", map[string]string{"number": "10", "hash": "0xhead"})
-	broker, err := events.NewDurableBroker(8, source)
+	broker, err := events.NewDurableBroker(8, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestEventStreamReplaysContinuesAndReconnectsAcrossReorg(t *testing.T) {
 	// Recreate the broker and HTTP server to prove that reconnect uses the
 	// durable source rather than the first process's memory replay buffer.
 	server.Close()
-	broker, err = events.NewDurableBroker(8, source)
+	broker, err = events.NewDurableBroker(8, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestEventStreamClassifiesCursorAndReplayFailures(t *testing.T) {
 				sourceCalled = true
 				return nil, test.replayErr
 			})
-			broker, err := events.NewDurableBroker(8, source)
+			broker, err := events.NewDurableBroker(8, source, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -65,14 +65,3 @@ func TestEndpointObservesRPCOutcomesByAcquiredPurpose(t *testing.T) {
 		t.Fatalf("observations = %#v", observer.values)
 	}
 }
-
-func TestNilEndpointMethodsFailWithoutPanic(t *testing.T) {
-	t.Parallel()
-	var endpoint *Endpoint
-	if err := endpoint.CallContext(t.Context(), nil, "eth_test"); err == nil {
-		t.Fatal("nil endpoint call succeeded")
-	}
-	if err := endpoint.BatchCallContext(t.Context(), nil); err == nil {
-		t.Fatal("nil endpoint batch succeeded")
-	}
-}

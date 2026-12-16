@@ -219,9 +219,6 @@ func canonicalCatalogOrigin(raw string, allowHTTP bool) (string, error) {
 }
 
 func (catalog *CompilerCatalog) Refresh(ctx context.Context, language Language) (int64, error) {
-	if catalog == nil || catalog.db == nil {
-		return 0, errors.New("refresh using nil compiler catalog")
-	}
 	var generation int64
 	ran, err := dbaccess.WithSessionLock(ctx, catalog.db, "etherview:compiler-catalog:"+string(language), func(db dbaccess.Database) error {
 		var err error
@@ -235,49 +232,27 @@ func (catalog *CompilerCatalog) Refresh(ctx context.Context, language Language) 
 }
 
 func (catalog *CompilerCatalog) refreshOwned(ctx context.Context, database dbaccess.Database, language Language) (int64, error) {
-	if catalog == nil || catalog.db == nil {
-		return 0, errors.New("refresh using nil compiler catalog")
-	}
 	catalog.sourceMu.RLock()
 	source, ok := catalog.options.Sources[language]
 	catalog.sourceMu.RUnlock()
 	if !ok {
 		return 0, ErrCompilerVersionUnavailable
 	}
-	sources := []string{source}
-	byVersion := make(map[string]CatalogEntry)
+	raw, err := catalog.fetch(ctx, source)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := catalog.parse(language, source, raw)
+	if err != nil {
+		return 0, err
+	}
 	hasher := sha256.New()
-	for _, candidateSource := range sources {
-		raw, err := catalog.fetch(ctx, candidateSource)
-		if err != nil {
-			return 0, err
-		}
-		entries, err := catalog.parse(language, candidateSource, raw)
-		if err != nil {
-			return 0, err
-		}
-		_, _ = hasher.Write([]byte(candidateSource))
-		_, _ = hasher.Write([]byte{0})
-		_, _ = hasher.Write(raw)
-		for _, entry := range entries {
-			if _, exists := byVersion[entry.Version]; !exists {
-				byVersion[entry.Version] = entry
-			}
-		}
-	}
-	if len(byVersion) == 0 || len(byVersion) > catalog.options.MaxEntries {
-		return 0, errors.New("merged compiler catalog entry count is outside configured bounds")
-	}
-	entries := make([]CatalogEntry, 0, len(byVersion))
-	for _, entry := range byVersion {
-		entries = append(entries, entry)
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return compareCompilerVersions(entries[i].Version, entries[j].Version) < 0
-	})
+	_, _ = hasher.Write([]byte(source))
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.Write(raw)
 	var digest [sha256.Size]byte
 	copy(digest[:], hasher.Sum(nil))
-	return catalog.persistUsing(ctx, database, language, strings.Join(sources, ","), digest, entries)
+	return catalog.persistUsing(ctx, database, language, source, digest, entries)
 }
 
 func (catalog *CompilerCatalog) fetch(ctx context.Context, source string) ([]byte, error) {

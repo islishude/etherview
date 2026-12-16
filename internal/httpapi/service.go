@@ -17,11 +17,7 @@ import (
 	"github.com/islishude/etherview/internal/observability"
 )
 
-func NewService(cfg config.Config, handler http.Handler, loggers ...*slog.Logger) *Service {
-	var logger *slog.Logger
-	if len(loggers) > 0 {
-		logger = loggers[0]
-	}
+func NewService(cfg config.Config, handler http.Handler, logger *slog.Logger) *Service {
 	return &Service{
 		server: &http.Server{
 			Addr:              cfg.Server.Address,
@@ -42,9 +38,6 @@ func NewService(cfg config.Config, handler http.Handler, loggers ...*slog.Logger
 func (s *Service) Name() string { return "http-api" }
 
 func (s *Service) Run(ctx context.Context) error {
-	if ctx == nil {
-		return errors.New("API service context is nil")
-	}
 	if (s.tlsCertFile == "") != (s.tlsKeyFile == "") {
 		return errors.New("API TLS certificate and key must be configured together")
 	}

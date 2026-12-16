@@ -82,9 +82,6 @@ func NewPostgres(db dbaccess.Database, options Options) (*Postgres, error) {
 }
 
 func (catalog *Postgres) beginRead(ctx context.Context) (pgx.Tx, error) {
-	if catalog == nil || catalog.db == nil {
-		return nil, errors.New("catalog database is nil")
-	}
 	tx, err := catalog.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin catalog snapshot: %w", err)

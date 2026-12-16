@@ -49,37 +49,18 @@ type Service struct {
 	sourcifyCredentials *SourcifyCredentials
 }
 
-type ServiceOptions struct {
-	SourcifyCredentials *SourcifyCredentials
-}
-
-func NewService(repository Repository, maxInputBytes int, options ...ServiceOptions) (*Service, error) {
+func NewService(repository Repository, maxInputBytes int, credentials *SourcifyCredentials) (*Service, error) {
 	if repository == nil {
 		return nil, errors.New("verification service requires a repository")
 	}
 	if maxInputBytes <= 0 {
 		maxInputBytes = 5 << 20
 	}
-	service := &Service{repository: repository, maxInputBytes: maxInputBytes}
-	if len(options) > 1 {
-		return nil, errors.New("multiple verification service options are invalid")
-	}
-	if len(options) == 1 {
-		service.sourcifyCredentials = options[0].SourcifyCredentials
-	}
-	return service, nil
-}
-
-type v2SubmissionRepository interface {
-	SubmitV2(context.Context, SubmissionV2) (VerificationJob, bool, error)
+	return &Service{repository: repository, maxInputBytes: maxInputBytes, sourcifyCredentials: credentials}, nil
 }
 
 func (service *Service) SubmitV2(ctx context.Context, request SubmissionV2) (VerificationJob, bool, error) {
-	repository, ok := service.repository.(v2SubmissionRepository)
-	if !ok {
-		return VerificationJob{}, false, ServiceError{Code: ServiceStorageFailure, cause: errors.New("v2 repository unavailable")}
-	}
-	if err := service.prepareV2(ctx, &request); err != nil {
+	if err := prepareV2(&request, service.maxInputBytes); err != nil {
 		return VerificationJob{}, false, ServiceError{Code: ServiceInvalidRequest, cause: err}
 	}
 	if err := validateCompilerInputs(request, service.maxInputBytes); err != nil {
@@ -93,7 +74,7 @@ func (service *Service) SubmitV2(ctx context.Context, request SubmissionV2) (Ver
 		request.SourcifyRequest = sealed
 		request.SourcifyAPIKey = ""
 	}
-	job, created, err := repository.SubmitV2(ctx, request)
+	job, created, err := service.repository.SubmitV2(ctx, request)
 	if err != nil {
 		if typed, ok := errors.AsType[ServiceError](err); ok {
 			return VerificationJob{}, false, typed
@@ -103,12 +84,9 @@ func (service *Service) SubmitV2(ctx context.Context, request SubmissionV2) (Ver
 	return job, created, nil
 }
 
-func (service *Service) prepareV2(_ context.Context, request *SubmissionV2) error {
-	if request != nil && request.BytecodeDB != nil {
+func prepareV2(request *SubmissionV2, maxInputBytes int) error {
+	if request.BytecodeDB != nil {
 		return errors.New("internal source provenance is not accepted")
-	}
-	if request == nil {
-		return errors.New("verification request is required")
 	}
 	if request.SourcifyAPIKey != "" && (request.Kind != JobSourcifyFromEtherscan || ValidateSourcifyAPIKey(string(request.SourcifyAPIKey)) != nil) {
 		return errSourcifyCredential
@@ -131,7 +109,7 @@ func (service *Service) prepareV2(_ context.Context, request *SubmissionV2) erro
 		*request = SubmissionV2{Kind: JobSourcifyImport, SourceChainID: request.SourceChainID, Target: request.Target}
 		return nil
 	case JobSourcify, JobSourcifyFromEtherscan:
-		return ValidateSourcifyV2Request(request.Kind, request.SourcifyRequest, service.maxInputBytes)
+		return ValidateSourcifyV2Request(request.Kind, request.SourcifyRequest, maxInputBytes)
 	case JobProxy:
 		return validateProxyVerificationSubmission(request)
 	case JobAddress, JobVyperStandardJSON, JobVyperMultipart, JobSolidityMultipart, JobSolidityStandardJSON,
@@ -165,7 +143,7 @@ func (service *Service) prepareV2(_ context.Context, request *SubmissionV2) erro
 	}
 	switch request.Language {
 	case LanguageVyper:
-		if err := prepareVyperSubmission(request, service.maxInputBytes); err != nil {
+		if err := prepareVyperSubmission(request, maxInputBytes); err != nil {
 			return err
 		}
 	case LanguageGeas:
@@ -173,7 +151,7 @@ func (service *Service) prepareV2(_ context.Context, request *SubmissionV2) erro
 			len(request.StandardJSONVariants) != 0 || request.CompilerVersion != GeasCompilerVersion {
 			return errors.New("geas verification request is invalid")
 		}
-		if err := prepareGeasRequest(request.Geas, &request.ContractNameHint, service.maxInputBytes); err != nil {
+		if err := prepareGeasRequest(request.Geas, &request.ContractNameHint, maxInputBytes); err != nil {
 			return err
 		}
 	default:
@@ -184,7 +162,7 @@ func (service *Service) prepareV2(_ context.Context, request *SubmissionV2) erro
 			return errors.New("solidity verification request contains geas input")
 		}
 		if request.Multipart != nil {
-			variants, err := BuildMultipartStandardJSON(*request.Multipart, request.CompilerVersion, service.maxInputBytes)
+			variants, err := BuildMultipartStandardJSON(*request.Multipart, request.CompilerVersion, maxInputBytes)
 			if err != nil {
 				return err
 			}
@@ -192,7 +170,7 @@ func (service *Service) prepareV2(_ context.Context, request *SubmissionV2) erro
 			request.StandardJSON = variants[0]
 		} else {
 			prepared, err := PrepareVerifierStandardJSON(
-				request.StandardJSON, request.Language, request.CompilerVersion, service.maxInputBytes,
+				request.StandardJSON, request.Language, request.CompilerVersion, maxInputBytes,
 			)
 			if err != nil {
 				return err
@@ -410,32 +388,17 @@ func nonZeroFixedHex(value string, size int) bool {
 }
 
 func (service *Service) Job(ctx context.Context, id string) (VerificationJob, bool, error) {
-	if service == nil || service.repository == nil {
-		return VerificationJob{}, false, ServiceError{Code: ServiceStorageFailure, cause: errors.New("nil repository")}
-	}
 	if !validUUID(id) {
 		return VerificationJob{}, false, ServiceError{Code: ServiceInvalidRequest, cause: errors.New("invalid job ID")}
 	}
-	if reader, ok := service.repository.(interface {
-		JobSummary(context.Context, string) (JobSummary, bool, error)
-	}); ok {
-		summary, found, err := reader.JobSummary(ctx, id)
-		if err != nil {
-			return VerificationJob{}, false, ServiceError{Code: ServiceStorageFailure, cause: err}
-		}
-		return summary.statusJob(), found, nil
-	}
-	job, found, err := service.repository.Job(ctx, id)
+	summary, found, err := service.repository.JobSummary(ctx, id)
 	if err != nil {
 		return VerificationJob{}, false, ServiceError{Code: ServiceStorageFailure, cause: err}
 	}
-	return job, found, nil
+	return summary.statusJob(), found, nil
 }
 
 func (service *Service) VerifiedContract(ctx context.Context, chainID uint64, address string) (VerifiedContract, bool, error) {
-	if service == nil || service.repository == nil {
-		return VerifiedContract{}, false, ServiceError{Code: ServiceStorageFailure, cause: errors.New("nil repository")}
-	}
 	if chainID == 0 || !fixedHex(address, 20) {
 		return VerifiedContract{}, false, ServiceError{Code: ServiceInvalidRequest, cause: errors.New("invalid contract identity")}
 	}

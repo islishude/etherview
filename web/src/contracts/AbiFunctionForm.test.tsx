@@ -297,9 +297,6 @@ describe("AbiFunctionExplorer", () => {
       for (const type of visibleTypes) {
         const summary = screen.getByText(`${type}Function()`).closest("summary")!;
         expect(within(summary).getByText(type)).toBeVisible();
-        expect(summary.querySelector(".function-index")).toBeNull();
-        expect(summary.firstElementChild?.tagName).toBe("CODE");
-        expect(summary.lastElementChild).toHaveClass("native-disclosure-icon");
       }
     },
   );
@@ -444,7 +441,7 @@ describe("AbiFunctionExplorer", () => {
     expect(readContract.mock.calls.map(([call]) => call.data)).toEqual([uintCall, addressCall]);
   });
 
-  it("keeps parameter headings above their controls and copies encoded calldata", async () => {
+  it("labels parameters with their ABI types and copies encoded calldata", async () => {
     const user = userEvent.setup();
     const writeText = mockClipboard();
     mockWallet();
@@ -452,8 +449,7 @@ describe("AbiFunctionExplorer", () => {
     const card = await openFunctionCard(user, "lookup(uint256)");
     const input = card.getByLabelText(/^id/u);
 
-    expect(input.previousElementSibling).toHaveClass("abi-input-heading");
-    expect(input.closest("label")).toHaveTextContent("iduint256");
+    expect(input).toHaveAccessibleName(/id.*uint256/u);
 
     await user.type(input, "17");
     await user.click(card.getByRole("button", { name: "Copy calldata" }));

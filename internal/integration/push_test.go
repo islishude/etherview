@@ -107,7 +107,7 @@ func TestPushSingleSenderFailureAndRevocation(t *testing.T) {
 	}
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('11',20),'hex'),'user','active',now(),now())`, user)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	_, e := service.Save(ctx, user, "", gen.WatchInput{Address: "0x0000000000000000000000000000000000000002", Label: "Private label", Kinds: []gen.WatchInputKinds{"transaction"}, Direction: "both", Enabled: true})
 	if e != nil {
 		t.Fatal(e)
@@ -195,7 +195,7 @@ func TestPushRestartDropsBacklogAndGoneEndpoint(t *testing.T) {
 	commitCanonical(t, ctx, repo, genesis)
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('11',20),'hex'),'user','active',now(),now())`, user)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	_, e := service.Save(ctx, user, "", gen.WatchInput{Address: "0x0000000000000000000000000000000000000002", Kinds: []gen.WatchInputKinds{"transaction"}, Direction: "both", Enabled: true})
 	if e != nil {
 		t.Fatal(e)
@@ -230,7 +230,7 @@ func TestPushLosingLeaderCancelsSendWithoutSnapshot(t *testing.T) {
 	commitCanonical(t, ctx, repo, genesis)
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('11',20),'hex'),'user','active',now(),now())`, user)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	if _, e := service.Save(ctx, user, "", gen.WatchInput{Address: "0x0000000000000000000000000000000000000002", Kinds: []gen.WatchInputKinds{"transaction"}, Direction: "both", Enabled: true}); e != nil {
 		t.Fatal(e)
 	}

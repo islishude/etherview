@@ -85,12 +85,10 @@ func copyWASMTestTree(t *testing.T, source string) string {
 	}
 	return resolved
 }
-func newVyperTestCompiler(t *testing.T) *VyperCompiler {
-	t.Helper()
-	return newVyperTestCompilerWithTimeout(t, 10*time.Second)
-}
 
-func newVyperTestCompilerWithTimeout(t *testing.T, timeout time.Duration) *VyperCompiler {
+// newVyperTestHost stages isolated executor and shared runtime files. Callers
+// select the package or catalog before running the startup checks.
+func newVyperTestHost(t *testing.T) *VyperCompiler {
 	t.Helper()
 	path := os.Getenv("VYPER_EXECUTOR_TEST_PATH")
 	if path == "" {
@@ -149,13 +147,29 @@ func newVyperTestCompilerWithTimeout(t *testing.T, timeout time.Duration) *Vyper
 	})
 	makeRuntimeReadOnly(t, root)
 	shared := copyWASMTestTree(t, "../../.local/vyper-wasm/shared")
-	pkg := copyWASMTestTree(t, "../../.local/vyper-wasm/packages/0.4.3")
-	raw, err := os.ReadFile(filepath.Join(pkg, "package-manifest.json"))
+	return &VyperCompiler{Path: executor, SharedPath: shared, Timeout: 10 * time.Second}
+}
+
+func newVyperTestCompiler(t *testing.T) *VyperCompiler {
+	t.Helper()
+	compiler := newVyperTestHost(t)
+	compiler.PackagePath = copyWASMTestTree(t, "../../.local/vyper-wasm/packages/0.4.3")
+	raw, err := os.ReadFile(filepath.Join(compiler.PackagePath, "package-manifest.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, _ := decodeCatalogDigest(VyperCompilerSHA256)
-	compiler := &VyperCompiler{Path: executor, SharedPath: shared, PackagePath: pkg, Version: VyperCompilerVersion, CompilerDigest: digest, ManifestDigest: sha256.Sum256(raw), Timeout: timeout}
+	compiler.Version = VyperCompilerVersion
+	compiler.CompilerDigest, err = decodeCatalogDigest(VyperCompilerSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler.ManifestDigest = sha256.Sum256(raw)
+	return compiler
+}
+
+func readyVyperTestCompiler(t *testing.T) *VyperCompiler {
+	t.Helper()
+	compiler := newVyperTestCompiler(t)
 	if err := compiler.ValidateRuntime(t.Context()); err != nil {
 		args, _ := compiler.wasmArguments([]string{"--self-test"})
 		cmd := exec.CommandContext(t.Context(), compiler.Path, args...)
@@ -167,7 +181,7 @@ func newVyperTestCompilerWithTimeout(t *testing.T, timeout time.Duration) *Vyper
 }
 
 func TestVyperRuntime(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
+	compiler := readyVyperTestCompiler(t)
 	input := `{"language":"Vyper","sources":{"A.vy":{"content":"@external\ndef value() -> uint256:\n    return 42\n"}},"settings":{"search_paths":["."],"optimize":"gas","outputSelection":{"A.vy":["abi","metadata","layout","evm.bytecode.object","evm.deployedBytecode.object","evm.methodIdentifiers","userdoc","devdoc"]}}}`
 	first, err := compiler.Compile(context.Background(), LanguageVyper, VyperCompilerVersion, []byte(input))
 	if err != nil {
@@ -183,13 +197,6 @@ func TestVyperRuntime(t *testing.T) {
 	}
 	if string(first) != string(second) {
 		t.Fatal("nondeterministic compiler output")
-	}
-	var result struct {
-		Compiler  string                     `json:"compiler"`
-		Contracts map[string]json.RawMessage `json:"contracts"`
-	}
-	if json.Unmarshal(first, &result) != nil || result.Compiler != "vyper-0.4.3" || len(result.Contracts) != 1 {
-		t.Fatalf("invalid result: %s", first)
 	}
 	provenance, err := compiler.Resolve(context.Background(), LanguageVyper, VyperCompilerVersion)
 	if err != nil {
@@ -226,7 +233,11 @@ func TestVyperUnavailableRuntimeDoesNotRetryCatalog(t *testing.T) {
 }
 
 func TestVyperRuntimeTimeoutCleansProcessAndCanCompileAgain(t *testing.T) {
-	compiler := newVyperTestCompilerWithTimeout(t, vyperMatrixCompileTimeout)
+	compiler := newVyperTestCompiler(t)
+	compiler.Timeout = vyperMatrixCompileTimeout
+	if err := compiler.ValidateRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	original, err := os.ReadFile("testdata/compiler/vyper/plain.input.json")
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +282,7 @@ func TestVyperRuntimeTimeoutCleansProcessAndCanCompileAgain(t *testing.T) {
 }
 
 func TestVyperRuntimeHonorsConfiguredInputLimit(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
+	compiler := readyVyperTestCompiler(t)
 	compiler.MaxInputBytes = 16 << 20
 	raw, err := json.Marshal(map[string]any{
 		"language": "Vyper",

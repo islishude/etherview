@@ -39,27 +39,22 @@ type RateObserver interface {
 }
 
 type MemoryLimiter struct {
-	mu                      sync.Mutex
-	buckets                 map[string]*bucket
-	anonymousOrder          *list.List
-	authenticatedOrder      *list.List
-	anonymousBuckets        int
-	authenticatedBuckets    int
-	maxAnonymousBuckets     int
-	maxAuthenticatedBuckets int
-	anonymousBucketTTL      time.Duration
-	authenticatedBucketTTL  time.Duration
-	now                     func() time.Time
+	mu                       sync.Mutex
+	anonymous, authenticated bucketGroup
+	now                      func() time.Time
+}
+
+type bucketGroup struct {
+	buckets map[string]*list.Element
+	order   list.List
+	maximum int
+	ttl     time.Duration
 }
 
 type bucket struct {
-	key                  string
-	tokens               float64
-	last                 time.Time
-	lastSeen             time.Time
-	retention            time.Duration
-	anonymousElement     *list.Element
-	authenticatedElement *list.Element
+	key           string
+	tokens        float64
+	last, expires time.Time
 }
 
 func NewMemoryLimiter(now func() time.Time) *MemoryLimiter {
@@ -67,51 +62,39 @@ func NewMemoryLimiter(now func() time.Time) *MemoryLimiter {
 		now = time.Now
 	}
 	return &MemoryLimiter{
-		buckets:                 make(map[string]*bucket),
-		anonymousOrder:          list.New(),
-		authenticatedOrder:      list.New(),
-		maxAnonymousBuckets:     defaultAnonymousBucketLimit,
-		maxAuthenticatedBuckets: defaultAuthenticatedBucketLimit,
-		anonymousBucketTTL:      defaultAnonymousBucketTTL,
-		authenticatedBucketTTL:  defaultAuthenticatedBucketTTL,
-		now:                     now,
+		anonymous:     bucketGroup{buckets: make(map[string]*list.Element), maximum: defaultAnonymousBucketLimit, ttl: defaultAnonymousBucketTTL},
+		authenticated: bucketGroup{buckets: make(map[string]*list.Element), maximum: defaultAuthenticatedBucketLimit, ttl: defaultAuthenticatedBucketTTL},
+		now:           now,
 	}
 }
 
 func (l *MemoryLimiter) Allow(_ context.Context, key string, limit Limit) (bool, time.Duration) {
-	if l == nil || limit.Rate <= 0 || limit.Burst <= 0 {
+	if limit.Rate <= 0 || limit.Burst <= 0 {
 		return false, time.Second
 	}
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	anonymous := strings.HasPrefix(key, "anonymous:")
-	l.expireBuckets(now, true)
-	l.expireBuckets(now, false)
-	state := l.buckets[key]
-	if state == nil {
-		if !l.hasBucketRoom(anonymous) {
-			return false, l.bucketRoomRetry(now, anonymous)
-		}
-		state = &bucket{
-			key: key, tokens: float64(limit.Burst), last: now, lastSeen: now,
-			retention: l.bucketRetention(limit, anonymous),
-		}
-		if anonymous {
-			state.anonymousElement = l.anonymousOrder.PushBack(state)
-			l.anonymousBuckets++
-		} else {
-			state.authenticatedElement = l.authenticatedOrder.PushBack(state)
-			l.authenticatedBuckets++
-		}
-		l.buckets[key] = state
-	} else if state.anonymousElement != nil {
-		l.anonymousOrder.MoveToBack(state.anonymousElement)
-	} else if state.authenticatedElement != nil {
-		l.authenticatedOrder.MoveToBack(state.authenticatedElement)
+	l.anonymous.expire(now)
+	l.authenticated.expire(now)
+	group := &l.authenticated
+	if strings.HasPrefix(key, "anonymous:") {
+		group = &l.anonymous
 	}
-	state.lastSeen = now
-	state.retention = l.bucketRetention(limit, anonymous)
+	var state *bucket
+	if element := group.buckets[key]; element != nil {
+		group.order.MoveToBack(element)
+		state = element.Value.(*bucket)
+	} else {
+		if len(group.buckets) >= group.maximum {
+			oldest := group.order.Front().Value.(*bucket)
+			return false, oldest.expires.Sub(now)
+		}
+		state = &bucket{key: key, tokens: float64(limit.Burst), last: now}
+		group.buckets[key] = group.order.PushBack(state)
+	}
+	// Evicting a bucket before it fully refills would reset its quota.
+	state.expires = now.Add(max(group.ttl, limit.refillTime()))
 	state.tokens = math.Min(float64(limit.Burst), state.tokens)
 	elapsed := now.Sub(state.last).Seconds()
 	if elapsed > 0 {
@@ -126,73 +109,18 @@ func (l *MemoryLimiter) Allow(_ context.Context, key string, limit Limit) (bool,
 	return false, retry
 }
 
-func (l *MemoryLimiter) expireBuckets(now time.Time, anonymous bool) {
-	order := l.authenticatedOrder
-	if anonymous {
-		order = l.anonymousOrder
-	}
-	if order == nil {
-		return
-	}
-	for element := order.Front(); element != nil; element = order.Front() {
-		state, ok := element.Value.(*bucket)
-		if !ok || state == nil {
-			order.Remove(element)
-			continue
-		}
-		if now.Sub(state.lastSeen) < state.retention {
+func (group *bucketGroup) expire(now time.Time) {
+	for front := group.order.Front(); front != nil; front = group.order.Front() {
+		state := front.Value.(*bucket)
+		if now.Before(state.expires) {
 			return
 		}
-		l.removeBucket(state)
+		delete(group.buckets, state.key)
+		group.order.Remove(front)
 	}
 }
 
-func (l *MemoryLimiter) hasBucketRoom(anonymous bool) bool {
-	maximum := l.maxAuthenticatedBuckets
-	count := l.authenticatedBuckets
-	if anonymous {
-		maximum = l.maxAnonymousBuckets
-		count = l.anonymousBuckets
-	}
-	if maximum <= 0 {
-		maximum = defaultAuthenticatedBucketLimit
-		if anonymous {
-			maximum = defaultAnonymousBucketLimit
-		}
-	}
-	return count < maximum
-}
-
-func (l *MemoryLimiter) bucketRoomRetry(now time.Time, anonymous bool) time.Duration {
-	order := l.authenticatedOrder
-	if anonymous {
-		order = l.anonymousOrder
-	}
-	if order == nil || order.Front() == nil {
-		return time.Second
-	}
-	state, _ := order.Front().Value.(*bucket)
-	if state == nil {
-		return time.Second
-	}
-	retry := state.lastSeen.Add(state.retention).Sub(now)
-	if retry <= 0 {
-		return time.Millisecond
-	}
-	return retry
-}
-
-func (l *MemoryLimiter) bucketRetention(limit Limit, anonymous bool) time.Duration {
-	minimum := l.authenticatedBucketTTL
-	if anonymous {
-		minimum = l.anonymousBucketTTL
-	}
-	if minimum <= 0 {
-		minimum = defaultAuthenticatedBucketTTL
-		if anonymous {
-			minimum = defaultAnonymousBucketTTL
-		}
-	}
+func (limit Limit) refillTime() time.Duration {
 	fullRefillNanos := math.Ceil(
 		float64(limit.Burst) * float64(time.Second) / float64(limit.Rate),
 	)
@@ -200,24 +128,7 @@ func (l *MemoryLimiter) bucketRetention(limit Limit, anonymous bool) time.Durati
 	if fullRefillNanos < float64(math.MaxInt64) {
 		fullRefill = time.Duration(fullRefillNanos)
 	}
-	return max(minimum, fullRefill)
-}
-
-func (l *MemoryLimiter) removeBucket(state *bucket) {
-	if state == nil {
-		return
-	}
-	delete(l.buckets, state.key)
-	if state.anonymousElement != nil {
-		l.anonymousOrder.Remove(state.anonymousElement)
-		state.anonymousElement = nil
-		l.anonymousBuckets--
-	}
-	if state.authenticatedElement != nil {
-		l.authenticatedOrder.Remove(state.authenticatedElement)
-		state.authenticatedElement = nil
-		l.authenticatedBuckets--
-	}
+	return fullRefill
 }
 
 // TrustedProxySet contains only canonical IP addresses and masked CIDR
@@ -283,7 +194,7 @@ type RateMiddleware struct {
 func (m RateMiddleware) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity := IdentityFrom(r.Context())
-		key := "anonymous:" + m.anonymousIdentity(r)
+		key := "anonymous:" + m.TrustedProxies.ClientIdentity(r)
 		limit := m.Anonymous
 		if identity.Authenticated {
 			key = "key:" + identity.Prefix
@@ -301,7 +212,7 @@ func (m RateMiddleware) Wrap(next http.Handler) http.Handler {
 func (m RateMiddleware) WrapWithAuthentication(manager Manager, next http.Handler) http.Handler {
 	authenticated := manager.Middleware(false, m.Wrap(next))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !m.allow(w, r, "anonymous:ingress:"+m.anonymousIdentity(r), m.Ingress) {
+		if !m.allow(w, r, "anonymous:ingress:"+m.TrustedProxies.ClientIdentity(r), m.Ingress) {
 			return
 		}
 		authenticated.ServeHTTP(w, r)
@@ -326,20 +237,21 @@ func (m RateMiddleware) allow(w http.ResponseWriter, r *http.Request, key string
 	return true
 }
 
-func (m RateMiddleware) anonymousIdentity(request *http.Request) string {
-	return m.TrustedProxies.ClientIdentity(request)
-}
-
 // ClientIdentity resolves one bounded, trusted-proxy-aware client IP.
 func (set TrustedProxySet) ClientIdentity(request *http.Request) string {
 	directAddress, validDirect := parseDirectPeer(request.RemoteAddr)
-	directIdentity := remoteIP(request.RemoteAddr)
-	if !validDirect || !set.contains(directAddress) {
-		return directIdentity
+	if !validDirect {
+		if host, _, err := net.SplitHostPort(request.RemoteAddr); err == nil {
+			return host
+		}
+		return request.RemoteAddr
+	}
+	if !set.contains(directAddress) {
+		return directAddress.String()
 	}
 	forwarded, ok := parseForwardedFor(request.Header.Values("X-Forwarded-For"))
 	if !ok || len(forwarded) == 0 {
-		return directIdentity
+		return directAddress.String()
 	}
 	for _, f := range slices.Backward(forwarded) {
 		if !set.contains(f) {
@@ -383,15 +295,4 @@ func parseDirectPeer(remote string) (netip.Addr, bool) {
 		return address.Unmap(), true
 	}
 	return netip.Addr{}, false
-}
-
-func remoteIP(remote string) string {
-	if address, ok := parseDirectPeer(remote); ok {
-		return address.String()
-	}
-	host, _, err := net.SplitHostPort(remote)
-	if err == nil {
-		return host
-	}
-	return remote
 }

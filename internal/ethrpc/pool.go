@@ -41,13 +41,10 @@ type Endpoint struct {
 }
 
 func (e *Endpoint) Supports(purpose Purpose) bool {
-	return e != nil && e.Purposes[purpose]
+	return e.Purposes[purpose]
 }
 
 func (e *Endpoint) CallContext(ctx context.Context, result any, method string, args ...any) error {
-	if e == nil || e.Client == nil {
-		return errors.New("RPC endpoint client is nil")
-	}
 	startedAt := time.Now()
 	err := e.Client.CallContext(ctx, result, method, args...)
 	e.record(method, 1, boolInt(err == nil), boolInt(err != nil), time.Since(startedAt))
@@ -55,9 +52,6 @@ func (e *Endpoint) CallContext(ctx context.Context, result any, method string, a
 }
 
 func (e *Endpoint) BatchCallContext(ctx context.Context, elements []rpc.BatchElem) error {
-	if e == nil || e.Client == nil {
-		return errors.New("RPC endpoint client is nil")
-	}
 	startedAt := time.Now()
 	err := e.Client.BatchCallContext(ctx, elements)
 	if err != nil {
@@ -77,7 +71,7 @@ func (e *Endpoint) BatchCallContext(ctx context.Context, elements []rpc.BatchEle
 }
 
 func (e *Endpoint) record(method string, batchSize, succeeded, failed int, duration time.Duration) {
-	if e == nil || e.observer == nil || !ValidPurpose(e.purpose) {
+	if e.observer == nil || !ValidPurpose(e.purpose) {
 		return
 	}
 	e.observer.RecordRPC(Observation{
@@ -145,7 +139,6 @@ func NewPool(endpoints []Endpoint, options PoolOptions) (*Pool, error) {
 		observer:        options.Observer,
 	}
 	seen := make(map[string]struct{}, len(endpoints))
-	usableEndpoints := 0
 	for _, endpoint := range endpoints {
 		if endpoint.Name == "" {
 			return nil, errors.New("RPC endpoint name is empty")
@@ -161,36 +154,30 @@ func NewPool(endpoints []Endpoint, options PoolOptions) (*Pool, error) {
 			return nil, fmt.Errorf("RPC endpoint %q has no purposes", endpoint.Name)
 		}
 		usableEndpoint := cloneEndpoint(endpoint)
-		configuredPurposes := 0
+		configured := false
 		for purpose, enabled := range endpoint.Purposes {
 			if !ValidPurpose(purpose) {
 				return nil, fmt.Errorf("RPC endpoint %q has invalid purpose %q", endpoint.Name, purpose)
 			}
 			if enabled {
-				configuredPurposes++
+				configured = true
 			}
 			if enabled && purpose == PurposeHistory &&
 				endpoint.Capabilities.Status(CapabilityHistoricalData) == AvailabilityUnavailable {
 				delete(usableEndpoint.Purposes, purpose)
 			}
 		}
-		if configuredPurposes == 0 {
+		if !configured {
 			return nil, fmt.Errorf("RPC endpoint %q has no enabled purposes", endpoint.Name)
 		}
 		state := &endpointState{endpoint: usableEndpoint}
-		enabledPurposes := 0
 		for purpose, enabled := range usableEndpoint.Purposes {
 			if enabled {
-				enabledPurposes++
 				pool.byPurpose[purpose] = append(pool.byPurpose[purpose], state)
 			}
 		}
-		if enabledPurposes == 0 {
-			continue
-		}
-		usableEndpoints++
 	}
-	if usableEndpoints == 0 {
+	if len(pool.byPurpose) == 0 {
 		return nil, errors.New("RPC pool has no usable endpoints")
 	}
 	return pool, nil

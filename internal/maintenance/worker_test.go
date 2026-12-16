@@ -3,6 +3,7 @@ package maintenance
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -241,22 +242,11 @@ func TestWorkerRunPollsWithoutOptionalInfrastructure(t *testing.T) {
 	}
 }
 
-func TestNewWorkerValidatesDependenciesAndIdentity(t *testing.T) {
+func TestWorkerRejectsInvalidWorkerID(t *testing.T) {
 	t.Parallel()
-	repository := &memoryMaintenanceRepository{}
-	executor := &memoryRangeExecutor{}
-	for _, test := range []struct {
-		repository Repository
-		executor   RangeExecutor
-		options    WorkerOptions
-	}{
-		{nil, executor, WorkerOptions{WorkerID: "worker"}},
-		{repository, nil, WorkerOptions{WorkerID: "worker"}},
-		{repository, executor, WorkerOptions{}},
-		{repository, executor, WorkerOptions{WorkerID: string(make([]byte, 129))}},
-	} {
-		if _, err := NewWorker(test.repository, test.executor, test.options); err == nil {
-			t.Fatalf("configuration=%+v was accepted", test.options)
+	for _, id := range []string{"", strings.Repeat("x", 129)} {
+		if _, err := NewWorker(&memoryMaintenanceRepository{}, &memoryRangeExecutor{}, WorkerOptions{WorkerID: id}); err == nil {
+			t.Fatalf("accepted worker ID of length %d", len(id))
 		}
 	}
 }

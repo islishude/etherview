@@ -135,7 +135,8 @@ func TestVyperDynamicRuntimeMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			compiler := newVyperTestCompilerWithTimeout(t, vyperMatrixCompileTimeout)
+			compiler := newVyperTestHost(t)
+			compiler.Timeout = vyperMatrixCompileTimeout
 			compiler.PackagePath = copyWASMTestTree(t, runtimePath)
 			compiler.Version = version
 			compiler.CompilerDigest = digest

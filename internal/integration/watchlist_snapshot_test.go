@@ -42,7 +42,7 @@ func testWatchlistExportSnapshotDuringReorg(t *testing.T, kind gen.AddressExport
 	commitCanonical(t, ctx, repo, original)
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('77',20),'hex'),'user','active',now(),now())`, user)
-	service, _ := watchlist.New(db, 1)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	request := gen.AddressExportRequest{Address: common.Address{19: 2}.Hex(), Kind: kind, Direction: "both", From: time.Unix(int64(stamp), 0), To: time.Unix(int64(stamp+20), 0)}
 	if file, err := service.Export(ctx, user, request); !errors.Is(err, watchlist.ErrUnavailable) || len(file.Bytes) != 0 {
 		t.Fatalf("missing Core coverage returned a file: %v", err)
@@ -61,7 +61,7 @@ func testWatchlistExportSnapshotDuringReorg(t *testing.T, kind gen.AddressExport
 		markTokenStageComplete(t, ctx, db, replacement)
 		applied = true
 	}}
-	snapshotted, _ := watchlist.New(observed, 1)
+	snapshotted, _ := watchlist.New(observed, 1, watchlist.PushOptions{})
 	file, err := snapshotted.Export(ctx, user, request)
 	if err != nil || !applied || file.BlockHash != original.Block.Hash().Hex() || !strings.Contains(string(file.Bytes), original.Block.Hash().Hex()) || strings.Contains(string(file.Bytes), replacement.Block.Hash().Hex()) {
 		t.Fatalf("mixed reorg snapshot: hash=%s applied=%t error=%v", file.BlockHash, applied, err)

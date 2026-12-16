@@ -202,11 +202,11 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		defer func() { _ = redisAccelerator.Close() }()
 		redisAccelerator.FenceCache(ctx)
 	}
-	var brokerInvalidators []events.CacheInvalidator
+	var brokerInvalidator events.CacheInvalidator
 	if redisAccelerator != nil {
-		brokerInvalidators = append(brokerInvalidators, redisAccelerator)
+		brokerInvalidator = redisAccelerator
 	}
-	broker, err := events.NewDurableBroker(events.DefaultReplayLimit, runtimeEvents, brokerInvalidators...)
+	broker, err := events.NewDurableBroker(events.DefaultReplayLimit, runtimeEvents, brokerInvalidator)
 	if err != nil {
 		return err
 	}

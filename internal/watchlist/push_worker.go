@@ -29,7 +29,7 @@ func NewPushWorker(db *pgxpool.Pool, chain uint64, sender PushSender, observe fu
 	if db == nil || sender == nil {
 		return nil, ErrInvalid
 	}
-	s, e := New(db, chain)
+	s, e := New(db, chain, PushOptions{})
 	if e != nil {
 		return nil, e
 	}

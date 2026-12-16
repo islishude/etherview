@@ -204,9 +204,11 @@ type VerifiedArtifactSource struct {
 	CreatedAt      time.Time
 }
 
-// Repository is the read contract used by verification services.
+// Repository keeps status polling separate from full outcome reads.
 type Repository interface {
-	Job(context.Context, string) (VerificationJob, bool, error)
+	SubmitV2(context.Context, SubmissionV2) (VerificationJob, bool, error)
+	JobSummary(context.Context, string) (JobSummary, bool, error)
+	JobOutcome(context.Context, string) (json.RawMessage, error)
 	VerifiedContract(context.Context, uint64, string) (VerifiedContract, bool, error)
 }
 
@@ -277,9 +279,6 @@ func verificationRequestDigest(payload []byte, _ ...bool) [sha256.Size]byte {
 }
 
 func (repository *PostgresRepository) Renew(ctx context.Context, lease VerificationLease, leaseFor time.Duration) error {
-	if repository == nil || repository.db == nil {
-		return errors.New("renew using nil verification repository")
-	}
 	if err := validateVerificationLease(lease); err != nil {
 		return err
 	}

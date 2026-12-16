@@ -610,17 +610,6 @@ describe("core transaction detail pages", () => {
   it("copies transaction addresses from the detail page", async () => {
     const txFrom = `0x${"55".repeat(20)}`;
     const txTo = `0x${"66".repeat(20)}`;
-    const writeText = vi.fn().mockResolvedValue(undefined);
-
-    const originalClipboard = (
-      navigator as Navigator & { clipboard?: { writeText: typeof writeText } }
-    ).clipboard;
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-      writable: true,
-    });
-
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -666,42 +655,21 @@ describe("core transaction detail pages", () => {
       }),
     );
 
-    try {
-      const user = userEvent.setup();
-      renderExplorer(`/tx/${transactionHash}`);
+    const user = userEvent.setup();
+    renderExplorer(`/tx/${transactionHash}`);
 
-      const fromLink = await screen.findByRole("link", { name: txFrom });
-      const toLink = await screen.findByRole("link", { name: txTo });
-      const fromContainer = fromLink.closest(".copyable-field") as HTMLElement | null;
-      const toContainer = toLink.closest(".copyable-field") as HTMLElement | null;
-      if (!fromContainer || !toContainer) throw new Error("copyable transaction field missing");
+    const fromLink = await screen.findByRole("link", { name: txFrom });
+    const toLink = await screen.findByRole("link", { name: txTo });
+    const fromContainer = fromLink.closest(".copyable-field") as HTMLElement | null;
+    const toContainer = toLink.closest(".copyable-field") as HTMLElement | null;
+    if (!fromContainer || !toContainer) throw new Error("copyable transaction field missing");
 
-      const fromCopy = within(fromContainer).getByRole("button", { name: "Copy" });
-      const toCopy = within(toContainer).getByRole("button", { name: "Copy" });
-      const detailSection = screen.getByText("Transaction summary").closest("section");
-      if (!detailSection) throw new Error("transaction summary section is missing");
-      await user.click(within(detailSection).getByText("More details"));
-      const copyButtons = within(detailSection).getAllByRole("button", { name: "Copy" });
-      expect(copyButtons).toHaveLength(4);
-      for (const button of copyButtons) {
-        expect(button).toBeVisible();
-        expect(getComputedStyle(button).pointerEvents).not.toBe("none");
-      }
-
-      await user.click(fromCopy);
-      await user.click(toCopy);
-
-      expect(fromCopy.querySelector("svg.lucide-check")).not.toBeNull();
-      expect(toCopy.querySelector("svg.lucide-check")).not.toBeNull();
-
-      fromCopy.focus();
-      expect(fromCopy).toHaveFocus();
-    } finally {
-      Object.defineProperty(navigator, "clipboard", {
-        value: originalClipboard,
-        configurable: true,
-      });
-    }
+    const fromCopy = within(fromContainer).getByRole("button", { name: "Copy" });
+    const toCopy = within(toContainer).getByRole("button", { name: "Copy" });
+    await user.click(fromCopy);
+    expect(await navigator.clipboard.readText()).toBe(txFrom);
+    await user.click(toCopy);
+    expect(await navigator.clipboard.readText()).toBe(txTo);
   });
 
   it("renders a receipt-backed contract address and creation label", async () => {

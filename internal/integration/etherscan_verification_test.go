@@ -71,7 +71,7 @@ func TestEtherscanVerificationSubmitsDurableCanonicalJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create verification repository: %v", err)
 	}
-	verificationService, err := verify.NewService(verificationRepository, 1<<20)
+	verificationService, err := verify.NewService(verificationRepository, 1<<20, nil)
 	if err != nil {
 		t.Fatalf("create verification service: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestEtherscanVerificationSubmitsAuthenticatedGenesisRuntimeOnlyJob(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	verificationService, err := verify.NewService(verificationRepository, 1<<20)
+	verificationService, err := verify.NewService(verificationRepository, 1<<20, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

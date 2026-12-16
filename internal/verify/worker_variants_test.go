@@ -61,7 +61,7 @@ func TestWorkerKeepsMatchedVariantInputAndCandidatesTogether(t *testing.T) {
 					CreationBytecode: test.bytecodes[0].Creation, RuntimeBytecode: test.bytecodes[0].Runtime,
 				}
 			}
-			if err := (&Service{maxInputBytes: 5 << 20}).prepareV2(t.Context(), &request); err != nil {
+			if err := prepareV2(&request, 5<<20); err != nil {
 				t.Fatal(err)
 			}
 			compilationFailure := json.RawMessage(`{"errors":[{"severity":"error","message":"variant cannot compile"}]}`)

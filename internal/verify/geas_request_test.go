@@ -34,13 +34,12 @@ func validGeasSubmission() SubmissionV2 {
 
 func TestPrepareAddressSubmissionRequiresCreationOrGenesisProof(t *testing.T) {
 	t.Parallel()
-	service := &Service{maxInputBytes: 5 << 20}
 
 	missingCreation := validGeasSubmission()
 	missingCreation.Geas.CreationEntrypoint = ""
 	missingCreation.Bytecodes[0].Creation = ""
 	missingCreation.Target.CreationBytecode = ""
-	if err := service.prepareV2(t.Context(), &missingCreation); err == nil {
+	if err := prepareV2(&missingCreation, 5<<20); err == nil {
 		t.Fatal("ordinary runtime-only address request was accepted")
 	}
 
@@ -49,19 +48,19 @@ func TestPrepareAddressSubmissionRequiresCreationOrGenesisProof(t *testing.T) {
 	genesis.Bytecodes[0].Creation = ""
 	genesis.Target.CreationBytecode = ""
 	genesis.Target.GenesisPredeploy = true
-	if err := service.prepareV2(t.Context(), &genesis); err != nil {
+	if err := prepareV2(&genesis, 5<<20); err != nil {
 		t.Fatalf("authenticated Genesis runtime-only request: %v", err)
 	}
 
 	contradictory := validGeasSubmission()
 	contradictory.Target.GenesisPredeploy = true
-	if err := service.prepareV2(t.Context(), &contradictory); err == nil {
+	if err := prepareV2(&contradictory, 5<<20); err == nil {
 		t.Fatal("Genesis request with creation evidence was accepted")
 	}
 
 	mismatchedRuntime := validGeasSubmission()
 	mismatchedRuntime.Target.RuntimeBytecode = "0x6002"
-	if err := service.prepareV2(t.Context(), &mismatchedRuntime); err == nil {
+	if err := prepareV2(&mismatchedRuntime, 5<<20); err == nil {
 		t.Fatal("address request with mismatched target runtime was accepted")
 	}
 }
@@ -75,8 +74,7 @@ func TestPrepareGeasAddressSubmission(t *testing.T) {
 	request.ExecutionPolicy = "caller-controlled"
 	request.CompilerPlatform = "caller-controlled"
 	request.CatalogGenerationID = 99
-	service := &Service{maxInputBytes: 5 << 20}
-	if err := service.prepareV2(t.Context(), &request); err != nil {
+	if err := prepareV2(&request, 5<<20); err != nil {
 		t.Fatal(err)
 	}
 	if request.CompilerVersion != GeasCompilerVersion || request.ContractNameHint != "main" {
@@ -121,13 +119,12 @@ func TestPrepareGeasRejectsUnsafeRequestShapes(t *testing.T) {
 		"standard json":          func(request *SubmissionV2) { request.StandardJSON = json.RawMessage(`{}`) },
 		"missing target runtime": func(request *SubmissionV2) { request.Bytecodes[0].Runtime = "" },
 	}
-	service := &Service{maxInputBytes: 5 << 20}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			request := validGeasSubmission()
 			mutate(&request)
-			if err := service.prepareV2(t.Context(), &request); err == nil {
+			if err := prepareV2(&request, 5<<20); err == nil {
 				t.Fatal("unsafe Geas request was accepted")
 			}
 		})
@@ -139,7 +136,7 @@ func TestPrepareSolidityRejectsGeasPayload(t *testing.T) {
 	request := validGeasSubmission()
 	request.Language = LanguageSolidity
 	request.CompilerVersion = "0.8.30"
-	if err := (&Service{maxInputBytes: 5 << 20}).prepareV2(t.Context(), &request); err == nil {
+	if err := prepareV2(&request, 5<<20); err == nil {
 		t.Fatal("Solidity request accepted Geas payload")
 	}
 }

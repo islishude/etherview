@@ -297,9 +297,6 @@ type Worker struct {
 }
 
 func (worker *Worker) Name() string {
-	if worker == nil || worker.options.ServiceName == "" {
-		return "enrichment-worker"
-	}
 	return worker.options.ServiceName
 }
 
@@ -380,9 +377,6 @@ func (worker *Worker) Run(ctx context.Context) error {
 // used by Run and exists so recovery/idempotency tests and bounded supervisors
 // can exercise the production lease contract without timing a polling loop.
 func (worker *Worker) ProcessOne(ctx context.Context) (bool, error) {
-	if worker == nil || worker.queue == nil {
-		return false, errors.New("process enrichment job using nil worker")
-	}
 	lease, found, err := worker.queue.Claim(ctx, worker.options.ID, worker.stages, worker.options.LeaseDuration)
 	if err != nil {
 		return false, fmt.Errorf("claim enrichment job: %w", err)

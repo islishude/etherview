@@ -113,9 +113,6 @@ func (reader *PostgresMetadataReader) NFTMetadata(
 	address common.Address,
 	tokenID string,
 ) (NFTMetadata, error) {
-	if reader == nil || reader.db == nil || reader.linkResolver == nil {
-		return NFTMetadata{}, errors.New("read NFT metadata using an unconfigured reader")
-	}
 	if err := validateDecimal(tokenID, "display token ID"); err != nil {
 		return NFTMetadata{}, err
 	}

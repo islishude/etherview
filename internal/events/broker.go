@@ -87,29 +87,18 @@ func NewBroker(replayLimit int) *Broker {
 	}
 }
 
-func NewDurableBroker(replayLimit int, source ReplaySource, invalidators ...CacheInvalidator) (*Broker, error) {
+func NewDurableBroker(replayLimit int, source ReplaySource, invalidator CacheInvalidator) (*Broker, error) {
 	if source == nil {
 		return nil, errors.New("durable event replay source is nil")
-	}
-	if len(invalidators) > 1 {
-		return nil, errors.New("durable event broker accepts at most one cache invalidator")
 	}
 	broker := NewBroker(replayLimit)
 	broker.source = source
 	broker.replaySlots = make(chan struct{}, defaultReplayConcurrency)
-	if len(invalidators) == 1 {
-		if invalidators[0] == nil {
-			return nil, errors.New("durable event cache invalidator is nil")
-		}
-		broker.invalidator = invalidators[0]
-	}
+	broker.invalidator = invalidator
 	return broker, nil
 }
 
 func (b *Broker) Publish(eventType string, data any) (Event, error) {
-	if b == nil {
-		return Event{}, errors.New("event broker is nil")
-	}
 	payload, err := json.Marshal(data)
 	if err != nil {
 		return Event{}, err
@@ -119,12 +108,11 @@ func (b *Broker) Publish(eventType string, data any) (Event, error) {
 	if b.source != nil {
 		return Event{}, errors.New("durable event broker rejects non-durable publish")
 	}
-	b.nextID++
-	event := Event{ID: b.nextID, Type: eventType, Time: time.Now().UTC(), Data: payload}
+	event := Event{ID: b.nextID + 1, Type: eventType, Time: time.Now().UTC(), Data: payload}
 	if err := validateEvent(event); err != nil {
-		b.nextID--
 		return Event{}, err
 	}
+	b.nextID = event.ID
 	b.lastPublished = event.ID
 	b.publishLocked(event)
 	return event, nil
@@ -140,12 +128,6 @@ func (b *Broker) PublishStored(event Event) (bool, error) {
 // event observable to live subscribers. The relay advances its cursor only
 // after this method succeeds.
 func (b *Broker) PublishStoredContext(ctx context.Context, event Event) (bool, error) {
-	if b == nil {
-		return false, errors.New("event broker is nil")
-	}
-	if ctx == nil {
-		return false, errors.New("event publish context is nil")
-	}
 	if err := validateEvent(event); err != nil {
 		return false, err
 	}
@@ -166,12 +148,6 @@ func (b *Broker) PublishStoredContext(ctx context.Context, event Event) (bool, e
 }
 
 func (b *Broker) Subscribe(ctx context.Context, afterID string) (<-chan Event, error) {
-	if b == nil {
-		return nil, errors.New("event broker is nil")
-	}
-	if ctx == nil {
-		return nil, errors.New("event subscription context is nil")
-	}
 	var after *uint64
 	if afterID != "" {
 		parsed, err := strconv.ParseUint(afterID, 10, 64)
@@ -192,10 +168,12 @@ func (b *Broker) Subscribe(ctx context.Context, afterID string) (<-chan Event, e
 }
 
 func (b *Broker) subscribeDurable(ctx context.Context, after *uint64) (<-chan Event, error) {
-	if !b.acquireReplaySlot(ctx) {
+	select {
+	case b.replaySlots <- struct{}{}:
+		defer func() { <-b.replaySlots }()
+	case <-ctx.Done():
 		return nil, ErrReplayUnavailable
 	}
-	defer b.releaseReplaySlot()
 
 	b.mu.Lock()
 	b.nextSubID++
@@ -360,24 +338,6 @@ func (b *Broker) publishLocked(event Event) {
 			close(subscriber.channel)
 			delete(b.subscribers, id)
 		}
-	}
-}
-
-func (b *Broker) acquireReplaySlot(ctx context.Context) bool {
-	if b.replaySlots == nil {
-		return true
-	}
-	select {
-	case b.replaySlots <- struct{}{}:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func (b *Broker) releaseReplaySlot() {
-	if b.replaySlots != nil {
-		<-b.replaySlots
 	}
 }
 

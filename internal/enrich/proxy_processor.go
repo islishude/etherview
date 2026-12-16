@@ -230,9 +230,6 @@ func (processor *PostgresProxyProcessor) ProcessLease(
 }
 
 func (processor *PostgresProxyProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if processor == nil || processor.db == nil {
-		return StageResult{}, errors.New("process proxy stage using unconfigured processor")
-	}
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}

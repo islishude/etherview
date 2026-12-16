@@ -26,7 +26,7 @@ func TestVyperDynamicRequiresValidatedStartup(t *testing.T) {
 }
 
 func TestVyperUnicodeNormalizationWorkIsBounded(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
+	compiler := readyVyperTestCompiler(t)
 	raw, err := os.ReadFile("testdata/compiler/vyper/plain.input.json")
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +62,7 @@ func TestVyperUnicodeNormalizationWorkIsBounded(t *testing.T) {
 }
 
 func TestVyperHostCannotChangeAfterStartup(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
-	compiler.PackagePath = ""
+	compiler := newVyperTestHost(t)
 	if err := compiler.ValidateRuntime(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +98,7 @@ func TestVyperHostCannotChangeAfterStartup(t *testing.T) {
 }
 
 func TestVyperFailedStartupIsNotReady(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
+	compiler := readyVyperTestCompiler(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := compiler.ValidateRuntime(ctx); err == nil {
@@ -131,7 +130,7 @@ func TestVyperSEARejectsPolicyChanges(t *testing.T) {
 }
 
 func TestVyperSEARejectsHostSources(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
+	compiler := readyVyperTestCompiler(t)
 	raw, err := os.ReadFile("testdata/compiler/vyper/plain.input.json")
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +146,7 @@ func TestVyperSEARejectsHostSources(t *testing.T) {
 }
 
 func TestVyperMissingSharedDependencyFailsClosed(t *testing.T) {
-	compiler := newVyperTestCompiler(t)
+	compiler := readyVyperTestCompiler(t)
 	if err := os.Chmod(compiler.sharedPath(), 0700); err != nil {
 		t.Fatal(err)
 	}

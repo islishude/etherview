@@ -91,7 +91,7 @@ func TestRequestBudgetSelectsPaymentBeforeAuthentication(t *testing.T) {
 			}), 20*time.Second, 75*time.Second)
 			// Include the real service boundary: it must not install another
 			// ordinary deadline outside the payment budget.
-			service := NewService(config.Default(), handler)
+			service := NewService(config.Default(), handler, nil)
 			service.server.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tt.method, tt.path, nil))
 		})
 	}

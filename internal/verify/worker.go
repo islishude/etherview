@@ -99,23 +99,17 @@ func NewWorker(repository WorkerRepository, compiler Compiler, options WorkerOpt
 	if len(options.ServiceName) > 128 || len(options.WorkerID) > 128 {
 		return nil, errors.New("verification worker service or worker ID exceeds 128 bytes")
 	}
-	if options.LeaseDuration < 3*time.Millisecond || options.PollInterval <= 0 || options.MaxOutputBytes <= 0 {
+	if options.LeaseDuration < 3*time.Millisecond {
 		return nil, errors.New("verification worker limits are invalid")
 	}
 	return &Worker{repository: repository, compiler: compiler, options: options}, nil
 }
 
 func (worker *Worker) Name() string {
-	if worker == nil {
-		return "contract-verification-worker"
-	}
 	return worker.options.ServiceName
 }
 
 func (worker *Worker) Run(ctx context.Context) error {
-	if worker == nil || worker.repository == nil || worker.compiler == nil {
-		return errors.New("run nil verification worker")
-	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

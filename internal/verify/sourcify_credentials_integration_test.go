@@ -18,7 +18,7 @@ func TestSourcifyCredentialsPostgresWorkerRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := NewService(repository, 5<<20, ServiceOptions{SourcifyCredentials: testSourcifyCredentials(t, "p")})
+	service, err := NewService(repository, 5<<20, testSourcifyCredentials(t, "p"))
 	if err != nil {
 		t.Fatal(err)
 	}

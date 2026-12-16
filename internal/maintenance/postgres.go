@@ -187,9 +187,6 @@ func queryCandidateBatch(ctx context.Context, tx pgx.Tx, cursor claimCursor, ope
 }
 
 func (repository *PostgresRepository) Claim(ctx context.Context, workerID string) (Lease, bool, error) {
-	if repository == nil || repository.acquire == nil {
-		return Lease{}, false, errors.New("claim using nil maintenance repository")
-	}
 	workerID = strings.TrimSpace(workerID)
 	if workerID == "" || len(workerID) > 128 {
 		return Lease{}, false, errors.New("maintenance worker ID must contain 1 to 128 bytes")
@@ -418,9 +415,6 @@ func (repository *PostgresRepository) transition(ctx context.Context, lease Leas
 }
 
 func (repository *PostgresRepository) validateLease(lease Lease) (*leaseSession, error) {
-	if repository == nil || repository.acquire == nil {
-		return nil, errors.New("use nil maintenance repository")
-	}
 	if err := lease.Request.Validate(); err != nil {
 		return nil, err
 	}

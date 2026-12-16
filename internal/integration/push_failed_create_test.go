@@ -46,7 +46,7 @@ func TestPushFailedCreateDoesNotDropActivityPage(t *testing.T) {
 	}
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,$2,'user','active',now(),now())`, user, from.Bytes())
-	service, err := watchlist.New(db, 1)
+	service, err := watchlist.New(db, 1, watchlist.PushOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

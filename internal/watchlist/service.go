@@ -38,13 +38,9 @@ type Service struct {
 	push    PushOptions
 }
 
-func New(db dbaccess.Database, chainID uint64, options ...PushOptions) (*Service, error) {
+func New(db dbaccess.Database, chainID uint64, push PushOptions) (*Service, error) {
 	if db == nil || chainID == 0 {
 		return nil, ErrInvalid
-	}
-	var push PushOptions
-	if len(options) > 0 {
-		push = options[0]
 	}
 	return &Service{push: push, db: db, chain: strconv.FormatUint(chainID, 10), numeric: dbaccess.NumericFromUint64(chainID)}, nil
 }
