@@ -1,76 +1,65 @@
-# Etherview Repository Instructions
+# Etherview repository instructions
 
 ## Before editing
 
+Inspect staged, unstaged and untracked changes. Preserve existing work.
+
 Read the [development guide](docs/development.md), relevant
-[architecture](docs/architecture/overview.md) sections and applicable
-[testing rules](docs/testing.md). Read [PLAN.md](PLAN.md) and the owning
-[child plan](docs/plans/index.md) when the change affects planned scope,
-dependencies, acceptance or blockers.
-Read and follow the [design style guide](docs/design-style-guide.md) before
-changing UI presentation or shared components.
+[architecture sections](docs/architecture/overview.md) and applicable
+[testing rules](docs/testing.md). Follow the development guide's
+[coding conventions](docs/development.md#coding-and-abstraction) and
+[review and repair scope](docs/development.md#review-and-repair-scope).
 
-Follow the development guide for [coding and abstraction](docs/development.md#coding-and-abstraction)
-and [review and repair scope](docs/development.md#review-and-repair-scope).
-Use the testing guide to [select tests](docs/testing.md#test-design) and
-[report acceptance evidence](docs/testing.md#evidence-rules).
+- For UI presentation or shared components, follow the
+  [design style guide](docs/design-style-guide.md).
+- Apply the [planning threshold](docs/development.md#planning-threshold).
+  Routine maintenance normally needs no plan entry.
+- When scope, dependencies, acceptance or blockers of planned work change,
+  read [PLAN.md](PLAN.md) and the [owning child plan](docs/plans/index.md).
+- For planned work, claim a dependency-ready item before implementation. Update the milestone
+  in place, preserve blockers and clearing conditions, and never reuse or
+  renumber IDs. Sync the root only for scope, dependency or overall status changes.
 
-The development guide owns detailed workflow and boundary routing. The current
-[Makefile](Makefile) and testing guide own commands; historical plan evidence
-must not revive removed targets. Operator procedures belong in the
-[runbook](docs/operations.md). Plans retain milestone status and acceptance;
-routine change evidence belongs in the PR or completion report.
+## Preserve these boundaries
 
-## Workflow
+- Target the fresh-database schema. Add compatibility adapters, startup
+  backfills or legacy readiness states only on explicit request.
+- PostgreSQL owns identities and publication. Store optional blob bodies in
+  durable object archives with PostgreSQL-owned manifests. Redis, NATS and
+  trace caches are disposable.
+- Preserve chain and block identity, canonical and orphan history, and
+  lease-fenced atomic publication. Pin RPC state reads to one endpoint and
+  the exact block hash. Never fall back to height or `latest`.
+- Close database snapshots before external calls. Recheck identity and
+  ownership before publishing. Bound untrusted input and work. Return stable
+  typed errors without nested errors, URLs or credentials.
+- Keep components and persistence identical across `serve --roles=all` and
+  split roles. Align builders, production manifest, readiness, shutdown and
+  parity tests.
+- Edit public HTTP contracts in `api/openapi.yaml` and production SQL in
+  `internal/db/queries/`. Regenerate derived files. Never edit them by hand.
+  Encode public integers outside JavaScript's safe range as strings.
+- Keep secrets server-side and role-scoped. Use the generated same-origin
+  client for explorer traffic and allowlisted injected-provider RPC for wallets.
 
-- Review and preserve staged, unstaged, and untracked work.
-- Plan substantial capabilities, architecture migrations and multi-stage
-  delivery using the [planning threshold](docs/development.md#planning-threshold).
-  Small fixes, refactors, dependency bumps, CI repairs and documentation edits
-  normally need no plan item. Do not add one merely to satisfy workflow.
-- For planned work, update the existing milestone in place and claim a
-  dependency-ready item before implementation. Synchronize the root only when
-  scope, dependencies or overall status changes.
-- Deliver regressions and applicable checks with the change. Keep milestone
-  evidence concise; remove obsolete/routine records once references are resolved.
-  Never reuse or renumber IDs; follow the catalog's allocation watermarks.
-  Preserve unresolved blockers with explicit clearing conditions.
+Document changed boundaries in the relevant architecture guide without separate
+decision records. Put operator procedures in the [runbook](docs/operations.md).
 
-## Required boundaries
+## Verify and report
 
-- Target the current fresh-database schema. No compatibility adapters, startup
-  backfills, or legacy readiness states unless explicitly requested.
-- PostgreSQL is authoritative for identities and publication; Redis, NATS and
-  trace object caches are disposable accelerators. Optional blob bodies use
-  durable object archives with PostgreSQL-owned manifests.
-- Preserve chain/block identity, canonical and orphan history, endpoint pinning,
-  and lease-fenced atomic publication. Never fall back from block hash to height
-  or `latest`.
-- Keep `serve --roles=all` and split-role components and persistence identical;
-  align builders, production manifest, readiness, shutdown, and parity tests.
-- Close database snapshots before external calls. Bound hostile input and work;
-  return stable typed errors without nested errors, URLs, or credentials.
-- Public HTTP contracts start in `api/openapi.yaml`; production SQL starts in
-  `internal/db/queries/`. Regenerate outputs, never hand-edit them. Public
-  integers beyond JavaScript's safe range are strings.
-- Keep secrets server-side and role-scoped, explorer traffic on the generated
-  same-origin client, and wallet RPC in the injected-provider allowlist.
-- Keep current system boundaries in the relevant architecture guide.
-  Do not maintain separate architecture decision records.
+Deliver [focused regressions](docs/testing.md#test-design) with behavior changes.
+Run them first, then every applicable [gate](docs/testing.md#common-gates)
+using the current [Makefile](Makefile). For this file, run `make docs-check`
+and `make plan-check`.
 
-## Verification
+If blocked, follow the [host failure matrix](docs/testing.md#restricted-automation-hosts)
+and continue independent work. Keep required targets and acceptance criteria
+intact. Report outstanding checks and what would unblock them.
 
-Run targeted regressions, then all applicable gates in [docs/testing.md](docs/testing.md):
-
-- `make generate-check`: OpenAPI, SQL, generated-client, or embedded SPA changes.
-- `make lint-go`: database execution or package-boundary changes; includes
-  `source-check` for SQL ownership.
-- `make docs-check`: maintained docs or executable deployment/runtime surfaces.
-- `make plan-check`: plan or governance changes.
-
-Follow the testing guide's restricted-host matrix without weakening targets or
-acceptance criteria. Report completion only after applicable checks pass;
-for planned work, record concise acceptance evidence before marking it `done`.
+Review the final diff and working tree. Record commands, results and limits
+in the PR or completion report following the [evidence rules](docs/testing.md#evidence-rules).
+Claim completion only after applicable checks pass. For planned work, record
+concise acceptance evidence in the owning milestone before marking it `done`.
 
 Keep this file limited to repository-wide rules and document routing. Add nested
 `AGENTS.md` files only for genuinely different subtree rules.
