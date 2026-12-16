@@ -1,7 +1,7 @@
 # Current-chain ENS acceptance
 
 This report retains separate acceptance records for current-chain ENS publication
-and its later registration-profile extension under ADR-0058. P20-T27, P40-T27
+and its later registration-profile extension. P20-T27, P40-T27
 and P50-T81 own the capability; P30-T150/P30-T151 own local and representative
 Mainnet acceptance. Recorded results apply to their exact images and scopes, not
 to subsequent changes. Retired independent-role ENS evidence remains in Git.

@@ -1,6 +1,6 @@
 # Runtime and component boundaries
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns component construction, lifecycle and package boundaries.
 See [operator procedures](../operations/deployment.md) and
@@ -74,9 +74,7 @@ through ordinary Go tests. `make lint-go` includes both.
 ## Listener and telemetry boundaries
 
 The public API listener optionally serves TLS from one startup-loaded
-certificate/private-key pair as specified by
-[ADR-0027](../decisions/ADR-0027-process-native-api-tls.md). TLS is enabled
-only when both absolute certificate paths are configured, fails before binding
+certificate/private-key pair. TLS is enabled only when both absolute certificate paths are configured, fails before binding
 on invalid material, and never falls back to HTTP. External Ingress
 termination remains supported, and an HTTPS `server.public_url` does not by
 itself select the listener protocol. The separate operations listener remains

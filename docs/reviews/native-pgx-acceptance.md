@@ -9,7 +9,7 @@
 This section summarizes the native pgx migration's acceptance coverage and
 local benchmark observations recorded on 2026-09-20. These are historical
 results, not a substitute for validating later changes. Use
-[ADR-0050](../decisions/ADR-0050-native-pgx-and-typed-queries.md) for the database
+[storage architecture](../architecture/storage.md) for the database
 contract, the [testing guide](../testing.md) for current gate requirements, and
 [P00](../plans/P00-foundation.md) for database/package acceptance and
 [P30](../plans/P30-contract-verification.md#production-acceptance-boundaries) for
@@ -21,7 +21,6 @@ The recorded migration preserved exact native pgx values, reader routing,
 snapshots, chain/session locks, bounded cleanup and lease-fenced publication.
 It added no schema changes, startup backfills or compatibility adapters and
 retained monolith/split parity. Current implementation requirements belong to
-[ADR-0050](../decisions/ADR-0050-native-pgx-and-typed-queries.md),
 [database development rules](../development/implementation.md#database-access)
 and [storage architecture](../architecture/storage.md); this dated record does
 not define a second current policy.

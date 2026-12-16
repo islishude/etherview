@@ -5,9 +5,8 @@
 before running the CLI. The tools operate on
 that already-running disposable chain; they never start, stop or reset it.
 Local IPFS metadata normally uses Preview's dedicated metadata worker.
-[ADR-0005](../../docs/decisions/ADR-0005-safe-nft-metadata-and-media-boundary.md)
-forbids the private-network exception in `all`; an all-role deployment needs an
-HTTPS gateway accepted by the strict address policy. The CLI does not change
+The metadata policy forbids the private-network exception in `all`. An all-role
+deployment needs an HTTPS gateway accepted by the strict address policy. The CLI does not change
 that policy or the deployment layout.
 
 ## Quick start

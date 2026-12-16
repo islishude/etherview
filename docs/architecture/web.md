@@ -1,6 +1,6 @@
 # Embedded Web and browser services
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns embedded browser delivery and session-bound services.
 See [operator procedures](../operations/accounts.md) and
@@ -42,7 +42,7 @@ carry `event_id`; clients pass their highest observed version as `min_event_id`.
 A lagging API replica waits up to two seconds on its background feed before
 returning `home_snapshot_unavailable`. Typed query metadata selects events, and
 a closed EventSource recovers with one cursor-free connection and bounded
-backoff as specified in [ADR-0004](../decisions/ADR-0004-durable-runtime-status-and-events.md).
+backoff.
 
 Public query functions pass React Query cancellation signals to the HTTP client.
 Cursor requests include the restart generation in their cache identity, so
@@ -54,8 +54,7 @@ their own bounded identity-recovery state for the complete transaction identity.
   `eth_sendTransaction` use only an injected wallet provider.
 
 - Browser verified-ABI parsing normalizes historical Solidity field omissions
-  and consistent `constant`/`payable` flags into one immutable modern ABI under
-  [ADR-0013](../decisions/ADR-0013-embedded-spa-serving-and-browser-security.md#verified-abi-normalization).
+  and consistent `constant`/`payable` flags into one immutable modern ABI.
   Explicit mutability conflicts, invalid entry shapes and resource-limit
   violations fail closed. Published artifacts and provenance are not rewritten.
 
@@ -79,13 +78,12 @@ their own bounded identity-recovery state for the complete transaction identity.
   content-hashed assets are immutable with SHA-256 ETags. A `default-src
   'none'` CSP explicitly permits only required same-origin resource types and
   forbids inline/evaluated script. Optional Turnstile adds only its fixed
-  script/frame origin to shell responses when enabled; see
-  [ADR-0013](../decisions/ADR-0013-embedded-spa-serving-and-browser-security.md).
+  script/frame origin to shell responses when enabled.
 
 ## Private watchlists and bounded exports
 
-[ADR-0051](../decisions/ADR-0051-watchlist-notifications-csv.md) owns SIWE-only
-watch and notification resources plus the authenticated CSV response exception.
+Watches and notifications require a SIWE session. CSV exports require
+authentication.
 Writer transactions serialize per-user watch and browser-subscription limits and
 bind enrollment to an exact canonical tip. Session-bound Web Push subscriptions
 are private writer-owned state. A single maintenance sender per chain tails
@@ -120,5 +118,4 @@ sources or opening export snapshots. Siteverify checks action and configured
 hostname through fixed HTTPS with bounded time/response and no redirects or
 retries. Failures are typed and redacted, with no readiness dependency. Browser
 widgets are form-local, session-fenced and lazy; native API-key clients and
-watch operations retain their existing paths. ADR-0013, ADR-0024 and ADR-0051
-own the browser, verification and export contracts respectively.
+watch operations retain their existing paths.

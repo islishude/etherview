@@ -1,4 +1,4 @@
--- Background ENS storage (ADR-0058). Source progress is the short transaction
+-- Background ENS storage. Source progress is the short transaction
 -- lock shared by projection invalidation, leasing and publication. Never keep
 -- it while contacting a resolver. Public reads use only the read queries.
 

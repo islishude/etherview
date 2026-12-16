@@ -17,25 +17,11 @@ protect browser verification and CSV downloads; address actions use a compact to
 
 ## References
 
-- [ADR-0058](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md)
-
-- [ADR-0052](../decisions/ADR-0052-amsterdam-explorer-support.md)
-- [ADR-0025](../decisions/ADR-0025-historical-execution-analytics.md)
-- [ADR-0019](../decisions/ADR-0019-authenticated-genesis-state-import.md)
-- [ADR-0005](../decisions/ADR-0005-safe-nft-metadata-and-media-boundary.md)
 - [Architecture](../architecture/overview.md)
-- [ADR-0003: Spec-first API and canonical public identifiers](../decisions/ADR-0003-spec-first-api-and-canonical-public-identifiers.md)
-- [ADR-0013: Embedded SPA serving and browser security](../decisions/ADR-0013-embedded-spa-serving-and-browser-security.md)
-- [ADR-0023: Exact transaction state differences](../decisions/ADR-0023-exact-transaction-state-differences.md)
-- [ADR-0036: Endpoint-scoped mempool replacement observations](../decisions/ADR-0036-endpoint-scoped-mempool-replacements.md)
 - [EIP-1193: Ethereum Provider JavaScript API](https://eips.ethereum.org/EIPS/eip-1193)
 - [EIP-6963: Multi Injected Provider Discovery](https://eips.ethereum.org/EIPS/eip-6963)
 - [Tailwind CSS with Vite](https://tailwindcss.com/docs/installation/using-vite)
 - [Tailwind Preflight](https://tailwindcss.com/docs/preflight)
-- [ADR-0045](../decisions/ADR-0045-erc4337-useroperation-index.md)
-- [ADR-0046](../decisions/ADR-0046-authoritative-erc20-holder-reconciliation.md)
-- [ADR-0051](../decisions/ADR-0051-watchlist-notifications-csv.md)
-- [ADR-0055](../decisions/ADR-0055-consensus-and-blob-archives.md)
 - [Testing](../testing.md)
 
 ## Work Items

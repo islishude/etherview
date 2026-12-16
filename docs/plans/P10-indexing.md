@@ -12,14 +12,7 @@ and retain raw-first input, exact block identity, and atomic publication.
 
 ## References
 
-- [ADR-0052](../decisions/ADR-0052-amsterdam-explorer-support.md)
-- [ADR-0019](../decisions/ADR-0019-authenticated-genesis-state-import.md)
 - [Architecture](../architecture/overview.md)
-- [ADR-0002: Identity-bound repair](../decisions/ADR-0002-identity-bound-repair-and-explicit-reindex.md)
-- [ADR-0006: Durable coverage and live priority](../decisions/ADR-0006-durable-canonical-coverage-and-live-priority.md)
-- [ADR-0007: Derived canonicality journals](../decisions/ADR-0007-block-scoped-derived-canonicality-journals.md)
-- [ADR-0001: Modular roles and PostgreSQL truth](../decisions/ADR-0001-modular-roles-and-postgresql-truth.md)
-- [ADR-0022: Go-ethereum and raw RPC ownership](../decisions/ADR-0022-go-ethereum-type-and-raw-rpc-ownership.md)
 - [Testing](../testing.md)
 
 ## Work Items
@@ -32,7 +25,7 @@ and retain raw-first input, exact block identity, and atomic publication.
 | P10-T04 | done   | P10-T03          | Parallel backfill with aggregate raw-byte/row budgets, recoverable subsegments under one range lease, live-head priority, polling reconciliation, and coverage status               | restart/gap, cancellation, lease-expiry, partial-progress, race, and PostgreSQL tests                                                              |
 | P10-T05 | done   | P10-T03          | Bounded common-ancestor reorg, pre-work depth/finality rejection, finality ancestry, orphan retention, and rollback journal                                                         | counting-source/repository, single/multi/finalized reorg, race, and PostgreSQL tests                                                               |
 | P10-T06 | done   | P10-T04, P10-T05 | Repair/reindex tooling, history-pruning detection, audit records                                                                                                                    | CLI integration tests                                                                                                                              |
-| P10-T08 | done   | P10-T03          | Sync-owned execution and Beacon acquisition with durable, hash-pinned processor inputs ([ADR-0061](../decisions/ADR-0061-sync-acquisition.md))                                      | Split-role isolation, offline replay, fenced retry and all/split Preview                                                                           |
+| P10-T08 | done   | P10-T03          | Sync-owned execution and Beacon acquisition with durable, hash-pinned processor inputs                                                                                              | Split-role isolation, offline replay, fenced retry and all/split Preview                                                                           |
 
 ## Acceptance
 
@@ -62,7 +55,7 @@ and retain raw-first input, exact block identity, and atomic publication.
       atomically, and distinguishes unavailable input from a proven empty allocation.
 - [x] Reviewed go-ethereum protocol types preserve raw-input, persistence and
       public-contract boundaries. Amsterdam slot/BAL-hash presence, receipt/header
-      gas and contract-size compatibility follow ADR-0052 with hostile-input bounds;
+      gas and contract-size compatibility preserve hostile-input bounds;
       no BAL body fetch or Engine API dependency is introduced.
 
 - [x] Only sync receives node configuration. Both layouts publish from persisted

@@ -1,6 +1,6 @@
 # DeFi indexing
 
-[Operations index](../operations.md) · [ADR-0060](../decisions/ADR-0060-background-defi-positions.md)
+[Operations index](../operations.md) · [DeFi architecture](../architecture/overview.md#defi-positions)
 
 ## Enable on the configured chain
 

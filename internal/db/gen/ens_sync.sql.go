@@ -191,7 +191,7 @@ type CreateENSSyncSourceParams struct {
 	StartHash      []byte         `db:"start_hash" json:"start_hash"`
 }
 
-// Background ENS storage (ADR-0058). Source progress is the short transaction
+// Background ENS storage. Source progress is the short transaction
 // lock shared by projection invalidation, leasing and publication. Never keep
 // it while contacting a resolver. Public reads use only the read queries.
 func (q *Queries) CreateENSSyncSource(ctx context.Context, arg CreateENSSyncSourceParams) (int64, error) {

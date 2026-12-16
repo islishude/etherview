@@ -91,7 +91,7 @@ before contributing. Run `make check` for common checks; see the
 ## Documentation
 
 - [Design style guide](docs/design-style-guide.md)
-- [Architecture](docs/architecture/overview.md) and [accepted decisions](docs/decisions/index.md)
+- [Architecture](docs/architecture/overview.md)
 - [OpenAPI specification](api/openapi.yaml) and [Etherscan compatibility](docs/architecture/etherscan-v2-compatibility.md)
 - [Operations runbook](docs/operations.md) and [Helm chart](deploy/helm/etherview/README.md)
 - [Plan catalog](docs/plans/index.md)

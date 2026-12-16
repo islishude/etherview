@@ -1,6 +1,6 @@
 # Token observations and NFT metadata
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns exact asset observations and hostile metadata boundaries.
 See [operator procedures](../operations/chain-data.md) and

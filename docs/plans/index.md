@@ -62,10 +62,10 @@ gates. Completed plans are compact milestone summaries, not maintenance logs.
 Remove obsolete or routine items after resolving incoming dependencies, code
 TODOs and documentation links. Git retains detailed history; do not create an
 archive copy of the deleted ledger. Preserve unresolved blockers and acceptance
-limits. Historical review/ADR identifiers are provenance, not active work.
+limits. Historical review identifiers are provenance, not active work.
 
 P55 (proxy interaction) was absorbed by P20/P30/P40/P50. P66 (accountless
-request billing) was replaced by P60/ADR-0044. Neither has active work.
+request billing) was replaced by P60. Neither has active work.
 
 ## Identifier allocation
 

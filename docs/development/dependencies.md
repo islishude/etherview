@@ -20,8 +20,8 @@ compiler-specific procedures.
 Dependabot proposes Caddy, Rundler and Reth image updates from the Preview
 Compose manifests. The gateway and Reth payment fixture tests use the same
 images as Preview. Rundler PRs require the real PoS and v0.9 acceptance in
-[ADR-0057](../decisions/ADR-0057-preview-rundler.md#acceptance). Reth has a
-dedicated Dependabot group for both chains. Its PRs require Preview consensus
+[Preview contract tests](../../preview/docs/testing.md#preview-application-contracts-acceptance).
+Reth has a dedicated Dependabot group for both chains. Its PRs require Preview consensus
 and payment-chain acceptance, including the restart and identity checks in
 `make preview-contracts-check`.
 
@@ -43,13 +43,13 @@ The Go directive in `go.mod` records the source compatibility floor and has
 its own stable-release discovery. Dependabot can raise the directive when a
 module update requires it. The registry checks standalone Go releases.
 
-| Report-only entry | Coordinated change                                                                                                                                                                                 |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pyodide           | Update the modern execution runtime, its policy, generated manifests and Vyper application lock. Discover candidates from the npm `latest` tag.                                                    |
-| Pyodide legacy    | Update the separate legacy runtime and regenerate its identity and application lock. Discover candidates from the npm `stable-0.29` tag.                                                           |
-| Geas              | Synchronize the genesis verifier's recorded compiler version and review source and module checksum under [ADR-0039](../decisions/ADR-0039-pinned-geas-verification-executor.md).                   |
-| solc wrapper      | Synchronize the SEA build, manifest, Go runtime and native acceptance under [ADR-0040](../decisions/ADR-0040-sea-packaged-solcjs-executor.md). The historical solc fixtures retain their versions. |
-| ENS               | Pin the source commit, refresh the source archive and regenerate Preview genesis allocation and contract manifests.                                                                                |
+| Report-only entry | Coordinated change                                                                                                                              |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pyodide           | Update the modern execution runtime, its policy, generated manifests and Vyper application lock. Discover candidates from the npm `latest` tag. |
+| Pyodide legacy    | Update the separate legacy runtime and regenerate its identity and application lock. Discover candidates from the npm `stable-0.29` tag.        |
+| Geas              | Synchronize the genesis verifier's recorded compiler version and review source and module checksum.                                             |
+| solc wrapper      | Synchronize the SEA build, manifest, Go runtime and native acceptance. The historical solc fixtures retain their versions.                      |
+| ENS               | Pin the source commit, refresh the source archive and regenerate Preview genesis allocation and contract manifests.                             |
 
 CI already selects a compatible uv executable using `tool.uv.required-version`
 in `compiler/vyper/pyproject.toml`. Raising the minimum is a compatibility

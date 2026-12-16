@@ -1,6 +1,6 @@
 # Accounts, billing and settlement
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns account identity, credit and settlement authority.
 See [operator procedures](../operations/billing.md) and
@@ -21,7 +21,7 @@ See [operator procedures](../operations/billing.md) and
   Soft deletion retains the revoked credential row and all billing references. Plaintext appears only in
   create/rotate output. Rotation locks the active PostgreSQL row and commits
   the replacement digest plus old-key revocation in one transaction, preserving
-  owner, name, scopes, and quota policy. See ADR-0035.
+  owner, name, scopes, and quota policy.
 
 - The same maintenance-role graph conditionally owns writer-only user-auth and
   prepaid-billing cleanup. It releases only expired usage reservations, reopens
@@ -36,7 +36,7 @@ See [operator procedures](../operations/billing.md) and
 
 ## Prepaid credit and top-up identity
 
-- ADR-0044 replaces per-request x402. Native `/api/v1` reads are free and reject
+- Native `/api/v1` reads are free and reject
   `PAYMENT-SIGNATURE`; only the Account top-up payment endpoint accepts it.
   With billing enabled, every supported bounded `/v2/api` query reserves a user
   account's permanent six-decimal credit after API-key quota and full compatibility
@@ -84,13 +84,13 @@ amount or selecting another token on the same network does not clear the failure
 The notification names the network briefly, while the network selector retains
 a separate wallet-readiness explanation. The payment-view scope retains site-bound SIWE identity
 and stays on the payment network until history, prices or route departure;
-restoration failure disconnects local wallet/authentication state (ADR-0020).
+restoration failure disconnects local wallet/authentication state.
 Balance read failures display only unavailable, with an accessible icon retry.
 Facilitator credentials are network-keyed, API/all-only secrets and never public.
 
 ## Standalone multi-chain facilitator
 
-ADR-0059 introduces an independent authenticated x402 process. Explicit network
+The x402 facilitator runs as a separate authenticated process. Explicit network
 and asset routing selects an RPC and keystore/KMS signer. PostgreSQL journals
 payment identity and immutable signed transactions before broadcast; a singleton
 connection lock and per-chain queues prevent concurrent nonce allocation. Restart
@@ -115,7 +115,7 @@ authenticated read-only journal progress while the original settlement runs and
 publishes fenced observations on the intent. Browser intent polling begins at
 signed submission, preserves terminal results and known hashes, and restores
 durable observations on reload. Neither progress nor a transaction hash credits
-an account; ADR-0044 and ADR-0059 retain the settlement and publication boundaries.
+an account.
 
 ## Management presentation
 
@@ -123,7 +123,10 @@ A separate administrator navigation surface hosts searchable users, Billing,
 and session-protected detailed sync status. User settings and payment details
 use native modal drawers. Billing Overview and Payments fetch only their visible
 view, with separate filter and pagination state; amounts are grouped by network
-and asset. Public status authorization is specified in ADR-0020.
+and asset.
+
+Detailed sync status requires an active administrator session.
+API keys cannot grant access. Deployments with authentication disabled omit this API.
 
 ## Automatic result reconciliation
 

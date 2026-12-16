@@ -10,10 +10,8 @@ persistence, typed SQL, neutral package and API contracts, and a deterministic e
 
 ## References
 
-- [ADR-0050](../decisions/ADR-0050-native-pgx-and-typed-queries.md)
 - [Architecture](../architecture/overview.md)
 - [Development](../development.md)
-- [ADR-0001: Modular roles and PostgreSQL truth](../decisions/ADR-0001-modular-roles-and-postgresql-truth.md)
 - [Testing](../testing.md)
 
 ## Work Items

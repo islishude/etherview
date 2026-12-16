@@ -1,6 +1,6 @@
 # Protocol projections, consensus and blob archives
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns optional protocol observations and durable archives.
 See [operator procedures](../operations/chain-data.md) and
@@ -11,9 +11,8 @@ See [operator procedures](../operations/chain-data.md) and
 
 ## Amsterdam protocol projections
 
-[ADR-0052](../decisions/ADR-0052-amsterdam-explorer-support.md) defines the
-paired execution slot/BAL-hash projection, EIP-7778/EIP-8037 gas accounting and
-native_transfer@1. No BAL body or Engine API connection is required. The
+Amsterdam support includes the paired execution slot/BAL-hash projection,
+EIP-7778/EIP-8037 gas accounting and `native_transfer@1`. No BAL body or Engine API connection is required. The
 native-transfer processor reads authenticated stored receipts and publishes
 rows, its journal and its lease generation atomically. PostgreSQL multirange
 coverage follows canonical/outbox changes and exact publication state; it never
@@ -29,8 +28,7 @@ Address in both locales while retaining the address, navigation and copying.
 
 ## Optional consensus observations and blob archives
 
-[ADR-0055](../decisions/ADR-0055-consensus-and-blob-archives.md) defines the
-optional Beacon boundary. Independent enrich workers publish `consensus@1`
+With Beacon integration enabled, independent enrich workers publish `consensus@1`
 observations and `blob@1` manifests through the same generation/lease protocol
 as other stages. The sync role runs discovery against already-published core outbox history.
 A leased overview publisher pins the head and state roots and atomically stores

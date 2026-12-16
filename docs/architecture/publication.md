@@ -1,6 +1,6 @@
 # Durable jobs and publication
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns durable jobs, stage visibility and event publication.
 See [operator procedures](../operations/observability.md) and
@@ -20,9 +20,7 @@ See [operator procedures](../operations/observability.md) and
   Journal canonicality is derived from the exact chain/height/hash mapping;
   detach and attach transactions retain the output while toggling it and the
   journal together. Readers require the canonical mapping, row flag, and the
-  exact lease-published result; see
-  [ADR-0012](../decisions/ADR-0012-lease-fenced-derived-publication.md) and
-  [ADR-0007](../decisions/ADR-0007-block-scoped-derived-canonicality-journals.md).
+  exact lease-published result.
 
 - Durable enrichment delivery uses the same lease fence. The successful
   publisher compare-and-set requires the exact unexpired token and requested,
@@ -86,8 +84,7 @@ a code-observation SHARE lock from waiting on its concurrent proxy publisher.
   replay window are PostgreSQL facts. Sync replicas elect one short-lived
   reporter for aggregate status events, so lagging replicas cannot move the
   snapshot backward and backfill-worker count cannot consume the replay
-  window. Each API replica tails that ledger independently; see
-  [ADR-0004](../decisions/ADR-0004-durable-runtime-status-and-events.md).
+  window. Each API replica tails that ledger independently.
 
 - A durable subscriber is registered provisionally while PostgreSQL replay and
   cache invalidation run outside the fanout mutex. Live events published during
@@ -112,8 +109,7 @@ a code-observation SHARE lock from waiting on its concurrent proxy publisher.
   transactions by total known interval rather than averaging block rates.
   A block without blob transactions has null blob base fee and zero blob burn,
   while receipt blob gas without the required header inputs is a permanent
-  inconsistency; see
-  [ADR-0011](../decisions/ADR-0011-snapshot-search-stats-and-bounded-adapters.md).
+  inconsistency.
 
 - Feature-gated `userop@1` accepts only direct successful calls to an explicit
   version-and-range-bound EntryPoint registry. It strictly decodes and
@@ -121,8 +117,7 @@ a code-observation SHARE lock from waiting on its concurrent proxy publisher.
   operation with its ordered EntryPoint outcome and lifecycle events, and
   publishes operations, events, participants, and configuration-digest-bound
   continuous coverage atomically. Malformed or contradictory bundles publish
-  nothing; pending Bundler mempools are outside this boundary. See
-  [ADR-0045](../decisions/ADR-0045-erc4337-useroperation-index.md).
+  nothing; pending Bundler mempools are outside this boundary.
 
 - Enabled ERC-4337 browsing exposes canonical global, detail, transaction, and
   address UserOperation resources plus exact `userOpHash` search. Pagination

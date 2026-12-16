@@ -16,8 +16,8 @@ allocation/ABI manifests participate in immutable network reuse validation.
 Ordinary startup never deploys these contracts. After chain readiness, an
 explicit Compose helper submits the fixed source inventory to the normal API
 verification queue and requires exact-address runtime publications for every
-genesis contract. The verification role performs normal pinned local compilation under
-ADR-0024 and ADR-0039; no ABI or source is published directly by the helper.
+genesis contract. The verification role performs normal pinned local compilation.
+The helper cannot publish ABI or source directly.
 
 The independent Preview Rundler process simulates and bundles signed operations
 against internal execution node. Its public HTTPS RPC exposes only standard ERC-4337
@@ -34,8 +34,8 @@ ENS runs within enrich and reads core logs; exact resolution shares the
 current-chain RPC pool. Source IDs and manifest digests retain provenance;
 there is no official/custom classification or fallback policy.
 
-Preview Bundler release identity and safe-validation boundaries are owned by
-[ADR-0057](../../docs/decisions/ADR-0057-preview-rundler.md).
+Rundler uses EntryPoint v0.9 and RPC state overrides for simulation.
+Debug and admin methods, unsafe validation and unsafe fallback stay disabled.
 
 The primary Reth transaction pool uses `--txpool.minimal-protocol-fee 1` to
 match the reviewed genesis's 1 wei base fee. Its default 7 wei pool floor would
@@ -53,7 +53,7 @@ file integrity checks include it. API/enrich and all-role acceptance use that
 same manifest; ordinary Preview startup submits no position transactions.
 The explicit `preview-tool run defi` scenario creates Transfer evidence and
 uses the unchanged enrich/publication/read path. Local fixture accounting does
-not close ADR-0060's independent real-protocol acceptance in P30-T158.
+not close the independent real-protocol acceptance in P30-T158.
 
 ## Second payment network
 
@@ -97,7 +97,7 @@ and Bundler retain the exact configurable Origin allowlist. The SPA continues
 using the generated same-origin client and injected wallet boundary.
 Daily Preview retrieves IPFS content; acceptance seeds the same CID offline.
 The independent `preview/cmd/ipfs` operator tool uses Kubo's loopback management API,
-which is never forwarded through Caddy. See ADR-0005 and the Preview runbook.
+which is never forwarded through Caddy. See the [Preview runbook](operations.md).
 
 Preview also runs the standalone x402 Facilitator and Local USD token on its
 Reth/Lighthouse chain. Token code, constructor storage, initial owner balance
@@ -106,7 +106,7 @@ network bundle without deploying or funding contracts; recreation preserves
 chain and account state. The Facilitator is not a core role dependency;
 existing credit remains spendable during its outage. The API/all role owns the fingerprint pepper and the normal production
 billing components. Standard Permit2/proxy contracts are predeployed; the private-network HTTP
-exception remains a development-only boundary under ADR-0044 and ADR-0059.
+exception applies only in development.
 
 Old Anvil state is not migrated; the [Preview runbook](operations.md#reth-payment-chain-fixture)
 requires reconciliation and a fresh billing database at the switch.

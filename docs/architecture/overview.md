@@ -12,8 +12,7 @@ Typed builders register each role's components; an independent production
 manifest and parity tests enforce identical behavior across both layouts.
 The shared supervisor owns startup, readiness, cancellation and bounded shutdown.
 Operational readiness requires PostgreSQL; API readiness also requires durable
-core readiness. See [runtime and component boundaries](runtime.md) and
-[ADR-0001](../decisions/ADR-0001-modular-roles-and-postgresql-truth.md).
+core readiness. See [runtime and component boundaries](runtime.md).
 
 ```mermaid
 flowchart LR
@@ -124,8 +123,7 @@ and replay withdraw stale publications; raw rows alone never prove readiness.
 RPC state reads stay pinned to one endpoint and exact block hash, without
 falling back to height or `latest`. Database snapshots close before external
 calls, and publication rechecks identity and ownership afterward. See
-[indexing](indexing.md), [durable publication](publication.md) and
-[ADR-0012](../decisions/ADR-0012-lease-fenced-derived-publication.md).
+[indexing](indexing.md) and [durable publication](publication.md).
 
 ## Public Boundaries
 
@@ -176,8 +174,8 @@ source label does not establish local verification. See
 
 ## Source-of-Truth Routing
 
-This overview and its topic documents describe current architecture. Accepted
-[ADRs](../decisions/index.md) explain consequential decisions and remain mandatory.
+This overview and its topic documents describe the current architecture and
+its constraints.
 [Development](../development.md) owns change workflow;
 [testing](../testing.md) and the [Makefile](../../Makefile) own validation;
 [operations](../operations.md) owns deployment, telemetry interpretation and recovery.
@@ -191,5 +189,4 @@ identities, canonical Transfer candidates and exact-block state inputs collected
 PostgreSQL retains resumable runs, immutable observations and lease-fenced
 publications. API readers consume completed canonical publications without
 calling RPC. Address Assets presents protocol quantities and explicit coverage
-states. See [ADR-0060](../decisions/ADR-0060-background-defi-positions.md) and
-[operations](../operations/defi.md).
+states. See [operations](../operations/defi.md).

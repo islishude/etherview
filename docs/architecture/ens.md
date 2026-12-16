@@ -1,6 +1,6 @@
 # Background ENS discovery and publication
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns ENS discovery, publication and read validity.
 See [operator procedures](../operations/chain-data.md) and
@@ -12,8 +12,7 @@ See [operator procedures](../operations/chain-data.md) and
 
 ## Runtime integration
 
-[ADR-0058](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md)
-defines ENS background workers under enrich in this shared component graph.
+The enrich role runs the ENS background workers in both runtime layouts.
 P20-T27 owns core-backed discovery, resolution, registration profiles and history;
 P40-T27 owns database-only reads and P50-T81 owns manual browsing with expiry
 withdrawal. P30-T150/P30-T151 retain separate local and representative Mainnet

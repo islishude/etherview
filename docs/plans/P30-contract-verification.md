@@ -28,45 +28,8 @@ availability does not gate core readiness.
 
 ## References
 
-- [ADR-0058](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md)
-
-- [ADR-0056](../decisions/ADR-0056-bytecode-db-source-discovery.md)
-- [ADR-0052](../decisions/ADR-0052-amsterdam-explorer-support.md)
-- [ADR-0027](../decisions/ADR-0027-process-native-api-tls.md)
 - [Architecture](../architecture/overview.md)
-- [ADR catalog](../decisions/index.md)
 - [Proxy deployment review template](../reviews/proxy-detection-deployment-review-template.md)
-- [ADR-0001](../decisions/ADR-0001-modular-roles-and-postgresql-truth.md)
-- [ADR-0002](../decisions/ADR-0002-identity-bound-repair-and-explicit-reindex.md)
-- [ADR-0003](../decisions/ADR-0003-spec-first-api-and-canonical-public-identifiers.md)
-- [ADR-0004](../decisions/ADR-0004-durable-runtime-status-and-events.md)
-- [ADR-0005](../decisions/ADR-0005-safe-nft-metadata-and-media-boundary.md)
-- [ADR-0007](../decisions/ADR-0007-block-scoped-derived-canonicality-journals.md)
-- [ADR-0009](../decisions/ADR-0009-block-bound-abi-provenance.md)
-- [ADR-0010](../decisions/ADR-0010-block-pinned-proxy-stage-and-abi-dependency.md)
-- [ADR-0011](../decisions/ADR-0011-snapshot-search-stats-and-bounded-adapters.md)
-- [ADR-0012](../decisions/ADR-0012-lease-fenced-derived-publication.md)
-- [ADR-0013](../decisions/ADR-0013-embedded-spa-serving-and-browser-security.md)
-- [ADR-0015](../decisions/ADR-0015-disposable-runtime-accelerators.md)
-- [ADR-0018](../decisions/ADR-0018-api-read-replica-routing.md)
-- [ADR-0019](../decisions/ADR-0019-authenticated-genesis-state-import.md)
-- [ADR-0022](../decisions/ADR-0022-go-ethereum-type-and-raw-rpc-ownership.md)
-- [ADR-0023](../decisions/ADR-0023-exact-transaction-state-differences.md)
-- [ADR-0024](../decisions/ADR-0024-verifier-v2-workflow.md)
-- [ADR-0028](../decisions/ADR-0028-proxy-verification-and-hardhat-e2e.md)
-- [ADR-0031](../decisions/ADR-0031-api-owned-solc-js-executor.md)
-- [ADR-0032](../decisions/ADR-0032-evidence-based-proxy-detection.md)
-- [ADR-0033](../decisions/ADR-0033-trace-bound-log-attribution-and-call-decoding.md)
-- [ADR-0034](../decisions/ADR-0034-eip7702-execution-identity-and-constructor-decoding.md)
-- [ADR-0037](../decisions/ADR-0037-persistent-solcjs-artifact-cache.md)
-- [ADR-0038](../decisions/ADR-0038-selector-scoped-erc2535-diamond-identity.md)
-- [ADR-0039](../decisions/ADR-0039-pinned-geas-verification-executor.md)
-- [ADR-0040](../decisions/ADR-0040-sea-packaged-solcjs-executor.md)
-- [ADR-0042](../decisions/ADR-0042-solady-legacy-cwia-identity.md)
-- [ADR-0043](../decisions/ADR-0043-factory-derived-verification-provenance.md)
-- [ADR-0054](../decisions/ADR-0054-vyper-application-lock.md)
-- [ADR-0053](../decisions/ADR-0053-vyper-wasm-distribution.md)
-- [ADR-0055](../decisions/ADR-0055-consensus-and-blob-archives.md)
 - [Testing](../testing.md)
 
 ## Work Items
@@ -239,7 +202,7 @@ P30-T43/P30-T59/P30-T64/P30-T68/P30-T79 passed Hardhat, Foundry, browser
 and production all/split gates for EIP-7702, Diamond, Geas, CWIA and
 factory-derived verification. P30-T24's unified detector
 also passed immutable baseline comparisons and exact-block adversarial tests;
-ADR-0032 still requires independent deployment review.
+independent deployment review is still required.
 
 P30-T141 passed encrypted credentials, queue/restart/deduplication, hostile
 source import, compiler mismatch/reorg and bilingual browser checks on the
@@ -254,8 +217,8 @@ AMD64/ARM64 compiler matrices and both production layouts in
 [run 38539515561 attempt 2](https://github.com/islishude/etherview/actions/runs/38539515561/attempts/2)
 and [attempt 3](https://github.com/islishude/etherview/actions/runs/38539515561/attempts/3).
 The records cover 25 versions / 352 inputs per architecture and bind reused
-artifacts where applicable. ADR-0054 owns the current supported-version and
-release policy; these historical runs do not cover later changes.
+artifacts where applicable. See the [Vyper distribution guide](../../compiler/vyper/README.md)
+for current version and release requirements. The runs cover only the tested versions.
 
 ### Production acceptance boundaries
 

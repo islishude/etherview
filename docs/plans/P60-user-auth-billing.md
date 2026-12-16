@@ -22,16 +22,10 @@ private tools, and watch/notification/export limits do not debit prepaid credit.
 ## References
 
 - [Architecture](../architecture/overview.md)
-- [ADR-0003](../decisions/ADR-0003-spec-first-api-and-canonical-public-identifiers.md)
-- [ADR-0020](../decisions/ADR-0020-siwe-user-sessions.md)
-- [ADR-0035](../decisions/ADR-0035-user-owned-scoped-api-keys.md)
 - [EIP-4361](https://eips.ethereum.org/EIPS/eip-4361)
 - [EIP-1193](https://eips.ethereum.org/EIPS/eip-1193)
-- [ADR-0044](../decisions/ADR-0044-prepaid-api-billing-and-x402-topups.md)
-- [ADR-0059](../decisions/ADR-0059-production-x402-facilitator.md)
 - [Etherscan V2 compatibility](../architecture/etherscan-v2-compatibility.md)
 - [x402 v2 specification](https://github.com/x402-foundation/x402/blob/270a08bfc787176816fa564d93662f2470b28225/specs/x402-specification-v2.md)
-- [ADR-0051](../decisions/ADR-0051-watchlist-notifications-csv.md)
 - [Testing](../testing.md)
 
 ## Work Items
@@ -42,7 +36,7 @@ private tools, and watch/notification/export limits do not debit prepaid credit.
 | P60-T03 | done   | P60-T02                             | Cookie/Origin/CSRF-protected HTTP authorization and administrator role/status/session-revocation CLI                                                                 | handler/replay/expiry, authorization, CLI and PostgreSQL integration tests                                                                |
 | P60-T05 | done   | P60-T03                             | Bounded wallet signing, `AuthProvider`, account page, admin users, and bilingual UX                                                                                  | Vitest, boundary, a11y, and browser tests                                                                                                 |
 | P60-T09 | done   | P40, P50, P60-T03, P60-T05          | Scoped, user-owned API keys and a tabbed `/account` management workspace                                                                                             | PostgreSQL, browser, schema/runtime, Hardhat, Foundry, security, race, and aggregate gates pass                                           |
-| P60-T11 | done   | P60-T03, P60-T09                    | Prepaid accounts, append-only ledger, top-up intents and usage reservations with ADR/API/config/catalog contracts and typed persistence                              | generation/config, migration, PostgreSQL concurrency and race tests                                                                       |
+| P60-T11 | done   | P60-T03, P60-T09                    | Prepaid accounts, append-only ledger, top-up intents and usage reservations with API/config/catalog contracts and typed persistence                                  | generation/config, migration, PostgreSQL concurrency and race tests                                                                       |
 | P60-T12 | done   | P60-T11, P60-T13                    | x402 v2 EIP-3009/Permit2 top-ups, replay identity, pending settlement/reconciliation, and disposable Anvil/Facilitator production parity                             | hostile protocol/transport, real local chain/ledger/usage/replay/outage, monolith/split tests; live gate passed under P60-T17             |
 | P60-T13 | done   | P60-T11                             | Complexity-weighted V2 pricing and etherview.* operation identities, account-wide reservations/debits, operator bypass and bounded response capture                  | Catalog/config completeness, quota/failure/race, namespace, generation, PostgreSQL and local payment parity                               |
 | P60-T14 | done   | P60-T12                             | Account balance/top-up/usage APIs, exact whole-token input, constrained wallet approval/signing and recoverable progress UI                                          | Generated client, exact decimal/bounds, wallet/session races, browser recovery and accessibility                                          |

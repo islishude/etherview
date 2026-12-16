@@ -1,6 +1,6 @@
 # Public API and query contracts
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns public read contracts, query snapshots and browsing semantics.
 See [operator procedures](../operations/chain-data.md) and

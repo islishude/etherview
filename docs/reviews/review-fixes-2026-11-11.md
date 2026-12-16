@@ -26,7 +26,7 @@ release. All applicable local gates below passed.
 Defaults and operator behavior are maintained in the
 [verification runbook](../operations/verification.md),
 [recovery runbook](../operations/recovery.md),
-[configuration example](../../deploy/config.example.yaml) and affected ADRs.
+[configuration example](../../deploy/config.example.yaml) and [architecture guides](../architecture/overview.md).
 The database changes target fresh databases; no legacy adapter or startup backfill
 was added.
 

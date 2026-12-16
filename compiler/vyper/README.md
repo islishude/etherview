@@ -1,7 +1,6 @@
 # Vyper WASM distribution
 
-[ADR-0053](../../docs/decisions/ADR-0053-vyper-wasm-distribution.md) replaces
-native runtime distribution with two read-only runtimes and one
+Vyper uses two read-only runtimes and one
 architecture-neutral compiler package per supported version. The exact policy
 in `wasm/runtime-policy.json` routes Vyper 0.4.0–0.4.3 to Pyodide 314.0.7 /
 CPython 3.14.2 and the other 21 baseline versions to the `pyodide-legacy` npm alias at
@@ -62,7 +61,6 @@ node compiler/vyper/acceptance.mjs --artifacts .local/vyper-releases \
 This validates exact descriptors, fixtures, both runtime identities and every
 version on both native Linux architectures. It cannot sign or publish a catalog.
 No production private key or independently hosted distribution is required.
-See [ADR-0054](../../docs/decisions/ADR-0054-vyper-application-lock.md).
 
 ## Integrity and security checks
 
@@ -77,8 +75,7 @@ bundled runtime cores have been removed, along with their approval records and
 CVE snapshots. There is no advisory allowlist or raw-advisory CI artifact.
 Go/pnpm vulnerability checks and secret scanning remain active. Passing these
 checks is not a zero-vulnerability claim. Runtime upgrades still require full
-compatibility and isolation acceptance under
-[ADR-0053](../../docs/decisions/ADR-0053-vyper-wasm-distribution.md).
+compatibility and isolation acceptance.
 
 `make benchmark-vyper-wasm` measures all versions with the actual restricted
 SEA: one first pair and three repeated pairs, every compilation in a fresh

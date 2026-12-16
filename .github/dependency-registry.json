@@ -21,7 +21,7 @@
       "source": "npm",
       "package": "pyodide",
       "policy": "report",
-      "reason": "Authenticated Python WASM runtime; update policy, manifests and application lock through ADR-0053/0054 native acceptance.",
+      "reason": "Authenticated Python WASM runtime; update the policy, manifests and application lock together and run native acceptance.",
       "pins": [
         {
           "path": "compiler/package.json",
@@ -52,7 +52,7 @@
       "package": "pyodide",
       "distTag": "stable-0.29",
       "policy": "report",
-      "reason": "Authenticated Python WASM runtime; update policy, manifests and application lock through ADR-0053/0054 native acceptance.",
+      "reason": "Authenticated Python WASM runtime; update the policy, manifests and application lock together and run native acceptance.",
       "pins": [
         {
           "path": "compiler/package.json",
@@ -82,7 +82,7 @@
       "source": "github-tags",
       "package": "fjl/geas",
       "policy": "report",
-      "reason": "ADR-0039 requires source and module checksum review. The genesis verifier also publishes the compiler version.",
+      "reason": "Review the Geas source and module checksum. The genesis verifier also publishes the compiler version.",
       "pins": [
         {
           "path": "go.mod",
@@ -106,7 +106,7 @@
       "source": "npm",
       "package": "solc",
       "policy": "report",
-      "reason": "ADR-0040 binds the production SEA wrapper version into build, runtime validation and release acceptance. The same npm package name is used for independent historical fixtures.",
+      "reason": "Keep the production SEA wrapper version aligned across build, runtime validation and release acceptance. The same npm package name is used for independent historical fixtures.",
       "pins": [
         {
           "path": "compiler/package.json",

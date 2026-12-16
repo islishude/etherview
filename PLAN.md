@@ -41,8 +41,7 @@ v2.11.0. Real-protocol acceptance remains separate in P30-T158.
 
 DeFi indexing, API and browsing are implemented in P20-T35, P40-T36 and
 P50-T90. P30-T158 retains real-contract production all/split and live deployment
-acceptance. The implementation is governed by
-[ADR-0060](docs/decisions/ADR-0060-background-defi-positions.md).
+acceptance. See [DeFi positions](docs/architecture/overview.md#defi-positions).
 
 P20-T34 delivers header-gated BAL native balances. P30-T157 replaces the
 primary Preview execution client with Reth; both have completed isolated

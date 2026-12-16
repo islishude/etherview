@@ -11,7 +11,7 @@
 
 ## ENS acceptance
 
-The accepted [background ENS design](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md)
+The [background ENS design](../architecture/ens.md)
 has a persistence foundation in P20-T27. Its `TestENSSync` PostgreSQL regressions
 cover source identity, coverage gaps, immutable facts and publications,
 idempotency, retry exhaustion, lease/generation/dependency fencing, local

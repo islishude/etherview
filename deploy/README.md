@@ -3,8 +3,8 @@
 All deployment shapes run the same `etherview` image and component packages.
 PostgreSQL owns identities and publication. Redis, NATS, and the trace object
 cache are optional accelerators. Optional blob bodies use a separate durable
-archive under [ADR-0055](../docs/decisions/ADR-0055-consensus-and-blob-archives.md);
-archive loss affects blob retrieval, while core readiness remains independent.
+[archive](../docs/architecture/consensus.md). Archive loss affects blob retrieval,
+while core readiness remains independent.
 
 ## Docker Compose
 

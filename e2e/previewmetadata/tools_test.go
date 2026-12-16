@@ -321,7 +321,7 @@ func (h *harness) assertToolsClearEvidence(ctx context.Context, report map[strin
 	h.t.Fatal("missing clear-delegation lifecycle transaction")
 }
 
-// ADR-0005 forbids the private-network exception in all-role processes. Like
+// All-role processes forbid the private-network exception. Like
 // the runtime BytecodeDB fixture, use an internal, test-owned Docker subnet
 // whose addresses pass the production public-address policy. No Internet
 // gateway is contacted, and the ordinary Preview gateway route stays intact.

@@ -1,6 +1,6 @@
 # Chain ingestion and canonical history
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns chain identity, ingestion, coverage and recovery authority.
 See [operator procedures](../operations/recovery.md) and
@@ -74,8 +74,7 @@ See [operator procedures](../operations/recovery.md) and
   stored raw objects or used to discard unknown fields on supported objects.
   Response limits, batch correlation, endpoint pinning, stable error
   classification, redaction, SQL models, and public API models remain explicit
-  Etherview adapters; see
-  [ADR-0022](../decisions/ADR-0022-go-ethereum-type-and-raw-rpc-ownership.md).
+  Etherview adapters.
 
 - Each per-endpoint RPC limiter grants FIFO time slots only to live waiters.
   Canceling a queued request removes it without advancing the next slot, so a
@@ -123,7 +122,7 @@ exact block hash identify the inputs retained in PostgreSQL.
 
 Acquisition leases fence writes to the input store. Each processor acquires its
 own publication lease and rechecks canonical identity before exposing output.
-See [ADR-0061](../decisions/ADR-0061-sync-acquisition.md).
+Cancelling a waiter leaves shared acquisition work intact.
 
 ## Coverage, finality markers and reorgs
 
@@ -145,8 +144,7 @@ See [ADR-0061](../decisions/ADR-0061-sync-acquisition.md).
 
 - Live-head polling and historical backfill are independent lanes. Bounded
   PostgreSQL range leases coordinate backfill replicas, while coverage remains
-  the restart-safe source of missing work; see
-  [ADR-0006](../decisions/ADR-0006-durable-canonical-coverage-and-live-priority.md).
+  the restart-safe source of missing work.
 
 - A backfill lease is bounded independently by block count, owned raw bytes,
   and relational row work. One worker retains at most half of the configured
@@ -194,8 +192,7 @@ override and still cannot replace its hash or parent.
 replays immutable block-hash-scoped jobs. Existing queued or leased jobs remain
 owned by their current worker; only terminal jobs may be reset. A proxy/ABI
 cutover is run in dependency order, `proxy` before `abi`. Repair does not
-silently infer the downstream range an operator intends to rebuild. See
-[ADR-0002](../decisions/ADR-0002-identity-bound-repair-and-explicit-reindex.md).
+silently infer the downstream range an operator intends to rebuild.
 
 ## Pending transaction snapshots
 
@@ -210,7 +207,7 @@ silently infer the downstream range an operator intends to rebuild. See
   observations share the configured mempool retention. The writer-backed
   transaction detail lookup gives canonical or orphan inclusion precedence,
   then resolves current pending and retained direct replacement observations
-  without a live RPC call. See ADR-0036.
+  without a live RPC call.
 
 ## Bounded ingestion and publication work
 
@@ -245,6 +242,5 @@ request-driven RPC baselines. Orphan history remains available internally.
 Publication-aware `browsing_coverage` proves continuity from a known observation
 to the requested canonical hash. A read-only BAL account supplies no baseline.
 Missing coverage falls back to EIP-1898 and saves the exact observation; conflicting
-values fail closed. No balance polling task is introduced. See
-[ADR-0052](../decisions/ADR-0052-amsterdam-explorer-support.md) and the
+values fail closed. No balance polling task is introduced. See the
 [chain-data runbook](../operations/chain-data.md#amsterdam-protocol-data).

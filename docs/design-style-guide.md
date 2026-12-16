@@ -8,8 +8,8 @@ It is required reading before changing UI presentation or shared components.
 The [stylesheet guide](../web/src/styles/README.md) owns CSS module responsibilities
 and cascade order. The [development guide](development.md) owns change workflow;
 the [testing guide](testing.md) and [Makefile](../Makefile) own verification commands
-and their scope. The accepted [browser boundary ADR](decisions/ADR-0013-embedded-spa-serving-and-browser-security.md)
-continues to govern accessibility, asset loading, and browser security.
+and their scope. The [browser architecture](architecture/web.md)
+governs accessibility, asset loading, and browser security.
 
 ## Design principles
 
@@ -163,7 +163,7 @@ foundation tokens; keep feature styling in its owning module. When changing a
 global visual rule, update this guide and the affected shared implementation in
 the same change, and review all affected consumers. A single page must not create
 its own competing visual system. Any exception must be explicitly justified in
-the PR and reconciled with this guide; accepted ADR boundaries remain mandatory.
+the PR and reconciled with this guide.
 
 Include the following in the PR description or completion report:
 

@@ -19,6 +19,6 @@ Start with `make start-preview`; it runs `make preview-cert` if TLS files are mi
 volumes and its default generated network bundle**.
 
 Repository-wide [development rules](../../docs/development.md),
-[testing rules](../../docs/testing.md), [accepted ADRs](../../docs/decisions/index.md)
+[testing rules](../../docs/testing.md)
 and [milestone status](../../docs/plans/index.md) retain their existing ownership.
 Use the [deployment guide](../../deploy/README.md) for external-chain deployments.

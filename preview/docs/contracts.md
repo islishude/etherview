@@ -237,9 +237,9 @@ the ENS npm package is deliberately absent because of its package-wide malware
 advisory. Rundler uses the official image with an explicit version tag in
 `preview/compose/compose.chain.yaml`. Compose runs Rundler directly after Reth becomes
 healthy, enables only v0.9 and standard eth RPC, and never enables unsafe fallback.
-Chain ID and EntryPoint code at block zero are checked by acceptance tests. See
-[ADR-0057](../../docs/decisions/ADR-0057-preview-rundler.md). Ordinary startup uses
-checked-in genesis bytecode and storage without compilation or deployment.
+Chain ID and EntryPoint code at block zero are checked by acceptance tests.
+Ordinary startup uses checked-in genesis bytecode and storage without
+compilation or deployment.
 
 The Preview AA client retains Rundler's safe estimation and validation. For an
 undeployed account it additionally estimates the canonical factory creation

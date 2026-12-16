@@ -3,12 +3,10 @@
 ## Before editing
 
 Read the [development guide](docs/development.md), relevant
-[architecture](docs/architecture/overview.md) sections and
-[accepted ADRs](docs/decisions/index.md), and applicable
+[architecture](docs/architecture/overview.md) sections and applicable
 [testing rules](docs/testing.md). Read [PLAN.md](PLAN.md) and the owning
 [child plan](docs/plans/index.md) when the change affects planned scope,
-dependencies, acceptance or blockers. Accepted ADRs remain mandatory; update
-or add one when its decision changes.
+dependencies, acceptance or blockers.
 Read and follow the [design style guide](docs/design-style-guide.md) before
 changing UI presentation or shared components.
 
@@ -44,7 +42,7 @@ routine change evidence belongs in the PR or completion report.
   backfills, or legacy readiness states unless explicitly requested.
 - PostgreSQL is authoritative for identities and publication; Redis, NATS and
   trace object caches are disposable accelerators. Optional blob bodies use
-  durable object archives under ADR-0055, with PostgreSQL-owned manifests.
+  durable object archives with PostgreSQL-owned manifests.
 - Preserve chain/block identity, canonical and orphan history, endpoint pinning,
   and lease-fenced atomic publication. Never fall back from block hash to height
   or `latest`.
@@ -57,9 +55,8 @@ routine change evidence belongs in the PR or completion report.
   integers beyond JavaScript's safe range are strings.
 - Keep secrets server-side and role-scoped, explorer traffic on the generated
   same-origin client, and wallet RPC in the injected-provider allowlist.
-- Consult the relevant ADR before changing APIs, persistent contracts, security,
-  external services, verifier/proxy provenance, runtime topology, or
-  authentication/billing identities; preserve its boundaries.
+- Keep current system boundaries in the relevant architecture guide.
+  Do not maintain separate architecture decision records.
 
 ## Verification
 
@@ -69,7 +66,7 @@ Run targeted regressions, then all applicable gates in [docs/testing.md](docs/te
 - `make lint-go`: database execution or package-boundary changes; includes
   `source-check` for SQL ownership.
 - `make docs-check`: maintained docs or executable deployment/runtime surfaces.
-- `make plan-check`: plan, ADR-link, or governance changes.
+- `make plan-check`: plan or governance changes.
 
 Follow the testing guide's restricted-host matrix without weakening targets or
 acceptance criteria. Report completion only after applicable checks pass;

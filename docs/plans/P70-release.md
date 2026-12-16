@@ -11,12 +11,9 @@ release acceptance and publication only.
 
 ## References
 
-- [ADR-0058](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md)
-
 - [Root release gates](../../PLAN.md#global-release-gates)
 - [Plan catalog](index.md)
 - [Architecture](../architecture/overview.md)
-- [Accepted ADRs](../decisions/index.md)
 - [User Accounts, Billing & Personal Tools](P60-user-auth-billing.md)
 - [Operations](../operations.md)
 - [Testing](../testing.md)

@@ -2,7 +2,7 @@
 
 This guide owns the repository's engineering workflow and change routing.
 Start with the workflow below, then read the topic guide for the boundary you
-are changing. Accepted ADRs and applicable test gates remain mandatory.
+are changing. Run the applicable test gates.
 
 ## Topic guides
 
@@ -23,7 +23,6 @@ are changing. Accepted ADRs and applicable test gates remain mandatory.
 | Milestone scope, dependencies, status, and acceptance         | [Root plan](../PLAN.md), [plan catalog](plans/index.md), and [child plans](plans)             |
 | Routine change rationale and validation                       | PR description or completion report; Git history                                              |
 | Current system behavior and component boundaries              | [Architecture overview](architecture/overview.md)                                             |
-| Accepted consequential decisions and invariants               | [ADR catalog](decisions/index.md) and accepted ADR files                                      |
 | Runnable commands, test scope, restricted hosts, and evidence | [Makefile](../Makefile) and [testing guide](testing.md)                                       |
 | Deployment, telemetry, recovery, and administration           | [Operations runbook](operations.md)                                                           |
 | UI design principles and visual review                        | [Design style guide](design-style-guide.md)                                                   |
@@ -31,14 +30,13 @@ are changing. Accepted ADRs and applicable test gates remain mandatory.
 | Historical native pgx acceptance                              | [Native pgx acceptance record](reviews/native-pgx-acceptance.md#native-pgx-acceptance-record) |
 | Production executable SQL                                     | [sqlc query sources](../internal/db/queries)                                                  |
 
-Accepted ADRs are mandatory. Update or add one when a public API, persistent
-contract, security boundary, external-service boundary, or monolith/split
-runtime decision changes. Keep milestone status out of `AGENTS.md`, and keep
-design detail out of plans once an ADR or architecture document owns it.
+Update the relevant architecture guide when a system boundary changes.
+Describe the current behavior and constraints without keeping a decision log.
+Keep milestone status in plans and design details in the architecture guides.
 
 Preview-specific setup, operations, architecture and acceptance live in
 [preview/docs](../preview/docs/README.md); shared guides link to those procedures.
-ADRs and milestone status remain in their repository-wide catalogs.
+The repository-wide plans track milestone status.
 
 ## Planning threshold
 
@@ -54,8 +52,8 @@ Small bug fixes, behavior-preserving refactors, styling/copy changes, routine
 dependency updates, CI/test repairs and documentation maintenance normally do
 not need a plan item. Record their rationale, tests and limitations in the PR
 or completion report. Size alone is not the criterion: a small change that
-alters a consequential boundary still follows the relevant ADR and planning
-rules. Do not reopen a completed plan for ordinary maintenance.
+alters a consequential boundary still follows the planning rules. Do not reopen
+a completed plan for ordinary maintenance.
 
 Plans are a roadmap and acceptance summary, not a changelog. Update existing
 scope, status, blockers and evidence in place. After completion, retain a short
@@ -120,7 +118,7 @@ use. These limits govern fixes. When the behavior is correct, say so directly.
 
 1. Inspect staged, unstaged, and untracked files. Preserve all pre-existing
    work and keep changes within the requested scope.
-2. Read the architecture, ADRs and testing rules relevant to the change.
+2. Read the architecture and testing rules relevant to the change.
    Consult the root and owning child plan when planned scope, dependencies,
    acceptance or blockers are affected.
 3. Apply the planning threshold. For planned work, claim a dependency-ready
@@ -154,8 +152,8 @@ use. These limits govern fixes. When the behavior is correct, say so directly.
   Run `make generate-check` after OpenAPI, SQL, generated-client, or embedded
   SPA changes; `make lint-go` after database execution or package-boundary changes;
   run `make docs-check` after maintained documentation or executable
-  deployment/runtime-surface changes; and run `make plan-check` after plan,
-  ADR-link, or governance changes.
+  deployment/runtime-surface changes; and run `make plan-check` after plan
+  or governance changes.
 - Do not substitute local mocks or a weaker browser/container mode for a
   required production, integration, or operator gate. Record what actually ran
   and leave unmet external evidence explicit.

@@ -22,28 +22,8 @@ canonical snapshot with explicit admission, size, time, and coverage limits.
 
 ## References
 
-- [ADR-0058](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md)
-
-- [ADR-0052](../decisions/ADR-0052-amsterdam-explorer-support.md)
-- [ADR-0026](../decisions/ADR-0026-current-capability-status-and-numeric-canonical-tips.md)
-- [ADR-0025](../decisions/ADR-0025-historical-execution-analytics.md)
-- [ADR-0019](../decisions/ADR-0019-authenticated-genesis-state-import.md)
-- [ADR-0005](../decisions/ADR-0005-safe-nft-metadata-and-media-boundary.md)
 - [Architecture](../architecture/overview.md)
 - [Etherscan V2 compatibility matrix](../architecture/etherscan-v2-compatibility.md)
-- [ADR-0003: Spec-first API and canonical public identifiers](../decisions/ADR-0003-spec-first-api-and-canonical-public-identifiers.md)
-- [ADR-0036: Endpoint-scoped mempool replacement observations](../decisions/ADR-0036-endpoint-scoped-mempool-replacements.md)
-- [ADR-0023: Exact transaction state differences](../decisions/ADR-0023-exact-transaction-state-differences.md)
-- [ADR-0008: Versioned token observations and exact state reconciliation](../decisions/ADR-0008-versioned-token-observations-and-exact-state-reconciliation.md)
-- [ADR-0018: API read-replica routing](../decisions/ADR-0018-api-read-replica-routing.md)
-- [ADR-0035: User-owned scoped API keys](../decisions/ADR-0035-user-owned-scoped-api-keys.md)
-- [ADR-0044: Prepaid API billing and x402 top-ups](../decisions/ADR-0044-prepaid-api-billing-and-x402-topups.md)
-- [ADR-0015: Disposable runtime accelerators](../decisions/ADR-0015-disposable-runtime-accelerators.md)
-- [ADR-0022: Go-ethereum and raw RPC ownership](../decisions/ADR-0022-go-ethereum-type-and-raw-rpc-ownership.md)
-- [ADR-0045](../decisions/ADR-0045-erc4337-useroperation-index.md)
-- [ADR-0046](../decisions/ADR-0046-authoritative-erc20-holder-reconciliation.md)
-- [ADR-0051](../decisions/ADR-0051-watchlist-notifications-csv.md)
-- [ADR-0055](../decisions/ADR-0055-consensus-and-blob-archives.md)
 - [Testing](../testing.md)
 
 ## Work Items

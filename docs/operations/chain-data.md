@@ -76,8 +76,7 @@ or SPA protocol change.
 
 ## ENS primary names
 
-ENS is disabled by default. Under
-[ADR-0058](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md),
+ENS is disabled by default. When enabled,
 `enrich` and `all` run identical bounded ENS workers. `api` reads writer-owned
 publications without constructing ENS network clients or enqueueing work.
 Enable `features.ens` and set `ens.policy_digest` consistently. Mount one public,

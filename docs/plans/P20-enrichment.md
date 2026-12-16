@@ -28,22 +28,7 @@ complete relevant history. NFT metadata retains its own refresh boundary.
 
 ## References
 
-- [ADR-0058](../decisions/ADR-0058-background-ens-synchronization-and-database-only-reads.md)
-
-- [ADR-0052](../decisions/ADR-0052-amsterdam-explorer-support.md)
-- [ADR-0025](../decisions/ADR-0025-historical-execution-analytics.md)
-- [ADR-0005](../decisions/ADR-0005-safe-nft-metadata-and-media-boundary.md)
 - [Architecture](../architecture/overview.md)
-- [ADR-0007: Block-scoped derived canonicality journals](../decisions/ADR-0007-block-scoped-derived-canonicality-journals.md)
-- [ADR-0008: Versioned token observations and exact state reconciliation](../decisions/ADR-0008-versioned-token-observations-and-exact-state-reconciliation.md)
-- [ADR-0009: Block-bound ABI provenance](../decisions/ADR-0009-block-bound-abi-provenance.md)
-- [ADR-0010: Block-pinned proxy stage and ABI dependency](../decisions/ADR-0010-block-pinned-proxy-stage-and-abi-dependency.md)
-- [ADR-0011: Snapshot search, statistics, and bounded adapters](../decisions/ADR-0011-snapshot-search-stats-and-bounded-adapters.md)
-- [ADR-0012: Lease-fenced derived publication](../decisions/ADR-0012-lease-fenced-derived-publication.md)
-- [ADR-0023: Exact transaction state differences](../decisions/ADR-0023-exact-transaction-state-differences.md)
-- [ADR-0045](../decisions/ADR-0045-erc4337-useroperation-index.md)
-- [ADR-0046](../decisions/ADR-0046-authoritative-erc20-holder-reconciliation.md)
-- [ADR-0055](../decisions/ADR-0055-consensus-and-blob-archives.md)
 - [Testing](../testing.md)
 
 ## Work Items

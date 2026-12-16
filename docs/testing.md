@@ -107,7 +107,7 @@ the PR. Measure runtime and remove duplicate work without test quotas.
 | OpenAPI, SQL, generated clients or embedded SPA          | [Generation gates](testing/quality.md): `make openapi-check` for OpenAPI; `make generate-check` for generated surfaces |
 | Database execution or package boundaries                 | [Source/lint gates](testing/quality.md): `make lint-go`, including `source-check`                                      |
 | Maintained docs or deployment/runtime surfaces           | [Documentation gates](testing/quality.md): `make docs-check`                                                           |
-| Plans, ADR links or governance                           | [Plan validation](testing/quality.md): `make plan-check`                                                               |
+| Plans or governance                                      | [Plan validation](testing/quality.md): `make plan-check`                                                               |
 | PostgreSQL behavior or object storage                    | [Integration](testing/integration.md): `make test-integration`, explicit race and RustFS suites                        |
 | Schema, runtime roles, images or shared Compose overlays | [Production runtime](testing/runtime.md): schema/runtime E2E and every affected overlay consumer                       |
 | Browser behavior and embedded asset delivery             | [Browser acceptance](testing/browser.md): `make test-e2e`                                                              |

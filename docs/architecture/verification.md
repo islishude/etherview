@@ -1,6 +1,6 @@
 # Contract verification and compiler execution
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns verification provenance and compiler execution.
 See [operator procedures](../operations/verification.md) and
@@ -56,9 +56,7 @@ recipe lock without installing an API compiler runtime.
   immutable provenance rows projected deterministically to the verified
   contract read model. The fresh-database baseline creates the final publication
   guards directly. Production writes retain the relation order: immutable
-  results, verified projections, then terminal job updates. See
-  [ADR-0024](../decisions/ADR-0024-verifier-v2-workflow.md) and
-  [ADR-0031](../decisions/ADR-0031-api-owned-solc-js-executor.md).
+  results, verified projections, then terminal job updates.
 
 - Verification prepares duplicate-key-free, inline-source Solidity and Yul
   Standard JSON inputs with bounded server-owned outputs. It compiles the
@@ -108,13 +106,10 @@ recipe lock without installing an API compiler runtime.
   application replacement; Helm may mount one operator-owned shared PVC or
   retain its default memory-backed cache. Every replica sharing one cache must
   use the same writer database lock domain. Cache persistence never overrides
-  catalog freshness or provenance. See
-  [ADR-0037](../decisions/ADR-0037-persistent-solcjs-artifact-cache.md).
+  catalog freshness or provenance.
 
-- Vyper execution follows [ADR-0054](../decisions/ADR-0054-vyper-application-lock.md):
-  an application-embedded supported-version lock replaces independently signed catalogs
-  and hosted compiler packages. Vyper 0.2.0 is retired; exact locked
-  upstream archives download from PyPI into an authenticated SHA-256 cache.
+- Vyper uses an application-embedded version lock. Vyper 0.2.0 is retired.
+  Exact locked upstream archives download from PyPI into an authenticated SHA-256 cache.
   The shared bounded Go assembler produces the locked package before atomic
   installation. There is no runtime index lookup, dependency resolution or pip.
   PostgreSQL retains immutable application snapshot generations, recipe-bound
@@ -130,8 +125,7 @@ recipe lock without installing an API compiler runtime.
   helper subprocesses; runtime and supplied creation input match exactly, with
   no Solidity transformations or ABI. Only transitively read source files are
   published. The helper's exact Go module checksum and executable digest bind
-  once under the job lease without a compiler catalog. See
-  [ADR-0039](../decisions/ADR-0039-pinned-geas-verification-executor.md).
+  once under the job lease without a compiler catalog.
 
 - The production image includes one Node.js SEA containing the
   `solc@0.8.37` wrapper protocol, plus a canonical read-only runtime manifest
@@ -151,9 +145,7 @@ recipe lock without installing an API compiler runtime.
   unavailable and Solidity/Yul jobs remain queued rather than being executed
   with an unbound artifact. Geas, proxy, or Sourcify jobs may continue. There is no
   standalone runner, runner network, native compiler fallback, or CPU-platform
-  selection. See
-  [ADR-0031](../decisions/ADR-0031-api-owned-solc-js-executor.md) and
-  [ADR-0040](../decisions/ADR-0040-sea-packaged-solcjs-executor.md).
+  selection.
 
 ## Sourcify and browser submission
 
@@ -161,8 +153,7 @@ recipe lock without installing an API compiler runtime.
   trust root. Calling its dedicated verification endpoint is explicit source
   publication consent. Bounded asynchronous polling returns an external result
   only; local address publication still requires the ordinary compiler,
-  transformation, runtime, lease, and canonicality checks. See
-  [ADR-0024](../decisions/ADR-0024-verifier-v2-workflow.md).
+  transformation, runtime, lease, and canonicality checks.
   The Web Verify entry lives under More and uses a two-step form/result flow.
   SIWE login is required to submit or read a task, with no Etherview API-key
   field. Four explicit session endpoints under `/api/v1/verification-jobs`
@@ -229,16 +220,17 @@ compiler identity, dual compilation, exact target and publication fences remain
 mandatory; an external FULL label or ABI never grants local verification.
 Ordinary contracts wait for creation facts, while authenticated Genesis
 predeploys retain their existing exception. Successful source origin is exposed
-as `eth_bytecode_db`. See [ADR-0056](../decisions/ADR-0056-bytecode-db-source-discovery.md)
-and the [operator procedure](../operations/verification.md#automatic-bytecode-database-source-discovery).
+as `eth_bytecode_db`. See the
+[operator procedure](../operations/verification.md#automatic-bytecode-database-source-discovery).
 The independent `bytecode_db.unsafe_allow_private_networks` development override
 defaults off outside Preview. Preview enables it for Fake-IP/private destinations while
 retaining TLS verification, redirect rejection and all source-verification fences.
 
 ## Queue capacity and input lifecycle
 
-Admission and terminal transitions use the PostgreSQL capacity contract in
-[ADR-0024](../decisions/ADR-0024-verifier-v2-workflow.md#input-persistence-and-admission-capacity).
+PostgreSQL reserves capacity when creating a job and releases it when the job
+reaches a terminal state. Both updates occur in the job transaction and take
+the shared budget lock before job row locks. Reusing a job consumes no extra capacity.
 Small job metadata and source-free status projections remain available after
 failed-input retention expires. The source body stores the base compiler input
 once, with ordered settings alternatives, and workers reconstruct variants before

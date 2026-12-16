@@ -191,7 +191,7 @@ type Querier interface {
 	CountPendingAnalyticsSources(ctx context.Context, arg CountPendingAnalyticsSourcesParams) (string, error)
 	CreateAuthChallenge(ctx context.Context, arg CreateAuthChallengeParams) (AuthChallenge, error)
 	CreateBillingTopupIntent(ctx context.Context, arg CreateBillingTopupIntentParams) (BillingTopupIntent, error)
-	// Background ENS storage (ADR-0058). Source progress is the short transaction
+	// Background ENS storage. Source progress is the short transaction
 	// lock shared by projection invalidation, leasing and publication. Never keep
 	// it while contacting a resolver. Public reads use only the read queries.
 	CreateENSSyncSource(ctx context.Context, arg CreateENSSyncSourceParams) (int64, error)

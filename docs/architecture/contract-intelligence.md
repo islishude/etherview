@@ -1,6 +1,6 @@
 # Trace, proxy and ABI provenance
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns trace, proxy and ABI provenance.
 See [operator procedures](../operations/recovery.md) and
@@ -86,8 +86,7 @@ See [operator procedures](../operations/recovery.md) and
   decoded schema digest. Decoded fields use a bounded accessible
   Name/Type/Offset/Data table, with complete copyable array parents and at most
   64 offset-derived element rows per array. Migration and startup
-  schedule no historical CWIA replay; see
-  [ADR-0042](../decisions/ADR-0042-solady-legacy-cwia-identity.md).
+  schedule no historical CWIA replay.
 
 - Current CWIA, EIP-1167, EIP-1967, and Beacon implementation identities keep
   exact address verification separate from same-runtime artifact reuse:
@@ -136,8 +135,7 @@ See [operator procedures](../operations/recovery.md) and
   generation; upgrade and initialization readers require the event's exact
   canonical block to have a published `proxy@2` result. A raw row alone is not
   public readiness. A reorg retains orphan observations and events and toggles
-  them with the proxy journal; see
-  [ADR-0010](../decisions/ADR-0010-block-pinned-proxy-stage-and-abi-dependency.md).
+  them with the proxy journal.
 
 - Proxy detection always runs through one shared exact-block context and
   evidence resolver. Standard/CWIA detectors return authoritative relations
@@ -146,8 +144,7 @@ See [operator procedures](../operations/recovery.md) and
   optional family failures are explicit unknowns. Safe and Diamond remain
   independently configurable. Public `proxy_detection` exposes published
   summaries without a second visibility gate. Safe shell and official singleton
-  identities remain independent, and CWIA is not an OpenZeppelin outcome; see
-  [ADR-0032](../decisions/ADR-0032-evidence-based-proxy-detection.md).
+  identities remain independent, and CWIA is not an OpenZeppelin outcome.
   A non-Safe fingerprint miss adds no Safe RPC. Ambiguous slots, self/empty
   implementations and reverting or malformed Beacon semantics reject only that
   candidate after retaining its code observation. Transport errors, exact-state
@@ -161,8 +158,7 @@ See [operator procedures](../operations/recovery.md) and
   branches; published canonical intervals drive historical function ABI
   attribution, while calls still target the Diamond. Enumeration truncation,
   deterministic validation sampling, absent standard `diamondCut`, and
-  inconsistent Loupe/history evidence remain distinct public states; see
-  [ADR-0038](../decisions/ADR-0038-selector-scoped-erc2535-diamond-identity.md).
+  inconsistent Loupe/history evidence remain distinct public states.
 
 ## ABI attribution and execution identity
 
@@ -195,8 +191,7 @@ and verified functions.
   offsets cannot multiply work outside the configured bound. Array cardinality
   is independent of the top-level argument limit, and Solidity `Error(string)`
   and `Panic(uint256)` remain decoder-local rather than signature-database
-  bindings; see
-  [ADR-0009](../decisions/ADR-0009-block-bound-abi-provenance.md).
+  bindings.
 
 - Transaction logs prefer a published `trace@4` attribution and decode against
   its execution code address while preserving the original emitter and raw
@@ -204,8 +199,7 @@ and verified functions.
   published historical proxy observations, and same-code verified artifacts.
   Trace call-like frames expose candidate-bound inputs, successful outputs, and
   independent direct-revert data; successful children remain output-decodable
-  even when an ancestor later rolls back; see
-  [ADR-0033](../decisions/ADR-0033-trace-bound-log-attribution-and-call-decoding.md).
+  even when an ancestor later rolls back.
 
 - `state_diff@3` first calls `debug_traceBlockByHash` with `prestateTracer` and
   `diffMode=true`, then replays geth-owned EIP-7702 authorization tuples against
@@ -220,8 +214,7 @@ and verified functions.
   history, missing item evidence, or any failed item makes the whole stage
   unavailable or failed without partial rows or journal; contradictory
   nonce/code evidence fails permanently rather than consulting block-end or
-  latest state. See
-  [ADR-0034](../decisions/ADR-0034-eip7702-execution-identity-and-constructor-decoding.md).
+  latest state.
 
 - `abi@5` first materializes each transaction root's effective execution
   identity without changing `state_diff@3`. Exact raw identities are retained;

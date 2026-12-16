@@ -1,6 +1,6 @@
 # PostgreSQL and storage boundaries
 
-[Architecture overview](overview.md). Accepted [ADRs](../decisions/index.md) own the decisions behind these contracts.
+[Architecture overview](overview.md).
 
 This topic owns persistence authority, database access and object-store boundaries.
 See [operator procedures](../operations/trace-cache.md) and
@@ -15,17 +15,15 @@ See [operator procedures](../operations/trace-cache.md) and
 PostgreSQL stores chain identities, canonical mappings, stage state, jobs,
 leases, and outbox records. Disposable accelerators never become the only copy
 of required state. Optional raw blob bodies are durably owned by the separate
-archive, with PostgreSQL-owned manifests and publication fences under ADR-0055.
+archive, with PostgreSQL-owned manifests and publication fences.
 
 Every process uses native pgxpool for its mandatory writer pool. An `api` or
 `all` process may additionally open a read-only pool for latency-tolerant
 projections. Reader startup verifies schema and chain identity; readiness fails
 closed if either configured pool is unavailable. Correctness fences remain
-writer-authoritative as specified by
-[ADR-0018](../decisions/ADR-0018-api-read-replica-routing.md).
+writer-authoritative.
 
-[ADR-0050](../decisions/ADR-0050-native-pgx-and-typed-queries.md) owns the native
-pgx/sqlc boundary. Repositories use generated parameters and rows, native pgx
+Repositories use generated parameters and rows, native pgx
 transactions, bounded cancellation-independent rollback, and exact decimal
 values. Dedicated session locks retain their physical connection until unlock;
 uncertain ownership discards that connection. SQL originates in
@@ -39,8 +37,7 @@ Optional accelerator behavior is intentionally asymmetric: NATS carries only
 coalesced poll hints, Redis shares rate buckets and caches only the durable
 runtime-status model behind an event generation, and S3-compatible storage
 caches only exact-generation normalized transaction traces. Every adapter has
-a bounded PostgreSQL fallback and is detailed in
-[ADR-0015](../decisions/ADR-0015-disposable-runtime-accelerators.md).
+a bounded PostgreSQL fallback.
 S3 uses AWS SDK for Go v2 for object transport, with pinned RustFS in the
 optional Compose profile. Its independent data volume contains disposable
 cache objects only. S3 uses an explicit static override or the refreshable AWS default credential

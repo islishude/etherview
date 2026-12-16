@@ -1,6 +1,6 @@
 // Package verify implements reproducible, asynchronous contract verification
-// primitives. Runtime services execute checksum-pinned compilers in the
-// API-owned trusted-subprocess boundaries defined by ADR-0031 and ADR-0039.
+// primitives. Verification workers run checksum-pinned compilers in
+// restricted subprocesses.
 package verify
 
 import (

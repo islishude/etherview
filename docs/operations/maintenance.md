@@ -58,9 +58,9 @@ rerun after resolving the cause. No partial candidate is published; a failure in
 one preparation job prevents publication of that batch. Ordinary CI remains
 independent of live release discovery.
 
-For Node SEA/Pyodide changes, follow ADR-0040/0053/0054 and regenerate the runtime
+For Node SEA/Pyodide changes, regenerate the runtime
 identities and application locks with native AMD64/ARM64 acceptance. Geas upgrades
-require source and module checksum review under ADR-0039. The solc wrapper and
+require source and module checksum review. The solc wrapper and
 historical compiler fixtures require their compiler-specific acceptance; never
 replace historical inputs or hand-edit authenticated digests. uv minimum changes
 require reference-resolver policy tests. The dedicated Vyper workflow remains the

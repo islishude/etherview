@@ -143,8 +143,7 @@
   The WASM gate performs local runtime/manifest/payload and actual-distribution
   integrity checks, including nested vendors. Both runtimes retain tampering,
   unexpected/missing file, symlink, compiler identity and metadata regressions.
-  Custom PyPI/OSV advisory queries and approval records are retired under
-  [ADR-0053](../decisions/ADR-0053-vyper-wasm-distribution.md#security-validation).
+  Custom PyPI/OSV advisory queries and approval records are retired.
   The single root pnpm audit covers all four workspaces and shared tooling and
   must report zero high-severity vulnerabilities; the API generator's
   transitive parser and glob dependencies are constrained by audited

@@ -38,7 +38,7 @@ retains manifest and publication authority. See
 [archive recovery](operations/chain-data.md#optional-consensus-and-blob-archives).
 
 Keep secrets server-side and role-scoped. Follow the
-[architecture](architecture/overview.md) and [accepted ADRs](decisions/index.md)
+[architecture](architecture/overview.md)
 for correctness boundaries, and the [testing guide](testing.md) for acceptance
 commands and evidence limits. Milestone status belongs in the
 [plan catalog](plans/index.md).
