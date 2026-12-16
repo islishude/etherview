@@ -11,7 +11,7 @@ import (
 )
 
 func TestCursorBoundAndIdentity(t *testing.T) {
-	c := cursor{Version: 1, Owner: "0x" + strings.Repeat("12", 20), Protocol: deficontract.UniswapV3, Digest: strings.Repeat("ab", 32), AfterProtocol: "uniswap-v3", AfterDeployment: strings.Repeat("a", 64)}
+	c := cursor{Filter: "out_of_range", Owner: "0x" + strings.Repeat("12", 20), Protocol: deficontract.UniswapV3, Digest: strings.Repeat("ab", 32), AfterProtocol: "uniswap-v3", AfterDeployment: strings.Repeat("a", 64)}
 	c.AfterKey = "0x" + strings.Repeat("34", 20) + ":115792089237316195423570985008687907853269984665640564039457584007913129639935:" + c.Owner
 	for range 32 {
 		c.Runs = append(c.Runs, uuid.NewString())
@@ -21,7 +21,7 @@ func TestCursorBoundAndIdentity(t *testing.T) {
 		t.Fatal(len(encoded), e)
 	}
 	got, e := decodeCursor(encoded)
-	if e != nil || got.AfterKey != c.AfterKey || got.Owner != c.Owner || len(got.Runs) != 32 || got.Digest != c.Digest {
+	if e != nil || got.Filter != c.Filter || got.AfterKey != c.AfterKey || got.Owner != c.Owner || len(got.Runs) != 32 || got.Digest != c.Digest {
 		t.Fatal(got, e)
 	}
 	for i := 0; i < len(encoded); i++ {
@@ -30,7 +30,7 @@ func TestCursorBoundAndIdentity(t *testing.T) {
 		}
 	}
 	reader := &Reader{Digest: c.Digest}
-	_, e = reader.Positions(context.Background(), deficontract.Request{Owner: "0x" + strings.Repeat("56", 20), Protocol: c.Protocol, Cursor: encoded})
+	_, e = reader.Positions(context.Background(), deficontract.Request{Owner: "0x" + strings.Repeat("56", 20), Protocol: c.Protocol, Filter: c.Filter, Cursor: encoded})
 	if e != deficontract.ErrCursor {
 		t.Fatal("owner not bound", e)
 	}
@@ -55,7 +55,7 @@ func FuzzCursor(f *testing.F) {
 
 func TestCursorRejectsInvalidDeploymentText(t *testing.T) {
 	owner := "0x" + strings.Repeat("12", 20)
-	c := cursor{Version: 1, Owner: owner, Protocol: deficontract.UniswapV3, Digest: strings.Repeat("ab", 32), Runs: []string{uuid.NewString()}, AfterProtocol: "uniswap-v3", AfterDeployment: "deployment-marker", AfterKey: "0x" + strings.Repeat("34", 20) + ":1:" + owner}
+	c := cursor{Filter: "out_of_range", Owner: owner, Protocol: deficontract.UniswapV3, Digest: strings.Repeat("ab", 32), Runs: []string{uuid.NewString()}, AfterProtocol: "uniswap-v3", AfterDeployment: "deployment-marker", AfterKey: "0x" + strings.Repeat("34", 20) + ":1:" + owner}
 	encoded, err := encodeCursor(c)
 	if err != nil {
 		t.Fatal(err)

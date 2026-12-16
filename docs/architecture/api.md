@@ -136,6 +136,22 @@ the selected hash. Wallet actions do not inherit unrelated browsing query
 invalidation; their wallet, chain and interaction-target checks remain local
 to the operation.
 
+### Address DeFi positions
+
+`GET /addresses/{address}/defi-positions` returns decimal-string summary
+counts for the selected address and optional protocol across the same
+canonical publication runs as the page. PostgreSQL groups non-closed
+observations by position kind and attention condition before keyset pagination.
+A single optional `filter` selects a category or attention condition. Aave
+supply and borrow are lending. Only finalized withdrawal requests count as
+claimable. Recorded pool amounts can include principal. The original Lido
+request is exposed separately as `requested_asset` when available.
+
+The cursor binds the filter, protocol, address, manifest digest and runs.
+Pre-filter cursors return `invalid_cursor` and require restarting at page one.
+A missing publication does not prove zero holdings. Interpret the summary with
+the deployment coverage on the response.
+
 ## Contract event log browsing
 
 Contract address pages offer historical-name and raw-topic input modes, with

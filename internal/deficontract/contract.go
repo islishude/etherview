@@ -46,31 +46,32 @@ type Range struct {
 	InRange      bool   `json:"in_range"`
 }
 type Position struct {
-	ID            string   `json:"id"`
-	Protocol      Protocol `json:"protocol"`
-	Deployment    string   `json:"deployment"`
-	Owner         string   `json:"owner"`
-	Kind          string   `json:"kind"`
-	Contract      string   `json:"contract"`
-	TokenID       string   `json:"token_id,omitempty"`
-	Pool          string   `json:"pool,omitempty"`
-	PoolID        string   `json:"pool_id,omitempty"`
-	Hook          string   `json:"hook,omitempty"`
-	Fee           *uint32  `json:"fee,omitempty"`
-	TickSpacing   *int32   `json:"tick_spacing,omitempty"`
-	Liquidity     string   `json:"liquidity,omitempty"`
-	ReceiptAsset  *Asset   `json:"receipt_asset,omitempty"`
-	ReceiptAmount string   `json:"receipt_amount,omitempty"`
-	Range         *Range   `json:"range,omitempty"`
-	Collateral    *bool    `json:"collateral,omitempty"`
-	Assets        []Asset  `json:"assets"`
-	Debts         []Asset  `json:"debts"`
-	Claimable     []Asset  `json:"claimable"`
-	UnsettledFees []Asset  `json:"unsettled_fees"`
-	State         string   `json:"state"`
-	Limitations   []string `json:"limitations"`
-	BlockNumber   string   `json:"block_number"`
-	BlockHash     string   `json:"block_hash"`
+	ID             string   `json:"id"`
+	Protocol       Protocol `json:"protocol"`
+	Deployment     string   `json:"deployment"`
+	Owner          string   `json:"owner"`
+	Kind           string   `json:"kind"`
+	Contract       string   `json:"contract"`
+	TokenID        string   `json:"token_id,omitempty"`
+	Pool           string   `json:"pool,omitempty"`
+	PoolID         string   `json:"pool_id,omitempty"`
+	Hook           string   `json:"hook,omitempty"`
+	Fee            *uint32  `json:"fee,omitempty"`
+	TickSpacing    *int32   `json:"tick_spacing,omitempty"`
+	Liquidity      string   `json:"liquidity,omitempty"`
+	RequestedAsset *Asset   `json:"requested_asset,omitempty"`
+	ReceiptAsset   *Asset   `json:"receipt_asset,omitempty"`
+	ReceiptAmount  string   `json:"receipt_amount,omitempty"`
+	Range          *Range   `json:"range,omitempty"`
+	Collateral     *bool    `json:"collateral,omitempty"`
+	Assets         []Asset  `json:"assets"`
+	Debts          []Asset  `json:"debts"`
+	Claimable      []Asset  `json:"claimable"`
+	UnsettledFees  []Asset  `json:"unsettled_fees"`
+	State          string   `json:"state"`
+	Limitations    []string `json:"limitations"`
+	BlockNumber    string   `json:"block_number"`
+	BlockHash      string   `json:"block_hash"`
 }
 type DeploymentStatus struct {
 	Protocol      Protocol `json:"protocol"`
@@ -83,12 +84,35 @@ type DeploymentStatus struct {
 	UpdatedAt     string   `json:"updated_at,omitempty"`
 	FailureCode   string   `json:"failure_code,omitempty"`
 }
+type Filter string
+
+// Filters are ordered for the versioned cursor. The empty filter selects all positions.
+func Filters() []Filter {
+	return []Filter{"", "liquidity", "lending", "staking", "withdrawal", "out_of_range", "claimable", "unresolved"}
+}
+
+func (f Filter) Valid() bool { return slices.Contains(Filters(), f) }
+
+type Summary struct {
+	Protocols  int64 `json:"protocols,string"`
+	Positions  int64 `json:"positions,string"`
+	Liquidity  int64 `json:"liquidity,string"`
+	Lending    int64 `json:"lending,string"`
+	Staking    int64 `json:"staking,string"`
+	Withdrawal int64 `json:"withdrawal,string"`
+	OutOfRange int64 `json:"out_of_range,string"`
+	Claimable  int64 `json:"claimable,string"`
+	Unresolved int64 `json:"unresolved,string"`
+}
+
 type Page struct {
+	Summary     Summary            `json:"summary"`
 	Positions   []Position         `json:"positions"`
 	Deployments []DeploymentStatus `json:"deployments"`
 	NextCursor  string             `json:"-"`
 }
 type Request struct {
+	Filter        Filter
 	Owner, Cursor string
 	Protocol      Protocol
 	Limit         int

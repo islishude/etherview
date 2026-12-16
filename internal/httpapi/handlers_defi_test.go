@@ -38,10 +38,13 @@ func TestDeFiHTTPReadOnlyContractAndErrors(t *testing.T) {
 		err    error
 		status int
 		code   string
-	}{{"?protocol=uniswap-v2&limit=2", nil, 200, ""}, {"?protocol=unknown", nil, 400, "invalid_protocol"}, {"?cursor=bad", deficontract.ErrCursor, 400, "invalid_cursor"}, {"", errors.New("https://secret.invalid/?key=password"), 503, "query_failed"}} {
+	}{{"?protocol=uniswap-v2&limit=2&filter=liquidity", nil, 200, ""}, {"?filter=unknown", nil, 400, "invalid_filter"}, {"?protocol=unknown", nil, 400, "invalid_protocol"}, {"?cursor=bad", deficontract.ErrCursor, 400, "invalid_cursor"}, {"", errors.New("https://secret.invalid/?key=password"), 503, "query_failed"}} {
 		f.err = tc.err
 		r := httptest.NewRecorder()
 		h.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path+tc.query, nil))
+		if tc.status == 200 && (f.request.Filter != "liquidity" || !strings.Contains(r.Body.String(), `"positions":"0"`)) {
+			t.Fatal(f.request, r.Body.String())
+		}
 		if r.Code != tc.status || tc.code != "" && !strings.Contains(r.Body.String(), tc.code) || strings.Contains(r.Body.String(), "password") {
 			t.Fatal(r.Code, r.Body.String())
 		}

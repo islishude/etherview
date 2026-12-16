@@ -51,6 +51,7 @@ protect browser verification and CSV downloads; address actions use a compact to
 | P50-T88 | done   | P40-T35, P50-T87                   | Dynamic indexed-field filters with browser-side indexed event encoding and shared recursive ABI inputs                                                                                                 | Typed encoding, historical identity, pagination, database/browser and all/split acceptance                          |
 | P50-T89 | done   | P50-T01, P50-T05                   | Repository-owned shadcn/ui primitives across explorer, contract, account and administration surfaces; existing brand, native boundaries and business behavior retained                                 | 1012 frontend tests, 41 tooling tests, 241 browser scenarios; asset/CSP, generation and license gates               |
 | P50-T90 | done   | P40-T36                            | Address Assets DeFi tab with protocol filtering, quantities and coverage states                                                                                                                        | Bilingual responsive, accessibility, refresh and browser tests                                                      |
+| P50-T91 | done   | P50-T90, P40-T36                   | Address DeFi portfolio with snapshot-wide counts, filters, alerts and protocol-specific views                                                                                                          | PostgreSQL, generated contract and responsive browser acceptance                                                    |
 
 ## Acceptance
 
@@ -167,6 +168,17 @@ adaptations and upstream MIT notice are documented; this UI acceptance does
 not extend live-chain coverage or close P70 release gates.
 
 ### DeFi implementation
+
+P50-T91 covers protocol-specific views and publication-wide counts and filters.
+Managed PostgreSQL and focused DeFi race tests verified cursor isolation,
+empty filters and canonical withdrawal. The generated API, Go and frontend
+checks passed. `web/src/pages/AddressDeFi.test.tsx` verifies fractional
+tick placement in both quote directions, atomic amount labels, keyboard
+focus, paginated group order and compact positions after refresh.
+All 282 embedded browser scenarios passed, including the
+12 DeFi fixture combinations in `web/e2e/address-defi.spec.ts` with details,
+attention filtering, accessibility and overflow checks. Live protocol
+acceptance remains with P30-T158.
 
 P50-T90 has passed adapter/RPC fixtures, the PostgreSQL race
 suite for durable publication and restart, read-only cursor/canonical fences,

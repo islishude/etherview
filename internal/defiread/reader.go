@@ -25,7 +25,7 @@ type Reader struct {
 	Digest  string
 }
 type cursor struct {
-	Version                                  int                   `json:"v"`
+	Filter                                   deficontract.Filter
 	Owner                                    string                `json:"o"`
 	Protocol                                 deficontract.Protocol `json:"p"`
 	Digest                                   string                `json:"d"`
@@ -35,18 +35,18 @@ type cursor struct {
 
 func (r *Reader) Positions(ctx context.Context, req deficontract.Request) (deficontract.Page, error) {
 	page := deficontract.Page{Positions: []deficontract.Position{}, Deployments: []deficontract.DeploymentStatus{}}
-	if !common.IsHexAddress(req.Owner) || req.Protocol != "" && !req.Protocol.Valid() || req.Limit < 0 || req.Limit > 200 {
+	if !req.Filter.Valid() || !common.IsHexAddress(req.Owner) || req.Protocol != "" && !req.Protocol.Valid() || req.Limit < 0 || req.Limit > 200 {
 		return page, deficontract.ErrInput
 	}
 	if req.Limit == 0 {
 		req.Limit = 25
 	}
 	owner := common.HexToAddress(req.Owner)
-	cur := cursor{Version: 1, Owner: strings.ToLower(owner.Hex()), Protocol: req.Protocol, Digest: r.Digest, Runs: []string{}}
+	cur := cursor{Filter: req.Filter, Owner: strings.ToLower(owner.Hex()), Protocol: req.Protocol, Digest: r.Digest, Runs: []string{}}
 	if req.Cursor != "" {
 		var e error
 		cur, e = decodeCursor(req.Cursor)
-		if e != nil || cur.Owner != strings.ToLower(owner.Hex()) || cur.Protocol != req.Protocol || cur.Digest != r.Digest {
+		if e != nil || cur.Owner != strings.ToLower(owner.Hex()) || cur.Filter != req.Filter || cur.Protocol != req.Protocol || cur.Digest != r.Digest {
 			return page, deficontract.ErrCursor
 		}
 	}
@@ -123,9 +123,22 @@ func (r *Reader) Positions(ctx context.Context, req deficontract.Request) (defic
 			return page, deficontract.ErrCursor
 		}
 	}
-	rows, e := q.ListDeFiPositions(ctx, dbgen.ListDeFiPositionsParams{RunIds: runs, Owner: owner[:], AfterProtocol: cur.AfterProtocol, AfterDeployment: cur.AfterDeployment, AfterKey: cur.AfterKey, RowLimit: int32(req.Limit + 1)})
+	rows, e := q.ListDeFiPositions(ctx, dbgen.ListDeFiPositionsParams{RunIds: runs, Owner: owner[:], PositionFilter: string(req.Filter), AfterProtocol: cur.AfterProtocol, AfterDeployment: cur.AfterDeployment, AfterKey: cur.AfterKey, RowLimit: int32(req.Limit + 1)})
 	if e != nil {
 		return page, e
+	}
+	// The totals row survives even when the selected filter has no matches.
+	if len(rows) == 0 {
+		return page, deficontract.ErrIntegrity
+	}
+	totals := rows[0]
+	page.Summary = deficontract.Summary{
+		Protocols: totals.Protocols, Positions: totals.Positions, Liquidity: totals.Liquidity,
+		Lending: totals.Lending, Staking: totals.Staking, Withdrawal: totals.Withdrawal,
+		OutOfRange: totals.OutOfRange, Claimable: totals.Claimable, Unresolved: totals.Unresolved,
+	}
+	if totals.Key == "" {
+		rows = nil
 	}
 	for _, row := range rows[:min(len(rows), req.Limit)] {
 		var position deficontract.Position

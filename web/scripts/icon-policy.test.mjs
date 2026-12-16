@@ -21,8 +21,11 @@ test("UI icons use the shared Lucide boundary, without character or CSS image su
     assert.doesNotMatch(source, /data:image\/svg\+xml/, name);
     assert.doesNotMatch(source, /\b(?:status-dot|pulse-dot|system-address-badge)\b/, name);
     if (name === "components/UIIcon.tsx") continue;
-    // The only hand-authored SVG represents time-series data, not an icon.
-    if (name !== "pages/ChartsPages.tsx") assert.doesNotMatch(source, /<svg\b/, name);
+    // Only time-series and pool price range charts render inline SVG data.
+    if (name === "pages/defi/RangeChart.tsx") {
+      assert.equal(source.match(/<svg\b/g)?.length, 1);
+      assert.match(source, /<svg [^>]*aria-hidden="true"/);
+    } else if (name !== "pages/ChartsPages.tsx") assert.doesNotMatch(source, /<svg\b/, name);
     const imported = source.match(/import\s*\{([^}]+)\}\s*from "lucide-react"/s);
     for (const identifier of (imported?.[1] ?? "").split(",")) {
       const component = identifier.trim();

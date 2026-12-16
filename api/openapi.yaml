@@ -1419,6 +1419,11 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/DeFiProtocol"
+        - name: filter
+          in: query
+          description: Select a position category or attention condition before pagination.
+          schema:
+            $ref: "#/components/schemas/DeFiFilter"
       responses:
         "200":
           description: Published canonical direct DeFi positions with explicit per-deployment coverage. Reads never initiate RPC or indexing.
@@ -5210,6 +5215,9 @@ components:
           maximum: 8388607
         liquidity:
           $ref: "#/components/schemas/Quantity"
+        requested_asset:
+          description: Original stETH request for a finalized Lido withdrawal. Not an additional holding or the claimable ETH amount.
+          $ref: "#/components/schemas/DeFiAsset"
         receipt_asset:
           description: Directly held ERC-20 receipt or debt token at the position snapshot. Not an additional underlying asset or a withdrawal request amount.
           $ref: "#/components/schemas/DeFiAsset"
@@ -5278,10 +5286,59 @@ components:
         failure_code:
           type: string
           maxLength: 128
+    DeFiFilter:
+      type: string
+      enum: [liquidity, lending, staking, withdrawal, out_of_range, claimable, unresolved]
+      x-enum-varnames:
+        [
+          FilterLiquidity,
+          FilterLending,
+          FilterStaking,
+          FilterWithdrawal,
+          FilterOutOfRange,
+          FilterClaimable,
+          FilterUnresolved,
+        ]
+    DeFiSummary:
+      type: object
+      description: Counts across all published positions for this address and optional protocol before filter and cursor. Coverage is determined by deployments. Claimable counts ready withdrawal requests only. Unresolved counts unsupported or unavailable positions.
+      required:
+        [
+          protocols,
+          positions,
+          liquidity,
+          lending,
+          staking,
+          withdrawal,
+          out_of_range,
+          claimable,
+          unresolved,
+        ]
+      properties:
+        protocols:
+          $ref: "#/components/schemas/Quantity"
+        positions:
+          $ref: "#/components/schemas/Quantity"
+        liquidity:
+          $ref: "#/components/schemas/Quantity"
+        lending:
+          $ref: "#/components/schemas/Quantity"
+        staking:
+          $ref: "#/components/schemas/Quantity"
+        withdrawal:
+          $ref: "#/components/schemas/Quantity"
+        out_of_range:
+          $ref: "#/components/schemas/Quantity"
+        claimable:
+          $ref: "#/components/schemas/Quantity"
+        unresolved:
+          $ref: "#/components/schemas/Quantity"
     DeFiPositionsPage:
       type: object
-      required: [positions, deployments]
+      required: [positions, deployments, summary]
       properties:
+        summary:
+          $ref: "#/components/schemas/DeFiSummary"
         positions:
           type: array
           maxItems: 200

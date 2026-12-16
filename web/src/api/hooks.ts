@@ -1,3 +1,4 @@
+import { useQueryWithdrawn } from "./browsingHooks";
 import * as sdk from "./heyapi/sdk.gen";
 import { firstPage, type CursorRequest } from "./pagination";
 import { chainQueryMeta, statusQueryMeta, userOperationQueryMeta } from "./chainEvents";
@@ -947,19 +948,23 @@ export function useAddressDeFiPositions(
   address: string,
   page: CursorRequest = firstPage,
   protocol?: import("./heyapi/types.gen").DeFiProtocol,
+  filter?: import("./heyapi/types.gen").DeFiFilter,
   enabled = true,
   limit = 25,
 ) {
-  return useQuery({
-    queryKey: [
-      "address",
-      address,
-      "defi-positions",
-      protocol ?? null,
-      page.cursor ?? null,
-      limit,
-      page.refreshGeneration,
-    ],
+  const queryKey = [
+    "address",
+    address,
+    "defi-positions",
+    protocol ?? null,
+    filter ?? null,
+    page.cursor ?? null,
+    limit,
+    page.refreshGeneration,
+  ];
+  const withdrawn = useQueryWithdrawn(queryKey);
+  const query = useQuery({
+    queryKey,
     meta: { ...statusQueryMeta, pagination: page.identity },
     queryFn: async ({ signal }) =>
       requireEnvelope(
@@ -967,11 +972,12 @@ export function useAddressDeFiPositions(
           client: apiClient,
           signal,
           path: { address },
-          query: { limit, cursor: page.cursor, protocol },
+          query: { limit, cursor: page.cursor, protocol, filter },
         }),
       ),
     enabled,
     retry: false,
     staleTime: 10_000,
   });
+  return { query, withdrawn };
 }

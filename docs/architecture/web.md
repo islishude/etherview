@@ -80,6 +80,22 @@ their own bounded identity-recovery state for the complete transaction identity.
   forbids inline/evaluated script. Optional Turnstile adds only its fixed
   script/frame origin to shell responses when enabled.
 
+### Address DeFi portfolio
+
+The DeFi tab reads one generated-client page with a publication-wide summary.
+Protocol selection scopes both the counts and results. Category and attention
+filters reset pagination and restrict the rows. Group counts are page-local
+during traversal. A deployment with incomplete coverage cannot establish an
+empty portfolio. Counts describe published observations, including unresolved
+positions. Receipt tokens and wrapped equivalents describe the same position.
+
+Concentrated liquidity charts use the published half-open tick range for
+status. Approximate pool quotes use the squared Q96 square-root price and
+both token precisions. The chart falls back to ticks without unambiguous
+units. Details retain exact ticks, Q96, addresses, and atomic amounts.
+Local token marks use chain and contract identity. The UI never fetches a
+logo or verifies a brand from an arbitrary token symbol.
+
 ## Private watchlists and bounded exports
 
 Watches and notifications require a SIWE session. CSV exports require
