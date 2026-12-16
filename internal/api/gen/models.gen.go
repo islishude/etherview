@@ -7031,8 +7031,10 @@ type ProxyVerificationState string
 // PublicConfig defines model for PublicConfig.
 type PublicConfig struct {
 	// ChainId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	ChainId        Quantity               `json:"chain_id"`
-	ChainName      string                 `json:"chain_name"`
+	ChainId   Quantity `json:"chain_id"`
+	ChainName string   `json:"chain_name"`
+
+	// Features The ethereum_mainnet_token_icons feature enables local Mainnet token marks only when the bound chain ID and genesis hash both match Ethereum Mainnet.
 	Features       map[string]bool        `json:"features"`
 	NativeDecimals int                    `json:"native_decimals"`
 	NativeName     string                 `json:"native_name"`
@@ -8703,7 +8705,7 @@ type ListAddressDeFiPositionsParams struct {
 	Limit    *Limit        `form:"limit,omitempty" json:"limit,omitempty"`
 	Protocol *DeFiProtocol `form:"protocol,omitempty" json:"protocol,omitempty"`
 
-	// Filter Select a position category or attention condition before pagination.
+	// Filter Provide a single nonempty category or attention condition before pagination. Empty or repeated filters return invalid_filter.
 	Filter *DeFiFilter `form:"filter,omitempty" json:"filter,omitempty"`
 }
 

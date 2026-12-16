@@ -54,7 +54,7 @@ export function AddressDeFi({ address }: { address: string }) {
   const data = query.error || withdrawn ? undefined : query.data?.data;
   const configured = data?.deployments.filter((d) => d.state !== "not_configured") ?? [];
   const complete = configured.length > 0 && configured.every((d) => d.state === "complete");
-  const paged = pager.hasPrevious || Boolean(query.data?.meta.next_cursor);
+  const paged = pager.page > 1 || Boolean(query.data?.meta.next_cursor);
   const attention = alerts.find((a) => a === filter);
   return (
     <section className="address-defi" aria-label={t("defi.title")}>
@@ -92,6 +92,7 @@ export function AddressDeFi({ address }: { address: string }) {
       )}
       <div className="defi-toolbar">
         <Tabs
+          activationMode={attention ? "manual" : "automatic"}
           value={attention ? "" : filter}
           onValueChange={(value) => setFilter(value as Selection)}
         >
@@ -170,9 +171,6 @@ export function AddressDeFi({ address }: { address: string }) {
                     </span>
                     <span>{t(`defi.states.${d.state}`)}</span>
                     <Snapshot deployment={d} locale={locale} />
-                    {d.updated_at && (
-                      <time dateTime={d.updated_at}>{formatTimestamp(d.updated_at, locale)}</time>
-                    )}
                   </div>
                 ))}
               </details>
@@ -242,14 +240,20 @@ function Overview({
 
 function Snapshot({ deployment: d, locale }: { deployment: DeFiDeploymentStatus; locale: string }) {
   const { t } = useTranslation();
-  if (!d.block_number) return null;
-  const label = t("defi.snapshot", { block: formatInteger(d.block_number, locale) });
-  return d.block_hash ? (
-    <Link to="/block/$blockID" params={{ blockID: d.block_hash }}>
-      {label}
-    </Link>
-  ) : (
-    <span>{label}</span>
+  const label =
+    d.block_number && t("defi.snapshot", { block: formatInteger(d.block_number, locale) });
+  return (
+    <>
+      {label &&
+        (d.block_hash ? (
+          <Link to="/block/$blockID" params={{ blockID: d.block_hash }}>
+            {label}
+          </Link>
+        ) : (
+          <span>{label}</span>
+        ))}
+      {d.updated_at && <time dateTime={d.updated_at}>{formatTimestamp(d.updated_at, locale)}</time>}
+    </>
   );
 }
 
@@ -318,9 +322,6 @@ function Groups({
             )}
             <div className="defi-snapshot">
               <Snapshot deployment={d} locale={locale} />
-              {d.updated_at && (
-                <time dateTime={d.updated_at}>{formatTimestamp(d.updated_at, locale)}</time>
-              )}
             </div>
             {!compact && (
               <Button

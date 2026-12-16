@@ -84,8 +84,10 @@ their own bounded identity-recovery state for the complete transaction identity.
 
 The DeFi tab reads one generated-client page with a publication-wide summary.
 Protocol selection scopes both the counts and results. Category and attention
-filters reset pagination and restrict the rows. Group counts are page-local
-during traversal. A deployment with incomplete coverage cannot establish an
+filters reset pagination and restrict the rows. While an attention filter is
+active, moving focus through the category tabs preserves it until activation.
+Group counts and order stay page-local even when a publication disables
+cursor navigation on the last page. Incomplete coverage cannot establish an
 empty portfolio. Counts describe published observations, including unresolved
 positions. Receipt tokens and wrapped equivalents describe the same position.
 
@@ -93,8 +95,12 @@ Concentrated liquidity charts use the published half-open tick range for
 status. Approximate pool quotes use the squared Q96 square-root price and
 both token precisions. The chart falls back to ticks without unambiguous
 units. Details retain exact ticks, Q96, addresses, and atomic amounts.
-Local token marks use chain and contract identity. The UI never fetches a
-logo or verifies a brand from an arbitrary token symbol.
+
+The API enables `features.ethereum_mainnet_token_icons` in public configuration
+only for a bound Ethereum Mainnet chain ID and genesis hash. Both all-role and
+split API processes use the identity bound in PostgreSQL. Only then may the UI
+show local ETH and allowlisted contract marks. Without confirmation, token
+addresses remain visible. Symbols never select a logo.
 
 ## Private watchlists and bounded exports
 

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/config"
@@ -112,6 +114,36 @@ func testHandler(t *testing.T, reader Reader) http.Handler {
 		t.Fatal(err)
 	}
 	return handler
+}
+
+func TestPublicConfigMainnetTokenIconsRequireBoundIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		chainID uint64
+		genesis common.Hash
+		want    bool
+	}{
+		{1, params.MainnetGenesisHash, true},
+		{1, common.HexToHash("0x1234"), false},
+		{1, common.Hash{}, false},
+		{77777, params.MainnetGenesisHash, false},
+	} {
+		cfg := config.Default()
+		cfg.Chain.ID = tc.chainID
+		cfg.Chain.GenesisHash = ""
+		h, err := New(Options{Config: cfg, BoundGenesisHash: tc.genesis, Reader: fakeReader{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+		var result gen.PublicConfigResponse
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+			t.Fatal(response.Code, response.Body.String())
+		}
+		if got := result.Data.Features["ethereum_mainnet_token_icons"]; got != tc.want {
+			t.Errorf("chain %d genesis %s: mainnet token icons = %t, want %t", tc.chainID, tc.genesis, got, tc.want)
+		}
+	}
 }
 
 func TestPublicConfigExposesOnlyExplicitWalletRPC(t *testing.T) {

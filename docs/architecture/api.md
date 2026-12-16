@@ -142,8 +142,9 @@ to the operation.
 counts for the selected address and optional protocol across the same
 canonical publication runs as the page. PostgreSQL groups non-closed
 observations by position kind and attention condition before keyset pagination.
-A single optional `filter` selects a category or attention condition. Aave
-supply and borrow are lending. Only finalized withdrawal requests count as
+A single optional `filter` selects a category or attention condition. Empty,
+repeated or unknown values return HTTP 400 with `invalid_filter`. Aave supply
+and borrow are lending. Only finalized withdrawal requests count as
 claimable. Recorded pool amounts can include principal. The original Lido
 request is exposed separately as `requested_asset` when available.
 

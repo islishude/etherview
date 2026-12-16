@@ -3,6 +3,7 @@ import { act, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { markBrowsingQuery } from "@/api/browsingState";
 import {
   completeness,
   configResponse,
@@ -255,6 +256,13 @@ it.each(["pending", "claimable"] as const)(
   "shows Lido %s requests without ERC-20 receipts",
   async (state) => {
     data.deployments[0]!.protocol = "lido";
+    const requested = {
+      kind: "erc20" as const,
+      address: token,
+      amount: "1500000000000000000",
+      decimals: 18,
+      symbol: "stETH",
+    };
     data.positions[0] = {
       ...data.positions[0]!,
       protocol: "lido",
@@ -262,28 +270,28 @@ it.each(["pending", "claimable"] as const)(
       token_id: "42",
       state,
       debts: [],
-      assets:
-        state === "pending"
-          ? [
-              {
-                kind: "erc20",
-                address: token,
-                amount: "2000000000000000000",
-                decimals: 18,
-                symbol: "stETH",
-              },
-            ]
-          : [],
-      claimable: state === "claimable" ? [{ kind: "native", amount: "1800000000000000000" }] : [],
+      assets: state === "pending" ? [requested] : [],
+      receipt_amount: requested.amount,
+      requested_asset: state === "claimable" ? requested : undefined,
+      claimable: state === "claimable" ? [{ kind: "native", amount: "1498000000000000000" }] : [],
     };
     renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
     expect(await screen.findByText("Withdrawal request #42")).toBeVisible();
-    expect(
-      screen.getByRole("heading", {
-        name: state === "pending" ? "Requested amount" : "Recorded claimable",
-      }),
-    ).toBeVisible();
-    if (state === "claimable") expect(screen.getByText("1.8", { exact: true })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Requested amount" })).toBeVisible();
+    if (state === "claimable") {
+      await userEvent.click(screen.getByLabelText("Position details"));
+      const terms = screen.getAllByRole("term");
+      for (const [role, raw] of [
+        ["Requested amount · stETH", token + " · 1500000000000000000 Raw units"],
+        ["Recorded claimable · ETH", "1498000000000000000 Raw units"],
+      ] as const) {
+        expect(
+          terms.find((term) => term.textContent === role)?.nextElementSibling,
+        ).toHaveTextContent(raw);
+      }
+    } else {
+      expect(screen.queryByRole("heading", { name: "Recorded claimable" })).not.toBeInTheDocument();
+    }
     expect(screen.queryByRole("heading", { name: "Receipt tokens held" })).not.toBeInTheDocument();
   },
 );
@@ -303,6 +311,17 @@ it("keeps unknown precision atomic and distinguishes same-symbol token addresses
       .getAllByRole("link", { name: "SAME" })
       .map((link) => link.getAttribute("href")),
   ).toEqual(expect.arrayContaining([`/token/${token}`, `/token/${owner}`]));
+});
+
+it("keeps matching token addresses visible on chain ID 1 without confirmed Mainnet identity", async () => {
+  const usdc = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+  data.positions[0]!.debts = [
+    { kind: "erc20", address: usdc, amount: "1000000", decimals: 6, symbol: "USDC" },
+  ];
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+  const article = await screen.findByRole("article");
+  expect(within(article).getByText("0xa0b869…06eb48")).toBeVisible();
+  expect(article.querySelector("img")).toBeNull();
 });
 
 it("does not invent pair assets for unsupported hooks", async () => {
@@ -439,17 +458,30 @@ it("keeps focus through a pending attention query and clearing its filter in Chi
   release();
   await within(panel).findByRole("article");
   expect(panel).toHaveFocus();
-  screen.getByRole("button", { name: "超出区间 · 清除筛选" }).focus();
+  await user.tab({ shift: true });
+  expect(screen.getByRole("button", { name: "超出区间 · 清除筛选" })).toHaveFocus();
+  await user.tab({ shift: true });
+  await user.tab({ shift: true });
+  expect(screen.getByRole("tab", { name: "全部仓位" })).toHaveFocus();
+  expect(panel).toHaveAccessibleName("超出区间");
+  await user.tab();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "超出区间 · 清除筛选" })).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(screen.getByRole("tabpanel", { name: "全部仓位" })).toHaveFocus();
 });
 
-it("reveals the remaining compact position when a collapsed group refreshes", async () => {
+function renderPortfolioWithClient() {
   let client!: QueryClient;
   function CaptureClient() {
     client = useQueryClient();
     return null;
   }
+  renderExplorer(`/address/${owner}?tab=assets&asset=defi`, <CaptureClient />);
+  return client;
+}
+
+it("reveals the remaining compact position when a collapsed group refreshes", async () => {
   data.deployments[0]!.protocol = "uniswap-v2";
   const lp = {
     ...data.positions[0]!,
@@ -459,7 +491,7 @@ it("reveals the remaining compact position when a collapsed group refreshes", as
     debts: [],
   };
   data.positions = [lp, { ...lp, id: "other" }];
-  renderExplorer(`/address/${owner}?tab=assets&asset=defi`, <CaptureClient />);
+  const client = renderPortfolioWithClient();
   await userEvent.click(await screen.findByRole("button", { name: "Uniswap V2" }));
   expect(screen.queryByRole("article")).not.toBeInTheDocument();
   data.positions = [lp];
@@ -467,21 +499,49 @@ it("reveals the remaining compact position when a collapsed group refreshes", as
   expect(await screen.findByRole("article")).toBeVisible();
 });
 
-it("keeps paginated groups in response order even when the manifest differs", async () => {
+it("keeps the final page in response order with page-local counts after publication", async () => {
   nextCursor = "page-two";
-  data.deployments.unshift({ ...data.deployments[0]!, protocol: "uniswap-v2", deployment: "v2" });
-  data.positions.push({
+  const pool = {
     ...data.positions[0]!,
-    id: "lp",
-    protocol: "uniswap-v2",
+    protocol: "uniswap-v2" as const,
     deployment: "v2",
-    kind: "liquidity",
+    kind: "liquidity" as const,
     assets: data.positions[0]!.debts,
     debts: [],
-  });
-  data.summary = { ...data.summary, protocols: "2", positions: "3", liquidity: "2" };
-  renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
+  };
+  data.deployments = [
+    { ...data.deployments[0]!, protocol: "uniswap-v2", deployment: "v2" },
+    { ...data.deployments[0]!, protocol: "curve", deployment: "curve" },
+  ];
+  data.positions = Array.from({ length: 25 }, (_, i) => ({
+    ...pool,
+    protocol: "curve",
+    deployment: "curve",
+    id: String(i),
+  }));
+  data.summary = {
+    ...data.summary,
+    protocols: "2",
+    positions: "27",
+    lending: "0",
+    liquidity: "27",
+  };
+  const client = renderPortfolioWithClient();
   const panel = await screen.findByRole("tabpanel", { name: "All positions" });
-  const groups = await within(panel).findAllByRole("heading", { level: 3 });
-  expect(groups.map((heading) => heading.textContent)).toEqual(["Aave V3", "Uniswap V2"]);
+  const next = await within(panel).findByRole("button", { name: "Next page" });
+  data.positions = [
+    { ...pool, protocol: "curve", deployment: "curve", id: "25" },
+    { ...pool, id: "26" },
+  ];
+  await userEvent.click(next);
+  await within(panel).findByRole("button", { name: "Previous page" });
+  const active = client.getQueryCache().findAll({
+    queryKey: ["address", owner, "defi-positions"],
+    type: "active",
+  });
+  await act(async () => active.forEach((query) => markBrowsingQuery(query)));
+  expect(within(panel).queryByRole("button", { name: "Previous page" })).not.toBeInTheDocument();
+  expect(within(panel).getAllByText("1 on this page")).toHaveLength(2);
+  const groups = within(panel).getAllByRole("heading", { level: 3 });
+  expect(groups.map((heading) => heading.textContent)).toEqual(["Curve", "Uniswap V2"]);
 });

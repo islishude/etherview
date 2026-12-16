@@ -1,5 +1,6 @@
 // Local marks from @web3icons/core 4.0.62 (MIT, see icons/LICENCE).
-import type { DeFiAsset, DeFiProtocol } from "@/api/heyapi/types.gen";
+import type { DeFiAsset, DeFiProtocol, PublicConfig } from "@/api/heyapi/types.gen";
+import { shorten } from "@/components/format";
 import uni from "./icons/uniswap.svg";
 import aave from "./icons/AAVE.svg";
 import curve from "./icons/CRV.svg";
@@ -27,7 +28,18 @@ const mainnet: Record<string, string> = {
   "0xae7ab96520de3a18e5e111b5eaab095312d7fe84": lido,
   "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0": lido,
 };
-export function assetIcon(asset: DeFiAsset, chain?: string) {
-  if (chain !== "1") return undefined;
-  return asset.kind === "native" ? eth : mainnet[asset.address?.toLowerCase() ?? ""];
+export function assetDisplay(asset: DeFiAsset, config?: PublicConfig) {
+  const branded = config?.features.ethereum_mainnet_token_icons === true;
+  if (asset.kind === "native") {
+    return {
+      name: config?.native_symbol,
+      decimals: config?.native_decimals,
+      icon: branded ? eth : undefined,
+    };
+  }
+  return {
+    name: asset.symbol || (asset.address && shorten(asset.address)),
+    decimals: asset.decimals,
+    icon: branded && asset.address ? mainnet[asset.address.toLowerCase()] : undefined,
+  };
 }

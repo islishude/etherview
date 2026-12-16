@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { UIIcon } from "@/components/UIIcon";
 import { formatInteger, formatTokenAmount, shorten } from "@/components/format";
 import { RangeChart } from "./RangeChart";
-import { assetIcon } from "./brands";
+import { assetDisplay } from "./brands";
 
 type PositionProps = { position: DeFiPosition; locale: string };
 
@@ -32,21 +32,51 @@ export function Positions({ positions, locale }: { positions: DeFiPosition[]; lo
   );
 }
 
+function positionDisplay(p: DeFiPosition) {
+  const receipts = p.receipt_asset ? [p.receipt_asset] : [];
+  const base = {
+    receipts,
+    receiptLabel: "defi.receiptHolding",
+    assets: p.assets,
+    assetLabel: "defi.assets",
+    titleAssets: p.assets,
+  };
+  switch (p.kind) {
+    case "liquidity-nft":
+      return { ...base, layout: "concentrated" };
+    case "liquidity":
+      return {
+        ...base,
+        layout: "pool",
+        receiptLabel: "defi.lpHolding",
+        titleAssets: p.protocol === "curve" ? receipts : p.assets,
+      };
+    case "staking":
+      return { ...base, layout: "staking", receiptLabel: "defi.holding", titleAssets: receipts };
+    case "withdrawal":
+      return {
+        ...base,
+        layout: "withdrawal",
+        assetLabel: "defi.requested",
+        assets: p.requested_asset ? [p.requested_asset] : p.assets,
+        titleAssets: [],
+      };
+    case "supply":
+      return { ...base, layout: "lending", assetLabel: "defi.kinds.supply" };
+    case "borrow":
+      return { ...base, layout: "lending", receiptLabel: "defi.debtReceipt", titleAssets: p.debts };
+    case "lending":
+      return { ...base, layout: "lending" };
+  }
+}
+
 function Position({ position: p, locale }: PositionProps) {
   const { t } = useTranslation();
   const unavailable = p.state === "unsupported" || p.state === "unavailable";
-  const concentrated = p.kind === "liquidity-nft";
-  const lending = p.protocol === "aave-v3";
-  const withdrawal = p.kind === "withdrawal";
-  const receiptLabel = t(
-    p.kind === "liquidity"
-      ? "defi.lpHolding"
-      : p.kind === "borrow"
-        ? "defi.debtReceipt"
-        : p.kind === "staking"
-          ? "defi.holding"
-          : "defi.receiptHolding",
-  );
+  const view = positionDisplay(p);
+  const { layout, assets, receipts, titleAssets } = view;
+  const receiptLabel = t(view.receiptLabel);
+  const assetLabel = t(view.assetLabel);
   const amounts = (items: DeFiAsset[], title: string, icons = true) =>
     items.length > 0 && (
       <div className="defi-amounts">
@@ -59,33 +89,25 @@ function Position({ position: p, locale }: PositionProps) {
   const tokenID =
     p.token_id &&
     (p.token_id.length > 20 ? shorten(p.token_id) : formatInteger(p.token_id, locale));
-  const requested = p.requested_asset ? [p.requested_asset] : p.assets;
   const recorded = p.claimable.some((a) => a.amount !== "0");
-  const secondary = (code: string) =>
+  const showInDetailsOnly = (code: string) =>
     code === "fees_included_in_reserves" ||
     code === "metapool_underlying_expanded" ||
     (code === "recorded_claimable_may_include_principal" && !recorded);
   const rawGroups: [string, DeFiAsset[]][] = [
-    [
-      withdrawal
-        ? t("defi.requested")
-        : p.kind === "supply"
-          ? t("defi.kinds.supply")
-          : t("defi.assets"),
-      withdrawal ? requested : p.assets,
-    ],
+    [assetLabel, assets],
     [t("defi.debts"), p.debts],
     [t("defi.unsettled_fees"), p.unsettled_fees],
     [t("defi.claimable"), p.claimable],
-    [receiptLabel, p.receipt_asset ? [p.receipt_asset] : []],
+    [receiptLabel, receipts],
   ];
   return (
     <article className="defi-position">
       <div className="defi-main">
-        {(concentrated || unavailable) && (
+        {(layout === "concentrated" || unavailable) && (
           <div className="defi-pair">
             <h4>
-              <PositionTitle position={p} />
+              <PositionTitle position={p} assets={titleAssets} />
             </h4>
             {p.fee !== undefined && (
               <Badge>
@@ -101,34 +123,34 @@ function Position({ position: p, locale }: PositionProps) {
           </div>
         )}
         {!unavailable &&
-          (concentrated ? (
+          (layout === "concentrated" ? (
             <div className="defi-concentrated">
               <div className="defi-balances">
-                {amounts(p.assets, t("defi.assets"), false)}
+                {amounts(assets, assetLabel, false)}
                 {amounts(p.unsettled_fees, t("defi.unsettled_fees"), false)}
                 {recorded && amounts(p.claimable, t("defi.claimable"), false)}
               </div>
-              {p.range && <RangeChart range={p.range} assets={p.assets} locale={locale} />}
+              {p.range && <RangeChart range={p.range} assets={assets} locale={locale} />}
             </div>
-          ) : lending ? (
+          ) : layout === "lending" ? (
             <div className="defi-flow">
               {amounts(p.debts, "")}
-              {amounts(p.assets, "")}
+              {amounts(assets, "")}
               {p.collateral !== undefined && (
                 <Badge variant="status" className={p.collateral ? "defi-positive" : ""}>
                   {t("defi.collateral")} · {t(p.collateral ? "defi.enabled" : "defi.disabled")}
                 </Badge>
               )}
             </div>
-          ) : withdrawal ? (
+          ) : layout === "withdrawal" ? (
             <div className="defi-flow">
               <h4>
                 {t("defi.kinds.withdrawal")} #{tokenID}
               </h4>
-              {amounts(requested, t("defi.requested"))}
-              {!requested.length && p.receipt_amount && (
+              {amounts(assets, assetLabel)}
+              {!assets.length && p.receipt_amount && (
                 <span>
-                  {t("defi.requested")} {formatInteger(p.receipt_amount, locale)}{" "}
+                  {assetLabel} {formatInteger(p.receipt_amount, locale)}{" "}
                   {t("addressAssets.rawAmount")}
                 </span>
               )}
@@ -141,11 +163,15 @@ function Position({ position: p, locale }: PositionProps) {
           ) : (
             <div className="defi-flow">
               <h4>
-                {p.kind === "staking" ? t("defi.kinds.staking") : <PositionTitle position={p} />}
+                {layout === "staking" ? (
+                  t("defi.kinds.staking")
+                ) : (
+                  <PositionTitle position={p} assets={titleAssets} />
+                )}
               </h4>
-              {p.receipt_asset && amounts([p.receipt_asset], receiptLabel)}
-              {p.receipt_asset && !!p.assets.length && <UIIcon icon={ArrowRight} />}
-              {amounts(p.assets, t("defi.assets"))}
+              {amounts(receipts, receiptLabel)}
+              {!!receipts.length && !!assets.length && <UIIcon icon={ArrowRight} />}
+              {amounts(assets, assetLabel)}
             </div>
           ))}
       </div>
@@ -153,7 +179,7 @@ function Position({ position: p, locale }: PositionProps) {
         <summary aria-label={t("defi.details")}>
           <UIIcon icon={ChevronDown} />
         </summary>
-        {lending && p.receipt_asset && amounts([p.receipt_asset], receiptLabel)}
+        {layout === "lending" && amounts(receipts, receiptLabel)}
         <dl className="defi-details">
           {p.token_id !== undefined && (
             <>
@@ -200,7 +226,7 @@ function Position({ position: p, locale }: PositionProps) {
           )}
           {p.receipt_amount !== undefined && !p.receipt_asset && !p.requested_asset && (
             <>
-              <dt>{t(withdrawal ? "defi.requestedRaw" : "defi.receipt")}</dt>
+              <dt>{t(layout === "withdrawal" ? "defi.requestedRaw" : "defi.receipt")}</dt>
               <dd>{formatInteger(p.receipt_amount, locale)}</dd>
             </>
           )}
@@ -238,12 +264,12 @@ function Position({ position: p, locale }: PositionProps) {
             </>
           )}
         </dl>
-        {p.limitations.filter(secondary).map((code) => (
+        {p.limitations.filter(showInDetailsOnly).map((code) => (
           <p key={code}>{t(`defi.limitations.${code}`)}</p>
         ))}
       </details>
       {p.limitations
-        .filter((code) => !secondary(code))
+        .filter((code) => !showInDetailsOnly(code))
         .map((code) => (
           <p className="defi-note" key={code}>
             {t(`defi.limitations.${code}`, { defaultValue: t("defi.limitations.unavailable") })}
@@ -252,18 +278,10 @@ function Position({ position: p, locale }: PositionProps) {
     </article>
   );
 }
-function PositionTitle({ position: p }: { position: DeFiPosition }) {
+
+function PositionTitle({ position: p, assets }: { position: DeFiPosition; assets: DeFiAsset[] }) {
   const { t } = useTranslation();
-  const assets =
-    p.protocol === "curve" || p.kind === "staking"
-      ? p.receipt_asset
-        ? [p.receipt_asset]
-        : []
-      : p.kind === "borrow"
-        ? p.debts
-        : p.kind === "withdrawal"
-          ? []
-          : p.assets;
+  const { data } = usePublicConfig();
   if (assets.length === 0)
     return (
       <>
@@ -278,7 +296,7 @@ function PositionTitle({ position: p }: { position: DeFiPosition }) {
       {assets.map((asset, index) => (
         <Fragment key={`${asset.address ?? "native"}:${index}`}>
           {index > 0 && " / "}
-          <AssetMark asset={asset} />
+          <AssetMark icon={assetDisplay(asset, data).icon} />
           <AssetIdentity asset={asset} compact />
         </Fragment>
       ))}
@@ -288,12 +306,13 @@ function PositionTitle({ position: p }: { position: DeFiPosition }) {
 function AssetIdentity({ asset, compact = false }: { asset: DeFiAsset; compact?: boolean }) {
   const { t } = useTranslation();
   const config = usePublicConfig();
-  if (asset.kind === "native") return <span>{config.data?.native_symbol || t("defi.native")}</span>;
+  const { name } = assetDisplay(asset, config.data);
+  if (asset.kind === "native") return <span>{name || t("defi.native")}</span>;
   if (!asset.address) return <span>{t("defi.unknownToken")}</span>;
   return (
     <span className="defi-asset-identity">
       <Link to="/token/$address" params={{ address: asset.address }} title={asset.address}>
-        {asset.symbol || shorten(asset.address)}
+        {name}
       </Link>
       {!compact && asset.symbol && (
         <span className="defi-token-address" title={asset.address}>
@@ -303,23 +322,21 @@ function AssetIdentity({ asset, compact = false }: { asset: DeFiAsset; compact?:
     </span>
   );
 }
-function AssetMark({ asset }: { asset: DeFiAsset }) {
-  const config = usePublicConfig();
-  const icon = assetIcon(asset, config.data?.chain_id);
+function AssetMark({ icon }: { icon: string | undefined }) {
   return icon ? <img src={icon} width="22" height="22" alt="" /> : null;
 }
 function Amount({ asset, locale, icon }: { asset: DeFiAsset; locale: string; icon: boolean }) {
   const { t } = useTranslation();
   const config = usePublicConfig();
-  const decimals = asset.kind === "native" ? config.data?.native_decimals : asset.decimals;
+  const { decimals, icon: mark } = assetDisplay(asset, config.data);
   return (
     <div className="defi-amount">
-      {icon && <AssetMark asset={asset} />}
+      {icon && <AssetMark icon={mark} />}
       <span className="defi-quantity numeric">
         {formatTokenAmount(asset.amount, decimals, locale)}
         {decimals === undefined && <small> {t("addressAssets.rawAmount")}</small>}
       </span>
-      <AssetIdentity asset={asset} compact={!!assetIcon(asset, config.data?.chain_id)} />
+      <AssetIdentity asset={asset} compact={!!mark} />
     </div>
   );
 }

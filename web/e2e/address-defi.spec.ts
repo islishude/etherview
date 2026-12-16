@@ -22,6 +22,7 @@ const fixture: DeFiPositionsPage = {
     {
       protocol: "aave-v3",
       deployment: "aave",
+      updated_at: "2026-12-01T12:34:56Z",
       state: "complete",
       block_number: "99",
       block_hash: hash,
@@ -242,11 +243,32 @@ for (const appearance of appearanceCases) {
       .getByRole("article")
       .filter({ has: page.getByRole("link", { name: "UNI-V2", exact: true }) });
     await expect(v2.getByRole("heading", { name: "WETH / USDC" })).toBeVisible();
+    await expect(v2.getByRole("heading", { name: "WETH / USDC" }).locator("img")).toHaveCount(2);
     await expect(v2.getByText("12.345", { exact: true })).toBeVisible();
     await expect(v2.getByText("0.25", { exact: true })).toBeVisible();
     await expect(v2.getByText("800", { exact: true })).toBeVisible();
+    const exit = page
+      .getByRole("article")
+      .filter({ has: page.getByRole("heading", { name: /#1,025/ }) });
+    for (const [label, amount, symbol] of [
+      [/^(Requested amount|申请数量)$/, "1.5", "stETH"],
+      [/^(Recorded claimable|已记账待领取)$/, "1.498", "ETH"],
+    ] as const) {
+      const group = exit
+        .locator(".defi-amounts")
+        .filter({ has: page.getByRole("heading", { name: label }) });
+      await expect(group.getByText(amount, { exact: true })).toBeVisible();
+      await expect(group.getByText(symbol, { exact: true })).toBeVisible();
+    }
     const selected = page.getByRole("link", { name: "DeFi", exact: true });
     await expect(selected).toHaveAttribute("aria-current", "page");
+    const published = page.locator('time[datetime="2026-12-01T12:34:56Z"]');
+    await expect(published).toHaveCount(2);
+    await expect(published.first()).toBeVisible();
+    await page.locator(".defi-coverage summary").click();
+    await expect(published.last()).toBeVisible();
+    await expect(published.last()).toHaveText(await published.first().innerText());
+    await page.locator(".defi-coverage summary").click();
     const ranges = page.locator(".defi-position").filter({ has: page.locator(".defi-range") });
     await expect(ranges.first().locator(".defi-balances h5")).toHaveCount(2);
     await expect(ranges.first().locator(".defi-note")).toHaveCount(0);

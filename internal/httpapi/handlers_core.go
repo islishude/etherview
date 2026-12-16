@@ -74,6 +74,8 @@ func (h *Handler) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"user_api_keys":    h.cfg.Features.UserAPIKeys,
 		"api_billing":      h.cfg.Features.APIBilling,
 		"x402_topups":      h.cfg.Features.X402Topups,
+
+		"ethereum_mainnet_token_icons": h.mainnetTokenIcons,
 	}
 	data := gen.PublicConfig{
 		ChainId:        quantity(h.cfg.Chain.ID),

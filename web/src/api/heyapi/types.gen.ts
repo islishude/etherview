@@ -459,6 +459,9 @@ export type PublicConfig = {
     native_decimals: number;
     turnstile?: PublicTurnstileConfig;
     wallet_add_chain?: WalletAddChainConfig;
+    /**
+     * The ethereum_mainnet_token_icons feature enables local Mainnet token marks only when the bound chain ID and genesis hash both match Ethereum Mainnet.
+     */
     features: {
         [key: string]: boolean;
     };
@@ -5030,7 +5033,7 @@ export type ListAddressDeFiPositionsData = {
         limit?: number;
         protocol?: DeFiProtocol;
         /**
-         * Select a position category or attention condition before pagination.
+         * Provide a single nonempty category or attention condition before pagination. Empty or repeated filters return invalid_filter.
          */
         filter?: DeFiFilter;
     };

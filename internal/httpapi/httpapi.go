@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/islishude/etherview/internal/analytics"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/apiops"
@@ -135,6 +136,7 @@ type UserAPIKeyAdministration interface {
 }
 
 type Options struct {
+	BoundGenesisHash      common.Hash
 	DeFi                  deficontract.Reader
 	Turnstile             TurnstileValidator
 	ConsensusReader       publicquery.ConsensusReader
@@ -184,6 +186,7 @@ type Options struct {
 }
 
 type Handler struct {
+	mainnetTokenIcons     bool
 	defi                  deficontract.Reader
 	turnstile             TurnstileValidator
 	streamAdmission       *streamAdmission
@@ -257,10 +260,12 @@ func New(options Options) (*Handler, error) {
 		options.RuntimeReady = func() bool { return true }
 	}
 	h := &Handler{
-		turnstile:             options.Turnstile,
-		consensusReader:       options.ConsensusReader,
-		requestsReader:        options.RequestsReader,
-		cfg:                   options.Config,
+		turnstile:       options.Turnstile,
+		consensusReader: options.ConsensusReader,
+		requestsReader:  options.RequestsReader,
+		cfg:             options.Config,
+		mainnetTokenIcons: options.Config.Chain.ID == params.MainnetChainConfig.ChainID.Uint64() &&
+			options.BoundGenesisHash == params.MainnetGenesisHash,
 		reader:                options.Reader,
 		transactionReader:     options.TransactionReader,
 		addressActivities:     options.AddressActivities,

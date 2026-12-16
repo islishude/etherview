@@ -1421,7 +1421,7 @@ paths:
             $ref: "#/components/schemas/DeFiProtocol"
         - name: filter
           in: query
-          description: Select a position category or attention condition before pagination.
+          description: Provide a single nonempty category or attention condition before pagination. Empty or repeated filters return invalid_filter.
           schema:
             $ref: "#/components/schemas/DeFiFilter"
       responses:
@@ -3974,6 +3974,7 @@ components:
           $ref: "#/components/schemas/WalletAddChainConfig"
         features:
           type: object
+          description: The ethereum_mainnet_token_icons feature enables local Mainnet token marks only when the bound chain ID and genesis hash both match Ethereum Mainnet.
           additionalProperties:
             type: boolean
     PublicTurnstileConfig:

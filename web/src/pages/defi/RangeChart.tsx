@@ -5,7 +5,9 @@ import { usePublicConfig } from "@/api/publicConfig";
 import type { DeFiAsset, DeFiRange } from "@/api/heyapi/types.gen";
 import { UIIcon } from "@/components/UIIcon";
 import { Button } from "@/components/ui/button";
-import { shorten } from "@/components/format";
+import { assetDisplay } from "./brands";
+
+const TICK_PRICE_INCREMENT = 0.0001;
 
 // Tick space is logarithmic. Keep room for the marker on either side even
 // when the current tick is far outside a narrow position.
@@ -22,21 +24,18 @@ export function RangeChart({
   const { t } = useTranslation();
   const { data } = usePublicConfig();
   const { lower_tick: lo, upper_tick: hi, current_tick: tick, in_range: inside } = range;
-  const decimals = assets.map((a) => (a.kind === "native" ? data?.native_decimals : a.decimals));
-  const names = assets.map((a) =>
-    a.kind === "native" ? data?.native_symbol : a.symbol || (a.address && shorten(a.address)),
-  );
+  const [first, second] = assets.map((asset) => assetDisplay(asset, data));
   const below = tick < lo;
   const ratio = (Number(range.sqrt_price_x96) / 2 ** 96) ** 2;
   const quote =
-    decimals[0] !== undefined &&
-    decimals[1] !== undefined &&
-    names[0] &&
-    names[1] &&
-    names[0] !== names[1] &&
+    first?.decimals !== undefined &&
+    second?.decimals !== undefined &&
+    first.name &&
+    second.name &&
+    first.name !== second.name &&
     ratio > 0;
   const reverse = quote && inverse;
-  const scale = 10 ** ((decimals[0] ?? 0) - (decimals[1] ?? 0));
+  const scale = 10 ** ((first?.decimals ?? 0) - (second?.decimals ?? 0));
   // Only the chart uses approximate prices. Eligibility uses the published
   // half-open tick interval, including exact crossing boundaries.
   const price = (value: number) => {
@@ -46,13 +45,13 @@ export function RangeChart({
       notation: v < 0.00001 || v >= 1e9 ? "scientific" : "standard",
     });
   };
-  const low = quote ? price(1.0001 ** (reverse ? hi : lo)) : lo;
-  const high = quote ? price(1.0001 ** (reverse ? lo : hi)) : hi;
+  const low = quote ? price((1 + TICK_PRICE_INCREMENT) ** (reverse ? hi : lo)) : lo;
+  const high = quote ? price((1 + TICK_PRICE_INCREMENT) ** (reverse ? lo : hi)) : hi;
   const current = quote ? price(ratio) : tick;
   const right = !inside && (reverse ? below : !below);
   // Reserve at most half the chart for an outlying price. At an exclusive
   // endpoint, leave enough separation for the marker to clear the boundary.
-  const point = quote ? Math.log(ratio) / Math.log1p(0.0001) : tick;
+  const point = quote ? Math.log(ratio) / Math.log1p(TICK_PRICE_INCREMENT) : tick;
   const fraction = (point - lo) / (hi - lo);
   const offset = reverse ? 1 - fraction : fraction;
   const gap = inside ? 0 : Math.max(0.08, Math.min(1, Math.abs(offset - (right ? 1 : 0))));
@@ -62,7 +61,7 @@ export function RangeChart({
   const x = inside ? start + width * Math.min(1, Math.max(0, offset)) : right ? 88 : 12;
   const status = t(inside ? "defi.inRange" : right ? "defi.above" : "defi.below");
   const label = quote
-    ? `≈ ${current} ${reverse ? names[0] : names[1]} / ${reverse ? names[1] : names[0]}`
+    ? `≈ ${current} ${reverse ? first?.name : second?.name} / ${reverse ? second?.name : first?.name}`
     : `Tick ${current}`;
   return (
     <div className="defi-range">
