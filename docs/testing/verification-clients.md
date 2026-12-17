@@ -107,7 +107,7 @@ results, parity mismatch, deadline expiry and cleanup failure. Run it with
   runs this preflight automatically. Product verification still downloads and
   checksum-validates the official catalog artifact through the application;
   only the independent client's fixture compilation is offline.
-- `make test-foundry-offline-compile`: run the stable Foundry
+- `make test-foundry-offline-compile`: run the pinned Foundry
   client image with no network and force a Solidity 0.8.30 rebuild. The
   image build already compiles once online and once offline, while this target
   independently proves the loaded client contains the complete compiler cache.

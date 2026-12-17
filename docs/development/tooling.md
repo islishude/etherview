@@ -55,8 +55,8 @@ unused Ethers v5 peer is not installed. Required peers are explicit workspace
 dependencies, including the frontend test DOM library. API generation uses
 TypeScript 6.0.3 for Hey API, while the Web type-checker remains on TypeScript 7.0.2.
 CI uses the stable Go and Foundry channels, the latest Node.js release, and
-pnpm’s npm `latest` tag. Docker pulls the rolling Go, Node.js, and Foundry
-images and resolves pnpm from the same npm tag before running frozen, filtered
+pnpm’s npm `latest` tag. Docker uses a pinned Foundry release, pulls the rolling
+Go and Node.js images and resolves pnpm from the same npm tag before running frozen, filtered
 installs. The root lockfile records workspace dependency resolutions. Dependency caches mount at `/pnpm-cache`,
 outside `PNPM_HOME`, so they cannot hide the installed pnpm runtime and its
 store links. Dedicated compiler

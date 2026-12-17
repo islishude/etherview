@@ -76,10 +76,23 @@ func testPreviewConsensus(t *testing.T, full bool) {
 	if executionVersion == "" {
 		t.Fatal("execution client did not report its version")
 	}
+	var node struct {
+		Data struct {
+			Version string `json:"version"`
+		} `json:"data"`
+	}
+	if err := h.getJSON(ctx, "https://beacon.etherview.localhost/eth/v1/node/version", &node); err != nil {
+		t.Fatal(err)
+	}
+	version, ok := strings.CutPrefix(node.Data.Version, "Lighthouse/")
+	lighthouseVersion, _, _ := strings.Cut(version, "/")
+	if !ok || lighthouseVersion == "" {
+		t.Fatal("beacon node did not report a Lighthouse version")
+	}
 	report := map[string]any{
 		"mode": "smoke", "execution_hash": receipt.BlockHash.Hex(),
 		"beacon_root": observation.Root, "slot": observation.Slot,
-		"blob_sha256": refs[0].SHA256, "lighthouse": "v8.3.2",
+		"blob_sha256": refs[0].SHA256, "lighthouse": lighthouseVersion,
 		"execution": executionVersion,
 		"roles":     []string{"distributed"}, "slot_duration_ms": previewSlotDurationMillis,
 		"finality": false, "restart": false, "archive_permissions": false, "execution_requests": true,
