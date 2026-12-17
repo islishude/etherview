@@ -738,6 +738,12 @@ func TestNativeBalanceFencedRefresh(t *testing.T) {
 		prepare("ready", body)
 		processOne(t, ctx, worker)
 	}
+	// Repeating the omission cannot prove the old member unchanged.
+	repair(member(other, 31))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed' AND last_error='balance_repair_incomplete'`, 1, bad.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM browsing_coverage WHERE stage='native_balance' AND covered @> 1::numeric`, 0)
+	read("")
 	repair(member(address, 43))
 	read("43")
 	if err := cache.Save(ctx, ref, map[common.Address]string{address: "43"}); err != nil {

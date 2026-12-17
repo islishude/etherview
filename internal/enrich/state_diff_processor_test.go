@@ -459,7 +459,7 @@ func TestStateDiffClearRequiresExplicitTransactionPostCode(t *testing.T) {
 		{"wrong nonce", `"nonce":3,"code":"0x"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := json.RawMessage(`{"pre":{"` + authority.Hex() + `":{"balance":"0x1","nonce":3,"code":"` + before + `"},"` + sender.Hex() + `":{"nonce":1}},"post":{"` + authority.Hex() + `":{` + tc.post + `}}}`)
+			raw := json.RawMessage(`{"pre":{"` + authority.Hex() + `":{"balance":"0x1","nonce":3,"code":"` + before + `"},"` + sender.Hex() + `":{"nonce":1,"balance":"0x0"}},"post":{"` + authority.Hex() + `":{` + tc.post + `}}}`)
 			caller := &traceTestCaller{handler: func(method, hash string) (json.RawMessage, error) {
 				if method != debugTraceBlockByHashMethod || hash != job.BlockHash.Hex() {
 					t.Fatal("state evidence must remain bound to the exact block")
@@ -673,6 +673,12 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 		{name: "null account", raw: json.RawMessage(
 			`{"pre":{"` + address + `":{"balance":"0x1"}},"post":{"` + address + `":null}}`,
 		)},
+		{name: "missing initial balance before zero", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"nonce":1}},"post":{"` + address + `":{"balance":"0x0"}}}`,
+		)},
+		{name: "missing initial balance on possible deletion", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"nonce":1}},"post":{}}`,
+		)},
 		{name: "null balance", raw: json.RawMessage(
 			`{"pre":{"` + address + `":{"balance":"0x1"}},"post":{"` + address + `":{"balance":null}}}`,
 		)},
@@ -702,7 +708,7 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 		{
 			name: "storage budget",
 			raw: json.RawMessage(
-				`{"pre":{"` + address + `":{"storage":{"` + key + `":"` + value + `"}}},"post":{}}`,
+				`{"pre":{"` + address + `":{"balance":"0x0","storage":{"` + key + `":"` + value + `"}}},"post":{}}`,
 			),
 			mutate: func(limits *StateDiffLimits) { limits.MaxStorageSlots = 0 },
 			target: ErrStateDiffLimit,
@@ -710,7 +716,7 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 		{
 			name: "code budget",
 			raw: json.RawMessage(
-				`{"pre":{"` + address + `":{"code":"0x6000"}},"post":{}}`,
+				`{"pre":{"` + address + `":{"balance":"0x0","code":"0x6000"}},"post":{}}`,
 			),
 			mutate: func(limits *StateDiffLimits) { limits.MaxCodeBytes = 1 },
 			target: ErrStateDiffLimit,

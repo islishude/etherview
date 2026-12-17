@@ -74,6 +74,8 @@ type Querier interface {
 	// Keep an in-flight exact request authoritative across lease yields. An RPC
 	// baseline that arrived meanwhile must be compared against its result.
 	BalanceSubmittedInputs(ctx context.Context, arg BalanceSubmittedInputsParams) ([]BalanceSubmittedInputsRow, error)
+	// Normalization rejects missing pre-balances on existing accounts with a
+	// balance delta or possible deletion. Only creation can have NULL before.
 	BalanceTransactionChanges(ctx context.Context, arg BalanceTransactionChangesParams) ([]BalanceTransactionChangesRow, error)
 	BeaconNetworkConflict(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	BeginBillingTopupSettlement(ctx context.Context, arg BeginBillingTopupSettlementParams) (pgtype.UUID, error)

@@ -184,6 +184,8 @@ type BalanceTransactionChangesRow struct {
 	AfterBalance     *string `db:"after_balance" json:"after_balance"`
 }
 
+// Normalization rejects missing pre-balances on existing accounts with a
+// balance delta or possible deletion. Only creation can have NULL before.
 func (q *Queries) BalanceTransactionChanges(ctx context.Context, arg BalanceTransactionChangesParams) ([]BalanceTransactionChangesRow, error) {
 	rows, err := q.db.Query(ctx, balanceTransactionChanges,
 		arg.ChainID,

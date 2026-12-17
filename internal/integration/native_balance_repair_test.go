@@ -205,11 +205,9 @@ func TestNativeBalanceAuditedCorrection(t *testing.T) {
 	}
 	reindex(20)
 	bad := ready(pair(43))
-	if _, err := processor.ProcessLease(ctx, bad, faultQueue); err == nil {
-		t.Fatal("contradictory repair accepted")
-	}
-	if err := faultQueue.Finish(ctx, bad, enrich.StageResult{State: enrich.ResultFailed, Error: "balance_repair_incomplete"}); err != nil {
-		t.Fatal(err)
+	result, err := processor.ProcessLease(ctx, bad, faultQueue)
+	if err != nil || result.State != enrich.ResultFailed || result.Error != "balance_repair_incomplete" {
+		t.Fatalf("contradictory repair result=%+v err=%v", result, err)
 	}
 	reindex(20)
 	assertJobStatus(t, ctx, db, bad.Job.ID, "failed")

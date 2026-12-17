@@ -682,6 +682,12 @@ func normalizeStateDiff(raw json.RawMessage, limits StateDiffLimits) (normalized
 		if err != nil {
 			return normalizedStateDiff{}, err
 		}
+		// Only a post-only account starts at zero. A reported balance
+		// or possible deletion needs a known pre-balance. An existing
+		// account with no balance in either object has no balance delta.
+		if pair.hasPre && pre.balance == nil && (!pair.hasPost || post.balance != nil) {
+			return normalizedStateDiff{}, errors.New("state difference lacks initial balance")
+		}
 		// Count only bytes received, before restoring sparse post fields.
 		counts.code += len(pre.evidence().code) + len(post.evidence().code)
 		if counts.code > limits.MaxCodeBytes {

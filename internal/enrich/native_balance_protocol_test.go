@@ -59,22 +59,23 @@ func TestNativeBalanceProtocolCredits(t *testing.T) {
 		{Address: a, Amount: math.MaxUint64}, {Address: a, Amount: 2}, {Address: b, Amount: 3}, {Address: b, Amount: 4}, {Address: common.Address{}, Amount: 0},
 	}})
 	values := map[common.Address]string{a: "113"}
-	needed, err := applyBalanceProtocol(block, values)
+	credits := aggregateWithdrawals(block.Withdrawals())
+	needed, err := applyBalanceProtocol(block, values, credits)
 	if err != nil || len(needed) != 1 || !needed[b] || len(values) != 1 || values[a] != "18446744073709551617000000113" {
 		t.Fatalf("credit or deduplication error: needed=%v values=%v err=%v", needed, values, err)
 	}
 	values[a] = new(uint256.Int).SetAllOne().Dec()
-	if _, err := applyBalanceProtocol(block, values); err == nil {
+	if _, err := applyBalanceProtocol(block, values, credits); err == nil {
 		t.Fatal("accepted overflowing withdrawal")
 	}
 
 	pow := types.NewBlockWithHeader(&types.Header{Coinbase: a, Difficulty: big.NewInt(1)}).WithBody(types.Body{Uncles: []*types.Header{{Coinbase: a}, {Coinbase: b}}})
-	needed, err = applyBalanceProtocol(pow, values)
+	needed, err = applyBalanceProtocol(pow, values, nil)
 	if err != nil || len(needed) != 2 || !needed[a] || !needed[b] {
 		t.Fatalf("reward beneficiaries %v err=%v", needed, err)
 	}
 	unknown := types.NewBlockWithHeader(&types.Header{}).WithBody(*pow.Body())
-	if _, err := applyBalanceProtocol(unknown, values); !errors.Is(err, errBalanceProtocol) {
+	if _, err := applyBalanceProtocol(unknown, values, nil); !errors.Is(err, errBalanceProtocol) {
 		t.Fatalf("unsupported rewards: %v", err)
 	}
 }

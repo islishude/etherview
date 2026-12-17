@@ -13,6 +13,8 @@ WHERE j.kind='enrichment' AND j.chain_id=sqlc.arg(chain_id)::numeric
   AND j.idempotency_key=sqlc.arg(idempotency_key);
 
 -- name: BalanceTransactionChanges :many
+-- Normalization rejects missing pre-balances on existing accounts with a
+-- balance delta or possible deletion. Only creation can have NULL before.
 SELECT address, transaction_index, transaction_hash,
        COALESCE(before_value,'0')::text AS before_balance,
        after_value AS after_balance

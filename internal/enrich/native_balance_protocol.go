@@ -28,11 +28,12 @@ var (
 	errBalanceDiffInvalid = errors.New("native_balance_state_diff_invalid")
 	errBalanceProtocol    = errors.New("native_balance_protocol_unsupported")
 	errBalanceExact       = errors.New("native_balance_exact_unavailable")
+	errWithdrawalFloor    = errors.New("native_balance_below_withdrawal_credit")
 )
 
 // fallbackBalances uses only this block. Core decoded and verified the body,
 // including the ordered withdrawal and uncle commitments, before selection.
-func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, job Job, block *types.Block) (balanceCandidate, error) {
+func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, job Job, block *types.Block, credits withdrawalCredits) (balanceCandidate, error) {
 	var chain pgtype.Numeric
 	if err := chain.Scan(job.ChainID); err != nil {
 		return balanceCandidate{}, Permanent(err)
@@ -76,7 +77,7 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 			}
 		}
 	}
-	needed, err := applyBalanceProtocol(block, c.values)
+	needed, err := applyBalanceProtocol(block, c.values, credits)
 	if err != nil {
 		if errors.Is(err, errBalanceProtocol) {
 			return balanceCandidate{}, err
@@ -394,7 +395,39 @@ func projectBalanceChanges(txs types.Transactions, rows []dbgen.BalanceTransacti
 // Bound exact reads even on custom chains and untrusted State Diff input.
 const maxBalanceProofs = 256
 
-func applyBalanceProtocol(block *types.Block, values map[common.Address]string) (map[common.Address]bool, error) {
+type withdrawalCredits map[common.Address]*uint256.Int
+
+// EIP-4895 applies every credit after user transactions. The sum also
+// bounds exact end balances when no transaction balance is available.
+func aggregateWithdrawals(withdrawals types.Withdrawals) withdrawalCredits {
+	if len(withdrawals) == 0 || len(withdrawals) > maxBalanceProofs {
+		return nil
+	}
+	credits := make(withdrawalCredits)
+	for _, w := range withdrawals {
+		if w.Amount == 0 {
+			continue
+		}
+		if credits[w.Address] == nil {
+			credits[w.Address] = new(uint256.Int)
+		}
+		// uint64 Gwei converted to Wei fits in 94 bits.
+		amount := new(uint256.Int).Mul(uint256.NewInt(w.Amount), uint256.NewInt(params.GWei))
+		credits[w.Address].Add(credits[w.Address], amount)
+	}
+	return credits
+}
+
+func (credits withdrawalCredits) below(address common.Address, amount string) bool {
+	minimum := credits[address]
+	if minimum == nil || amount == "" {
+		return false
+	}
+	var value uint256.Int
+	return value.SetFromDecimal(amount) != nil || value.Lt(minimum)
+}
+
+func applyBalanceProtocol(block *types.Block, values map[common.Address]string, credits withdrawalCredits) (map[common.Address]bool, error) {
 	needed := make(map[common.Address]bool)
 	if block.Difficulty().Sign() > 0 {
 		// The current-hash value already includes fees, the block reward
@@ -410,18 +443,6 @@ func applyBalanceProtocol(block *types.Block, values map[common.Address]string) 
 	}
 	if len(block.Uncles()) != 0 || len(block.Withdrawals()) > maxBalanceProofs {
 		return nil, Unavailable(errBalanceProtocol)
-	}
-	credits := make(map[common.Address]*uint256.Int)
-	for _, w := range block.Withdrawals() {
-		if w.Amount == 0 {
-			continue
-		}
-		if credits[w.Address] == nil {
-			credits[w.Address] = new(uint256.Int)
-		}
-		// uint64 Gwei converted to Wei fits in 94 bits.
-		amount := new(uint256.Int).Mul(uint256.NewInt(w.Amount), uint256.NewInt(params.GWei))
-		credits[w.Address].Add(credits[w.Address], amount)
 	}
 	for address, credit := range credits {
 		last, ok := values[address]

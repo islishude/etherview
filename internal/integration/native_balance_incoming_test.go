@@ -338,6 +338,33 @@ func TestNativeBalancePartialDiffContradiction(t *testing.T) {
 	if err != nil || len(got) != 1 || got[child] != "45678" {
 		t.Fatalf("independent evidence after quarantine %v, err=%v", got, err)
 	}
+
+	// A replacement no longer explains B. Repair must still retain A's
+	// successful withdrawal read when it refuses to clear the dispute.
+	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "omit-b")
+	publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: json.RawMessage(`{"pre":{},"post":{}}`)})
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor, err := maintenance.NewReindexExecutor("1", repo, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.Reindex(ctx, maintenance.Request{ID: 1, ChainID: "1", Operation: maintenance.OperationReindex, Stage: "native_balance", FromBlock: 1, ToBlock: 1, Reason: "retry incomplete proof"}); err != nil {
+		t.Fatal(err)
+	}
+	processOne(t, ctx, worker)
+	execFixture(t, ctx, db, `UPDATE state_input_groups SET endpoint='exact';
+		UPDATE stage_state_inputs SET outcome='ready',result=decode(lpad('b2d05e00',64,'0'),'hex');
+		UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+	processOne(t, ctx, worker)
+	a := testAddress(11)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed' AND last_error='balance_repair_incomplete'`, 1, job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE disputed_addresses=ARRAY[$1::bytea]`, 1, b[:])
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE address=$1 AND balance=3000000000 AND rpc_exact AND indexed_generation IS NULL`, 1, a[:])
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs`, 0)
 }
 
 // Each rejected Diff is terminal until a different generation can restore
@@ -472,4 +499,68 @@ func TestNativeBalanceReplacementProofBudget(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE address=$1 AND balance=1 AND rpc_exact AND indexed_generation IS NULL`, 1, child[:])
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+}
+
+func TestNativeBalanceWithdrawalFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cached bool
+		amount int64
+	}{
+		{"zero", false, 0},
+		{"below aggregate", false, 8_999_999_999},
+		{"cached below aggregate", true, 8_999_999_999},
+		{"exact credit", false, 9_000_000_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := newMigratedPostgres(t)
+			repo, _ := store.NewPostgresRepository(db)
+			if err := repo.ConfigureIndex(ctx, "1", 1); err != nil {
+				t.Fatal(err)
+			}
+			a, b := testAddress(11), testAddress(12)
+			block, err := newIntegrationBundle(integrationBundleOptions{Number: 1, Withdrawals: types.Withdrawals{
+				{Address: a, Amount: 4}, {Index: 1, Address: b, Amount: 1}, {Index: 2, Address: a, Amount: 5},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{block}); err != nil {
+				t.Fatal(err)
+			}
+			execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+			ref := state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}
+			cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+			expected := 2
+			if tc.cached {
+				if err := cache.Save(ctx, ref, map[common.Address]string{a: fmt.Sprint(tc.amount)}); err != nil {
+					t.Fatal(err)
+				}
+				expected--
+			}
+			q, _ := enrich.NewPostgresJobQueue(db)
+			worker := balanceTestWorker(t, db, q, false)
+			job := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "withdrawals")
+			processOne(t, ctx, worker)
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs`, expected)
+			execFixture(t, ctx, db, `UPDATE state_input_groups SET endpoint='exact';
+				UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+			execFixture(t, ctx, db, `UPDATE stage_state_inputs SET outcome='ready',result=decode(lpad(to_hex(CASE WHEN
+				convert_from(request,'utf8')::jsonb->>'Address'='0x'||encode($1::bytea,'hex') THEN $2::bigint ELSE 1000000000 END),64,'0'),'hex')`, a[:], tc.amount)
+			processOne(t, ctx, worker)
+			if tc.amount == 9_000_000_000 {
+				assertJobStatus(t, ctx, db, job.ID, "succeeded")
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'addresses'='2'`, 1)
+				return
+			}
+			assertJobStatus(t, ctx, db, job.ID, "failed")
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE indexed_generation IS NOT NULL`, 0)
+			got, err := cache.Read(ctx, ref, []common.Address{a, b})
+			if err != nil || len(got) != 1 || got[b] != "1000000000" {
+				t.Fatalf("usable withdrawal proofs %v, err=%v", got, err)
+			}
+		})
+	}
 }

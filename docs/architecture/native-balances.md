@@ -106,8 +106,10 @@ flowchart TD
    transactions can have no balance rows. Select canonical `field_kind='balance'`
    rows by address and descending transaction index. Keep the final value for
    every address with a real change. An omitted post field on an existing
-   account is unchanged. Creation starts at zero. Keep a missing post
-   account distinct from a zero post-balance. Geth can omit an account
+   account is unchanged. Only a post-only account starts at zero.
+   Reject an existing account with no pre-balance if the post reports a
+   balance or the post account is missing. Keep a missing post account
+   distinct from a zero post-balance. Geth can omit an account
    after a reverted SELFDESTRUCT, even if its caller caught the revert and
    the receipt reports success. Use the next transaction pre-balance for
    that address or require its exact final balance at this hash. Include
@@ -149,7 +151,7 @@ from one block into another. Query-time carry-forward is separate.
 
 | Input                                                  | Rule for non-BAL candidates                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Withdrawals](https://eips.ethereum.org/EIPS/eip-4895) | Validate Core withdrawal identity and root. Group by address and sum Gwei × 1,000,000,000 with checked Wei arithmetic. Add once to the last transaction post-balance. Without that value, obtain the exact block-end balance.                                                                                                                                                                                                                                                                  |
+| [Withdrawals](https://eips.ethereum.org/EIPS/eip-4895) | Validate Core withdrawal identity and root. Group by address and sum Gwei × 1,000,000,000 with checked Wei arithmetic. Add once to the last transaction post-balance. Without that value, obtain the exact block-end balance. It must cover the aggregate credit for this address.                                                                                                                                                                                                             |
 | PoW issuance                                           | Require an exact Mainnet or Sepolia chain ID and Genesis hash before applying Ethash issuance. Deduplicate the block beneficiary and all validated uncle beneficiaries. Obtain final balances at this hash, including fees and rewards. Replace intermediate transaction values for these addresses.                                                                                                                                                                                           |
 | Post-Merge fees                                        | Use actual transaction changes. No PoW reward supplement after the [transition](https://eips.ethereum.org/EIPS/eip-3675).                                                                                                                                                                                                                                                                                                                                                                      |
 | Special transitions                                    | Bind rules to chain ID, Genesis hash and activation. Include the [Mainnet DAO transition](https://eips.ethereum.org/EIPS/eip-779) at 1,920,000, including affected accounts and refund contract before transactions. The hash-bound `dao_fork_balances.json` witness records the 116 pre-fork account balances and identifies 64 funded addresses. Check the refund amount and preserve later transaction changes. Unsupported system transfers, rewards or incomplete membership leave a gap. |
@@ -205,7 +207,11 @@ still awaiting exact reads. Incomplete sets cannot establish membership or
 coverage. Commit successful, undisputed `rpc_exact` observations with
 the failed attempt under the same lease, even when another answer is
 missing or disputed. These observations can answer address-specific queries.
-They grant no membership and leave any prior membership intact. A failed
+They grant no membership and leave any prior membership intact. Apply this
+rule even when an explicit repair cannot resolve another address. Discard
+new exact answers below their aggregate withdrawal credit, including when
+draining requests after source replacement. Quarantine a cached proof below
+that floor so it cannot serve as an independent baseline. A failed
 refresh preserves a valid publication unless independent evidence contradicts it.
 
 ## PostgreSQL schema
@@ -405,6 +411,14 @@ was invalidated before any conflict was recorded. A pre-only account
 proved unchanged by a fresh, agreeing exact answer can be repaired as an
 independent observation without adding a member. Simply omitting a disputed
 address from a new set cannot resolve it.
+
+During explicit repair, use the conflict's `previous_generation` to read
+the withdrawn members from `native_balance_observations`. Account for every
+one of them, including when the new source repeats an earlier omission.
+An omitted member needs a pre-only balance and a matching exact end balance
+to establish that it was unchanged. Membership disagreement alone leaves
+independent RPC amounts usable. Only disputes over the amounts themselves
+belong in `disputed_addresses`.
 
 `native_balance_retirements` records the job, retired generation, repair
 generation, address and prior Wei amount for each correction. Both generations

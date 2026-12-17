@@ -80,7 +80,9 @@ SET disputed_addresses=ARRAY(
 ), late_exact=EXCLUDED.late_exact || native_balance_conflicts.late_exact, repair_generation=NULL;
 
 -- name: NativeBalanceConflict :one
-SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,disputed_addresses,late_exact
+SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,
+       COALESCE(previous_generation,0)::bigint AS previous_generation,
+       disputed_addresses,late_exact
 FROM native_balance_conflicts
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash);
 

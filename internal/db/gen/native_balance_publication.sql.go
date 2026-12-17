@@ -48,21 +48,29 @@ func (q *Queries) NativeBalanceConfirmedTerminal(ctx context.Context, arg Native
 }
 
 const nativeBalanceConflict = `-- name: NativeBalanceConflict :one
-SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,disputed_addresses,late_exact
+SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,
+       COALESCE(previous_generation,0)::bigint AS previous_generation,
+       disputed_addresses,late_exact
 FROM native_balance_conflicts
 WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3
 `
 
 type NativeBalanceConflictRow struct {
-	RepairGeneration  int64    `db:"repair_generation" json:"repair_generation"`
-	DisputedAddresses [][]byte `db:"disputed_addresses" json:"disputed_addresses"`
-	LateExact         []byte   `db:"late_exact" json:"late_exact"`
+	RepairGeneration   int64    `db:"repair_generation" json:"repair_generation"`
+	PreviousGeneration int64    `db:"previous_generation" json:"previous_generation"`
+	DisputedAddresses  [][]byte `db:"disputed_addresses" json:"disputed_addresses"`
+	LateExact          []byte   `db:"late_exact" json:"late_exact"`
 }
 
 func (q *Queries) NativeBalanceConflict(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (NativeBalanceConflictRow, error) {
 	row := q.db.QueryRow(ctx, nativeBalanceConflict, chainID, blockNumber, blockHash)
 	var i NativeBalanceConflictRow
-	err := row.Scan(&i.RepairGeneration, &i.DisputedAddresses, &i.LateExact)
+	err := row.Scan(
+		&i.RepairGeneration,
+		&i.PreviousGeneration,
+		&i.DisputedAddresses,
+		&i.LateExact,
+	)
 	return i, err
 }
 

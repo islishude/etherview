@@ -57,6 +57,7 @@ func (p *PostgresNativeBalanceProcessor) ProcessLease(ctx context.Context, lease
 }
 
 type balanceCandidate struct {
+	credits                   withdrawalCredits
 	deletions                 map[common.Address]balanceDeletion
 	source                    string
 	values                    map[common.Address]string
@@ -73,7 +74,7 @@ type balanceMember struct {
 	Member  bool   `json:"member"`
 }
 
-func (p *PostgresNativeBalanceProcessor) candidate(ctx context.Context, job Job, block *types.Block, chain, number pgtype.Numeric) (balanceCandidate, error) {
+func (p *PostgresNativeBalanceProcessor) candidate(ctx context.Context, job Job, block *types.Block, chain, number pgtype.Numeric, credits withdrawalCredits) (balanceCandidate, error) {
 	if block.Header().BlockAccessListHash != nil {
 		id, err := publicationIdentity(job.publication.lease)
 		if err != nil {
@@ -104,7 +105,7 @@ func (p *PostgresNativeBalanceProcessor) candidate(ctx context.Context, job Job,
 			return balanceCandidate{}, Permanent(ethrpc.ErrBALInvalid)
 		}
 	}
-	return p.fallbackBalances(ctx, job, block)
+	return p.fallbackBalances(ctx, job, block, credits)
 }
 
 func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
@@ -137,7 +138,8 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 	}
 	var c balanceCandidate
 	if job.BlockNumber > 0 && canonical {
-		c, err = p.candidate(ctx, job, bundle.Block, chain, number)
+		credits := aggregateWithdrawals(bundle.Block.Withdrawals())
+		c, err = p.candidate(ctx, job, bundle.Block, chain, number, credits)
 		if err != nil {
 			if _, terminal := errors.AsType[stageError](err); !terminal || errors.Is(err, errBalanceExact) {
 				return StageResult{}, err
@@ -151,6 +153,7 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 			}
 			c.values = c.exact
 		}
+		c.credits = credits
 	}
 	return runStageTransaction(ctx, p.db, job, func(ctx context.Context, tx pgx.Tx) (StageResult, error) {
 		if job.BlockNumber == 0 {
@@ -201,16 +204,22 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		}
 	}
 	slices.SortFunc(addresses, bytes.Compare)
-	prior, err := q.NativeBalancePrior(ctx, dbgen.NativeBalancePriorParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Generation: serving.JobGeneration, Addresses: addresses})
-	if err != nil {
-		return StageResult{}, err
-	}
 	conflict, err := q.NativeBalanceConflict(ctx, chain, number, hash)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return StageResult{}, err
 	}
 	quarantined := err == nil
 	authorized := quarantined && conflict.RepairGeneration == generation
+	// The withdrawn member rows survive quarantine. Use their durable
+	// generation to check a repair even though it has no serving pointer.
+	priorGeneration := serving.JobGeneration
+	if authorized {
+		priorGeneration = conflict.PreviousGeneration
+	}
+	prior, err := q.NativeBalancePrior(ctx, dbgen.NativeBalancePriorParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Generation: priorGeneration, Addresses: addresses})
+	if err != nil {
+		return StageResult{}, err
+	}
 	jobID, _, err := durableJobGeneration(job)
 	if err != nil {
 		return StageResult{}, err
@@ -221,7 +230,34 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 			return StageResult{}, err
 		}
 	}
+	// This includes pending reads drained after source replacement or
+	// failure. A short answer is neither a usable proof nor a repair target.
+	for address := range c.credits {
+		if c.credits.below(address, c.exact[address]) {
+			delete(c.exact, address)
+			c.incomplete = Permanent(balanceDiffFailure{errWithdrawalFloor, c.diffGeneration})
+		}
+		if c.credits.below(address, c.values[address]) {
+			delete(c.values, address)
+			c.incomplete = Permanent(balanceDiffFailure{errWithdrawalFloor, c.diffGeneration})
+		}
+	}
 	reason, disputed, retire := c.compare(serving, prior, authorized)
+	// A repair may expose a new dispute. Record it first. Otherwise
+	// finish an incomplete repair under the same lease as its RPC proofs.
+	if quarantined && reason == "" && c.incomplete == nil {
+		if !authorized {
+			c.incomplete = Permanent(errors.New("balance_quarantined"))
+		} else {
+			var late map[string]balanceProof
+			if err := json.Unmarshal(conflict.LateExact, &late); err != nil {
+				return StageResult{}, err
+			}
+			if !c.provesRepair(prior, conflict.DisputedAddresses, late) {
+				c.incomplete = Permanent(errBalanceRepairIncomplete)
+			}
+		}
+	}
 	write := dbgen.NativeBalanceWriteMembersParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Endpoint: c.endpoint}
 	if (reason != "" || c.incomplete != nil) && len(c.exact) > 0 {
 		// Even when the set fails, undisputed RPC answers prove individual
@@ -261,32 +297,6 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 			state = ResultUnavailable
 		}
 		return stageFailureResult(state, c.incomplete), nil
-	}
-	// A candidate that cannot restore the block can still contradict
-	// another exact baseline. Quarantine all new disputes before deciding
-	// whether this generation is authorized and complete enough to repair.
-	if quarantined {
-		if !authorized {
-			return StageResult{}, Permanent(errors.New("balance_quarantined"))
-		}
-		for _, raw := range conflict.DisputedAddresses {
-			address := common.BytesToAddress(raw)
-			// An omitted member can only be repaired with an independently
-			// verified unchanged balance for this specific pre-only account.
-			value, member := c.observation(address)
-			if !member && (value == "" || c.exact[address] != value) {
-				return StageResult{}, Permanent(errBalanceRepairIncomplete)
-			}
-		}
-		var late map[string]balanceProof
-		if err := json.Unmarshal(conflict.LateExact, &late); err != nil {
-			return StageResult{}, err
-		}
-		for address, proof := range late {
-			if value, _ := c.observation(common.HexToAddress(address)); value != proof.Balance {
-				return StageResult{}, Permanent(errBalanceRepairIncomplete)
-			}
-		}
 	}
 	if len(retire) > 0 {
 		// Only the authorized transaction can retire invalidated, index-only
@@ -328,6 +338,32 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		}
 	}
 	return StageResult{State: ResultComplete, Details: details}, nil
+}
+
+func (c balanceCandidate) provesRepair(prior []dbgen.NativeBalancePriorRow, disputed [][]byte, late map[string]balanceProof) bool {
+	// Membership and RPC disagreements are independent. An omitted
+	// member needs a pre-only account proved unchanged, even if it has
+	// a valid exact observation. A bare omission proves nothing.
+	for _, row := range prior {
+		if row.Member {
+			if value, _ := c.observation(common.Address(row.Address)); value == "" {
+				return false
+			}
+		}
+	}
+	for _, raw := range disputed {
+		address := common.Address(raw)
+		value, member := c.observation(address)
+		if !member && (value == "" || c.exact[address] != value) {
+			return false
+		}
+	}
+	for address, proof := range late {
+		if value, _ := c.observation(common.HexToAddress(address)); value != proof.Balance {
+			return false
+		}
+	}
+	return true
 }
 
 func writeBalanceBatch(ctx context.Context, q *dbgen.Queries, write dbgen.NativeBalanceWriteMembersParams, members []balanceMember) error {
@@ -382,12 +418,19 @@ func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior
 			matched++
 		}
 		exact, acquired := c.exact[address]
+		// A previously cached short proof must also disappear from all
+		// readers. Keep its immutable amount for conflict investigation.
+		if row.RpcExact && c.credits.below(address, row.Balance) {
+			disputed.addresses = append(disputed.addresses, row.Address)
+			delete(incoming, address)
+			continue
+		}
 		if !exists && !acquired {
 			continue
 		}
 		// Known end balances can contradict an active member or an
 		// independent proof even when another address remains unresolved.
-		if c.incomplete != nil && !row.Member && !row.RpcExact {
+		if c.incomplete != nil && (serving.JobGeneration == 0 || !row.Member) && !row.RpcExact {
 			continue
 		}
 		if row.RpcExact {
