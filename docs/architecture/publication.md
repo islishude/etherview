@@ -51,8 +51,14 @@ keep the lease and replay rules below.
   keeps coverage atomic with its source rows without holding the chain coverage
   lock while a batch replay waits for another publisher's job lock.
 
-- `published_block_stage_results` is the only readiness relation. It excludes
-  direct fixture rows, mismatched or superseded generations, active leases,
+- `published_block_stage_results` defines stage readiness. Transaction lists
+  and selector lookups use its `current_block_stage_results` branch directly
+  for fixed ABI, State Diff and proxy stages. This avoids planning the native
+  balance joins for every method lookup. Queries that can include native
+  balances must use the combined view or `effective_native_balances` because
+  the serving generation can differ from the latest attempt.
+  The current-generation branch excludes direct fixture rows,
+  mismatched or superseded generations, active leases,
   result mismatches, and `stale_canonical_skipped` audit rows. A same-hash
   reattach therefore remains explicitly incomplete until its canonical outbox
   generation is dispatched and successfully republished. Etherscan

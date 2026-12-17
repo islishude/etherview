@@ -20,7 +20,7 @@ func TestTransactionMethodProjectionUsesPublishedTransactionScopedEffectiveIdent
 		"effective.context_address",
 		"stage_version = 5",
 		"NOT EXISTS (",
-		"published_block_stage_results AS published_abi",
+		"current_block_stage_results AS published_abi",
 	} {
 		if !strings.Contains(testpgx.Statement("QueryListTransactionsWithMethod"), fragment) {
 			t.Fatalf("transaction Method projection missing %q", fragment)

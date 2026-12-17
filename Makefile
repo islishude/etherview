@@ -288,7 +288,7 @@ test-runtime-e2e-prebuilt:
 	# Both packages own multi-container production topologies. Keep package tests
 	# serial so the bounded runtime load gate does not compete with x402 Compose.
 	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
-		$(GO) test -p=1 -count=1 -v -tags=runtimee2e ./e2e/runtime ./e2e/x402local
+		$(GO) test -p=1 -count=1 -v -timeout=20m -tags=runtimee2e ./e2e/runtime ./e2e/x402local
 
 RUSTACK_IMAGE := ghcr.io/islishude/rustack:v0.0.2
 

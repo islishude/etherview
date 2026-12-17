@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -240,19 +241,23 @@ func TestABIStageIsolatesSameBlockRedelegationsByTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed, _, err := transactionReader.Transactions(ctx, "", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	methodByHash := make(map[string]string, len(listed))
-	for _, item := range listed {
-		if item.MethodSignature != nil {
-			methodByHash[item.Hash] = *item.MethodSignature
-		}
-	}
-	for index, transaction := range transactions {
-		if got := methodByHash[strings.ToLower(transaction.Hash().Hex())]; got != wantSignatures[index] {
-			t.Fatalf("transaction %d Method signature=%q, want %q", index, got, wantSignatures[index])
+	// Cross the page boundary between the two delegations in the same block.
+	for _, scope := range []string{"chain", "address"} {
+		var cursor string
+		for index, transaction := range slices.Backward(transactions) {
+			var page []gen.Transaction
+			if scope == "chain" {
+				page, cursor, err = transactionReader.Transactions(ctx, cursor, 1)
+			} else {
+				page, cursor, err = transactionReader.AddressTransactions(ctx, authority.Hex(), cursor, 1)
+			}
+			if err != nil || len(page) != 1 || page[0].Hash != transaction.Hash().Hex() ||
+				page[0].MethodSignature == nil || *page[0].MethodSignature != wantSignatures[index] {
+				t.Fatalf("%s transaction %d: want %s, got %+v, err=%v", scope, index, wantSignatures[index], page, err)
+			}
+			if index > 0 && cursor == "" {
+				t.Fatalf("%s missing cursor between delegations", scope)
+			}
 		}
 	}
 }
