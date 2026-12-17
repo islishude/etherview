@@ -1,17 +1,23 @@
 -- name: BalanceDemandLock :exec
 SELECT pg_advisory_xact_lock(hashtextextended('balance-acquisition:' || sqlc.arg(chain)::text, 0));
 
--- name: BalanceDemandDisputed :one
+-- name: BalanceDemandStatus :one
 SELECT EXISTS (
+    SELECT 1 FROM canonical_blocks
+    WHERE chain_id=sqlc.arg(chain_id)::numeric AND number=sqlc.arg(block_number)::numeric
+      AND block_hash=sqlc.arg(block_hash)::bytea
+) AS canonical, EXISTS (
     SELECT 1 FROM native_balance_conflicts
     WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
       AND block_hash=sqlc.arg(block_hash)::bytea AND disputed_addresses && sqlc.arg(addresses)::bytea[]
-);
+) AS disputed, EXISTS (
+    SELECT 1 FROM balance_acquisitions WHERE id=sqlc.arg(id)
+) AS pending;
 
 -- name: BalanceDemandExpire :exec
 DELETE FROM balance_acquisitions WHERE chain_id=sqlc.arg(chain_id)::numeric AND expires_at <= now();
 
--- name: BalanceDemandSubmit :execrows
+-- name: BalanceDemandSubmit :one
 INSERT INTO balance_acquisitions (chain_id,block_number,block_hash,addresses,expires_at)
 SELECT sqlc.arg(chain_id)::numeric, sqlc.arg(block_number)::numeric, sqlc.arg(block_hash)::bytea,
        sqlc.arg(addresses)::bytea, now()+interval '2 minutes'
@@ -19,7 +25,8 @@ WHERE (SELECT count(*) FROM balance_acquisitions WHERE chain_id=sqlc.arg(chain_i
    OR EXISTS (SELECT 1 FROM balance_acquisitions WHERE chain_id=sqlc.arg(chain_id)::numeric
        AND block_hash=sqlc.arg(block_hash) AND batch_digest=sha256(sqlc.arg(addresses)::bytea))
 ON CONFLICT (chain_id,block_hash,batch_digest) DO UPDATE SET expires_at=balance_acquisitions.expires_at
-WHERE balance_acquisitions.addresses=EXCLUDED.addresses AND balance_acquisitions.block_number=EXCLUDED.block_number;
+WHERE balance_acquisitions.addresses=EXCLUDED.addresses AND balance_acquisitions.block_number=EXCLUDED.block_number
+RETURNING id;
 
 -- name: BalanceDemandClaim :one
 WITH next AS (

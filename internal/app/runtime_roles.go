@@ -21,9 +21,13 @@ func needsRPC(roles map[components.Role]bool) bool {
 	return roles[components.RoleSync]
 }
 
+func traceWorkersEnabled(features config.FeatureConfig) bool {
+	return features.Trace || features.StateDiff
+}
+
 func roleUsesNATSWake(role components.Role, cfg config.Config) bool {
 	return role == components.RoleVerification && cfg.Features.Verification || role == components.RoleAPI || role == components.RoleSync || role == components.RoleEnrich ||
-		role == components.RoleTrace && (cfg.Features.Trace || cfg.Features.StateDiff)
+		role == components.RoleTrace && traceWorkersEnabled(cfg.Features)
 }
 
 func rolesUseNATSWake(roles []components.Role, cfg config.Config) bool {

@@ -48,7 +48,7 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 	if err := componentRegistry.Register(components.RoleSync, "06-rpc-recovery", func() (components.Service, error) { return rpcBuild.Recovery, nil }); err != nil {
 		return err
 	}
-	if cfg.Features.Trace || cfg.Features.StateDiff {
+	if traceWorkersEnabled(cfg.Features) {
 		if err := componentRegistry.Register(components.RoleSync, "16-trace-inputs", func() (components.Service, error) {
 			return &enrich.TraceInputCollector{DB: db, Pool: rpcBuild.Pool, ChainID: assembly.chainID,
 				Trace: cfg.Features.Trace, StateDiff: cfg.Features.StateDiff,

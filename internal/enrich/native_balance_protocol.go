@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -37,7 +38,7 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 		return balanceCandidate{}, Permanent(err)
 	}
 	height := dbaccess.NumericFromUint64(job.BlockNumber)
-	c := balanceCandidate{source: "protocol_only", values: make(map[common.Address]string), exact: make(map[common.Address]bool)}
+	c := balanceCandidate{source: "protocol_only", values: make(map[common.Address]string)}
 	if txs := block.Transactions(); len(txs) != 0 {
 		opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 		err := dbaccess.WithTransactionOptions(ctx, p.db, opts, func(q *dbgen.Queries) error {
@@ -71,28 +72,34 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 	if err != nil {
 		return balanceCandidate{}, err
 	}
-	if len(needed) == 0 {
-		return c, nil
-	}
+	return p.balanceExactInputs(ctx, job, chain, height, c, needed)
+}
 
-	// Use only undisputed exact observations at this hash. A calculated
-	// transaction + withdrawal result is compared to any independent RPC
-	// evidence by the publisher before either becomes visible.
-	addresses := make([][]byte, 0, len(needed))
-	for address := range needed {
-		addresses = append(addresses, address.Bytes())
-	}
-	slices.SortFunc(addresses, bytes.Compare)
-	rows, err := q.BalanceProtocolExact(ctx, dbgen.BalanceProtocolExactParams{ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:], Addresses: addresses})
+// A replacement State Diff or a BAL recovered after same-hash Core refresh
+// can make a pending exact read unnecessary for computation. It still supplies
+// independent evidence, even when every balance is now computable.
+func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context, job Job, chain, height pgtype.Numeric, c balanceCandidate, needed map[common.Address]bool) (balanceCandidate, error) {
+	q := dbgen.New(p.db)
+	consumer := job.Stage.String() + "/" + strconv.FormatUint(job.Generation, 10)
+	submitted, err := q.BalanceSubmittedInputs(ctx, dbgen.BalanceSubmittedInputsParams{
+		ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:], Consumer: consumer})
 	if err != nil {
 		return balanceCandidate{}, err
 	}
-	consumer := job.Stage.String() + "/" + strconv.FormatUint(job.Generation, 10)
-	if len(rows) > 0 {
-		// A previously submitted exact read must finish and be compared under
-		// the publication lock even if a concurrent demand just filled the cache.
-		submitted, err := q.BalanceSubmittedInputs(ctx, dbgen.BalanceSubmittedInputsParams{
-			ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:], Consumer: consumer})
+	requests := make(map[common.Address]bool, len(submitted))
+	for _, encoded := range submitted {
+		var request chaininput.Request
+		if json.Unmarshal(encoded, &request) != nil || request.Kind != "balance" {
+			return balanceCandidate{}, Permanent(chaininput.ErrInvalid)
+		}
+		requests[request.Address] = true
+	}
+	if len(needed) > 0 {
+		addresses := make([][]byte, 0, len(needed))
+		for address := range needed {
+			addresses = append(addresses, address.Bytes())
+		}
+		rows, err := q.BalanceProtocolExact(ctx, dbgen.BalanceProtocolExactParams{ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:], Addresses: addresses})
 		if err != nil {
 			return balanceCandidate{}, err
 		}
@@ -101,16 +108,10 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 			c.values[addr] = row.Balance
 			delete(needed, addr)
 		}
-		for _, encoded := range submitted {
-			var request chaininput.Request
-			if json.Unmarshal(encoded, &request) != nil || request.Kind != "balance" {
-				return balanceCandidate{}, Permanent(chaininput.ErrInvalid)
-			}
-			needed[request.Address] = true
-		}
-		if len(needed) == 0 {
-			return c, nil
-		}
+		maps.Copy(requests, needed)
+	}
+	if len(requests) == 0 {
+		return c, nil
 	}
 	id, err := publicationIdentity(job.publication.lease)
 	if err != nil {
@@ -124,33 +125,43 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 		return balanceCandidate{}, err
 	}
 	selector := rpc.BlockNumberOrHashWithHash(job.BlockHash, true)
+	c.exact = make(map[common.Address]string, len(requests))
 	var pending pendingInputs
-	for _, raw := range addresses {
-		address := common.BytesToAddress(raw)
-		if !needed[address] {
-			continue
-		}
+	for _, address := range slices.SortedFunc(maps.Keys(requests), common.Address.Cmp) {
 		var quantity hexutil.Big
 		err := session.CallContext(ctx, &quantity, "eth_getBalance", address, selector)
 		switch {
 		case pending.deferPending(err):
 			continue
 		case errors.Is(err, chaininput.ErrUnavailable) || ethrpc.IsExactStateUnavailable(err):
-			return balanceCandidate{}, Unavailable(errBalanceExact)
+			c.missingExact = true
+			continue
 		case errors.Is(err, chaininput.ErrInvalid):
 			return balanceCandidate{}, Permanent(err)
 		case err != nil:
 			return balanceCandidate{}, err
 		}
-		c.values[address] = quantity.ToInt().String()
-		c.exact[address] = true
+		c.exact[address] = quantity.ToInt().String()
+		if needed[address] {
+			c.values[address] = c.exact[address]
+		}
 	}
 	if pending.err != nil {
 		return balanceCandidate{}, pending.err
 	}
+	if len(c.exact) == 0 {
+		return balanceCandidate{}, Unavailable(errBalanceExact)
+	}
 	c.endpoint, err = session.Endpoint(ctx)
 	return c, err
 }
+
+// Keep the rejected generation across the gap between the read snapshot
+// and terminal publication. A correction may commit during that gap.
+type invalidBalanceDiff struct{ generation int64 }
+
+func (invalidBalanceDiff) Error() string { return errBalanceDiffInvalid.Error() }
+func (invalidBalanceDiff) Unwrap() error { return errBalanceDiffInvalid }
 
 func (p *PostgresNativeBalanceProcessor) balanceStateDiff(ctx context.Context, q *dbgen.Queries, job Job, chain, height pgtype.Numeric, txs types.Transactions, c *balanceCandidate) error {
 	job.Stage = StateDiffStage
@@ -172,7 +183,7 @@ func (p *PostgresNativeBalanceProcessor) balanceStateDiff(ctx context.Context, q
 	case d.State != string(ResultComplete):
 		return Unavailable(errors.New("native_balance_state_diff_unavailable"))
 	case d.Outcome != "complete" || d.Transactions != strconv.Itoa(len(txs)):
-		return Permanent(errBalanceDiffInvalid)
+		return Permanent(invalidBalanceDiff{d.CompletedGeneration})
 	}
 	// The producer verifies every transaction result before publishing.
 	// Unchanged transactions legitimately have no rows in this projection.
@@ -186,8 +197,11 @@ func (p *PostgresNativeBalanceProcessor) balanceStateDiff(ctx context.Context, q
 	if len(rows) > limit {
 		return Permanent(ErrStateDiffLimit)
 	}
-	c.source, c.diffJobID, c.diffGeneration = "state_diff", d.ID, d.CompletedGeneration
-	return projectBalanceChanges(txs, rows, c.values)
+	c.source, c.diffJobID, c.diffGeneration = StateDiffStage.Name, d.ID, d.CompletedGeneration
+	if err := projectBalanceChanges(txs, rows, c.values); err != nil {
+		return Permanent(invalidBalanceDiff{d.CompletedGeneration})
+	}
+	return nil
 }
 
 func projectBalanceChanges(txs types.Transactions, rows []dbgen.BalanceTransactionChangesRow, values map[common.Address]string) error {

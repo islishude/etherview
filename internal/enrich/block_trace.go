@@ -3,6 +3,7 @@ package enrich
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,11 +19,9 @@ var (
 )
 
 type blockTraceResultWire struct {
-	TxHash    *common.Hash
-	Result    json.RawMessage
-	Error     string
-	hasResult bool
-	hasError  bool
+	TxHash *common.Hash    `json:"txHash"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
 }
 
 type blockTraceResult struct {
@@ -39,7 +38,7 @@ func decodeBlockTraceResults(raw json.RawMessage, expected []common.Hash) ([]blo
 		return nil, errors.New("block trace response is null")
 	}
 	var wires []blockTraceResultWire
-	if err := json.Unmarshal(trimmed, &wires); err != nil || wires == nil {
+	if err := jsonv2.Unmarshal(trimmed, &wires, jsonv2.RejectUnknownMembers(true)); err != nil || wires == nil {
 		return nil, errors.New("block trace response is malformed")
 	}
 	if len(wires) != len(expected) {
@@ -57,50 +56,23 @@ func decodeBlockTraceResults(raw json.RawMessage, expected []common.Hash) ([]blo
 			return nil, fmt.Errorf("block trace transaction %d hash does not match canonical inclusion", index)
 		}
 		result := bytes.TrimSpace(wire.Result)
-		if wire.hasResult == wire.hasError {
+		if (wire.Result == nil) == (wire.Error == nil) {
 			return nil, fmt.Errorf("block trace transaction %d must contain exactly one of result or error", index)
 		}
-		if wire.hasError {
-			if wire.Error == "" {
+		if wire.Error != nil {
+			var message string
+			if json.Unmarshal(wire.Error, &message) != nil || message == "" {
 				return nil, fmt.Errorf("block trace transaction %d has an empty error", index)
 			}
-			results[index].err = classifyBlockTraceItemError(wire.Error)
+			results[index].err = classifyBlockTraceItemError(message)
 			continue
 		}
 		if len(result) == 0 || bytes.Equal(result, []byte("null")) {
 			return nil, fmt.Errorf("block trace transaction %d has a null result", index)
 		}
-		results[index].result = append(json.RawMessage(nil), result...)
+		results[index].result = result
 	}
 	return results, nil
-}
-
-func (wire *blockTraceResultWire) UnmarshalJSON(raw []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	if encoded, exists := fields["txHash"]; exists && !bytes.Equal(bytes.TrimSpace(encoded), []byte("null")) {
-		var hash common.Hash
-		if err := json.Unmarshal(encoded, &hash); err != nil {
-			return err
-		}
-		wire.TxHash = &hash
-	}
-	if encoded, exists := fields["result"]; exists {
-		wire.hasResult = true
-		wire.Result = append(json.RawMessage(nil), encoded...)
-	}
-	if encoded, exists := fields["error"]; exists {
-		wire.hasError = true
-		if bytes.Equal(bytes.TrimSpace(encoded), []byte("null")) {
-			return errors.New("block trace item error is null")
-		}
-		if err := json.Unmarshal(encoded, &wire.Error); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func classifyBlockTraceItemError(message string) error {

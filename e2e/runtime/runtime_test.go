@@ -1737,6 +1737,7 @@ type receiptProxy struct {
 	blockTraceCalls   atomic.Uint64
 	transactionTraces atomic.Uint64
 	ensOffline        atomic.Bool
+	rejectStateDiff   atomic.Bool
 }
 
 func startReceiptProxy(t *testing.T, upstream string) *receiptProxy {
@@ -1810,6 +1811,18 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 	switch requestMethod {
 	case "debug_traceBlockByHash":
 		p.blockTraceCalls.Add(1)
+		if p.rejectStateDiff.Load() && bytes.Contains(body, []byte(`"prestateTracer"`)) {
+			var call struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if err := json.Unmarshal(body, &call); err != nil {
+				http.Error(writer, "invalid request", http.StatusBadRequest)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(writer, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"prestate unavailable"}}`, call.ID)
+			return
+		}
 	case "debug_traceTransaction":
 		p.transactionTraces.Add(1)
 	}

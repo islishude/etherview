@@ -250,9 +250,17 @@ etherview reindex --config /etc/etherview/config.yaml \
 
 Completion here means the maintenance request scheduled work. Check
 `gap_ranges` and `indexed_through` again after processing. If the required
-State Diff failed, restore the provider and run the following for the
-affected blocks. This starts a new State Diff generation, reacquires its
-primary input and pins any required full prestate to that same endpoint.
+State Diff failed, restore a trace endpoint that supports `prestateTracer`
+in diff mode at the affected heights. If the startup probe marked State Diff
+unavailable on that endpoint, restart each Sync process (or the combined
+`serve --roles=all` process) after restoring the provider. Sync skips endpoints
+with that capability marked unavailable. Automatic recovery retries transient
+connection failures and does not refresh this capability on an already
+verified endpoint.
+
+Then run the following for the affected blocks. This starts a new State Diff
+generation, reacquires its primary input and pins any required full prestate
+to that same endpoint.
 A subsequent complete publication wakes missing balance work. Missing-only
 repair never forces a terminal upstream replay.
 
@@ -263,16 +271,25 @@ etherview reindex --config /etc/etherview/config.yaml \
 ```
 
 For a specific block compare attempts and effective proof on the writer.
+Set the chain ID and height in the final line. Check `conflict` even when
+the job or serving generation is null. Two exact reads can disagree before
+the first publication.
 
 ```sql
-SELECT j.requested_generation, j.status, j.last_error, j.result->'details' AS attempt,
+SELECT '0x'||encode(c.block_hash,'hex') AS canonical_hash, j.id AS job_id,
+       j.requested_generation, j.status, j.last_error, j.result->'details' AS attempt,
        p.job_generation AS serving_generation, p.details->>'source' AS source,
-       x.reason AS conflict
-FROM durable_jobs j
-LEFT JOIN effective_native_balances p ON p.durable_job_id=j.id
-LEFT JOIN native_balance_conflicts x ON x.job_id=j.id
-WHERE j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
-  AND j.chain_id=1 AND j.payload->>'block_number'='12000000';
+       x.reason AS conflict, x.job_id AS conflict_job_id, x.repair_generation
+FROM canonical_blocks c
+LEFT JOIN durable_jobs j ON j.chain_id=c.chain_id
+  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
+  AND j.payload->>'block_number'=c.number::text
+  AND j.payload->>'block_hash'='0x'||encode(c.block_hash,'hex')
+LEFT JOIN effective_native_balances p ON p.chain_id=c.chain_id
+  AND p.block_number=c.number AND p.block_hash=c.block_hash
+LEFT JOIN native_balance_conflicts x ON x.chain_id=c.chain_id
+  AND x.block_number=c.number AND x.block_hash=c.block_hash
+WHERE c.chain_id=1 AND c.number=12000000;
 ```
 
 Ordinary refresh keeps a valid generation available. State Diff withdrawal

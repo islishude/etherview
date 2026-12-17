@@ -486,8 +486,9 @@ func TestSyncBalanceDemandReplay(t *testing.T) {
 		go func() { _, err := demand.Read(ctx, ref, addresses); errs <- err }()
 	}
 	for range 2 {
-		if err := <-errs; err == nil {
-			t.Fatal("missing acquisition reported success")
+		var unavailable state.CapabilityError
+		if err := <-errs; !errors.As(err, &unavailable) || unavailable.Code != "endpoint_unavailable" {
+			t.Fatalf("timed out balance demand: %v", err)
 		}
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM balance_acquisitions`, 1)
@@ -761,10 +762,11 @@ func TestNativeBalanceFencedRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finish := dbgen.BALDemandFinishParams{ChainID: chain, BlockHash: first.BlockHash, BlockNumber: first.BlockNumber, Attempts: first.Attempts, Generation: first.Generation, Code: "ready", Observations: member(address, 42)}
+	finish := dbgen.BALDemandFinishParams{ChainID: chain, BlockHash: first.BlockHash, BlockNumber: first.BlockNumber, ClaimToken: first.ClaimToken, Attempts: first.Attempts, Generation: first.Generation, Code: "ready", Observations: member(address, 42)}
 	if n, err := q.BALDemandFinish(ctx, finish); err != nil || n != 0 {
 		t.Fatalf("old attempt affected %d rows: %v", n, err)
 	}
+	finish.ClaimToken = second.ClaimToken
 	finish.Attempts = second.Attempts
 	finish.Generation--
 	if n, err := q.BALDemandFinish(ctx, finish); err != nil || n != 0 {

@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -36,7 +37,7 @@ func finishBalancePublication(ctx context.Context, q *dbgen.Queries, job Job, re
 	}
 	number := dbaccess.NumericFromUint64(job.BlockNumber)
 	switch {
-	case state == string(ResultComplete) && result.Details["outcome"] == "indexed":
+	case state == string(ResultComplete) && result.Details["outcome"] == balanceOutcomeIndexed:
 		rows, err := q.NativeBalanceInstall(ctx, id.jobID, id.generation)
 		if err != nil {
 			return err
@@ -44,9 +45,13 @@ func finishBalancePublication(ctx context.Context, q *dbgen.Queries, job Job, re
 		if rows != 1 {
 			return ErrStagePublicationConflict
 		}
-	case state == string(ResultFailed) && result.Details["outcome"] == "integrity_conflict":
+	case state == string(ResultFailed) && result.Details["outcome"] == balanceOutcomeConflict:
+		late, err := json.Marshal(result.balanceDisputes.lateExact)
+		if err != nil {
+			return err
+		}
 		if err := q.NativeBalanceQuarantine(ctx, dbgen.NativeBalanceQuarantineParams{ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:],
-			JobID: &id.jobID, Generation: &id.generation, Reason: result.Details["reason"], DisputedAddresses: result.balanceDisputes}); err != nil {
+			JobID: &id.jobID, Generation: &id.generation, Reason: result.Details["reason"], DisputedAddresses: result.balanceDisputes.addresses, LateExact: late}); err != nil {
 			return err
 		}
 	}
@@ -60,6 +65,12 @@ func withdrawBalanceDependency(ctx context.Context, tx pgx.Tx, source Job) error
 	}
 	id, next, err := durableJobGeneration(source)
 	if err != nil {
+		return err
+	}
+	// Maintenance takes the balance fence before the canonical row, and
+	// late exact writers take the canonical row before the serving pointer.
+	// Never hold the pointer while waiting for the balance fence.
+	if err := lockBalancePeer(ctx, tx, source, NativeBalanceStage); err != nil {
 		return err
 	}
 	count, err := dbgen.New(tx).NativeBalanceInvalidateDiff(ctx, dbgen.NativeBalanceInvalidateDiffParams{ChainID: chain, BlockNumber: dbaccess.NumericFromUint64(source.BlockNumber), BlockHash: source.BlockHash[:], JobID: &id, NextGeneration: &next})

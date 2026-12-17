@@ -15,6 +15,7 @@ ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET
     observations=CASE WHEN EXCLUDED.generation=b.generation THEN b.observations END,
     attempts=CASE WHEN EXCLUDED.generation>b.generation THEN 0 ELSE b.attempts END,
     endpoint=CASE WHEN EXCLUDED.generation>b.generation THEN '' ELSE b.endpoint END,
+    claim_token=CASE WHEN EXCLUDED.generation=b.generation THEN b.claim_token END,
     lease_until=CASE WHEN EXCLUDED.generation>b.generation THEN '-infinity' ELSE b.lease_until END,
     generation=EXCLUDED.generation
 WHERE b.generation<=EXCLUDED.generation
@@ -26,11 +27,12 @@ WITH candidate AS (
   WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.code='pending' AND b.lease_until<=clock_timestamp()
   ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-UPDATE bal_acquisitions b SET attempts=b.attempts+1,lease_until=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
+-- Core refresh can recreate the same generation and attempt at this hash.
+UPDATE bal_acquisitions b SET claim_token=gen_random_uuid(),attempts=b.attempts+1,lease_until=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
 FROM candidate c WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.block_number=c.block_number AND b.block_hash=c.block_hash
-RETURNING b.block_number,b.block_hash,b.attempts,b.generation;
+RETURNING b.block_number,b.block_hash,b.attempts,b.generation,b.claim_token;
 
 -- name: BALDemandFinish :execrows
-UPDATE bal_acquisitions SET observations=sqlc.narg(observations),code=sqlc.arg(code),endpoint=sqlc.arg(endpoint),lease_until='-infinity'
+UPDATE bal_acquisitions SET claim_token=NULL,observations=sqlc.narg(observations),code=sqlc.arg(code),endpoint=sqlc.arg(endpoint),lease_until='-infinity'
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)
-  AND code='pending' AND attempts=sqlc.arg(attempts) AND generation=sqlc.arg(generation) AND lease_until>clock_timestamp();
+  AND code='pending' AND claim_token=sqlc.arg(claim_token) AND attempts=sqlc.arg(attempts) AND generation=sqlc.arg(generation) AND lease_until>clock_timestamp();

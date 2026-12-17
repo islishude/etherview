@@ -57,14 +57,15 @@ type Querier interface {
 	AuthWriteRotateStatement1(ctx context.Context, arg AuthWriteRotateStatement1Params) error
 	AuthWriteRotateStatement2(ctx context.Context, prefix string, revokedAt pgtype.Timestamptz) (int64, error)
 	AwaitENSStateInputs(ctx context.Context, iD int64, leaseToken pgtype.UUID) (int64, error)
+	// Core refresh can recreate the same generation and attempt at this hash.
 	BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BALDemandClaimRow, error)
 	BALDemandFinish(ctx context.Context, arg BALDemandFinishParams) (int64, error)
 	BALDemandSubmit(ctx context.Context, arg BALDemandSubmitParams) (BALDemandSubmitRow, error)
 	BalanceDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BalanceDemandClaimRow, error)
-	BalanceDemandDisputed(ctx context.Context, arg BalanceDemandDisputedParams) (bool, error)
 	BalanceDemandExpire(ctx context.Context, chainID pgtype.Numeric) error
 	BalanceDemandFinish(ctx context.Context, iD int64, generation int64) (int64, error)
 	BalanceDemandLock(ctx context.Context, chain string) error
+	BalanceDemandStatus(ctx context.Context, arg BalanceDemandStatusParams) (BalanceDemandStatusRow, error)
 	BalanceDemandSubmit(ctx context.Context, arg BalanceDemandSubmitParams) (int64, error)
 	BalanceProtocolExact(ctx context.Context, arg BalanceProtocolExactParams) ([]BalanceProtocolExactRow, error)
 	BalanceStateDiffDependency(ctx context.Context, arg BalanceStateDiffDependencyParams) (BalanceStateDiffDependencyRow, error)

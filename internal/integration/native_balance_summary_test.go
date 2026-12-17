@@ -5,6 +5,7 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func (s *exactBalanceRPC) GetTransactionCount(_ context.Context, _ common.Address, ref rpc.BlockNumberOrHash) (hexutil.Uint64, error) {
@@ -28,9 +30,8 @@ func (s *exactBalanceRPC) GetTransactionCount(_ context.Context, _ common.Addres
 	return 7, nil
 }
 
-// A summary acquired before a disagreement must stop serving its balance
-// even when neither the tip nor the cache entry has changed.
-func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
+func balanceWaiterBlock(t *testing.T) (*pgxpool.Pool, *store.PostgresRepository, chainbundle.Bundle) {
+	t.Helper()
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
 	repo, err := store.NewPostgresRepository(db)
@@ -44,7 +45,7 @@ func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, other, indexed := testAddress(70), testAddress(71), testAddress(72)
+	address := testAddress(70)
 	block, err := newIntegrationBundle(integrationBundleOptions{Number: 1, ParentHash: genesis.Block.Hash(), Amsterdam: true, Transactions: []integrationTransactionOptions{{To: &address}}})
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +54,15 @@ func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	return db, repo, block
+}
+
+// A summary acquired before a disagreement must stop serving its balance
+// even when neither the tip nor the cache entry has changed.
+func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
+	db, repo, block := balanceWaiterBlock(t)
+	ctx := t.Context()
+	address, other, indexed := testAddress(70), testAddress(71), testAddress(72)
 	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +151,122 @@ func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
 	check(indexed)
 	stop()
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE address=$1 AND rpc_exact AND acquisition_endpoint='state'`, 1, indexed.Bytes())
+}
+
+type blockedBalanceRPC struct {
+	*exactBalanceRPC
+	started chan common.Address
+	release chan struct{}
+}
+
+func (s *blockedBalanceRPC) GetBalance(ctx context.Context, address common.Address, ref rpc.BlockNumberOrHash) (hexutil.Uint64, error) {
+	value, err := s.exactBalanceRPC.GetBalance(ctx, address, ref)
+	if err != nil {
+		return 0, err
+	}
+	select {
+	case s.started <- address:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	select {
+	case <-s.release:
+		if address == testAddress(70) {
+			return 7, nil
+		}
+		return value, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+type balanceReply struct {
+	values []string
+	err    error
+}
+
+// Hold Sync's first exact read until the competing transaction has committed.
+func blockedBalanceRead(t *testing.T, cache state.PostgresNativeBalances, hash common.Hash, addresses []string) (*blockedBalanceRPC, <-chan balanceReply) {
+	t.Helper()
+	node := &blockedBalanceRPC{exactBalanceRPC: &exactBalanceRPC{hash: hash}, started: make(chan common.Address, len(addresses)), release: make(chan struct{})}
+	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "state", Client: newIntegrationRPCClient(t, "eth", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSummaryCollector(t, &state.BalanceCollector{Store: cache, Pool: pool, Timeout: 5 * time.Second})
+	api := &state.Reader{Canonical: state.PostgresCanonicalSource{DB: cache.DB, ChainID: "1"}, BalanceDemand: &state.BalanceDemand{Store: cache, Timeout: 5 * time.Second}}
+	reply := make(chan balanceReply, 1)
+	go func() {
+		values, err := api.NativeBalances(t.Context(), addresses)
+		reply <- balanceReply{values, err}
+	}()
+	select {
+	case address := <-node.started:
+		if address != testAddress(71) {
+			t.Fatalf("wrong first miss %s", address)
+		}
+	case result := <-reply:
+		t.Fatalf("returned before acquisition: %+v", result)
+	case <-time.After(5 * time.Second):
+		t.Fatal("exact read never started")
+	}
+	return node, reply
+}
+
+func TestNativeBalanceWaiterConflict(t *testing.T) {
+	db, _, block := balanceWaiterBlock(t)
+	ctx := t.Context()
+	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+	ref := state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}
+	address := testAddress(71)
+	node, reply := blockedBalanceRead(t, cache, ref.Hash, []string{address.Hex()})
+	if err := cache.Save(ctx, ref, map[common.Address]string{address: "7"}); err != nil {
+		t.Fatal(err)
+	}
+	// Give the original waiter multiple polls with a complete competing hit.
+	select {
+	case result := <-reply:
+		t.Fatalf("returned competing fill while Sync still claimed the demand: %+v", result)
+	case <-time.After(350 * time.Millisecond):
+	}
+	close(node.release)
+	got := <-reply
+	var unavailable state.CapabilityError
+	if len(got.values) != 0 || !errors.As(got.err, &unavailable) || unavailable.Code != "balance_integrity_conflict" {
+		t.Fatalf("original waiter: %+v", got)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE disputed_addresses=ARRAY[$1::bytea]`, 1, address.Bytes())
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM balance_acquisitions`, 0)
+}
+
+func TestNativeBalanceWaiterNewMiss(t *testing.T) {
+	db, repo, block := balanceWaiterBlock(t)
+	ctx := t.Context()
+	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+	indexed, missing := testAddress(70), testAddress(71)
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := balanceTestWorker(t, db, queue, false)
+	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "initial")
+	processOne(t, ctx, worker)
+	projection := append(indexed.Bytes(), common.LeftPadBytes([]byte{7}, 32)...)
+	execFixture(t, ctx, db, `UPDATE bal_acquisitions SET code='ready',observations=$1 WHERE block_number=1`, projection)
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+	processOne(t, ctx, worker)
+	node, reply := blockedBalanceRead(t, cache, block.Block.Hash(), []string{indexed.Hex(), missing.Hex(), indexed.Hex(), missing.Hex()})
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM balance_acquisitions WHERE addresses=$1`, 1, missing.Bytes())
+	if err := repo.RefreshCanonical(ctx, "1", block, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	close(node.release)
+	got := <-reply
+	if got.err != nil || !slices.Equal(got.values, []string{"7", "42", "7", "42"}) || node.calls.Load() != 2 {
+		t.Fatalf("batch after same-hash withdrawal: %+v calls=%d", got, node.calls.Load())
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE rpc_exact AND acquisition_endpoint='state'`, 2)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM balance_acquisitions`, 0)
 }
 
 // Seed the competing observation after Sync checked for a local hit but

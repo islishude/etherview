@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +85,7 @@ type StageResult struct {
 	Details         map[string]string `json:"details,omitempty"`
 	Error           string            `json:"error,omitempty"`
 	publication     stagePublicationOutcome
-	balanceDisputes [][]byte
+	balanceDisputes balanceDisputes
 	diagnostic      StageDiagnostic
 }
 
@@ -606,6 +607,9 @@ func isKnownDerivedStage(stage StageID) bool {
 
 func (worker *Worker) finishError(ctx context.Context, lease Lease, state ResultState, cause error) error {
 	result := StageResult{State: state, Error: cause.Error()}
+	if rejected, ok := errors.AsType[invalidBalanceDiff](cause); ok {
+		result.Details = map[string]string{"state_diff_generation": strconv.FormatInt(rejected.generation, 10)}
+	}
 	if err := worker.queue.Finish(ctx, lease, result); err != nil {
 		return fmt.Errorf("finish enrichment job: %w", err)
 	}

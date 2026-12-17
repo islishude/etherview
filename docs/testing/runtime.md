@@ -107,7 +107,13 @@
   should continue to use `make test-runtime-e2e`, which rebuilds the current
   working tree first.
   `TestProductionTraceAndStateDiffModes` runs each layout with all four
-  Trace/State Diff configurations. The ordinary Anvil fixture verifies
+  Trace/State Diff configurations. It also rejects the prestate tracer
+  while call trees remain available. After restoring the provider and
+  restarting, the test reindexes only State Diff and checks automatic
+  balance recovery at the missing height. The split Trace process then
+  runs with a one-hour fallback poll. Two new empty blocks must publish
+  through NATS job hints within 30 seconds.
+  The ordinary Anvil fixture verifies
   both historical selectors during an RPC outage and rejects a detached
   hash. Its funded addresses have a post-Genesis setup, so independent
   comparisons begin at block 1. [Reth Preview](chain-data.md#amsterdam-acceptance)

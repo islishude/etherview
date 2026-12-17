@@ -2,6 +2,7 @@ package ethrpc
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"math"
 	"math/big"
 
@@ -36,7 +37,7 @@ type balJSONAccount struct {
 
 func encodeBALJSON(raw json.RawMessage) ([]byte, error) {
 	var accounts []balJSONAccount
-	if json.Unmarshal(raw, &accounts) != nil || accounts == nil {
+	if jsonv2.Unmarshal(raw, &accounts, jsonv2.RejectUnknownMembers(true)) != nil || accounts == nil {
 		return nil, ErrBALInvalid
 	}
 	encoded := make([]any, 0, len(accounts))

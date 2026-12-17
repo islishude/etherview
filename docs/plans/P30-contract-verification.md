@@ -228,13 +228,23 @@ and `go test -race ./internal/app ./internal/adminstore ./internal/maintenance .
   `TestNativeBalanceFencedRefresh` checked automatic wake-up, failed attempts
   and the distinct earlier serving generation. The production CLI exercised
   refresh failure during continuous historical reads in both layouts.
+  `TestNativeBalanceCorrectedDiff` rejected a discontinuous 1→2, 3→4
+  sequence without retrying the same publication. Correcting only State
+  Diff to 1→2, 2→4 woke balance generation 2 and published 4 Wei.
+  `TestProductionTraceAndStateDiffModes` recovered a capability outage
+  in both layouts through provider restoration, restart and upstream CLI
+  reindex. The runbook query was executed against PostgreSQL 19 at height
+  1 before and after a reorg. It returned one canonical row for a serving
+  job, a dispute without a job and the same dispute after enqueue. The
+  orphaned job at the same height never appeared.
 - F10. `TestNativeBalanceSyncConflictCount` measured one committed event for
   a batch with new disputes and none for a duplicate. The original waiter
-  and later reads reported conflict. The history, publication and snapshot
+  and later reads reported conflict. `TestNativeBalanceWaiterConflict`
+  forced a competing cache fill before Sync returned the conflicting value. The history, publication and snapshot
   tests compared all six metric types and observed outcomes, including
   retained gauges. Unit tests cover bounded labels and redacted logs.
 
-**P30-T161 / M7.** `make IMAGE=etherview:nbfix-revalidation test-preview-metadata`
+**P30-T161 / M7.** `make IMAGE=etherview:nb287-offline test-preview-metadata`
 passed `TestPreviewBalanceHistory` and the Lighthouse/Kubo Preview smoke.
 The [offline comparison](../reviews/native-balance-offline.json) retains
 the production image digest, chain 48815, Genesis and all canonical hashes,
@@ -245,8 +255,8 @@ The two independent `eth_getBalance` reference captures agreed on all
 
 | Layout    | Heights | BAL / State Diff / protocol only | Offline matches | Replacement / failed refresh reads | Execution RPC attempts | Committed writes |
 | --------- | ------- | -------------------------------- | --------------- | ---------------------------------- | ---------------------- | ---------------- |
-| Split     | 0–7     | 3 / 2 / 2                        | 96/96           | 56 / 56                            | 0                      | 0                |
-| All roles | 0–7     | 3 / 2 / 2                        | 96/96           | 40 / 48                            | 0                      | 0                |
+| Split     | 0–7     | 3 / 2 / 2                        | 96/96           | 40 / 40                            | 0                      | 0                |
+| All roles | 0–7     | 3 / 2 / 2                        | 96/96           | 64 / 64                            | 0                      | 0                |
 
 At 1 and 4 an internal transfer and return changed a contract balance
 from 17 to 0 and back to 17 Wei. A reverted transaction consumed gas.
@@ -267,7 +277,7 @@ retirements. No request submitted work. The target emits
 `{distributed,monolith}-balance-{oracle,responses,offline}.json` in its
 diagnostics. The linked comparison groups those six reports by block.
 
-`make IMAGE=etherview:nbfix-runtime test-runtime-e2e` passed with both
+`make IMAGE=etherview:nb287-runtime test-runtime-e2e` passed with both
 Anvil layouts, the Trace and State Diff matrix and both x402 layouts.
 `TestProductionComposeRuntimeE2E` compared both selectors with execution
 paused, rejected the detached hash and recovered after database and process

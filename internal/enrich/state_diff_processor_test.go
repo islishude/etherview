@@ -129,6 +129,13 @@ func TestDecodeTransactionPrestateRejectsMalformedUnrelatedEvidence(t *testing.T
 	}
 }
 
+func TestCompletePrestateRejectsAmbiguousAccount(t *testing.T) {
+	raw := json.RawMessage(`{"0x0000000000000000000000000000000000000001":{"code":"0x1234","Code":"0x"}}`)
+	if _, _, err := decodeTransactionPrestate(raw, DefaultStateDiffLimits()); err == nil {
+		t.Fatal("aliased code fields could change execution evidence")
+	}
+}
+
 func TestStateDiffRPCProcessorRejectsBlockPayloadOverLimit(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "state-block-limit", Stage: StateDiffStage, ChainID: "1", BlockHash: uintWord(540), BlockNumber: 540}
@@ -645,6 +652,13 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 		)},
 		{name: "duplicate balance", raw: json.RawMessage(
 			`{"pre":{},"post":{"` + address + `":{"balance":"0x1","balance":"0x2"}}}`,
+		)},
+		{name: "aliased post", raw: json.RawMessage(`{"pre":{},"post":{},"Post":{}}`)},
+		{name: "aliased balance", raw: json.RawMessage(
+			`{"pre":{},"post":{"` + address + `":{"balance":"0x1","Balance":"0x2"}}}`,
+		)},
+		{name: "aliased address", raw: json.RawMessage(
+			`{"pre":{},"post":{"0x000000000000000000000000000000000000000a":{},"0x000000000000000000000000000000000000000A":{}}}`,
 		)},
 		{name: "invalid address", raw: json.RawMessage(`{"pre":{"0x1":{}},"post":{}}`)},
 		{name: "null account", raw: json.RawMessage(

@@ -17,9 +17,9 @@ WITH candidate AS (
   WHERE b.chain_id=$2::numeric AND b.code='pending' AND b.lease_until<=clock_timestamp()
   ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-UPDATE bal_acquisitions b SET attempts=b.attempts+1,lease_until=clock_timestamp()+$1::bigint*interval '1 millisecond'
+UPDATE bal_acquisitions b SET claim_token=gen_random_uuid(),attempts=b.attempts+1,lease_until=clock_timestamp()+$1::bigint*interval '1 millisecond'
 FROM candidate c WHERE b.chain_id=$2::numeric AND b.block_number=c.block_number AND b.block_hash=c.block_hash
-RETURNING b.block_number,b.block_hash,b.attempts,b.generation
+RETURNING b.block_number,b.block_hash,b.attempts,b.generation,b.claim_token
 `
 
 type BALDemandClaimRow struct {
@@ -27,8 +27,10 @@ type BALDemandClaimRow struct {
 	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
 	Attempts    int32          `db:"attempts" json:"attempts"`
 	Generation  int64          `db:"generation" json:"generation"`
+	ClaimToken  pgtype.UUID    `db:"claim_token" json:"claim_token"`
 }
 
+// Core refresh can recreate the same generation and attempt at this hash.
 func (q *Queries) BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BALDemandClaimRow, error) {
 	row := q.db.QueryRow(ctx, bALDemandClaim, leaseMs, chainID)
 	var i BALDemandClaimRow
@@ -37,14 +39,15 @@ func (q *Queries) BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgt
 		&i.BlockHash,
 		&i.Attempts,
 		&i.Generation,
+		&i.ClaimToken,
 	)
 	return i, err
 }
 
 const bALDemandFinish = `-- name: BALDemandFinish :execrows
-UPDATE bal_acquisitions SET observations=$1,code=$2,endpoint=$3,lease_until='-infinity'
+UPDATE bal_acquisitions SET claim_token=NULL,observations=$1,code=$2,endpoint=$3,lease_until='-infinity'
 WHERE chain_id=$4::numeric AND block_number=$5::numeric AND block_hash=$6
-  AND code='pending' AND attempts=$7 AND generation=$8 AND lease_until>clock_timestamp()
+  AND code='pending' AND claim_token=$7 AND attempts=$8 AND generation=$9 AND lease_until>clock_timestamp()
 `
 
 type BALDemandFinishParams struct {
@@ -54,6 +57,7 @@ type BALDemandFinishParams struct {
 	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber  pgtype.Numeric `db:"block_number" json:"block_number"`
 	BlockHash    []byte         `db:"block_hash" json:"block_hash"`
+	ClaimToken   pgtype.UUID    `db:"claim_token" json:"claim_token"`
 	Attempts     int32          `db:"attempts" json:"attempts"`
 	Generation   int64          `db:"generation" json:"generation"`
 }
@@ -66,6 +70,7 @@ func (q *Queries) BALDemandFinish(ctx context.Context, arg BALDemandFinishParams
 		arg.ChainID,
 		arg.BlockNumber,
 		arg.BlockHash,
+		arg.ClaimToken,
 		arg.Attempts,
 		arg.Generation,
 	)
@@ -92,6 +97,7 @@ ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET
     observations=CASE WHEN EXCLUDED.generation=b.generation THEN b.observations END,
     attempts=CASE WHEN EXCLUDED.generation>b.generation THEN 0 ELSE b.attempts END,
     endpoint=CASE WHEN EXCLUDED.generation>b.generation THEN '' ELSE b.endpoint END,
+    claim_token=CASE WHEN EXCLUDED.generation=b.generation THEN b.claim_token END,
     lease_until=CASE WHEN EXCLUDED.generation>b.generation THEN '-infinity' ELSE b.lease_until END,
     generation=EXCLUDED.generation
 WHERE b.generation<=EXCLUDED.generation

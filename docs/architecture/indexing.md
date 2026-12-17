@@ -232,7 +232,8 @@ proxy interaction coverage, chart source, then browsing stages. This prefix also
 applies when an earlier source mutation queues browsing ahead of outbox work.
 Heartbeat expiry extensions do not refresh publication; changing
 whether the expiry is null still does. Canonical switches cover every stage,
-while outbox changes affect core only. Revision, coverage and events remain atomic.
+while outbox changes refresh Core and native balance coverage. Revision,
+coverage and events remain atomic.
 
 ## Native balance publication
 

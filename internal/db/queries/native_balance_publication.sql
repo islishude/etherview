@@ -64,9 +64,9 @@ WITH withdrawn AS (
  WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
  AND block_hash=sqlc.arg(block_hash) RETURNING published_generation
 )
-INSERT INTO native_balance_conflicts(chain_id,block_number,block_hash,job_id,job_generation,previous_generation,reason,disputed_addresses)
+INSERT INTO native_balance_conflicts(chain_id,block_number,block_hash,job_id,job_generation,previous_generation,reason,disputed_addresses,late_exact)
 VALUES(sqlc.arg(chain_id),sqlc.arg(block_number),sqlc.arg(block_hash),sqlc.arg(job_id),sqlc.arg(generation),
- (SELECT published_generation FROM withdrawn),sqlc.arg(reason),sqlc.arg(disputed_addresses)::bytea[])
+ (SELECT published_generation FROM withdrawn),sqlc.arg(reason),sqlc.arg(disputed_addresses)::bytea[],sqlc.arg(late_exact)::jsonb)
 -- A repair can reveal an additional contradictory exact value. Keep the
 -- original conflict identity and require the next repair to prove every dispute.
 ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE
@@ -74,7 +74,7 @@ SET disputed_addresses=ARRAY(
  SELECT DISTINCT disputed.address
  FROM unnest(native_balance_conflicts.disputed_addresses || EXCLUDED.disputed_addresses) AS disputed(address)
  ORDER BY disputed.address
-), repair_generation=NULL;
+), late_exact=EXCLUDED.late_exact || native_balance_conflicts.late_exact, repair_generation=NULL;
 
 -- name: NativeBalanceConflict :one
 SELECT COALESCE(repair_generation,0)::bigint AS repair_generation,disputed_addresses,late_exact
@@ -107,7 +107,9 @@ WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.block_hash=sqlc.arg(block_has
  SELECT 1 FROM durable_jobs j WHERE j.chain_id=sqlc.arg(chain_id)::numeric
  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
  AND j.payload->>'block_hash'='0x'||encode(sqlc.arg(block_hash)::bytea,'hex') AND j.status='failed'
- AND j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
+ AND (j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
+      OR (j.last_error='native_balance_state_diff_invalid'
+          AND j.result->'details'->>'state_diff_generation' <> d.job_generation::text))
  AND NOT EXISTS (SELECT 1 FROM native_balance_publications p WHERE p.chain_id=j.chain_id
   AND p.block_number=sqlc.arg(block_number)::numeric AND p.block_hash=sqlc.arg(block_hash))
  AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.chain_id=d.chain_id

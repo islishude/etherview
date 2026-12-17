@@ -38,6 +38,8 @@ func TestDecodeBlockTraceResultsRejectsMalformedEnvelopes(t *testing.T) {
 		{name: "missing transaction", raw: repeatedBlockTraceResponse(t, valid, first)},
 		{name: "reordered", raw: repeatedBlockTraceResponse(t, valid, second, first)},
 		{name: "duplicate", raw: repeatedBlockTraceResponse(t, valid, first, first)},
+		{name: "duplicate txHash", raw: json.RawMessage(`[{"txHash":"` + second.String() + `","txHash":"` + first.String() + `","result":{}},{"txHash":"` + second.String() + `","result":{}}]`)},
+		{name: "duplicate result", raw: json.RawMessage(`[{"txHash":"` + first.String() + `","result":null,"r\u0065sult":{}},{"txHash":"` + second.String() + `","result":{}}]`)},
 		{name: "missing hash", raw: json.RawMessage(`[{"result":{}},{"txHash":"` + second.String() + `","result":{}}]`)},
 		{name: "invalid hash", raw: json.RawMessage(`[{"txHash":"0x01","result":{}},{"txHash":"` + second.String() + `","result":{}}]`)},
 		{name: "result and error", raw: json.RawMessage(`[{"txHash":"` + first.String() + `","result":{},"error":"failed"},{"txHash":"` + second.String() + `","result":{}}]`)},

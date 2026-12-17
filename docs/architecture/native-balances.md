@@ -119,13 +119,20 @@ charging the failure budget. Retain this generation's BAL outcome. Wake on
 completion with bounded polling fallback. Missing unscheduled inputs with no
 producer, disabled acquisition with no evidence and terminal unavailability
 must not wait forever. Report dependency failure separately from unavailability.
-A later successful publication wakes affected missing balances.
+A later successful publication wakes affected missing balances. When
+projection rejects a discontinuity between transactions, the failure
+records the rejected State Diff generation. Check both at failure commit
+and at upstream publication. Only a different effective generation can
+wake this failure, including when the correction commits first.
 A State Diff reindex gets new primary and supplemental inputs for the new
 generation. Sync checks the ordered transaction identities and errors before
-retaining the response. Enrich rejects duplicate JSON keys and ambiguous
-account evidence. Successful earlier acquisition alone cannot justify
-reusing a rejected payload or pinning the repair to the old endpoint. An effective BAL
-publication has no ongoing dependency on State Diff.
+retaining the response. Validate the HTTP JSON-RPC envelope before
+classifying method support. Require exactly one result or well-formed
+error. Reject duplicate members and unexpected fields in the envelope,
+error, BAL and typed transaction evidence, including case aliases.
+Enrich also rejects ambiguous account evidence. A repair can switch
+providers and must obtain fresh inputs after rejection. An effective
+BAL publication has no ongoing dependency on State Diff.
 
 ### Protocol changes and exact reads
 
@@ -153,8 +160,11 @@ missing are distinct). No height or latest fallback. Enrich submits missing
 inputs, releases its lease and holds no snapshot during RPC. Retain successful
 independent observations as `rpc_exact`. The history API cannot enqueue work.
 Resume every submitted exact request for the current generation, including
-when an independent query populated an observation during the wait. Compare
-both values while holding the publication lock. Group creation requires an
+when an independent query populated an observation, a replacement State
+Diff includes the address or a same-hash refresh obtains BAL. Compare the
+independent and computed amounts under the publication lock. A missing
+answer prevents publication of the set. A confirmed contradiction in a
+different answer still requires quarantine. Group creation requires an
 unexpired matching lease. Replay retires a queued generation's group and its
 requests together and excludes the live lease until handoff.
 
@@ -224,8 +234,11 @@ and `block_stage_results`. Do not duplicate it on the pointer.
 ### Temporary input and control records
 
 **D18.** Keep `bal_acquisitions` keyed by exact chain, height and hash with
-positive request generation, endpoint identifier, attempts, lease deadline
-and `code`. Only `ready` has non-NULL `observations bytea`. Each record is
+positive request generation, endpoint identifier, attempts, lease deadline,
+`claim_token uuid` and `code`. PostgreSQL generates a new UUID on every
+claim. Core can delete and recreate a handoff with the same generation
+and attempt, so a finisher must also match this token.
+Only `ready` has non-NULL `observations bytea`. Each record is
 20 raw address bytes followed by 32 unsigned big-endian Wei bytes. Require
 strictly increasing addresses, length divisible by 52 and bounded address
 count and total bytes under the existing protocol and input budgets. Reject
@@ -288,7 +301,9 @@ success. All other stages retain the [normal publication rules](publication.md).
    canonical lock, including when the balance worker began before the Diff
    job existed. Replay uses a non-key-changing job row lock so that a late
    writer can still record a conflict referencing that identity.
-   Upstream invalidation uses the same order. Preserve independent heartbeats.
+   Upstream invalidation takes the balance lock before deleting the
+   dependent pointer. This prevents a cycle through an explicit repair
+   waiting on a late writer's canonical lock. Preserve independent heartbeats.
 3. Under the lease and output savepoint recheck requested, claimed and leased
    generations, token, expiry, Core attach generation, canonical hash, current
    serving identity and upstream validity. Compare **both directions** of the
@@ -357,7 +372,11 @@ are retained in `native_balance_conflicts.late_exact`, keyed by address.
 The next authorized candidate must independently prove that amount before
 the index-only value can be retired and the matching RPC proof promoted.
 An existing independent proof remains immutable. The original waiter and
-subsequent requests report the conflict. Repeated reads do not renew a
+subsequent requests report the conflict. Latest balance waiters track
+the shared acquisition by its database ID until Sync retires it. An
+overlapping cache fill cannot complete that wait. Re-read the whole batch
+at the pinned hash and request any new misses after a same-hash withdrawal.
+Historical reads never enter this path. Repeated reads do not renew a
 repair grant. Never add an unchanged account to the changed set to force a
 repair. Missing disputed evidence keeps the block quarantined.
 

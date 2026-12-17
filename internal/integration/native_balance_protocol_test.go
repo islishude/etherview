@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -96,6 +98,29 @@ func balanceTestWorker(t *testing.T, db *pgxpool.Pool, q *enrich.PostgresJobQueu
 		t.Fatal(err)
 	}
 	return worker
+}
+
+// Return the matching request ID even when sending deliberately ambiguous
+// members that a map-based JSON encoder cannot express.
+func malformedBalanceRPC(t *testing.T, reply string) *rpc.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,%s}`, req.ID, reply)
+	}))
+	t.Cleanup(server.Close)
+	client, err := ethrpc.NewClient(t.Context(), server.URL, ethrpc.ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return client
 }
 
 // Geth 1.17.11 cf1cfbf9, isolated --dev --override.amsterdam=0. The five
@@ -237,6 +262,23 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	processOne(t, ctx, worker)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_publications WHERE block_hash=$1 AND state_diff_generation=2`, 1, replaced[:])
 	verify(2, "state_diff")
+	// A complete diff cannot turn an ambiguous RPC reply into a successful
+	// refresh. Sync must finish the first claim as invalid, without retries.
+	for name, reply := range map[string]string{"missing-message": `"error":{"code":-32601}`, "duplicate-result": `"result":"0xff","result":null`} {
+		client := malformedBalanceRPC(t, reply)
+		invalid, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "malformed", Client: client, Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bal.Fetcher = &ethrpc.BALFetcher{Pool: invalid}
+		n := enqueueBalanceStage(t, q, chain, blocks[2], enrich.NativeBalanceStage, name)
+		collect()
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions WHERE code='invalid' AND attempts=1 AND block_hash=$1`, 1, replaced[:])
+		processOne(t, ctx, worker)
+		assertJobStatus(t, ctx, db, n.ID, "failed")
+		verify(2, "state_diff")
+	}
+	bal.Fetcher = &ethrpc.BALFetcher{Pool: pool}
 	traces := node.traces.Load()
 	node.pruned.Store(false)
 	for i, b := range blocks {
@@ -462,12 +504,9 @@ func TestNativeBalanceStateDiffReacquisition(t *testing.T) {
 		t.Fatal(err)
 	}
 	balances := balanceTestWorker(t, db, q, true)
-	run := func(phase string, response json.RawMessage, want string) {
+	runClient := func(phase string, client *rpc.Client, want string) {
 		t.Helper()
-		f := fixture
-		f.Diff = response
-		node := &gethBalanceNode{blocks: map[common.Hash]gethBalanceBlock{hash: f}}
-		pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: phase, Client: newIntegrationRPCClient(t, "debug", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeTrace: true}}}, ethrpc.PoolOptions{})
+		pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: phase, Client: client, Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeTrace: true}}}, ethrpc.PoolOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -481,11 +520,28 @@ func TestNativeBalanceStateDiffReacquisition(t *testing.T) {
 		processOne(t, ctx, diffs)
 		assertJobStatus(t, ctx, db, job.ID, want)
 	}
+	run := func(phase string, response json.RawMessage, want string) {
+		t.Helper()
+		f := fixture
+		f.Diff = response
+		node := &gethBalanceNode{blocks: map[common.Hash]gethBalanceBlock{hash: f}}
+		runClient(phase, newIntegrationRPCClient(t, "debug", node), want)
+	}
 	run("pruned", json.RawMessage(fmt.Sprintf(`[{"txHash":"%s","error":"historical state pruned"}]`, block.Block.Transactions()[0].Hash())), "failed")
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE error_code='trace_input_unavailable' AND NOT (evidence ? 'calls')`, 1)
 	job := enqueueBalanceStage(t, q, chain, block, enrich.NativeBalanceStage, "expired")
 	processOne(t, ctx, balances)
 	assertJobStatus(t, ctx, db, job.ID, "failed")
+	// The HTTP guard rejects the duplicate envelope before the tracer
+	// decoder runs. Sync must record that rejection on the first claim.
+	runClient("duplicate-envelope", malformedBalanceRPC(t, `"result":null,"result":`+string(fixture.Diff)), "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE error_code='trace_input_invalid' AND attempts=1 AND NOT (evidence ? 'calls')`, 1)
+	// Last-value-wins decoding would accept the original, valid result
+	// after silently discarding the contradictory first member.
+	run("duplicate-hash", bytes.Replace(fixture.Diff, []byte(`"txHash":`), []byte(`"txHash":"`+testHash(1).Hex()+`","txHash":`), 1), "failed")
+	run("duplicate-result", bytes.Replace(fixture.Diff, []byte(`"result":`), []byte(`"result":null,"result":`), 1), "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE error_code='trace_input_invalid' AND NOT (evidence ? 'calls')`, 1)
+	run("balance-alias", bytes.Replace(fixture.Diff, []byte(`"balance":`), []byte(`"Balance":"0x0","balance":`), 1), "failed")
 	run("malformed", bytes.Replace(fixture.Diff, []byte(`"0xb26e"`), []byte("null"), 1), "failed")
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
 	run("restored", fixture.Diff, "succeeded")

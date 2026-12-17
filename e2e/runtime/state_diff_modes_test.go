@@ -3,6 +3,7 @@
 package runtimee2e
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -40,9 +41,11 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 				}
 			})
 			services := []string{"etherview"}
+			maintenance := "etherview"
 			if mode == "distributed" {
 				h.apiService = "api"
-				services = []string{"api", "sync", "enrich", "trace"}
+				maintenance = "maintenance"
+				services = []string{"api", "sync", "enrich", "trace", maintenance}
 			}
 			if err := project.Up(ctx, "runtime-fixture", "nats"); err != nil {
 				t.Fatal(err)
@@ -71,10 +74,15 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 			var accounts []string
 			h.rpcCall(ctx, &accounts, "eth_accounts")
 			h.startDeadlockGuard(ctx)
-			for i, flags := range []struct{ trace, diff bool }{
-				{false, true}, {false, false}, {true, false}, {true, true},
-			} {
-				h.enterPhase(fmt.Sprintf("trace=%v diff=%v", flags.trace, flags.diff))
+			var missing uint64
+			profiles := []struct{ trace, diff, rejected bool }{
+				{false, true, false}, {false, false, false}, {true, false, false},
+				{true, true, true}, {true, true, false},
+			}
+			for i, flags := range profiles {
+				h.rpcProxy.rejectStateDiff.Store(flags.rejected)
+				supported := flags.diff && !flags.rejected
+				h.enterPhase(fmt.Sprintf("trace=%v diff=%v rejected=%v", flags.trace, flags.diff, flags.rejected))
 				project.Env["ETHERVIEW_RUNTIME_FEATURE_TRACE"] = strconv.FormatBool(flags.trace)
 				project.Env["ETHERVIEW_RUNTIME_FEATURE_STATE_DIFF"] = strconv.FormatBool(flags.diff)
 				args := []string{"up", "-d", "--wait", "--wait-timeout", "90"}
@@ -109,7 +117,7 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
                           EXISTS(SELECT 1 FROM block_inputs WHERE block_hash=$1 AND kind IN ('state_diff@3','full_prestate@1')),
                           EXISTS(SELECT 1 FROM durable_jobs WHERE payload->>'block_hash'='0x'||encode($1,'hex')
                             AND stage='native_balance' AND status IN ('succeeded','failed'))`, hash.Bytes()).Scan(&trace, &diff, &balance, &retained, &traceInput, &diffInput, &terminal)
-					return err == nil && terminal && trace == flags.trace && diff == flags.diff && balance == flags.diff && retained && traceInput == flags.trace && diffInput == flags.diff,
+					return err == nil && terminal && trace == flags.trace && diff == supported && balance == supported && retained && traceInput == flags.trace && diffInput == flags.diff,
 						fmt.Sprintf("trace=%v diff=%v balance=%v retained=%v inputs=%v,%v", trace, diff, balance, retained, traceInput, diffInput), err
 				})
 				if _, err := jobs.NextMsg(5 * time.Second); err != nil {
@@ -118,12 +126,61 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 				if err := jobs.Unsubscribe(); err != nil {
 					t.Fatal(err)
 				}
+				if flags.rejected {
+					missing = uint64(i) + 1
+					h.checkStateDiffCapability(ctx, missing, "unavailable")
+				} else if missing != 0 {
+					h.checkStateDiffCapability(ctx, missing, "complete")
+					number := strconv.FormatUint(missing, 10)
+					h.compose(ctx, "exec", "-T", maintenance, "/etherview", "reindex", "--config=/etc/etherview/config.yaml", "--stage", "state_diff", "--from", number, "--to", number, "--allow-finalized", "--reason", "recover unavailable prestate")
+					waitFor(t, ctx, "balance wake after restored provider", func() (bool, string, error) {
+						var recovered bool
+						err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM effective_native_balances WHERE chain_id=1 AND block_number=$1 AND details->>'source'='state_diff' AND details->>'state_diff_generation'='2')`, missing).Scan(&recovered)
+						return recovered, number, err
+					})
+					if mode == "distributed" {
+						h.checkTraceWake(ctx, base+uint64(len(profiles)))
+					}
+				}
 				h.compose(ctx, append([]string{"stop", "--timeout", "20"}, services...)...)
 				status, err := project.Run(ctx, append([]string{"ps", "--all", "--format", "{{.State}}:{{.ExitCode}}"}, services...)...)
 				if err != nil || strings.Count(string(status), "exited:0") != len(services) {
 					t.Fatalf("%s shutdown: %s %v", h.phase, status, err)
 				}
 			}
+		})
+	}
+}
+
+func (h *harness) checkStateDiffCapability(ctx context.Context, number uint64, want string) {
+	h.t.Helper()
+	var capability, code string
+	err := h.db.QueryRow(ctx, `SELECT s.state_diff,i.error_code FROM sync_capabilities s
+ JOIN canonical_blocks c USING(chain_id)
+ JOIN block_inputs i ON i.chain_id=c.chain_id AND i.block_hash=c.block_hash AND i.block_number=c.number
+ WHERE s.chain_id=1 AND c.number=$1 AND i.kind='state_diff@3'`, number).Scan(&capability, &code)
+	if err != nil || capability != want || code != "trace_input_unavailable" {
+		h.t.Fatalf("startup capability=%q want %q, previous input=%q: %v", capability, want, code, err)
+	}
+}
+
+// Isolate the Trace service from local fan-out and make its fallback poll
+// longer than the test deadline. Empty blocks need no input retry. Observe
+// two successive publications so the startup claim cannot satisfy the test.
+func (h *harness) checkTraceWake(ctx context.Context, base uint64) {
+	h.t.Helper()
+	h.enterPhase("distributed NATS State Diff wake")
+	h.project.Env["ETHERVIEW_RUNTIME_TRACE_POLL"] = "1h"
+	h.compose(ctx, "up", "-d", "--no-deps", "--wait", "trace")
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for i := uint64(1); i <= 2; i++ {
+		h.mine(ctx, base+i)
+		hash := common.HexToHash(h.latestBlock(ctx).Hash)
+		waitFor(h.t, ctx, h.phase, func() (bool, string, error) {
+			var published bool
+			err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM effective_balance_state_diffs WHERE chain_id=1 AND block_hash=$1)`, hash.Bytes()).Scan(&published)
+			return published, hash.Hex(), err
 		})
 	}
 }

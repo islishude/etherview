@@ -267,6 +267,7 @@ type BalAcquisition struct {
 	Generation   int64              `db:"generation" json:"generation"`
 	Endpoint     string             `db:"endpoint" json:"endpoint"`
 	Attempts     int32              `db:"attempts" json:"attempts"`
+	ClaimToken   pgtype.UUID        `db:"claim_token" json:"claim_token"`
 	LeaseUntil   pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
 	Code         string             `db:"code" json:"code"`
 }

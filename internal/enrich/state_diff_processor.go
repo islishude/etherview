@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
@@ -148,10 +149,11 @@ type stateDiffWire struct {
 }
 
 type stateAccountWire struct {
-	Balance json.RawMessage   `json:"balance"`
-	Nonce   json.RawMessage   `json:"nonce"`
-	Code    *string           `json:"code"`
-	Storage map[string]string `json:"storage"`
+	CodeHash json.RawMessage   `json:"codeHash"` // Optional prestateTracer metadata.
+	Balance  json.RawMessage   `json:"balance"`
+	Nonce    json.RawMessage   `json:"nonce"`
+	Code     *string           `json:"code"`
+	Storage  map[string]string `json:"storage"`
 }
 
 type stateAccountPair struct {
@@ -449,33 +451,12 @@ func (processor *StateDiffRPCProcessor) transactions(
 
 func decodeTransactionStateEvidence(raw json.RawMessage) (transactionStateEvidence, error) {
 	var wire stateDiffWire
-	if err := json.Unmarshal(raw, &wire); err != nil || wire.Pre == nil || wire.Post == nil {
+	if err := jsonv2.Unmarshal(raw, &wire, jsonv2.RejectUnknownMembers(true)); err != nil || wire.Pre == nil || wire.Post == nil {
 		return transactionStateEvidence{}, errors.New("invalid state difference JSON")
 	}
-	pairs := make(map[common.Address]*stateAccountPair, len(wire.Pre)+len(wire.Post))
-	for addressText, account := range wire.Pre {
-		address, err := ethrpc.ParseAddress(addressText)
-		if err != nil {
-			return transactionStateEvidence{}, errors.New("state difference contains invalid account address")
-		}
-		pair := pairs[address]
-		if pair == nil {
-			pair = &stateAccountPair{address: address}
-			pairs[address] = pair
-		}
-		pair.pre, pair.hasPre = account, true
-	}
-	for addressText, account := range wire.Post {
-		address, err := ethrpc.ParseAddress(addressText)
-		if err != nil {
-			return transactionStateEvidence{}, errors.New("state difference contains invalid account address")
-		}
-		pair := pairs[address]
-		if pair == nil {
-			pair = &stateAccountPair{address: address}
-			pairs[address] = pair
-		}
-		pair.post, pair.hasPost = account, true
+	pairs, err := stateDiffAccountPairs(wire)
+	if err != nil {
+		return transactionStateEvidence{}, err
 	}
 	evidence := transactionStateEvidence{
 		pre:  make(map[common.Address]stateAccountEvidence, len(pairs)),
@@ -742,13 +723,13 @@ func normalizeStateDiff(raw json.RawMessage, limits StateDiffLimits) ([]stateCha
 	if len(raw) > limits.MaxPayloadBytes {
 		return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
 	}
-	// Decoding into maps alone loses duplicate accounts or balances. The
-	// byte budget already bounds nodes, including legitimate large slot sets.
+	// Keep the nesting budget even for fields decoded as raw JSON. Use
+	// exact typed names so aliases cannot overwrite balances or pre/post.
 	if err := jsonstrict.Validate(raw, jsonstrict.Limits{MaxNodes: len(raw)}); err != nil {
 		return nil, normalizedStateDiffCounts{}, errors.New("invalid state difference JSON")
 	}
 	var wire stateDiffWire
-	if err := json.Unmarshal(raw, &wire); err != nil {
+	if err := jsonv2.Unmarshal(raw, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, normalizedStateDiffCounts{}, errors.New("invalid state difference JSON")
 	}
 	if wire.Pre == nil || wire.Post == nil {
@@ -935,7 +916,7 @@ func decodeStateAccount(raw json.RawMessage) (stateAccountWire, error) {
 		return stateAccountWire{}, nil
 	}
 	var account *stateAccountWire
-	if err := json.Unmarshal(raw, &account); err != nil || account == nil {
+	if err := jsonv2.Unmarshal(raw, &account, jsonv2.RejectUnknownMembers(true)); err != nil || account == nil {
 		return stateAccountWire{}, errors.New("state difference contains invalid account")
 	}
 	return *account, nil

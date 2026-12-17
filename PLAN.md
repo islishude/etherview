@@ -37,14 +37,14 @@ Allowed plan states are `planned`, `in_progress`, `blocked`, `done`, and
 
 [Native Balance Index V2](docs/architecture/native-balances.md) provides
 PostgreSQL-only historical ETH balances at fully covered canonical blocks,
-including after BAL expiry. M1–M7 passed with separate fresh databases
+including after BAL expiry. M1–M7 passed revalidation for PR #287 on fresh databases
 and Reth chains for each production layout. The [offline comparison](docs/reviews/native-balance-offline.json)
 matched 192 of 192 queries by number and hash with zero execution RPC
 attempts and zero committed writes to balance or input tables. The
 [acceptance evidence](docs/plans/P30-contract-verification.md#balance-operations-and-offline-reference-tests-2026-12-17)
 covers controlled BAL loss, recovery and the limits of the Mainnet samples.
-Only an explicit repair can replace withdrawn index-only amounts. Independent
-RPC proofs remain protected.
+Only explicit repairs may replace withdrawn index-only amounts. Pending
+exact reads remain binding across source changes and same-hash refreshes.
 
 | Step | Owner                                                                          | Outcome                                                                |
 | ---- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |

@@ -24,6 +24,7 @@ CREATE TABLE bal_acquisitions (
     generation bigint NOT NULL,
     endpoint text NOT NULL DEFAULT '',
     attempts integer NOT NULL DEFAULT 0,
+    claim_token uuid,
     lease_until timestamptz NOT NULL DEFAULT '-infinity',
     code text NOT NULL DEFAULT 'pending' CHECK (code IN ('pending','ready','unavailable','invalid')),
     PRIMARY KEY (chain_id,block_number,block_hash),

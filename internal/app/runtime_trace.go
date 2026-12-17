@@ -12,7 +12,7 @@ func (assembly runtimeAssembly) registerTraceComponents() error {
 	businessObserver := assembly.businessObserver
 	traceJobWake := assembly.traceJobWake
 	componentRegistry := assembly.componentRegistry
-	if (cfg.Features.Trace || cfg.Features.StateDiff) && roleSet[components.RoleTrace] {
+	if traceWorkersEnabled(cfg.Features) && roleSet[components.RoleTrace] {
 		queue, err := enrich.NewPostgresJobQueue(db)
 		if err != nil {
 			return err

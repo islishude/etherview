@@ -69,6 +69,6 @@ func (c *BALCollector) CollectOne(ctx context.Context) (bool, error) {
 			code = "invalid"
 		}
 	}
-	_, err = q.BALDemandFinish(ctx, dbgen.BALDemandFinishParams{Code: code, Observations: observations, Endpoint: result.Endpoint, ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Generation: job.Generation, Attempts: job.Attempts})
+	_, err = q.BALDemandFinish(ctx, dbgen.BALDemandFinishParams{Code: code, Observations: observations, Endpoint: result.Endpoint, ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Generation: job.Generation, ClaimToken: job.ClaimToken, Attempts: job.Attempts})
 	return true, err
 }

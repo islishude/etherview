@@ -100,6 +100,7 @@ in three steps.
 - [x] E15 Missing proof returns the specified pending, gap, baseline or conflict 503 without RPC, input submissions or balance writes.
 - [x] E16 Disconnect all execution RPC. Fully covered historical requests still match the independent oracle.
 - [x] E17 Use SELECT-only database permissions for the historical reader. Hits and misses require no writes.
+- [x] Latest balance reads resolve a pending exact acquisition before returning and submit newly missing addresses after a same-hash withdrawal.
 
 ### Previously accepted API work
 
@@ -174,6 +175,13 @@ and the PostgreSQL [commands in P20](P20-enrichment.md#native-balances-2026-12-1
   used a SELECT-only role. `TestHistoricalNativeBalancePartitionPlan` probed
   19,999 observations across two partitions and found the address index and
   coverage primary key at both heights.
+- Latest reads. `TestNativeBalanceWaiterConflict` held the original Sync
+  request open while another writer filled the address. The waiter
+  reported the eventual conflict. `TestNativeBalanceWaiterNewMiss`
+  withdrew a previous hit during a two-address request. Re-reading the
+  batch requested only the new miss and preserved order and duplicates
+  with two total RPC calls. `TestSyncBalanceDemandReplay` checked typed
+  unavailability for both coalesced waiters.
 
 P40-T01/P40-T02/P40-T03/P40-T04/P40-T05/P40-T06/P40-T07/P40-T08/
 P40-T09/P40-T10/P40-T12/P40-T15/P40-T17 passed generated-contract,

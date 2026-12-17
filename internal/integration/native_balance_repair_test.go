@@ -4,7 +4,9 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Interpose on the actual PostgreSQL commit so the competing reader sees
@@ -317,33 +320,12 @@ func TestNativeBalanceFirstDiffPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 2)
-	waitForBlock := func(pid uint32) uint32 {
-		t.Helper()
-		tick := time.NewTicker(5 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			var waiting uint32
-			if err := db.QueryRow(ctx, `SELECT COALESCE(min(pid),0) FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))`, pid).Scan(&waiting); err != nil {
-				t.Fatal(err)
-			}
-			if waiting != 0 {
-				return waiting
-			}
-			select {
-			case err := <-done:
-				t.Fatalf("publisher finished before lock barrier: %v", err)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			case <-tick.C:
-			}
-		}
-	}
 	nativeLease := claim(enrich.NativeBalanceStage)
 	go func() { _, err := balance.ProcessLease(ctx, nativeLease, q); done <- err }()
-	balancePID := waitForBlock(hold.Conn().PgConn().PID())
+	balancePID := waitForBalanceBlock(t, ctx, db, done, hold.Conn().PgConn().PID())
 	diffLease := claim(enrich.StateDiffStage)
 	go func() { _, err := diff.ProcessLease(ctx, diffLease, q); done <- err }()
-	waitForBlock(balancePID)
+	waitForBalanceBlock(t, ctx, db, done, balancePID)
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -354,4 +336,171 @@ func TestNativeBalanceFirstDiffPublication(t *testing.T) {
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'source'='protocol_only'`, 1)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_balance_state_diffs`, 1)
+}
+
+func waitForBalanceBlock(t *testing.T, ctx context.Context, db *pgxpool.Pool, done <-chan error, pid uint32) uint32 {
+	t.Helper()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting uint32
+		if err := db.QueryRow(ctx, `SELECT COALESCE(min(pid),0) FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting != 0 {
+			return waiting
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("publisher finished before lock barrier: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+func balanceReplayBlock(t *testing.T, amsterdam bool) (*pgxpool.Pool, *store.PostgresRepository, *enrich.PostgresJobQueue, chainbundle.Bundle) {
+	t.Helper()
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	genesis, err := newIntegrationBundle(integrationBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := testAddress(75)
+	block, err := newIntegrationBundle(integrationBundleOptions{Number: 1, ParentHash: genesis.Block.Hash(), Amsterdam: amsterdam, Transactions: []integrationTransactionOptions{{To: &address}, {To: &address}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis, block}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	q, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db, repo, q, block
+}
+
+func TestNativeBalanceCollectorAfterCoreRefresh(t *testing.T) {
+	ctx := t.Context()
+	db, repo, queue, block := balanceReplayBlock(t, true)
+	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "initial")
+	worker := balanceTestWorker(t, db, queue, false)
+	chain := dbaccess.NumericFromUint64(1)
+	q := dbgen.New(db)
+	claim := func() dbgen.BALDemandClaimRow {
+		t.Helper()
+		processOne(t, ctx, worker)
+		job, err := q.BALDemandClaim(ctx, 60000, chain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	first := claim()
+	if err := repo.RefreshCanonical(ctx, "1", block, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+	second := claim()
+	if first.Attempts != second.Attempts || first.Generation != second.Generation {
+		t.Fatalf("unexpected claim identity change: %d/%d to %d/%d", first.Generation, first.Attempts, second.Generation, second.Attempts)
+	}
+	finish := dbgen.BALDemandFinishParams{ChainID: chain, BlockNumber: first.BlockNumber, BlockHash: first.BlockHash, ClaimToken: first.ClaimToken, Attempts: first.Attempts, Generation: first.Generation, Code: "invalid"}
+	if n, err := q.BALDemandFinish(ctx, finish); err != nil || n != 0 {
+		t.Fatalf("collector before Core refresh affected %d rows: %v", n, err)
+	}
+	finish.ClaimToken = second.ClaimToken
+	finish.Code = "ready"
+	finish.Observations = []byte{}
+	if n, err := q.BALDemandFinish(ctx, finish); err != nil || n != 1 {
+		t.Fatalf("current collector affected %d rows: %v", n, err)
+	}
+}
+
+func publishBalancePair(t *testing.T, db *pgxpool.Pool, block chainbundle.Bundle, secondBefore int) {
+	t.Helper()
+	address := testAddress(75)
+	change := func(from, to int) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x%x"}},"post":{"%s":{"balance":"0x%x"}}}`, address, from, address, to))
+	}
+	txs := block.Block.Transactions()
+	publishABIStateDiffService(t, t.Context(), db, mustBlockRef(t, block), &abiStateDiffByTransactionService{db: db, raw: map[common.Hash]json.RawMessage{txs[0].Hash(): change(1, 2), txs[1].Hash(): change(secondBefore, 4)}})
+}
+
+func TestNativeBalanceCorrectedDiff(t *testing.T) {
+	ctx := t.Context()
+	db, _, queue, block := balanceReplayBlock(t, false)
+	publishBalancePair(t, db, block, 3)
+	job := enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "initial")
+	worker := balanceTestWorker(t, db, queue, true)
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed' AND last_error='native_balance_state_diff_invalid' AND requested_generation=1`, 1, job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	enqueueBalanceStage(t, queue, "1", block, enrich.StateDiffStage, "correct")
+	publishBalancePair(t, db, block, 2)
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances p JOIN native_balance_observations o USING(chain_id,block_number,block_hash)
+ WHERE p.job_generation=2 AND p.details->>'state_diff_generation'='2' AND o.balance=4 AND o.address=$1`, 1, testAddress(75).Bytes())
+}
+
+// Hold the exact writer's canonical lock while balance repair queues behind it.
+// Withdrawal must join the balance fence before touching the serving pointer.
+func TestNativeBalanceWithdrawalDuringRepair(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	db, repo, queue, block := balanceReplayBlock(t, false)
+	publishBalancePair(t, db, block, 2)
+	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "initial")
+	processOne(t, ctx, balanceTestWorker(t, db, queue, true))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'source'='state_diff'`, 1)
+	executor, err := maintenance.NewReindexExecutor("1", repo, queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	q := dbgen.New(hold)
+	chain := dbaccess.NumericFromUint64(1)
+	hash := block.Block.Hash()
+	if _, err := q.NativeBalanceLockCanonical(ctx, chain, chain, hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() {
+		done <- executor.Reindex(ctx, maintenance.Request{ID: 7, ChainID: "1", Operation: maintenance.OperationReindex, Stage: "native_balance", FromBlock: 1, ToBlock: 1, Reason: "check balance"})
+	}()
+	repairPID := waitForBalanceBlock(t, ctx, db, done, hold.Conn().PgConn().PID())
+	go func() {
+		_, err := queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.StateDiffStage, ChainID: "1", BlockHash: hash, BlockNumber: 1, Replay: enrich.ReplaySource{Kind: "balance-test", Key: "withdraw"}})
+		done <- err
+	}()
+	waitForBalanceBlock(t, ctx, db, done, repairPID)
+	if n, err := q.NativeBalanceLateConflict(ctx, dbgen.NativeBalanceLateConflictParams{ChainID: chain, BlockNumber: chain, BlockHash: hash[:], Address: testAddress(75).Bytes(), Amount: "5"}); err != nil || n != 1 {
+		t.Fatalf("late conflict: %d %v", n, err)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='rpc_exact'`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
 }

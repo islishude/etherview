@@ -20,6 +20,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const (
+	balanceSourceBAL         = "bal"
+	balanceOutcomeIndexed    = "indexed"
+	balanceOutcomeVerified   = "verified_existing"
+	balanceOutcomeConflict   = "integrity_conflict"
+	balanceIntegrityConflict = "balance_integrity_conflict"
+)
+
+var errBalanceRepairIncomplete = errors.New("balance_repair_incomplete")
+
+type balanceProof struct {
+	Balance  string `json:"balance"`
+	Endpoint string `json:"endpoint"`
+}
+
+type balanceDisputes struct {
+	addresses [][]byte
+	lateExact map[string]balanceProof
+}
+
 type PostgresNativeBalanceProcessor struct {
 	db               dbaccess.Database
 	stateDiffEnabled bool
@@ -39,7 +59,8 @@ func (p *PostgresNativeBalanceProcessor) ProcessLease(ctx context.Context, lease
 type balanceCandidate struct {
 	source                    string
 	values                    map[common.Address]string
-	exact                     map[common.Address]bool
+	exact                     map[common.Address]string
+	missingExact              bool
 	endpoint                  string
 	diffJobID, diffGeneration int64
 }
@@ -72,7 +93,7 @@ func (p *PostgresNativeBalanceProcessor) candidate(ctx context.Context, job Job,
 			if err != nil {
 				return balanceCandidate{}, Permanent(ethrpc.ErrBALInvalid)
 			}
-			return balanceCandidate{source: "bal", values: values}, nil
+			return p.balanceExactInputs(ctx, job, chain, number, balanceCandidate{source: balanceSourceBAL, values: values}, nil)
 		case "pending":
 			return balanceCandidate{}, errInputPending
 		case "unavailable":
@@ -140,8 +161,8 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job, chain, number pgtype.Numeric) (StageResult, error) {
 	hash := job.BlockHash[:]
 	generation := int64(job.Generation)
-	details := map[string]string{"outcome": "indexed", "source": c.source, "addresses": strconv.Itoa(len(c.values))}
-	if c.source == "state_diff" {
+	details := map[string]string{"outcome": balanceOutcomeIndexed, "source": c.source, "addresses": strconv.Itoa(len(c.values))}
+	if c.source == StateDiffStage.Name {
 		valid, err := q.NativeBalanceDiffStillPublished(ctx, dbgen.NativeBalanceDiffStillPublishedParams{ChainID: chain, BlockNumber: number, BlockHash: hash, JobID: c.diffJobID, Generation: c.diffGeneration})
 		if err != nil {
 			return StageResult{}, err
@@ -160,6 +181,13 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 	for address := range c.values {
 		addresses = append(addresses, address.Bytes())
 	}
+	// A recovered BAL may omit a previously submitted withdrawal or
+	// issuance recipient. Lock its proof too, without adding a BAL member.
+	for address := range c.exact {
+		if _, exists := c.values[address]; !exists {
+			addresses = append(addresses, address.Bytes())
+		}
+	}
 	slices.SortFunc(addresses, bytes.Compare)
 	prior, err := q.NativeBalancePrior(ctx, dbgen.NativeBalancePriorParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Generation: serving.JobGeneration, Addresses: addresses})
 	if err != nil {
@@ -171,27 +199,27 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 	}
 	quarantined := err == nil
 	authorized := quarantined && conflict.RepairGeneration == generation
-	reason, disputed, retire := c.compare(serving, prior)
 	jobID, _, err := durableJobGeneration(job)
 	if err != nil {
 		return StageResult{}, err
 	}
-	if len(retire) > 0 && reason == "" && !quarantined {
+	if !quarantined && serving.JobGeneration == 0 && len(prior) > 0 {
 		authorized, err = q.NativeBalanceExplicitRepair(ctx, jobID, generation)
 		if err != nil {
 			return StageResult{}, err
 		}
-		if !authorized {
-			reason = "balance"
-		}
 	}
+	reason, disputed, retire := c.compare(serving, prior, authorized)
 	if reason != "" {
-		details["outcome"] = "integrity_conflict"
+		details["outcome"] = balanceOutcomeConflict
 		details["reason"] = reason
 		if serving.JobGeneration > 0 {
 			details["previous_generation"] = strconv.FormatInt(serving.JobGeneration, 10)
 		}
-		return StageResult{State: ResultFailed, Error: "balance_integrity_conflict", Details: details, balanceDisputes: disputed}, nil
+		return StageResult{State: ResultFailed, Error: balanceIntegrityConflict, Details: details, balanceDisputes: disputed}, nil
+	}
+	if c.missingExact {
+		return StageResult{}, Unavailable(errBalanceExact)
 	}
 	// A candidate that cannot restore the block can still contradict
 	// another exact baseline. Quarantine all new disputes before deciding
@@ -202,16 +230,16 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		}
 		for _, address := range conflict.DisputedAddresses {
 			if _, ok := c.values[common.BytesToAddress(address)]; !ok {
-				return StageResult{}, Permanent(errors.New("balance_repair_incomplete"))
+				return StageResult{}, Permanent(errBalanceRepairIncomplete)
 			}
 		}
-		var late map[string]struct{ Balance string }
+		var late map[string]balanceProof
 		if err := json.Unmarshal(conflict.LateExact, &late); err != nil {
 			return StageResult{}, err
 		}
 		for address, proof := range late {
 			if c.values[common.HexToAddress(address)] != proof.Balance {
-				return StageResult{}, Permanent(errors.New("balance_repair_incomplete"))
+				return StageResult{}, Permanent(errBalanceRepairIncomplete)
 			}
 		}
 	}
@@ -227,9 +255,9 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		}
 	}
 	membership := generation
-	if serving.Source == "bal" && c.source == "state_diff" {
-		details["outcome"] = "verified_existing"
-		details["retained_source"] = "bal"
+	if serving.Source == balanceSourceBAL && c.source == StateDiffStage.Name {
+		details["outcome"] = balanceOutcomeVerified
+		details["retained_source"] = balanceSourceBAL
 		details["retained_generation"] = strconv.FormatInt(serving.JobGeneration, 10)
 		membership = serving.JobGeneration
 	}
@@ -237,10 +265,11 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		members := make([]balanceMember, 0, len(batch))
 		for _, raw := range batch {
 			address := common.Address(raw)
-			if membership != generation && !c.exact[address] {
+			_, exact := c.exact[address]
+			if membership != generation && !exact {
 				continue
 			}
-			members = append(members, balanceMember{hex.EncodeToString(raw), c.values[address], c.exact[address]})
+			members = append(members, balanceMember{hex.EncodeToString(raw), c.values[address], exact})
 		}
 		if len(members) == 0 {
 			continue
@@ -267,31 +296,62 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 
 // Equality needs both the complete prior membership and all candidate
 // addresses. An unrelated exact observation is never a member on its own.
-func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior []dbgen.NativeBalancePriorRow) (string, [][]byte, [][]byte) {
+func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior []dbgen.NativeBalancePriorRow, authorized bool) (string, balanceDisputes, [][]byte) {
 	var retire [][]byte
 	matched := 0
 	reason := ""
-	disputed := make([][]byte, 0)
+	disputed := balanceDisputes{addresses: make([][]byte, 0), lateExact: make(map[string]balanceProof)}
+	// Compare the submitted answers with independently computed end balances
+	// before temporary inputs can be consumed. Keep the first exact proof if
+	// there is one in the observation table already.
+	incoming := make(map[common.Address]string)
+	for address, exact := range c.exact {
+		if c.values[address] != exact {
+			incoming[address] = exact
+		}
+	}
 	for _, row := range prior {
-		value, exists := c.values[common.Address(row.Address)]
+		address := common.Address(row.Address)
+		value, exists := c.values[address]
 		if row.Member && exists {
 			matched++
 		}
-		if exists && value != row.Balance {
-			if !row.Member && !row.RpcExact && serving.JobGeneration == 0 {
+		exact, acquired := c.exact[address]
+		if !exists && !acquired {
+			continue
+		}
+		// An incomplete set cannot establish membership or disprove a
+		// withdrawn index. Compare only actual independent answers.
+		if c.missingExact && (!acquired || !row.Member && !row.RpcExact) {
+			continue
+		}
+		if row.RpcExact {
+			if value != row.Balance || acquired && exact != row.Balance {
+				disputed.addresses = append(disputed.addresses, row.Address)
+				delete(incoming, address)
+			}
+			continue
+		}
+		if value != row.Balance {
+			if serving.JobGeneration == 0 && authorized {
 				retire = append(retire, row.Address)
 				continue
 			}
 			reason = "balance"
-			if row.RpcExact {
-				disputed = append(disputed, row.Address)
+			if acquired && exact != row.Balance {
+				incoming[address] = exact
 			}
 		}
 	}
-	if len(disputed) > 0 {
+	for address, exact := range incoming {
+		disputed.addresses = append(disputed.addresses, address.Bytes())
+		disputed.lateExact[hex.EncodeToString(address[:])] = balanceProof{Balance: exact, Endpoint: c.endpoint}
+	}
+	if len(disputed.addresses) > 0 {
+		slices.SortFunc(disputed.addresses, bytes.Compare)
 		return "rpc_exact", disputed, nil
 	}
-	if serving.JobGeneration != 0 && (matched != len(c.values) || matched != int(serving.Addresses)) {
+	if !c.missingExact && serving.JobGeneration != 0 && (matched != len(c.values) || matched != int(serving.Addresses)) {
 		return "membership", disputed, nil
 	}
 	return reason, disputed, retire

@@ -84,12 +84,28 @@ func TestBALHeaderGateAndMethodFallback(t *testing.T) {
 func TestBALRejectsInvalidRPCEnvelope(t *testing.T) {
 	block, _ := testBALBlock(t, json.RawMessage(`[]`))
 	for name, body := range map[string]string{
-		"wrong id":  `{"jsonrpc":"2.0","id":999,"result":null}`,
-		"truncated": `{"jsonrpc":"2.0","id":1,`,
-		"oversize":  strings.Repeat(" ", 129),
+		"wrong id":               `{"jsonrpc":"2.0","id":999,"result":null}`,
+		"truncated":              `{"jsonrpc":"2.0","id":1,`,
+		"oversize":               strings.Repeat(" ", 129),
+		"duplicate id":           `{"jsonrpc":"2.0","id":999,"id":1,"result":null}`,
+		"null error with result": `{"jsonrpc":"2.0","id":1,"result":null,"error":null}`,
+		"duplicate error":        `{"jsonrpc":"2.0","id":1,"error":{},"error":{"code":-32601,"message":"unsupported"}}`,
+		"duplicate result":       `{"jsonrpc":"2.0","id":1,"result":"0xff","r\u0065sult":null}`,
+		"result alias":           `{"jsonrpc":"2.0","id":1,"result":"0xff","Result":null}`,
+		"error alias":            `{"jsonrpc":"2.0","id":1,"result":null,"Error":{"code":-32601,"message":"unsupported"}}`,
+		"non-object error":       `{"jsonrpc":"2.0","id":1,"error":"unsupported"}`,
+		"empty error":            `{"jsonrpc":"2.0","id":1,"error":{}}`,
+		"null code":              `{"jsonrpc":"2.0","id":1,"error":{"code":null,"message":"unsupported"}}`,
+		"string code":            `{"jsonrpc":"2.0","id":1,"error":{"code":"-32601","message":"unsupported"}}`,
+		"missing message":        `{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}`,
+		"null message":           `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":null}}`,
+		"duplicate code":         `{"jsonrpc":"2.0","id":1,"error":{"code":1,"code":-32601,"message":"unsupported"}}`,
+		"code alias":             `{"jsonrpc":"2.0","id":1,"error":{"code":1,"Code":-32601,"message":"unsupported"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			var requests int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
 				_, _ = w.Write([]byte(body))
 			}))
 			t.Cleanup(server.Close)
@@ -103,8 +119,8 @@ func TestBALRejectsInvalidRPCEnvelope(t *testing.T) {
 				t.Fatal(err)
 			}
 			fetcher := BALFetcher{Pool: pool}
-			if _, err := fetcher.Fetch(t.Context(), block); !errors.Is(err, ErrBALInvalid) {
-				t.Fatalf("invalid RPC response could fall back to State Diff: %v", err)
+			if _, err := fetcher.Fetch(t.Context(), block); !errors.Is(err, ErrBALInvalid) || requests != 1 {
+				t.Fatalf("invalid envelope made %d requests, got %v, want one request and bal_invalid", requests, err)
 			}
 		})
 	}
@@ -116,6 +132,13 @@ func TestBALAuthenticationAndValidation(t *testing.T) {
 	for method, body := range map[string]json.RawMessage{BALRawMethod: raw, BALJSONMethod: valid} {
 		if _, err := DecodeBAL(body, method, block); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// Last-value-wins decoding would still match the valid commitment.
+	for _, member := range []string{`"value":"0x0",`, `"Value":"0x0",`} {
+		ambiguous := strings.Replace(string(valid), `"value":`, member+`"value":`, 1)
+		if _, err := DecodeBAL(json.RawMessage(ambiguous), BALJSONMethod, block); !errors.Is(err, ErrBALInvalid) {
+			t.Fatalf("ambiguous balance change %s: %v", member, err)
 		}
 	}
 	if _, err := DecodeBAL(json.RawMessage(`"0xc0"`), BALRawMethod, block); !errors.Is(err, ErrBALInvalid) {

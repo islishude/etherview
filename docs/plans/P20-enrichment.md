@@ -216,20 +216,27 @@ retains its release security, capacity, recovery and other existing gates.
 ### Native balances, 2026-12-17
 
 On disposable PostgreSQL 19 databases, `make test-integration` and
-`make test-integration-race` each passed all four shards with 670 distinct
-top-level passes (175, 170, 165 and 160). Both suites ran identical test
+`make test-integration-race` each passed all four shards with 676 distinct
+top-level passes (175, 173, 168 and 160). Both suites ran identical test
 sets. Build shared inputs once with `make web-build compiler-install`,
 then run each target with `make -o web-build -o compiler-install <target>
 INTEGRATION_SHARD=<n> INTEGRATION_SHARDS=4` for n from 1 to 4, using
 one database per shard. The deadlock child, dynamic Vyper matrix and
 rendered Helm helper skip outside their own harnesses.
 
+The focused PostgreSQL race run passed 18 top-level cases. While running
+both managed suites concurrently, normal shard 2 reported a Facilitator
+startup lock and race shard 1 hit the ENS graph deadline. Both entire
+shards passed at reduced concurrency on fresh databases with the original
+timeouts and assertions.
+
 `make check` passed, including generated contracts, Go unit and race
-suites, 1,044 web tests, deployment and security checks. The high-severity
-pnpm audit gate passed with two moderate findings. Production gates
-`make IMAGE=etherview:nbfix-runtime test-runtime-e2e`,
-`make IMAGE=etherview:nbfix-hardhat-final HARDHAT3_IMAGE=etherview-hardhat3:nbfix-final test-hardhat3-e2e`
-and `make IMAGE=etherview:nbfix-gates FOUNDRY_IMAGE=etherview-foundry:nbfix test-foundry-e2e`
+suites, 1,051 web tests, deployment and security checks. The high-severity
+pnpm audit gate passed with two moderate findings. Repeated Go lint
+and unit tests after the final exact-input changes. Production gates
+`make IMAGE=etherview:nb287-runtime test-runtime-e2e`,
+`make IMAGE=etherview:nb287-hardhat HARDHAT3_IMAGE=etherview-hardhat3:nb287 VERIFICATION_PARALLEL=2 test-hardhat3-e2e`
+and `make IMAGE=etherview:nb287-foundry FOUNDRY_IMAGE=etherview-foundry:nb287 test-foundry-e2e`
 passed both layouts. The [M7 results](P30-contract-verification.md#balance-operations-and-offline-reference-tests-2026-12-17)
 record the separate cold-reader acceptance.
 
@@ -239,7 +246,11 @@ record the separate cold-reader acceptance.
   and State Diff combinations in both production layouts. It inspected
   actual inputs and publications, retained prior coverage after restarts,
   received job notifications from a real NATS broker and verified clean
-  service exits. Reth block 7 in [M7](P30-contract-verification.md#balance-operations-and-offline-reference-tests-2026-12-17)
+  service exits. With the split Trace poll interval set to one hour,
+  two successive empty blocks published State Diff within 30 seconds.
+  Both layouts rejected an unsupported prestate tracer while call trees
+  remained available. After provider recovery and restart, replaying only
+  State Diff restored the missing balance with upstream generation 2. Reth block 7 in [M7](P30-contract-verification.md#balance-operations-and-offline-reference-tests-2026-12-17)
   published BAL with both features off and no trace inputs or jobs.
 - C06–C07. `TestProbeStateDiffRequiresHistoricalDiffMode` rejected unsupported
   historical diff capability. `TestStateDiffReplaysProxyAndAffectedConsumers`
@@ -249,7 +260,7 @@ record the separate cold-reader acceptance.
 
 **P20-T37 / M2**
 
-- A01. `make IMAGE=etherview:nbfix-final test-schema-e2e` and
+- A01. `make IMAGE=etherview:nb287-schema test-schema-e2e` and
   `TestPostgresPartitionLifecycle*` passed against the fresh schema.
 - A02, A08–A09. `TestNativeBalancePublicationCoverageReplayAndReorg`
   authenticated a real RLP handoff, searched persisted inputs and job
@@ -263,6 +274,9 @@ record the separate cold-reader acceptance.
 - A07, A10. `go test ./internal/balanceprojection ./internal/ethrpc` covered
   malformed, bounded and empty projections. `TestAcquisitionRejectsMismatchedStoredBlock`
   and the fenced refresh test rejected mismatched blocks and stale claims.
+  `TestNativeBalanceCollectorAfterCoreRefresh` recreated a handoff at the
+  same hash, generation and attempt. The former collector changed zero
+  rows and the current collector completed exactly one.
 
 **P20-T38 / M3**
 
@@ -272,9 +286,14 @@ record the separate cold-reader acceptance.
   covered bounded transport failure and invalid BAL with a complete diff. `TestBALHeaderGateAndMethodFallback`, `TestBALRejectsInvalidRPCEnvelope`
   and `TestRethBALTransportsAuthenticateIdentically` checked header gating,
   response identity, shape, size and equivalent projections. Invalid data
-  did not silently downgrade to State Diff.
+  did not silently downgrade to State Diff. Real HTTP duplicate results
+  and malformed method errors failed on attempt one with the earlier
+  State Diff publication still effective.
 - B08–B09. `TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads`
-  covered duplicate fields and malformed results. The five Geth 1.17.11
+  covered duplicate fields and malformed results.
+  `TestNativeBalanceStateDiffReacquisition` rejected an ambiguous HTTP
+  envelope, duplicate transaction hashes and results, and a balance field
+  alias. Valid replacement inputs restored the expected observations. The five Geth 1.17.11
   Amsterdam blocks and Anvil Paris deletion fixture in `internal/integration/testdata`
   exercised transaction ordering, omitted fields, creation, deletion,
   transfers, internal calls, gas and reverts against independent balances.
@@ -285,6 +304,12 @@ record the separate cold-reader acceptance.
   At 1010 one exact read covered a shared miner and uncle beneficiary.
   Supersession removed the old exact-input group. An intervening RPC save
   still required consistency with ready inputs. M7 covered the empty block.
+  `TestNativeBalanceIncomingExact` resumed existing requests across both
+  State Diff replacement and same-hash BAL recovery. Agreement promoted
+  the exact proof. The transaction plus withdrawal case produced
+  3,000,000,007 Wei. A mixed batch with one unavailable address never
+  published a partial set. A known disagreement still withdrew coverage
+  in either response order.
 - B16–B18. Forward, reverse and shuffled concurrent Geth builds agreed on
   every address and amount without parent state, including independent BAL
   and State Diff runs. `TestNativeBalanceTransactionPlan` used
@@ -319,6 +344,15 @@ record the separate cold-reader acceptance.
   The correction and fenced refresh tests raced replay, matching and
   conflicting exact writes, upstream invalidation and replacement.
   Readers saw no stale success or partial candidate.
+  `TestNativeBalanceWithdrawalDuringRepair` reproduced SQLSTATE `40P01`
+  before the fix. With the same two lock barriers a late exact conflict,
+  explicit balance reindex and upstream withdrawal all committed.
+  Quarantine remained in place and the effective row was gone.
+- D12. `TestNativeBalanceIncomingExact` rolled back a conflict before commit,
+  keeping the serving proof and ready input. The retry preserved the
+  conflicting amount and endpoint in quarantine while consuming the
+  temporary input. A failed grant and an automatic replay could not clear
+  the dispute. A fresh authorized correction retained the audit record.
 
 P20-T34 completed locally on 2026-11-12 in the working tree based on `ddacb5a5`.
 BAL/state regressions and `make test-integration-race` passed, including partition

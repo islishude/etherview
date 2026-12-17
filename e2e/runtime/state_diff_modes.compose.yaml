@@ -12,4 +12,6 @@ services:
   enrich:
     environment: *wake
   trace:
-    environment: *wake
+    environment:
+      <<: *wake
+      ETHERVIEW_POLL_INTERVAL: ${ETHERVIEW_RUNTIME_TRACE_POLL:-250ms}

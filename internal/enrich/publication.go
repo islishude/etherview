@@ -121,14 +121,14 @@ func (queue *PostgresJobQueue) publishSuccess(
 	if err := result.validateForFinish(); err != nil {
 		return StageResult{}, err
 	}
-	conflict := lease.Job.Stage == NativeBalanceStage && result.State == ResultFailed && result.Error == "balance_integrity_conflict"
+	conflict := lease.Job.Stage == NativeBalanceStage && result.State == ResultFailed && result.Error == balanceIntegrityConflict
 	if result.State != ResultComplete && !conflict {
 		return StageResult{}, ErrAtomicPublicationRequired
 	}
 	if err := persistPublishedStageResultTx(ctx, tx, lease.Job, result, identity); err != nil {
 		return StageResult{}, err
 	}
-	verified := lease.Job.Stage == NativeBalanceStage && result.Details["outcome"] == "verified_existing"
+	verified := lease.Job.Stage == NativeBalanceStage && result.Details["outcome"] == balanceOutcomeVerified
 	if !conflict && !verified {
 		if err := persistPublishedJournalTx(ctx, tx, lease.Job, identity); err != nil {
 			return StageResult{}, err

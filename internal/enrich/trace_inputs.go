@@ -205,6 +205,9 @@ func (c *TraceInputCollector) collectBlock(ctx context.Context, chain pgtype.Num
 		input.Source = "prestateTracer"
 		var raw json.RawMessage
 		err = caller.CallContext(ctx, &raw, debugTraceBlockByHashMethod, hash, ethrpc.PrestateOptions(row.Kind != fullPrestateKind))
+		if errors.Is(err, ethrpc.ErrInvalidResponse) || errors.Is(err, ethrpc.ErrResponseTooLarge) {
+			return input, Permanent(errors.New("state_diff_response_invalid"))
+		}
 		if len(raw) > DefaultStateDiffLimits().MaxBlockPayloadBytes {
 			return input, Permanent(errors.New("state_diff_payload_limit"))
 		}
