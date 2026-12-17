@@ -1,6 +1,6 @@
 {
   "client": "reth/v2.12.1-749867f/aarch64-unknown-linux-gnu",
-  "image": "sha256:43403595ba4d5ac7f338d4bc42414cd0dc8211b01ebca66a9da7382586a70583",
+  "image": "sha256:dd94030f08821b0423b1e97c2f4171c1ec3c772cdfc765674b5d0365d166c8a9",
   "genesis_hash": "0x6c73b3d9a2a713ff0ffbf4cf4066be7fd6999df9cd2157b2294dd1475f78f5b7",
   "sampling_method": "every sampled address at each canonical height with eth_getBalance (requireCanonical block hash)",
   "chain_id": "48815",
@@ -23,7 +23,7 @@
       "controlled_pruning_responses": 2,
       "detached_hash": "0x14abb89f7c7a3bd030914265bda06288a06a0fd624834368cb05746c481474fd",
       "execution_rpc_attempts": 0,
-      "failure_reads": 40,
+      "failure_reads": 32,
       "indexed_through": 7,
       "offline_only_addresses": [
         "0x0000000000000000636f6c642d62616c616e6365",
@@ -38,8 +38,8 @@
         "mismatches": 0
       },
       "reattached_hash": "0xd562a93f9a5abe0cf524b14012c768b138651fe7e7180946325abfc5bb284973",
-      "refresh_reads": 80,
-      "replacement_reads": 40,
+      "refresh_reads": 96,
+      "replacement_reads": 64,
       "sources_by_height": "state_diff,protocol_only,protocol_only,bal,bal,state_diff,bal"
     },
     "monolith": {
@@ -60,7 +60,7 @@
       "controlled_pruning_responses": 2,
       "detached_hash": "0x14abb89f7c7a3bd030914265bda06288a06a0fd624834368cb05746c481474fd",
       "execution_rpc_attempts": 0,
-      "failure_reads": 64,
+      "failure_reads": 48,
       "indexed_through": 7,
       "offline_only_addresses": [
         "0x0000000000000000636f6c642d62616c616e6365",
@@ -75,8 +75,8 @@
         "mismatches": 0
       },
       "reattached_hash": "0xd562a93f9a5abe0cf524b14012c768b138651fe7e7180946325abfc5bb284973",
-      "refresh_reads": 128,
-      "replacement_reads": 64,
+      "refresh_reads": 88,
+      "replacement_reads": 40,
       "sources_by_height": "state_diff,protocol_only,protocol_only,bal,bal,state_diff,bal"
     }
   },

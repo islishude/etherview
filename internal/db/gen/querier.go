@@ -73,7 +73,7 @@ type Querier interface {
 	BalanceStateInputGroup(ctx context.Context, jobID int64, generation int64, token string) (int64, error)
 	// Keep an in-flight exact request authoritative across lease yields. An RPC
 	// baseline that arrived meanwhile must be compared against its result.
-	BalanceSubmittedInputs(ctx context.Context, arg BalanceSubmittedInputsParams) ([][]byte, error)
+	BalanceSubmittedInputs(ctx context.Context, arg BalanceSubmittedInputsParams) ([]BalanceSubmittedInputsRow, error)
 	BalanceTransactionChanges(ctx context.Context, arg BalanceTransactionChangesParams) ([]BalanceTransactionChangesRow, error)
 	BeaconNetworkConflict(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	BeginBillingTopupSettlement(ctx context.Context, arg BeginBillingTopupSettlementParams) (pgtype.UUID, error)
@@ -470,9 +470,14 @@ type Querier interface {
 	FailENSSyncCollection(ctx context.Context, arg FailENSSyncCollectionParams) (int64, error)
 	FenceDeFiSource(ctx context.Context, iD string, leaseToken *string) (string, error)
 	FindX402TestnetBillingPayments(ctx context.Context, arg FindX402TestnetBillingPaymentsParams) ([]pgtype.UUID, error)
-	GenesisBalanceStatusEvent(ctx context.Context, chainID string) error
+	GenesisBalanceStatusEvent(ctx context.Context, chainID pgtype.Numeric) error
+	// Import inspects all previously acquired block-zero amounts. A late RPC
+	// writer only needs its batch. An absent allocation is an authenticated zero.
+	GenesisReconcileBalances(ctx context.Context, chainID pgtype.Numeric, addresses [][]byte) (GenesisReconcileBalancesRow, error)
+	// Serialize block-zero RPC writes with the allocation import. The second
+	// writer reconciles the two sets in a fresh READ COMMITTED statement.
+	GenesisStateLock(ctx context.Context, chainID pgtype.Numeric) error
 	GenesisWriteCompletedRemoteImportStatement1(ctx context.Context, chainID pgtype.Numeric) (GenesisWriteCompletedRemoteImportStatement1Row, error)
-	GenesisWriteImportOnceUsingStatement1(ctx context.Context, hashtext string) error
 	GenesisWriteImportOnceUsingStatement2(ctx context.Context, chainID pgtype.Numeric) (GenesisWriteImportOnceUsingStatement2Row, error)
 	GenesisWriteImportOnceUsingStatement3(ctx context.Context, chainID pgtype.Numeric) (GenesisWriteImportOnceUsingStatement3Row, error)
 	GenesisWriteImportOnceUsingStatement4(ctx context.Context, arg GenesisWriteImportOnceUsingStatement4Params) error
@@ -698,7 +703,7 @@ type Querier interface {
 	NativeBalanceLockPublication(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
 	// Inspect only unresolved proofs. The first missing height is an indexed
 	// lookup even for a range spanning millions of blocks.
-	NativeBalanceMiss(ctx context.Context, chainID pgtype.Numeric, startNumber pgtype.Numeric, blockNumber pgtype.Numeric) (NativeBalanceMissRow, error)
+	NativeBalanceMiss(ctx context.Context, arg NativeBalanceMissParams) (NativeBalanceMissRow, error)
 	// The caller already owns the publication and exact canonical block locks.
 	NativeBalanceMissing(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (bool, error)
 	NativeBalancePrior(ctx context.Context, arg NativeBalancePriorParams) ([]NativeBalancePriorRow, error)
@@ -825,7 +830,7 @@ type Querier interface {
 	StageInputFinish(ctx context.Context, arg StageInputFinishParams) (int64, error)
 	StageInputRead(ctx context.Context, groupID int64, request []byte) (StageInputReadRow, error)
 	StageInputRetry(ctx context.Context, iD int64, leaseGeneration int64) error
-	StageInputSubmit(ctx context.Context, groupID int64, request []byte) error
+	StageInputSubmit(ctx context.Context, groupID int64, request []byte, balanceDiffGeneration *int64) error
 	StartBillingPaymentHandler(ctx context.Context, transitionedAt pgtype.Timestamptz, iD pgtype.UUID, reservationOwner pgtype.UUID) (pgtype.UUID, error)
 	StateCanonicalTip(ctx context.Context, chainID pgtype.Numeric) (StateCanonicalTipRow, error)
 	// Parallel set-returning expressions pair equal-length arrays by position.

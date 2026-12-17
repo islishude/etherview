@@ -107,8 +107,10 @@
   should continue to use `make test-runtime-e2e`, which rebuilds the current
   working tree first.
   `TestProductionTraceAndStateDiffModes` runs each layout with all four
-  Trace/State Diff configurations. It also rejects the prestate tracer
-  while call trees remain available. After restoring the provider and
+  Trace/State Diff configurations. At the new block hash it checks durable
+  jobs, primary and supplemental inputs, publications and the effective
+  balance source. Disabled stages must have no jobs. It also rejects the
+  prestate tracer while call trees remain available. After restoring the provider and
   restarting, the test reindexes only State Diff and checks automatic
   balance recovery at the missing height. The split Trace process then
   runs with a one-hour fallback poll. Two new empty blocks must publish

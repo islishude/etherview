@@ -79,6 +79,36 @@ from Gwei to Wei.
 | `0x9d213de20afd12c56075137bcb68d0d386122a0c` |                  0 | 4547643423 | 4547643423000000000 |
 | `0xcfc7e96be27d836b034b37132052549611341108` |     20443633854000 | 4440880509 | 4440900952633854000 |
 
+## Independent acceptance rerun
+
+On 2026-12-17 from 02:47 to 02:51 UTC, Python 3.15.3 and curl 8.14.1
+queried the [public dRPC endpoint](https://drpc.org/docs/ethereum-api)
+at `https://eth.drpc.org/`. The chain ID, Genesis hash and gateway version
+matched the original sample. All ten canonical block hashes and both uncle
+headers matched. The client checked all 250 block-hash balance reads across
+126 distinct addresses, with zero mismatches.
+
+| Sample                   | Exact balances | Ordered transaction traces |
+| ------------------------ | -------------: | -------------------------: |
+| PoW rewards with uncles  |              6 |                          0 |
+| DAO drain and refund     |            234 |                          4 |
+| Last PoW and first PoS   |              2 |                     1 + 80 |
+| Shanghai and withdrawals |              8 |                  184 + 267 |
+| Total                    |            250 |                        536 |
+
+The 536 trace results matched the canonical transaction hashes in order.
+The four transactions at the DAO fork changed none of the 117 sampled
+balances. All four Merge and Shanghai beneficiary post-balances matched
+the values above. None of the three withdrawal recipients appeared in a
+transaction balance change.
+
+The SHA-256 of the exact balances was
+`a948d4e6d1aaa1f7c4c83970bb9a5c0712baff0d75dfa29233643cc9e24c09a9`.
+To reproduce it, sort by numeric height then lowercase address and write
+one UTF-8 row per balance as `height<TAB>block_hash<TAB>address<TAB>wei<LF>`.
+Use decimal height and Wei, lowercase `0x`-prefixed hashes and addresses,
+and no header.
+
 ## Verification scope
 
 `TestNativeBalanceProtocolExactInputs` replays the real PoW sample through

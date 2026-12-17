@@ -164,11 +164,6 @@ func (queue *PostgresJobQueue) Requeue(ctx context.Context, job Job) error {
 		return fmt.Errorf("requeue enrichment job: %w", err)
 	}
 	if err == nil {
-		if job.Stage == NativeBalanceStage {
-			if err := q.NativeBalanceAuthorizeRepair(ctx, id); err != nil {
-				return err
-			}
-		}
 		// Another replay may have completed since the caller read this job.
 		// Invalidate dependencies against the generation allocated under lock.
 		job.Generation = uint64(generation)
@@ -287,9 +282,14 @@ func requestJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, source Repla
 		return false, errors.New("enrichment replay target identity changed")
 	}
 	if source.Kind == NativeBalanceMissingReplay || source.Kind == NativeBalanceRepairReplay {
-		// Recheck under both locks. Active jobs already own this work.
+		// Consume a coalesced range request without granting a generation.
+		// On restart the same request must not refresh the completed block
+		// or authorize repair of a conflict discovered in the meantime.
 		if status == "leased" || status == "queued" {
-			return false, nil
+			_, err := dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{
+				JobID: id, SourceKind: source.Kind, SourceKey: source.Key,
+			})
+			return false, err
 		}
 		canonical, err := lockCanonicalBlock(ctx, tx, locked)
 		if err != nil || !canonical {
@@ -333,7 +333,7 @@ func requestLockedJobReplayTx(ctx context.Context, tx pgx.Tx, target Job, status
 		if err != nil {
 			return 0, err
 		}
-		return dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{JobID: int64(queryValue0), SourceKind: source.Kind, SourceKey: source.Key, RequestedGeneration: nextGeneration})
+		return dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{JobID: int64(queryValue0), SourceKind: source.Kind, SourceKey: source.Key, RequestedGeneration: &nextGeneration})
 	}()
 	if err != nil {
 		return false, fmt.Errorf("record enrichment replay source: %w", err)
@@ -703,7 +703,7 @@ func (queue *PostgresJobQueue) enqueueTx(ctx context.Context, tx pgx.Tx, request
 		if identityErr != nil {
 			return EnqueueResult{}, identityErr
 		}
-		inserted, insertErr := dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{JobID: jobID, SourceKind: request.Replay.Kind, SourceKey: request.Replay.Key, RequestedGeneration: generation})
+		inserted, insertErr := dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{JobID: jobID, SourceKind: request.Replay.Kind, SourceKey: request.Replay.Key, RequestedGeneration: &generation})
 		if insertErr != nil {
 			return EnqueueResult{}, fmt.Errorf("record initial enrichment replay source: %w", insertErr)
 		}

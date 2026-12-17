@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -546,10 +547,11 @@ func TestNormalizeStateDiffCanonicalizesAndSortsChanges(t *testing.T) {
 		}
 	}`)
 
-	changes, counts, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes, counts := diff.changes, diff.counts
 	if counts.accounts != 2 || counts.slots != 1 || counts.code != 4 || counts.text == 0 {
 		t.Fatalf("counts = %+v", counts)
 	}
@@ -575,10 +577,11 @@ func TestNormalizeStateDiffAcceptsGethNumericNonce(t *testing.T) {
 		"post":{"` + address + `":{"balance":"0x1","nonce":1}}
 	}`)
 
-	changes, _, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes := diff.changes
 	if len(changes) != 1 || changes[0].kind != "nonce" ||
 		changes[0].key == nil || len(changes[0].key) != 0 ||
 		changes[0].before != nil || changes[0].after == nil || *changes[0].after != "1" {
@@ -602,12 +605,17 @@ func TestNormalizeStateDiffTreatsOmittedPostScalarsAsUnchanged(t *testing.T) {
 		}}
 	}`)
 
-	changes, counts, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes, counts := diff.changes, diff.counts
 	if len(changes) != 1 || changes[0].kind != "storage" {
 		t.Fatalf("sparse post-state changes = %+v, want only storage", changes)
+	}
+	post := diff.evidence.post[common.HexToAddress(address)]
+	if post.nonce != 7 || !bytes.Equal(post.code, []byte{0x60, 0x00}) {
+		t.Fatalf("sparse post-state evidence = %+v", post)
 	}
 	if counts.code != 2 {
 		t.Fatalf("validated code bytes = %d, want 2", counts.code)
@@ -622,10 +630,11 @@ func TestNormalizeStateDiffDistinguishesExplicitCodeClearFromOmission(t *testing
 		"post":{"` + address + `":{"code":"0x"}}
 	}`)
 
-	changes, _, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes := diff.changes
 	if len(changes) != 1 || changes[0].kind != "code" ||
 		changes[0].before == nil || *changes[0].before != "0x6000" ||
 		changes[0].after == nil || *changes[0].after != "0x" {
@@ -728,7 +737,7 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 			if test.mutate != nil {
 				test.mutate(&limits)
 			}
-			_, _, err := normalizeStateDiff(test.raw, limits)
+			_, err := normalizeStateDiff(test.raw, limits)
 			if err == nil {
 				t.Fatal("normalizeStateDiff succeeded")
 			}

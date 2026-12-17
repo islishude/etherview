@@ -106,7 +106,7 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 				h.mine(ctx, base+uint64(i)+1)
 				hash := common.HexToHash(h.latestBlock(ctx).Hash)
 				waitFor(t, ctx, h.phase, func() (bool, string, error) {
-					var trace, diff, balance, retained, traceInput, diffInput, terminal bool
+					var trace, diff, balance, retained, traceInput, diffInput, traceJob, diffJob, terminal bool
 					err := h.db.QueryRow(ctx, `
                         SELECT
                           EXISTS(SELECT 1 FROM published_block_stage_results WHERE block_hash=$1 AND stage='trace' AND state='complete'),
@@ -115,10 +115,13 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
                           EXISTS(SELECT 1 FROM effective_native_balances WHERE block_number=1 AND details->>'source'='state_diff'),
                           EXISTS(SELECT 1 FROM block_inputs WHERE block_hash=$1 AND kind='trace@4'),
                           EXISTS(SELECT 1 FROM block_inputs WHERE block_hash=$1 AND kind IN ('state_diff@3','full_prestate@1')),
+                          EXISTS(SELECT 1 FROM durable_jobs WHERE payload->>'block_hash'='0x'||encode($1,'hex') AND stage='trace'),
+                          EXISTS(SELECT 1 FROM durable_jobs WHERE payload->>'block_hash'='0x'||encode($1,'hex') AND stage='state_diff'),
                           EXISTS(SELECT 1 FROM durable_jobs WHERE payload->>'block_hash'='0x'||encode($1,'hex')
-                            AND stage='native_balance' AND status IN ('succeeded','failed'))`, hash.Bytes()).Scan(&trace, &diff, &balance, &retained, &traceInput, &diffInput, &terminal)
-					return err == nil && terminal && trace == flags.trace && diff == supported && balance == supported && retained && traceInput == flags.trace && diffInput == flags.diff,
-						fmt.Sprintf("trace=%v diff=%v balance=%v retained=%v inputs=%v,%v", trace, diff, balance, retained, traceInput, diffInput), err
+                            AND stage='native_balance' AND status IN ('succeeded','failed'))`, hash.Bytes()).Scan(&trace, &diff, &balance, &retained, &traceInput, &diffInput, &traceJob, &diffJob, &terminal)
+					return err == nil && terminal && trace == flags.trace && diff == supported && balance == supported && retained &&
+							traceInput == flags.trace && diffInput == flags.diff && traceJob == flags.trace && diffJob == flags.diff,
+						fmt.Sprintf("trace=%v diff=%v balance=%v retained=%v inputs=%v,%v jobs=%v,%v", trace, diff, balance, retained, traceInput, diffInput, traceJob, diffJob), err
 				})
 				if _, err := jobs.NextMsg(5 * time.Second); err != nil {
 					t.Fatalf("%s missing jobs wake: %v", h.phase, err)

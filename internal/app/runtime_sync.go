@@ -147,6 +147,7 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 	if err != nil {
 		return err
 	}
+	genesisImporter.BalanceConflict = registry.RecordNativeBalanceConflict
 	if err := componentRegistry.Register(components.RoleSync, "12-genesis-state", func() (components.Service, error) {
 		return genesisImporter, nil
 	}); err != nil {

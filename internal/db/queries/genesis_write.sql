@@ -1,6 +1,8 @@
 -- name: GenesisBalanceStatusEvent :exec
 INSERT INTO runtime_events(chain_id,event_type,payload)
-VALUES(sqlc.arg(chain_id)::text::numeric,'status','{"reason":"genesis_balance_complete"}'::jsonb);
+VALUES(sqlc.arg(chain_id)::numeric,'status',jsonb_build_object('reason', CASE WHEN EXISTS (
+    SELECT 1 FROM native_balance_conflicts WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=0
+) THEN 'genesis_balance_conflict' ELSE 'genesis_balance_complete' END));
 
 -- name: GenesisWriteCompletedRemoteImportStatement1 :one
 SELECT
@@ -22,8 +24,38 @@ FROM genesis_state_imports AS imported
 		 AND block.hash = canonical.block_hash
 		WHERE imported.chain_id = sqlc.arg('chain_id')::numeric;
 
--- name: GenesisWriteImportOnceUsingStatement1 :exec
-SELECT pg_advisory_xact_lock(hashtext('etherview:genesis-state'), hashtext($1));
+-- name: GenesisStateLock :exec
+-- Serialize block-zero RPC writes with the allocation import. The second
+-- writer reconciles the two sets in a fresh READ COMMITTED statement.
+SELECT pg_advisory_xact_lock(hashtext('etherview:genesis-state'), hashtext(sqlc.arg(chain_id)::numeric::text));
+
+-- name: GenesisReconcileBalances :one
+-- Import inspects all previously acquired block-zero amounts. A late RPC
+-- writer only needs its batch. An absent allocation is an authenticated zero.
+WITH disputed AS (
+    SELECT o.chain_id, o.block_hash, o.address
+    FROM native_balance_genesis g
+    JOIN native_balance_observations o ON o.chain_id=g.chain_id AND o.block_hash=g.block_hash
+    LEFT JOIN genesis_account_observations a ON a.chain_id=g.chain_id
+        AND a.block_hash=g.block_hash AND a.address=o.address
+    WHERE o.chain_id=sqlc.arg(chain_id)::numeric AND o.block_number=0 AND o.rpc_exact
+      AND (sqlc.narg(addresses)::bytea[] IS NULL OR o.address=ANY(sqlc.narg(addresses)::bytea[]))
+      -- Replaying a retained amount that matches Genesis cannot resolve
+      -- an existing RPC/RPC dispute.
+      AND (o.balance<>COALESCE(a.balance,0) OR o.address=ANY(g.disputed_addresses))
+), quarantined AS (
+    INSERT INTO native_balance_conflicts AS x
+      (chain_id, block_number, block_hash, reason, disputed_addresses)
+    SELECT chain_id, 0, block_hash, 'rpc_exact', array_agg(address ORDER BY address)
+    FROM disputed GROUP BY chain_id, block_hash
+    ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE
+    SET disputed_addresses=ARRAY(
+        SELECT DISTINCT a FROM unnest(x.disputed_addresses || EXCLUDED.disputed_addresses) a ORDER BY a
+    )
+    WHERE NOT x.disputed_addresses @> EXCLUDED.disputed_addresses
+    RETURNING 1
+)
+SELECT EXISTS(SELECT FROM disputed) AS rejected, EXISTS(SELECT FROM quarantined) AS changed;
 
 -- name: GenesisWriteImportOnceUsingStatement2 :one
 SELECT block.hash, block.raw

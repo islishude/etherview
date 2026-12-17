@@ -50,7 +50,9 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 	}
 	q := dbgen.New(p.db)
 	daoFork := job.ChainID == params.MainnetChainConfig.ChainID.String() && job.BlockNumber == params.MainnetChainConfig.DAOForkBlock.Uint64()
-	if block.Difficulty().Sign() > 0 || daoFork {
+	ethash := block.Difficulty().Sign() > 0
+	systemCalls := block.BeaconRoot() != nil || block.RequestsHash() != nil
+	if ethash || daoFork || systemCalls {
 		// A positive difficulty alone does not distinguish Ethash issuance
 		// from a private chain with a different reward rule, such as Clique.
 		identity, err := q.GetChainIdentity(ctx, chain)
@@ -59,8 +61,14 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 		}
 		mainnet := job.ChainID == params.MainnetChainConfig.ChainID.String() && bytes.Equal(identity.GenesisHash, params.MainnetGenesisHash[:])
 		sepolia := job.ChainID == params.SepoliaChainConfig.ChainID.String() && bytes.Equal(identity.GenesisHash, params.SepoliaGenesisHash[:])
-		if !mainnet && !sepolia {
+		hoodi := job.ChainID == params.HoodiChainConfig.ChainID.String() && bytes.Equal(identity.GenesisHash, params.HoodiGenesisHash[:])
+		if (ethash || daoFork) && !mainnet && !sepolia {
 			return balanceCandidate{}, Unavailable(errBalanceProtocol)
+		}
+		if systemCalls && !mainnet && !sepolia && !hoodi {
+			if err := verifyBalanceSystemCalls(ctx, q, job, block, c.diffGeneration); err != nil {
+				return balanceCandidate{}, err
+			}
 		}
 		if daoFork {
 			if err := applyDAOBalances(job.BlockHash, c.values); err != nil {
@@ -70,9 +78,99 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 	}
 	needed, err := applyBalanceProtocol(block, c.values)
 	if err != nil {
+		if errors.Is(err, errBalanceProtocol) {
+			return balanceCandidate{}, err
+		}
+		return balanceCandidate{}, balanceDiffFailure{err, c.diffGeneration}
+	}
+	// A missing post account is only a possible deletion. Geth's
+	// prestateTracer can omit it even when an outer frame reverted.
+	// Earlier transaction changes, issuance and withdrawals independently
+	// establish membership even if the final balance equals the last pre.
+	for address, deletion := range c.deletions {
+		if _, changed := c.values[address]; changed || needed[address] || deletion.otherChange {
+			delete(c.deletions, address)
+		}
+		needed[address] = true
+	}
+	if len(needed) > maxBalanceProofs {
+		return balanceCandidate{}, Unavailable(balanceDiffFailure{errBalanceProtocol, c.diffGeneration})
+	}
+	c, err = p.balanceExactInputs(ctx, job, chain, height, c, needed)
+	if err != nil {
 		return balanceCandidate{}, err
 	}
-	return p.balanceExactInputs(ctx, job, chain, height, c, needed)
+	for address, deletion := range c.deletions {
+		if c.values[address] == deletion.before {
+			delete(c.values, address)
+		} else {
+			delete(c.deletions, address)
+		}
+	}
+	return c, nil
+}
+
+// Transaction tracers cannot see system calls. On private chains even the
+// EIP-4788 address can contain arbitrary code that transfers ETH. Under the
+// post-Cancun deletion rules, pre-existing code survives SELFDESTRUCT, so
+// the same block's end state suffices for these system contracts.
+func verifyBalanceSystemCalls(ctx context.Context, q *dbgen.Queries, job Job, block *types.Block, diffGeneration int64) error {
+	session, err := openBalanceInputs(ctx, q, job, diffGeneration)
+	if err != nil {
+		return err
+	}
+	type contract struct {
+		address common.Address
+		code    []byte
+	}
+	var calls []contract
+	if block.BeaconRoot() != nil {
+		calls = append(calls, contract{params.BeaconRootsAddress, params.BeaconRootsCode})
+	}
+	if block.RequestsHash() != nil {
+		calls = append(calls,
+			contract{params.HistoryStorageAddress, params.HistoryStorageCode},
+			contract{params.WithdrawalQueueAddress, params.WithdrawalQueueCode},
+			contract{params.ConsolidationQueueAddress, params.ConsolidationQueueCode},
+		)
+		if block.BlockAccessListHash() != nil {
+			calls = append(calls,
+				contract{params.BuilderDepositAddress, params.BuilderDepositCode},
+				contract{params.BuilderExitAddress, params.BuilderExitCode},
+			)
+		}
+	}
+	selector := rpc.BlockNumberOrHashWithHash(job.BlockHash, true)
+	var pending pendingInputs
+	for _, call := range calls {
+		var code hexutil.Bytes
+		err := session.CallContext(ctx, &code, "eth_getCode", call.address, selector)
+		switch {
+		case pending.deferPending(err):
+			continue
+		case errors.Is(err, chaininput.ErrUnavailable) || ethrpc.IsExactStateUnavailable(err):
+			return Unavailable(errBalanceProtocol)
+		case errors.Is(err, chaininput.ErrInvalid):
+			return Permanent(err)
+		case err != nil:
+			return err
+		case len(code) > 0 && !bytes.Equal(code, call.code):
+			return Unavailable(errBalanceProtocol)
+		}
+	}
+	return pending.err
+}
+
+func openBalanceInputs(ctx context.Context, q *dbgen.Queries, job Job, diffGeneration int64) (*chaininput.Session, error) {
+	id, err := publicationIdentity(job.publication.lease)
+	if err != nil {
+		return nil, err
+	}
+	session, err := chaininput.OpenBalance(ctx, q, job.BlockHash, id.jobID, id.generation, job.publication.lease.Token, diffGeneration)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrLeaseLost
+	}
+	return session, err
 }
 
 // A replacement State Diff or a BAL recovered after same-hash Core refresh
@@ -86,13 +184,20 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 	if err != nil {
 		return balanceCandidate{}, err
 	}
-	requests := make(map[common.Address]bool, len(submitted))
-	for _, encoded := range submitted {
+	requests := make(map[common.Address]int64, len(submitted))
+	for _, input := range submitted {
 		var request chaininput.Request
-		if json.Unmarshal(encoded, &request) != nil || request.Kind != "balance" {
+		if json.Unmarshal(input.Request, &request) != nil {
 			return balanceCandidate{}, Permanent(chaininput.ErrInvalid)
 		}
-		requests[request.Address] = true
+		switch request.Kind {
+		case "code":
+			continue // System contract probes carry no balance evidence.
+		case "balance":
+			requests[request.Address] = input.DiffGeneration
+		default:
+			return balanceCandidate{}, Permanent(chaininput.ErrInvalid)
+		}
 	}
 	if len(needed) > 0 {
 		addresses := make([][]byte, 0, len(needed))
@@ -108,25 +213,27 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 			c.values[addr] = row.Balance
 			delete(needed, addr)
 		}
-		maps.Copy(requests, needed)
+		for address := range needed {
+			// A transaction-only amount for a reward recipient is not its
+			// final balance. Only restore it after an exact answer.
+			delete(c.values, address)
+			if _, submitted := requests[address]; !submitted {
+				requests[address] = c.diffGeneration
+			}
+		}
 	}
 	if len(requests) == 0 {
-		return c, nil
+		return c, c.incomplete
 	}
-	id, err := publicationIdentity(job.publication.lease)
-	if err != nil {
-		return balanceCandidate{}, err
-	}
-	session, err := chaininput.OpenBalance(ctx, q, job.BlockHash, id.jobID, id.generation, job.publication.lease.Token)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return balanceCandidate{}, ErrLeaseLost
-	}
+	session, err := openBalanceInputs(ctx, q, job, c.diffGeneration)
 	if err != nil {
 		return balanceCandidate{}, err
 	}
 	selector := rpc.BlockNumberOrHashWithHash(job.BlockHash, true)
 	c.exact = make(map[common.Address]string, len(requests))
 	var pending pendingInputs
+	var missing bool
+	var failedDiff int64
 	for _, address := range slices.SortedFunc(maps.Keys(requests), common.Address.Cmp) {
 		var quantity hexutil.Big
 		err := session.CallContext(ctx, &quantity, "eth_getBalance", address, selector)
@@ -134,7 +241,10 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 		case pending.deferPending(err):
 			continue
 		case errors.Is(err, chaininput.ErrUnavailable) || ethrpc.IsExactStateUnavailable(err):
-			c.missingExact = true
+			// A corrected Diff can arrive before we resume. Bind failure to
+			// the newest Diff that actually submitted a missing request.
+			missing = true
+			failedDiff = max(failedDiff, requests[address])
 			continue
 		case errors.Is(err, chaininput.ErrInvalid):
 			return balanceCandidate{}, Permanent(err)
@@ -149,8 +259,14 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 	if pending.err != nil {
 		return balanceCandidate{}, pending.err
 	}
+	if missing && c.incomplete == nil {
+		c.incomplete = Unavailable(balanceDiffFailure{errBalanceExact, failedDiff})
+	}
 	if len(c.exact) == 0 {
-		return balanceCandidate{}, Unavailable(errBalanceExact)
+		if len(c.values) == 0 {
+			return balanceCandidate{}, c.incomplete
+		}
+		return c, nil
 	}
 	c.endpoint, err = session.Endpoint(ctx)
 	return c, err
@@ -158,10 +274,13 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 
 // Keep the rejected generation across the gap between the read snapshot
 // and terminal publication. A correction may commit during that gap.
-type invalidBalanceDiff struct{ generation int64 }
+type balanceDiffFailure struct {
+	cause      error
+	generation int64
+}
 
-func (invalidBalanceDiff) Error() string { return errBalanceDiffInvalid.Error() }
-func (invalidBalanceDiff) Unwrap() error { return errBalanceDiffInvalid }
+func (e balanceDiffFailure) Error() string { return e.cause.Error() }
+func (e balanceDiffFailure) Unwrap() error { return e.cause }
 
 func (p *PostgresNativeBalanceProcessor) balanceStateDiff(ctx context.Context, q *dbgen.Queries, job Job, chain, height pgtype.Numeric, txs types.Transactions, c *balanceCandidate) error {
 	job.Stage = StateDiffStage
@@ -183,7 +302,7 @@ func (p *PostgresNativeBalanceProcessor) balanceStateDiff(ctx context.Context, q
 	case d.State != string(ResultComplete):
 		return Unavailable(errors.New("native_balance_state_diff_unavailable"))
 	case d.Outcome != "complete" || d.Transactions != strconv.Itoa(len(txs)):
-		return Permanent(invalidBalanceDiff{d.CompletedGeneration})
+		return Permanent(balanceDiffFailure{errBalanceDiffInvalid, d.CompletedGeneration})
 	}
 	// The producer verifies every transaction result before publishing.
 	// Unchanged transactions legitimately have no rows in this projection.
@@ -195,35 +314,63 @@ func (p *PostgresNativeBalanceProcessor) balanceStateDiff(ctx context.Context, q
 		return err
 	}
 	if len(rows) > limit {
-		return Permanent(ErrStateDiffLimit)
+		return Permanent(balanceDiffFailure{ErrStateDiffLimit, d.CompletedGeneration})
 	}
 	c.source, c.diffJobID, c.diffGeneration = StateDiffStage.Name, d.ID, d.CompletedGeneration
-	if err := projectBalanceChanges(txs, rows, c.values); err != nil {
-		return Permanent(invalidBalanceDiff{d.CompletedGeneration})
+	if err := projectBalanceChanges(txs, rows, c); err != nil {
+		return Permanent(balanceDiffFailure{errBalanceDiffInvalid, d.CompletedGeneration})
 	}
 	return nil
 }
 
-func projectBalanceChanges(txs types.Transactions, rows []dbgen.BalanceTransactionChangesRow, values map[common.Address]string) error {
+type balanceDeletion struct {
+	before      string
+	otherChange bool
+}
+
+func projectBalanceChanges(txs types.Transactions, rows []dbgen.BalanceTransactionChangesRow, c *balanceCandidate) error {
+	c.deletions = make(map[common.Address]balanceDeletion)
 	// In descending order the first actual change is the block's final
 	// transaction balance. Retain it even if earlier changes cancel it.
 	for i, row := range rows {
 		if row.TransactionIndex < 0 || row.TransactionIndex >= int64(len(txs)) || txs[row.TransactionIndex].Hash() != common.BytesToHash(row.TransactionHash) {
 			return Permanent(errBalanceDiffInvalid)
 		}
-		if !decimal.ValidUint256(row.BeforeBalance) || !decimal.ValidUint256(row.AfterBalance) {
-			return Permanent(errBalanceDiffInvalid)
-		}
-		if i != 0 && bytes.Equal(row.Address, rows[i-1].Address) && row.AfterBalance != rows[i-1].BeforeBalance {
+		if !decimal.ValidUint256(row.BeforeBalance) {
 			return Permanent(errBalanceDiffInvalid)
 		}
 		addr := common.BytesToAddress(row.Address)
-		if _, seen := values[addr]; !seen && row.BeforeBalance != row.AfterBalance {
-			values[addr] = row.AfterBalance
+		later := i != 0 && bytes.Equal(row.Address, rows[i-1].Address)
+		var after string
+		if row.AfterBalance == nil {
+			if !later {
+				c.deletions[addr] = balanceDeletion{before: row.BeforeBalance}
+				continue
+			}
+			// A later transaction's pre balance resolves an earlier
+			// ambiguous deletion without another RPC read.
+			after = rows[i-1].BeforeBalance
+		} else {
+			after = *row.AfterBalance
+			if !decimal.ValidUint256(after) || later && after != rows[i-1].BeforeBalance {
+				return Permanent(errBalanceDiffInvalid)
+			}
+		}
+		if _, seen := c.values[addr]; seen || row.BeforeBalance == after {
+			continue
+		}
+		if deletion, pending := c.deletions[addr]; pending {
+			deletion.otherChange = true
+			c.deletions[addr] = deletion
+		} else {
+			c.values[addr] = after
 		}
 	}
 	return nil
 }
+
+// Bound exact reads even on custom chains and untrusted State Diff input.
+const maxBalanceProofs = 256
 
 func applyBalanceProtocol(block *types.Block, values map[common.Address]string) (map[common.Address]bool, error) {
 	needed := make(map[common.Address]bool)
@@ -239,9 +386,7 @@ func applyBalanceProtocol(block *types.Block, values map[common.Address]string) 
 		}
 		return needed, nil
 	}
-	// Bound work even on a custom chain with a larger withdrawal preset.
-	const maxBalanceWithdrawals = 256
-	if len(block.Uncles()) != 0 || len(block.Withdrawals()) > maxBalanceWithdrawals {
+	if len(block.Uncles()) != 0 || len(block.Withdrawals()) > maxBalanceProofs {
 		return nil, Unavailable(errBalanceProtocol)
 	}
 	credits := make(map[common.Address]*uint256.Int)

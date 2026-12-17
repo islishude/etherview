@@ -348,6 +348,23 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 		}
 	}
 
+	// A late contradiction at Genesis suppresses both the imported
+	// allocation and a default zero. The later indexed balance is usable.
+	absent := testAddress(202)
+	if err := cache.Save(ctx, state.CanonicalRef{Hash: hash(0)}, map[common.Address]string{
+		changed: "99", absent: "88",
+	}); !errors.Is(err, state.ErrNativeBalanceIntegrity) {
+		t.Fatalf("late Genesis contradiction: %v", err)
+	}
+	missing(changed, "block_hash="+hash(0).Hex(), 503, "capability_unavailable", "balance_integrity_conflict")
+	missing(absent, "block_number=2", 503, "capability_unavailable", "balance_integrity_conflict")
+	known(changed, 2, "43")
+	known(unseen, 2, "0")
+	coverage(false, "", "4", "3", "1")
+	waitForMetrics(t, metrics, func(snapshot string) bool {
+		return !strings.Contains(snapshot, "\netherview_native_balance_indexed_through ")
+	})
+
 	replacement, err := newIntegrationBundle(integrationBundleOptions{Number: 4, ParentHash: hash(3), ExtraData: []byte("new branch")})
 	if err != nil {
 		t.Fatal(err)

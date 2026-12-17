@@ -96,6 +96,14 @@ transient insert/delete pairs. The reported diagnostics retain
 The production runtime, Hardhat and Foundry suites continue to cover their
 pinned Prague fixtures.
 
+For a pre-only account in a State Diff, exercise both a successful
+SELFDESTRUCT and a reverted child call. The Geth Paris captures in
+`internal/integration/testdata/geth-reverted-selfdestruct.json` include
+outer transactions that revert and that catch the inner revert. Compare
+both membership and the exact final balance with the execution result.
+Also exercise a private chain with a transferring EIP-4788 hook. An empty
+transaction list alone cannot certify an empty balance set.
+
 The chainbundle test retains a real Geth contract-creation block whose charged
 receipt gas exceeds the header's maximum execution/state dimension. Integration
 regressions cover receipt-based fees, native-transfer publication fences, replay,

@@ -187,8 +187,11 @@ func TestPostgresEnqueueRecordsInitialReplaySource(t *testing.T) {
 			}
 			if len(arguments) != 4 || arguments[0] != int64(42) ||
 				arguments[1] != "verification-publication" ||
-				arguments[2] != "verification-job" || arguments[3] != int64(1) {
+				arguments[2] != "verification-job" {
 				t.Fatalf("initial replay source arguments = %+v", arguments)
+			}
+			if generation, ok := arguments[3].(*int64); !ok || generation == nil || *generation != 1 {
+				t.Fatal("initial replay did not record generation 1")
 			}
 			recorded = true
 			return testpgx.Affected(1), nil

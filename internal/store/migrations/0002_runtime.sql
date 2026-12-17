@@ -246,9 +246,14 @@ CREATE TABLE durable_job_replay_requests (
     job_id bigint NOT NULL,
     source_kind text NOT NULL,
     source_key text NOT NULL,
-    requested_generation bigint NOT NULL,
+    -- A balance range request that met busy work is consumed without
+    -- requesting a generation. Such a receipt never authorizes a repair.
+    requested_generation bigint,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT durable_job_replay_requests_positive_generation_check CHECK ((requested_generation >= 1)),
+    CONSTRAINT durable_job_replay_requests_positive_generation_check CHECK (
+        requested_generation >= 1 AND requested_generation IS NOT NULL OR
+        requested_generation IS NULL AND source_kind IN ('native-balance-repair','native-balance-missing')
+    ),
     CONSTRAINT durable_job_replay_requests_source_key_check CHECK (((length(source_key) >= 1) AND (length(source_key) <= 256))),
     CONSTRAINT durable_job_replay_requests_source_kind_check CHECK (((length(source_kind) >= 1) AND (length(source_kind) <= 64))),
     CONSTRAINT durable_job_replay_requests_job_id_requested_generation_key UNIQUE (job_id, requested_generation),

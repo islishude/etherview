@@ -10,12 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	pgconn "github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/islishude/etherview/internal/config"
 	"github.com/islishude/etherview/internal/enrich"
 	genesisstate "github.com/islishude/etherview/internal/genesis"
+	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
+	"github.com/islishude/etherview/internal/state"
+	"github.com/islishude/etherview/internal/testpgx"
 )
 
 const integrationGenesisFixture = `{
@@ -38,13 +43,8 @@ const (
 	integrationGenesisStateRoot = "1ed58eaa9fa5ebfe410f6f13d27380e59ba5fbf03bc4f7f6276921721558c102"
 )
 
-func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
-	db := newMigratedPostgres(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-
-	seedIntegrationGenesisZero(t, ctx, db)
-
+func startIntegrationGenesis(t *testing.T, ctx context.Context, db *pgxpool.Pool, onConflict func()) <-chan error {
+	t.Helper()
 	path := writeIntegrationGenesisFixture(t)
 	queue, err := enrich.NewPostgresJobQueue(db)
 	if err != nil {
@@ -61,15 +61,13 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 	}
 	runContext, stop := context.WithCancel(ctx)
 	result := make(chan error, 1)
-	finished := false
+	importer.BalanceConflict = onConflict
 	go func() {
+		defer close(result)
 		result <- importer.Run(runContext)
 	}()
 	t.Cleanup(func() {
 		stop()
-		if finished {
-			return
-		}
 		select {
 		case err := <-result:
 			if err != nil && !errors.Is(err, context.Canceled) {
@@ -79,7 +77,91 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 			t.Error("genesis importer did not stop")
 		}
 	})
+	return result
+}
 
+func TestGenesisStateImportReconcilesExactBalances(t *testing.T) {
+	// Waiting for the import lock must refresh the RPC writer's snapshot
+	// even when the server defaults to a transaction-wide snapshot.
+	cfg := newMigratedPostgres(t).Config().ConnConfig.Copy()
+	cfg.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	db := testpgx.Pool(t, cfg, 6)
+	t.Cleanup(db.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	seedIntegrationGenesisZero(t, ctx, db)
+	cache := state.PostgresNativeBalances{DB: db, ChainID: "777"}
+	ref := state.CanonicalRef{Hash: common.HexToHash(integrationGenesisBlockHash)}
+	allocated := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	matching := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	absent, prior, late, unseen := testAddress(101), testAddress(102), testAddress(103), testAddress(104)
+	if err := cache.Save(ctx, ref, map[common.Address]string{allocated: "99", matching: "1000000000000000000", absent: "88", prior: "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Save(ctx, ref, map[common.Address]string{prior: "77"}); !errors.Is(err, state.ErrNativeBalanceIntegrity) {
+		t.Fatalf("prepare disputed RPC baseline: %v", err)
+	}
+	// Pause the allocation writer and let a concurrent RPC answer queue
+	// behind it. After waiting, that answer must see the committed import.
+	hold, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(ctx, `LOCK TABLE genesis_account_observations IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	conflict := make(chan struct{}, 1)
+	importer := startIntegrationGenesis(t, ctx, db, func() { conflict <- struct{}{} })
+	pid := waitForBalanceBlock(t, ctx, db, importer, hold.Conn().PgConn().PID())
+	writer := make(chan error, 1)
+	go func() { writer <- cache.Save(ctx, ref, map[common.Address]string{late: "66"}) }()
+	waitForBalanceBlock(t, ctx, db, writer, pid)
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-writer; !errors.Is(err, state.ErrNativeBalanceIntegrity) {
+		t.Errorf("missing late RPC conflict: %v", err)
+	}
+	select {
+	case <-conflict:
+	case <-ctx.Done():
+		t.Fatal("import did not report a committed balance conflict")
+	}
+	if err := cache.Save(ctx, ref, map[common.Address]string{prior: "0"}); !errors.Is(err, state.ErrNativeBalanceIntegrity) {
+		t.Errorf("RPC retry bypassed the existing dispute: %v", err)
+	}
+	demand := state.BalanceDemand{Store: cache, Timeout: time.Second}
+	_, err = demand.Read(ctx, ref, []common.Address{allocated})
+	if unavailable, ok := errors.AsType[state.CapabilityError](err); !ok || unavailable.Code != "balance_integrity_conflict" {
+		t.Errorf("balance demand for disputed Genesis: %v", err)
+	}
+	history := state.BalanceHistory{DB: db, ChainID: 777}
+	for _, address := range []common.Address{allocated, absent, prior, late} {
+		got, err := history.HistoricalBalance(ctx, publicquery.HistoricalBalanceRequest{Address: address, BlockHash: &ref.Hash})
+		if unavailable, ok := errors.AsType[*publicquery.CapabilityUnavailableError](err); !ok || unavailable.Code != "balance_integrity_conflict" {
+			t.Errorf("Genesis dispute for %s returned %s, err=%v", address, got.Balance, err)
+		}
+	}
+	values, err := cache.Read(ctx, ref, []common.Address{allocated, absent, prior, late, matching, unseen})
+	if err != nil || len(values) != 2 || values[matching] != "1000000000000000000" || values[unseen] != "0" {
+		t.Fatalf("undisputed Genesis proofs: %v err=%v", values, err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_coverage WHERE chain_id=777 AND NOT genesis_complete AND NOT coverage_complete AND indexed_through='' AND gap_ranges='0'`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE block_number=0 AND cardinality(disputed_addresses)=4`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=0 AND rpc_exact`, 5)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events WHERE chain_id=777 AND event_type='status'
+		AND payload->>'reason'='genesis_balance_conflict'`, 3)
+}
+
+func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	seedIntegrationGenesisZero(t, ctx, db)
+
+	result := startIntegrationGenesis(t, ctx, db, nil)
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
@@ -97,14 +179,12 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 		}
 		select {
 		case runErr := <-result:
-			finished = true
 			t.Fatalf("genesis importer exited before publication: %v", runErr)
 		case <-deadline.C:
 			t.Fatalf("timed out waiting for genesis import: state=%q count=%d err=%v", state, count, err)
 		case <-ticker.C:
 		}
 	}
-
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events WHERE chain_id=777 AND event_type='status'
 		AND payload->>'reason'='genesis_balance_complete'`, 1)
 	var (

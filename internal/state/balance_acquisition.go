@@ -248,7 +248,7 @@ func (c *BalanceCollector) finish(ctx context.Context, chain pgtype.Numeric, ref
 	fresh map[common.Address]string, source string, complete func(*dbgen.Queries) (int64, error),
 ) error {
 	var conflict bool
-	err := dbaccess.WithTransaction(ctx, c.Store.DB, func(q *dbgen.Queries) error {
+	err := dbaccess.WithTransactionOptions(ctx, c.Store.DB, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(q *dbgen.Queries) error {
 		n, err := complete(q)
 		if err != nil || n == 0 || len(fresh) == 0 {
 			return err

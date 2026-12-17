@@ -107,6 +107,9 @@ CREATE TABLE state_input_groups (
 CREATE TABLE stage_state_inputs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     group_id bigint NOT NULL REFERENCES state_input_groups(id) ON DELETE CASCADE,
+    -- NULL uses shared retry expiry. Balance requests live until generation
+    -- cleanup and remember their original Diff (zero for protocol-only).
+    balance_diff_generation bigint CHECK(balance_diff_generation >= 0),
     request bytea NOT NULL CHECK(octet_length(request) BETWEEN 1 AND 263168),
     request_hash bytea GENERATED ALWAYS AS (sha256(request)) STORED,
     lease_generation bigint NOT NULL DEFAULT 0,

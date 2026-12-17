@@ -32,9 +32,10 @@ ORDER BY address FOR UPDATE;
 -- name: NativeBalanceWriteMembers :execrows
 INSERT INTO native_balance_observations AS o(chain_id,block_number,block_hash,address,balance,indexed_generation,rpc_exact,canonical,acquisition_endpoint)
 SELECT sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),
-       decode(item.address,'hex'),item.balance::numeric,sqlc.arg(generation)::bigint,item.exact,true,
+       decode(item.address,'hex'),item.balance::numeric,
+       CASE WHEN item.member THEN sqlc.arg(generation)::bigint END,item.exact,true,
        CASE WHEN item.exact THEN sqlc.arg(endpoint)::text END
-FROM jsonb_to_recordset(sqlc.arg(members)::jsonb) AS item(address text,balance text,exact boolean)
+FROM jsonb_to_recordset(sqlc.arg(members)::jsonb) AS item(address text,balance text,exact boolean,member boolean)
 ORDER BY item.address
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE SET
     indexed_generation=EXCLUDED.indexed_generation,canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
@@ -108,8 +109,7 @@ WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.block_hash=sqlc.arg(block_has
  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
  AND j.payload->>'block_hash'='0x'||encode(sqlc.arg(block_hash)::bytea,'hex') AND j.status='failed'
  AND (j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
-      OR (j.last_error='native_balance_state_diff_invalid'
-          AND j.result->'details'->>'state_diff_generation' <> d.job_generation::text))
+      OR j.result->'details'->>'state_diff_generation' <> d.job_generation::text)
  AND NOT EXISTS (SELECT 1 FROM native_balance_publications p WHERE p.chain_id=j.chain_id
   AND p.block_number=sqlc.arg(block_number)::numeric AND p.block_hash=sqlc.arg(block_hash))
  AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.chain_id=d.chain_id
@@ -130,7 +130,7 @@ SELECT EXISTS(SELECT 1 FROM durable_stage_publications WHERE job_id=$1 AND job_g
 
 -- name: NativeBalanceExplicitRepair :one
 SELECT EXISTS(SELECT 1 FROM durable_job_replay_requests
- WHERE job_id=$1 AND requested_generation=$2 AND source_kind='native-balance-repair');
+ WHERE job_id=$1 AND requested_generation=sqlc.arg(requested_generation)::bigint AND source_kind='native-balance-repair');
 
 -- name: NativeBalanceRetire :execrows
 WITH retired AS (

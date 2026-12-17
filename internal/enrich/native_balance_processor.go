@@ -57,10 +57,11 @@ func (p *PostgresNativeBalanceProcessor) ProcessLease(ctx context.Context, lease
 }
 
 type balanceCandidate struct {
+	deletions                 map[common.Address]balanceDeletion
 	source                    string
 	values                    map[common.Address]string
 	exact                     map[common.Address]string
-	missingExact              bool
+	incomplete                error
 	endpoint                  string
 	diffJobID, diffGeneration int64
 }
@@ -69,6 +70,7 @@ type balanceMember struct {
 	Address string `json:"address"`
 	Balance string `json:"balance"`
 	Exact   bool   `json:"exact"`
+	Member  bool   `json:"member"`
 }
 
 func (p *PostgresNativeBalanceProcessor) candidate(ctx context.Context, job Job, block *types.Block, chain, number pgtype.Numeric) (balanceCandidate, error) {
@@ -137,7 +139,17 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 	if job.BlockNumber > 0 && canonical {
 		c, err = p.candidate(ctx, job, bundle.Block, chain, number)
 		if err != nil {
-			return StageResult{}, err
+			if _, terminal := errors.AsType[stageError](err); !terminal || errors.Is(err, errBalanceExact) {
+				return StageResult{}, err
+			}
+			// A replacement source may fail after an exact request was
+			// submitted. Drain those requests before retiring this generation.
+			// Only the exact answers can be compared with stored evidence.
+			c, err = p.balanceExactInputs(ctx, job, chain, number, balanceCandidate{incomplete: err}, nil)
+			if err != nil {
+				return StageResult{}, err
+			}
+			c.values = c.exact
 		}
 	}
 	return runStageTransaction(ctx, p.db, job, func(ctx context.Context, tx pgx.Tx) (StageResult, error) {
@@ -218,8 +230,8 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		}
 		return StageResult{State: ResultFailed, Error: balanceIntegrityConflict, Details: details, balanceDisputes: disputed}, nil
 	}
-	if c.missingExact {
-		return StageResult{}, Unavailable(errBalanceExact)
+	if c.incomplete != nil {
+		return StageResult{}, c.incomplete
 	}
 	// A candidate that cannot restore the block can still contradict
 	// another exact baseline. Quarantine all new disputes before deciding
@@ -228,8 +240,12 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		if !authorized {
 			return StageResult{}, Permanent(errors.New("balance_quarantined"))
 		}
-		for _, address := range conflict.DisputedAddresses {
-			if _, ok := c.values[common.BytesToAddress(address)]; !ok {
+		for _, raw := range conflict.DisputedAddresses {
+			address := common.BytesToAddress(raw)
+			// An omitted member can only be repaired with an independently
+			// verified unchanged balance for this specific pre-only account.
+			value, member := c.observation(address)
+			if !member && (value == "" || c.exact[address] != value) {
 				return StageResult{}, Permanent(errBalanceRepairIncomplete)
 			}
 		}
@@ -238,7 +254,7 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 			return StageResult{}, err
 		}
 		for address, proof := range late {
-			if c.values[common.HexToAddress(address)] != proof.Balance {
+			if value, _ := c.observation(common.HexToAddress(address)); value != proof.Balance {
 				return StageResult{}, Permanent(errBalanceRepairIncomplete)
 			}
 		}
@@ -269,7 +285,8 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 			if membership != generation && !exact {
 				continue
 			}
-			members = append(members, balanceMember{hex.EncodeToString(raw), c.values[address], exact})
+			value, member := c.observation(address)
+			members = append(members, balanceMember{hex.EncodeToString(raw), value, exact, member})
 		}
 		if len(members) == 0 {
 			continue
@@ -294,6 +311,16 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 	return StageResult{State: ResultComplete, Details: details}, nil
 }
 
+// An exact answer confirming an unchanged pre-only account is an
+// independent observation, but not evidence of a balance change. All
+// other pending exact answers must agree with the candidate membership.
+func (c balanceCandidate) observation(address common.Address) (string, bool) {
+	if balance, member := c.values[address]; member {
+		return balance, true
+	}
+	return c.deletions[address].before, false
+}
+
 // Equality needs both the complete prior membership and all candidate
 // addresses. An unrelated exact observation is never a member on its own.
 func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior []dbgen.NativeBalancePriorRow, authorized bool) (string, balanceDisputes, [][]byte) {
@@ -306,13 +333,13 @@ func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior
 	// there is one in the observation table already.
 	incoming := make(map[common.Address]string)
 	for address, exact := range c.exact {
-		if c.values[address] != exact {
+		if value, _ := c.observation(address); value != exact {
 			incoming[address] = exact
 		}
 	}
 	for _, row := range prior {
 		address := common.Address(row.Address)
-		value, exists := c.values[address]
+		value, exists := c.observation(address)
 		if row.Member && exists {
 			matched++
 		}
@@ -320,9 +347,9 @@ func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior
 		if !exists && !acquired {
 			continue
 		}
-		// An incomplete set cannot establish membership or disprove a
-		// withdrawn index. Compare only actual independent answers.
-		if c.missingExact && (!acquired || !row.Member && !row.RpcExact) {
+		// Known end balances can contradict an active member or an
+		// independent proof even when another address remains unresolved.
+		if c.incomplete != nil && !row.Member && !row.RpcExact {
 			continue
 		}
 		if row.RpcExact {
@@ -351,7 +378,7 @@ func (c balanceCandidate) compare(serving dbgen.NativeBalanceEffectiveRow, prior
 		slices.SortFunc(disputed.addresses, bytes.Compare)
 		return "rpc_exact", disputed, nil
 	}
-	if !c.missingExact && serving.JobGeneration != 0 && (matched != len(c.values) || matched != int(serving.Addresses)) {
+	if c.incomplete == nil && serving.JobGeneration != 0 && (matched != len(c.values) || matched != int(serving.Addresses)) {
 		return "membership", disputed, nil
 	}
 	return reason, disputed, retire

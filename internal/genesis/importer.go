@@ -58,6 +58,8 @@ var (
 // Importer is a long-lived sync-role component. It retries only while block
 // zero has not reached PostgreSQL; malformed or mismatched input fails closed.
 type Importer struct {
+	BalanceConflict func()
+
 	db           *pgxpool.Pool
 	chainID      string
 	chainNumber  uint64
@@ -503,12 +505,14 @@ func (importer *Importer) importOnceUsing(
 		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	},
 ) (common.Hash, common.Hash, error) {
-	tx, err := beginner.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return common.Hash{}, common.Hash{}, fmt.Errorf("begin genesis state import: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	if err := dbgen.New(tx).GenesisWriteImportOnceUsingStatement1(ctx, importer.chainID); err != nil {
+	q := dbgen.New(tx)
+	chain := dbaccess.NumericFromUint64(importer.chainNumber)
+	if err := q.GenesisStateLock(ctx, chain); err != nil {
 		return common.Hash{}, common.Hash{}, fmt.Errorf("lock genesis state import: %w", err)
 	}
 	var blockHash, raw []byte
@@ -643,11 +647,18 @@ func (importer *Importer) importOnceUsing(
 	if err := importer.requestProxyReplay(ctx, tx, reference, stateRoot); err != nil {
 		return common.Hash{}, common.Hash{}, err
 	}
-	if err := dbgen.New(tx).GenesisBalanceStatusEvent(ctx, importer.chainID); err != nil {
+	reconciled, err := q.GenesisReconcileBalances(ctx, chain, nil)
+	if err != nil {
+		return common.Hash{}, common.Hash{}, fmt.Errorf("reconcile genesis balance observations: %w", err)
+	}
+	if err := q.GenesisBalanceStatusEvent(ctx, chain); err != nil {
 		return common.Hash{}, common.Hash{}, fmt.Errorf("publish genesis balance status: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return common.Hash{}, common.Hash{}, fmt.Errorf("commit genesis state import: %w", err)
+	}
+	if reconciled.Changed && importer.BalanceConflict != nil {
+		importer.BalanceConflict()
 	}
 	source := "file"
 	if importer.remote != nil {

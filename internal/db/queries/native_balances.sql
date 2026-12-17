@@ -40,6 +40,7 @@ LEFT JOIN LATERAL (
     ORDER BY o.block_number DESC LIMIT 1
 ) latest ON TRUE
 LEFT JOIN native_balance_genesis genesis ON latest.block_number IS NULL AND genesis.chain_id=target.chain_id
+    AND (genesis.disputed_addresses IS NULL OR NOT requested.address=ANY(genesis.disputed_addresses))
 LEFT JOIN genesis_account_observations allocation ON allocation.chain_id=genesis.chain_id
     AND allocation.block_hash=genesis.block_hash AND allocation.address=requested.address
 )
@@ -75,6 +76,7 @@ SELECT EXISTS (
          AND c.block_hash=conflict.block_hash
     WHERE conflict.chain_id=sqlc.arg(chain_id)::numeric
       AND conflict.block_number BETWEEN sqlc.arg(start_number)::numeric AND sqlc.arg(block_number)::numeric
+      AND (conflict.block_number<>0 OR sqlc.arg(address)::bytea=ANY(conflict.disputed_addresses))
 ) AS disputed,
 CASE WHEN sqlc.arg(start_number)::numeric=0 THEN EXISTS (
     SELECT 1 FROM genesis_state_imports WHERE chain_id=sqlc.arg(chain_id)::numeric AND state='pending'

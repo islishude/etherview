@@ -240,18 +240,19 @@ CREATE TRIGGER browsing_outbox AFTER INSERT OR UPDATE OR DELETE ON transactional
 -- Genesis absence is a proof of zero only for the verified allocation bound
 -- to this chain's canonical block zero. Share the predicate with status.
 CREATE VIEW native_balance_genesis AS
-SELECT i.chain_id, i.block_hash
+SELECT i.chain_id, i.block_hash, x.disputed_addresses
 FROM genesis_state_imports i
 JOIN chains network ON network.chain_id=i.chain_id AND network.genesis_hash=i.block_hash
 JOIN canonical_blocks c ON c.chain_id=i.chain_id AND c.number=0 AND c.block_hash=i.block_hash
 JOIN blocks b ON b.chain_id=c.chain_id AND b.number=0 AND b.hash=c.block_hash
+LEFT JOIN native_balance_conflicts x ON x.chain_id=i.chain_id AND x.block_number=0 AND x.block_hash=i.block_hash
 WHERE i.state='complete' AND lower(b.raw->>'stateRoot')='0x' || encode(i.state_root,'hex');
 
 -- The local tip can be isolated above a gap. Count disjoint missing ranges
 -- from height one, independent of the configured Core start and readiness.
 CREATE VIEW native_balance_coverage AS
 WITH bounds AS (
-    SELECT network.chain_id, (genesis.chain_id IS NOT NULL) AS genesis_complete,
+    SELECT network.chain_id, (genesis.chain_id IS NOT NULL AND genesis.disputed_addresses IS NULL) AS genesis_complete,
            COALESCE(tip.number,0) AS tip,
            nummultirange(numrange(1,COALESCE(tip.number,0)+1,'[)')) AS wanted,
            COALESCE(coverage.covered,'{}'::nummultirange) AS covered

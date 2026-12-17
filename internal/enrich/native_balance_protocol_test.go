@@ -17,24 +17,38 @@ func TestNativeBalanceTransactionBoundaries(t *testing.T) {
 	txs := types.Transactions{types.NewTx(&types.LegacyTx{}), types.NewTx(&types.LegacyTx{Nonce: 1})}
 	a, b, c := common.Address{19: 1}, common.Address{19: 2}, common.Address{19: 3}
 	change := func(address common.Address, index int64, before, after string) dbgen.BalanceTransactionChangesRow {
-		return dbgen.BalanceTransactionChangesRow{Address: address[:], TransactionIndex: index, TransactionHash: txs[index].Hash().Bytes(), BeforeBalance: before, AfterBalance: after}
+		return dbgen.BalanceTransactionChangesRow{Address: address[:], TransactionIndex: index, TransactionHash: txs[index].Hash().Bytes(), BeforeBalance: before, AfterBalance: &after}
 	}
 	rows := []dbgen.BalanceTransactionChangesRow{
 		change(a, 1, "42", "17"), change(a, 0, "17", "42"), // two transactions cancel
-		change(b, 0, "41", "0"), // deletion
+		change(b, 0, "41", "0"), // explicit zero
 		change(c, 0, "0", "0"),  // creation without value
 	}
 	values := make(map[common.Address]string)
-	if err := projectBalanceChanges(txs, rows, values); err != nil || len(values) != 2 || values[a] != "17" || values[b] != "0" {
+	candidate := balanceCandidate{values: values}
+	if err := projectBalanceChanges(txs, rows, &candidate); err != nil || len(values) != 2 || values[a] != "17" || values[b] != "0" {
 		t.Fatalf("projected balances %v err=%v", values, err)
 	}
-	rows[1].AfterBalance = "44"
-	if err := projectBalanceChanges(txs, rows, values); !errors.Is(err, errBalanceDiffInvalid) {
+	// A later pre balance proves an earlier pre-only account survived.
+	// Conversely a later pre-only account still needs proof even after
+	// a previous transaction established membership.
+	ambiguous := []dbgen.BalanceTransactionChangesRow{
+		change(a, 1, "42", "17"), change(a, 0, "42", ""),
+		change(b, 1, "41", ""), change(b, 0, "0", "41"),
+	}
+	ambiguous[1].AfterBalance, ambiguous[2].AfterBalance = nil, nil
+	pending := balanceCandidate{values: make(map[common.Address]string)}
+	if err := projectBalanceChanges(txs, ambiguous, &pending); err != nil || len(pending.values) != 1 || pending.values[a] != "17" ||
+		len(pending.deletions) != 1 || !pending.deletions[b].otherChange {
+		t.Fatalf("projected balances %v pending %v err=%v", pending.values, pending.deletions, err)
+	}
+	rows[1].AfterBalance = new("44")
+	if err := projectBalanceChanges(txs, rows, &candidate); !errors.Is(err, errBalanceDiffInvalid) {
 		t.Fatalf("discontinuous changes: %v", err)
 	}
 	rows[1] = change(a, 0, "17", "42")
 	rows[0].TransactionHash = txs[0].Hash().Bytes()
-	if err := projectBalanceChanges(txs, rows, values); !errors.Is(err, errBalanceDiffInvalid) {
+	if err := projectBalanceChanges(txs, rows, &candidate); !errors.Is(err, errBalanceDiffInvalid) {
 		t.Fatalf("wrong transaction: %v", err)
 	}
 }

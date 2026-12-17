@@ -66,7 +66,7 @@ func (s PostgresNativeBalances) Save(ctx context.Context, ref CanonicalRef, valu
 		return err
 	}
 	number = dbaccess.NumericFromUint64(ref.Number)
-	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -87,6 +87,11 @@ func (s PostgresNativeBalances) Save(ctx context.Context, ref CanonicalRef, valu
 func saveNativeBalances(ctx context.Context, q *dbgen.Queries, chain, number pgtype.Numeric, ref CanonicalRef, values map[common.Address]string, endpoint string) (bool, error) {
 	conflict := false
 	rejected := false
+	if ref.Number == 0 {
+		if err := q.GenesisStateLock(ctx, chain); err != nil {
+			return false, err
+		}
+	}
 	if _, err := q.NativeBalanceLockCanonical(ctx, chain, number, ref.Hash[:]); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, publicquery.ErrNotReady
@@ -123,6 +128,23 @@ func saveNativeBalances(ctx context.Context, q *dbgen.Queries, chain, number pgt
 			}
 			rejected = true
 			conflict = conflict || changed > 0
+		}
+	}
+	if ref.Number == 0 {
+		batch := make([][]byte, len(addresses))
+		for i := range addresses {
+			batch[i] = addresses[i][:]
+		}
+		reconciled, err := q.GenesisReconcileBalances(ctx, chain, batch)
+		if err != nil {
+			return false, err
+		}
+		rejected = rejected || reconciled.Rejected
+		conflict = conflict || reconciled.Changed
+		if conflict {
+			if err := q.GenesisBalanceStatusEvent(ctx, chain); err != nil {
+				return false, err
+			}
 		}
 	}
 	if rejected && !conflict && endpoint == "" {

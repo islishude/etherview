@@ -67,7 +67,9 @@ func (h BalanceHistory) HistoricalBalance(ctx context.Context, request publicque
 			}
 			start = baseline + 1
 		}
-		miss, err := q.NativeBalanceMiss(ctx, chain, dbaccess.NumericFromUint64(start), target)
+		miss, err := q.NativeBalanceMiss(ctx, dbgen.NativeBalanceMissParams{
+			ChainID: chain, StartNumber: dbaccess.NumericFromUint64(start), BlockNumber: target, Address: request.Address[:],
+		})
 		if err != nil {
 			return gen.HistoricalBalance{}, err
 		}

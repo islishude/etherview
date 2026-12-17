@@ -158,8 +158,20 @@ func TestNativeBalanceAuditedCorrection(t *testing.T) {
 	}
 	for i, body := range [][]byte{member(a, 43), append(pair(43), member(c, 12)...)} {
 		start([]string{"missing", "extra"}[i])
-		publish(ready(body))
-		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='membership'`, 1)
+		// Reclaim the same range request after its already busy block
+		// has developed a conflict. Only a new request can grant repair.
+		busyID := int64(100 + i)
+		if i == 0 {
+			reindex(busyID)
+		}
+		active := ready(body)
+		if i == 1 {
+			reindex(busyID)
+		}
+		publish(active)
+		reindex(busyID)
+		assertJobStatus(t, ctx, db, active.Job.ID, "failed")
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='membership' AND repair_generation IS NULL`, 1)
 		reindex(int64(10 + i))
 		repair := ready(pair(43))
 		publish(repair)

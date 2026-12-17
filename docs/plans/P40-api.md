@@ -151,7 +151,7 @@ retains its release security, capacity, recovery and other existing gates.
 
 ### Historical native balances, 2026-12-17
 
-**P40-T37 / M5.** Reproduce E01–E17 with `make openapi-check`,
+**P40-T37 / M5.** Reopened and verified E01–E02, E09 and E15. Reproduce E01–E17 with `make openapi-check`,
 `pnpm --dir web exec tsc -b`, `go test ./internal/httpapi ./internal/query ./internal/state`
 and the PostgreSQL [commands in P20](P20-enrichment.md#native-balances-2026-12-17).
 
@@ -161,6 +161,15 @@ and the PostgreSQL [commands in P20](P20-enrichment.md#native-balances-2026-12-1
   across earlier gaps, uninterrupted carry-forward, recovery for one address
   and independent RPC evidence without block coverage. All three sources
   contributed to the covered range.
+- E01–E02, E09, E15. `TestGenesisStateImportReconcilesExactBalances`
+  exercised RPC-first values of 99 and 88 Wei against an allocation of
+  42 and an absent account. A concurrent 66 Wei writer waited behind the
+  importer on a connection defaulting to repeatable read. The import and
+  late writer retained five exact rows and four disputed addresses, including
+  an earlier dispute. Replaying a disputed value failed. In the read-only
+  HTTP test both selectors returned 503 `balance_integrity_conflict` for
+  affected proofs. An unrelated zero and a later independent observation
+  remained readable. No branch used a historical RPC lookup.
 - E10–E15. The same test and `TestHistoricalBalanceSelectorsAndMetrics`
   checked selector identity, malformed and duplicate input, orphan and
   unknown blocks, maximum uint256 strings, snapshot isolation during a

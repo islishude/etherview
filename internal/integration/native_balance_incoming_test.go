@@ -18,8 +18,10 @@ import (
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/maintenance"
+	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestNativeBalanceIncomingExact(t *testing.T) {
@@ -30,7 +32,10 @@ func TestNativeBalanceIncomingExact(t *testing.T) {
 		conflict bool
 		missing  uint64
 		refresh  bool
+		lostDiff bool
 	}{
+		{name: "failed_diff_matches", lostDiff: true},
+		{name: "failed_diff_disagrees", lostDiff: true, conflict: true},
 		{name: "replacement_diff_matches"},
 		{name: "replacement_diff_disagrees", conflict: true},
 		{name: "prior_index_matches", bal: true},
@@ -135,7 +140,7 @@ func TestNativeBalanceIncomingExact(t *testing.T) {
 				resume()
 				assertJobStatus(t, ctx, db, job.ID, "queued")
 			}
-			if !tc.bal {
+			if !tc.bal && !tc.lostDiff {
 				// The balance generation is waiting for A's block-end read.
 				// A new Diff now lets it calculate A's balance independently.
 				enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "corrected")
@@ -152,8 +157,46 @@ func TestNativeBalanceIncomingExact(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			startExactCollector(t, db, pool)
+			startExactCollector(t, db, pool, "1")
 			waitExactInputs(t, db, inputs)
+			if tc.lostDiff {
+				// A latest read and the outstanding stage request both completed.
+				// Losing the Diff must not discard a known contradiction.
+				ref := state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}
+				cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+				amount := final
+				if tc.conflict {
+					amount++
+				}
+				if err := cache.Save(ctx, ref, map[common.Address]string{a: fmt.Sprint(amount)}); err != nil {
+					t.Fatal(err)
+				}
+				enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "retry")
+				lease, ok, err := q.Claim(ctx, "unavailable", []enrich.StageID{enrich.StateDiffStage}, time.Minute)
+				if err != nil || !ok {
+					t.Fatalf("claim=%t err=%v", ok, err)
+				}
+				if err := q.Finish(ctx, lease, enrich.StageResult{State: enrich.ResultUnavailable, Error: "state_diff_unavailable"}); err != nil {
+					t.Fatal(err)
+				}
+				resume()
+				assertJobStatus(t, ctx, db, job.ID, "failed")
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM state_input_groups`, 0)
+				got, err := cache.Read(ctx, ref, []common.Address{a})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.conflict {
+					assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='rpc_exact' AND $1::bytea=ANY(disputed_addresses)`, 1, a[:])
+					if len(got) != 0 {
+						t.Fatalf("served disputed evidence %v", got)
+					}
+				} else if got[a] != fmt.Sprint(final) {
+					t.Fatalf("lost independent baseline %v", got)
+				}
+				return
+			}
 			if tc.bal && tc.conflict && tc.missing == 0 && !tc.refresh {
 				// A failed terminal transaction must leave both the BAL
 				// publication and the ready exact request intact for retry.
@@ -231,4 +274,112 @@ func TestNativeBalanceIncomingExact(t *testing.T) {
 			 WHERE o.indexed_generation=p.job_generation AND address=$1 AND balance=$2 AND rpc_exact AND acquisition_endpoint='exact'`, 1, a[:], final)
 		})
 	}
+}
+
+func withdrawalDiffBlock(t *testing.T) (*pgxpool.Pool, *enrich.PostgresJobQueue, chainbundle.Bundle) {
+	t.Helper()
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConfigureIndex(ctx, "1", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := testAddress(11)
+	block, err := newIntegrationBundle(integrationBundleOptions{
+		Number: 1, Transactions: []integrationTransactionOptions{{To: &a}},
+		Withdrawals: types.Withdrawals{{Address: a, Amount: 3}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{block}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	q, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db, q, block
+}
+
+func TestNativeBalancePartialDiffContradiction(t *testing.T) {
+	ctx := t.Context()
+	db, q, block := withdrawalDiffBlock(t)
+	// The transaction changed B, while A needs a withdrawal lookup.
+	b := testAddress(12)
+	raw := json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x1"}},"post":{"%s":{"balance":"0x7"}}}`, b, b))
+	publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: raw})
+	ref := state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}
+	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+	if err := cache.Save(ctx, ref, map[common.Address]string{b: "8"}); err != nil {
+		t.Fatal(err)
+	}
+	worker := balanceTestWorker(t, db, q, true)
+	job := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "partial")
+	processOne(t, ctx, worker)
+	execFixture(t, ctx, db, `UPDATE stage_state_inputs SET outcome='failed', attempts=4`)
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+	processOne(t, ctx, worker)
+	assertJobStatus(t, ctx, db, job.ID, "failed")
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts
+		WHERE reason='rpc_exact' AND disputed_addresses=ARRAY[$1::bytea]`, 1, b[:])
+}
+
+// Each rejected Diff is terminal until a different generation can restore
+// this block. Successful recovery needs no second maintenance request.
+func TestNativeBalanceCorrectedWithdrawalDiff(t *testing.T) {
+	ctx := t.Context()
+	db, q, block := withdrawalDiffBlock(t)
+	a := testAddress(11)
+	worker := balanceTestWorker(t, db, q, true)
+	publishDiff := func(post string) {
+		t.Helper()
+		raw := json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x1"}},"post":{"%s":{"balance":"%s"}}}`, a, a, post))
+		publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: raw})
+	}
+	publishDiff("0x1")
+	job := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "first")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome=''`, 1)
+	// Time advances past the normal shared cache's retry window before
+	// Enrich resumes. A generation-scoped failure must remain consumable.
+	execFixture(t, ctx, db, `UPDATE stage_state_inputs SET outcome='exact_unavailable', attempts=4, lease_until=now()-interval '1 second'`)
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed'
+		AND last_error='native_balance_exact_unavailable' AND requested_generation=1`, 1, job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM state_input_groups`, 0)
+
+	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "overflow")
+	publishDiff("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed'
+		AND last_error='native_balance_withdrawal_overflow' AND requested_generation=2`, 1, job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+
+	// This time the correction arrives before the worker consumes the
+	// failed request. Its failure belongs to Diff 3, not Diff 4.
+	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "needs-exact")
+	publishDiff("0x1")
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome=''`, 1)
+	execFixture(t, ctx, db, `UPDATE stage_state_inputs SET outcome='failed', attempts=4, lease_until=now()-interval '1 second'`)
+	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "corrected")
+	publishDiff("0x7")
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_stage_publications WHERE job_id=$1 AND job_generation=3
+		AND last_error='native_balance_exact_unavailable' AND details->>'state_diff_generation'='3'`, 1, job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	assertJobStatus(t, ctx, db, job.ID, "queued")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances p JOIN native_balance_observations o USING(chain_id,block_number,block_hash)
+		WHERE p.job_generation=4 AND p.details->>'state_diff_generation'='4' AND o.balance=3000000007 AND o.address=$1`, 1, a[:])
 }

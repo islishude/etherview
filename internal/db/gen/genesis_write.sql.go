@@ -13,11 +13,65 @@ import (
 
 const genesisBalanceStatusEvent = `-- name: GenesisBalanceStatusEvent :exec
 INSERT INTO runtime_events(chain_id,event_type,payload)
-VALUES($1::text::numeric,'status','{"reason":"genesis_balance_complete"}'::jsonb)
+VALUES($1::numeric,'status',jsonb_build_object('reason', CASE WHEN EXISTS (
+    SELECT 1 FROM native_balance_conflicts WHERE chain_id=$1::numeric AND block_number=0
+) THEN 'genesis_balance_conflict' ELSE 'genesis_balance_complete' END))
 `
 
-func (q *Queries) GenesisBalanceStatusEvent(ctx context.Context, chainID string) error {
+func (q *Queries) GenesisBalanceStatusEvent(ctx context.Context, chainID pgtype.Numeric) error {
 	_, err := q.db.Exec(ctx, genesisBalanceStatusEvent, chainID)
+	return err
+}
+
+const genesisReconcileBalances = `-- name: GenesisReconcileBalances :one
+WITH disputed AS (
+    SELECT o.chain_id, o.block_hash, o.address
+    FROM native_balance_genesis g
+    JOIN native_balance_observations o ON o.chain_id=g.chain_id AND o.block_hash=g.block_hash
+    LEFT JOIN genesis_account_observations a ON a.chain_id=g.chain_id
+        AND a.block_hash=g.block_hash AND a.address=o.address
+    WHERE o.chain_id=$1::numeric AND o.block_number=0 AND o.rpc_exact
+      AND ($2::bytea[] IS NULL OR o.address=ANY($2::bytea[]))
+      -- Replaying a retained amount that matches Genesis cannot resolve
+      -- an existing RPC/RPC dispute.
+      AND (o.balance<>COALESCE(a.balance,0) OR o.address=ANY(g.disputed_addresses))
+), quarantined AS (
+    INSERT INTO native_balance_conflicts AS x
+      (chain_id, block_number, block_hash, reason, disputed_addresses)
+    SELECT chain_id, 0, block_hash, 'rpc_exact', array_agg(address ORDER BY address)
+    FROM disputed GROUP BY chain_id, block_hash
+    ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE
+    SET disputed_addresses=ARRAY(
+        SELECT DISTINCT a FROM unnest(x.disputed_addresses || EXCLUDED.disputed_addresses) a ORDER BY a
+    )
+    WHERE NOT x.disputed_addresses @> EXCLUDED.disputed_addresses
+    RETURNING 1
+)
+SELECT EXISTS(SELECT FROM disputed) AS rejected, EXISTS(SELECT FROM quarantined) AS changed
+`
+
+type GenesisReconcileBalancesRow struct {
+	Rejected bool `db:"rejected" json:"rejected"`
+	Changed  bool `db:"changed" json:"changed"`
+}
+
+// Import inspects all previously acquired block-zero amounts. A late RPC
+// writer only needs its batch. An absent allocation is an authenticated zero.
+func (q *Queries) GenesisReconcileBalances(ctx context.Context, chainID pgtype.Numeric, addresses [][]byte) (GenesisReconcileBalancesRow, error) {
+	row := q.db.QueryRow(ctx, genesisReconcileBalances, chainID, addresses)
+	var i GenesisReconcileBalancesRow
+	err := row.Scan(&i.Rejected, &i.Changed)
+	return i, err
+}
+
+const genesisStateLock = `-- name: GenesisStateLock :exec
+SELECT pg_advisory_xact_lock(hashtext('etherview:genesis-state'), hashtext($1::numeric::text))
+`
+
+// Serialize block-zero RPC writes with the allocation import. The second
+// writer reconciles the two sets in a fresh READ COMMITTED statement.
+func (q *Queries) GenesisStateLock(ctx context.Context, chainID pgtype.Numeric) error {
+	_, err := q.db.Exec(ctx, genesisStateLock, chainID)
 	return err
 }
 
@@ -65,15 +119,6 @@ func (q *Queries) GenesisWriteCompletedRemoteImportStatement1(ctx context.Contex
 		&i.Raw,
 	)
 	return i, err
-}
-
-const genesisWriteImportOnceUsingStatement1 = `-- name: GenesisWriteImportOnceUsingStatement1 :exec
-SELECT pg_advisory_xact_lock(hashtext('etherview:genesis-state'), hashtext($1))
-`
-
-func (q *Queries) GenesisWriteImportOnceUsingStatement1(ctx context.Context, hashtext string) error {
-	_, err := q.db.Exec(ctx, genesisWriteImportOnceUsingStatement1, hashtext)
-	return err
 }
 
 const genesisWriteImportOnceUsingStatement2 = `-- name: GenesisWriteImportOnceUsingStatement2 :one

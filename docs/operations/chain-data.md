@@ -237,6 +237,15 @@ block even when the BAL is empty. A pruned BAL or unsupported method permits
 State Diff fallback. An invalid BAL fails that attempt. Sync retains only a
 temporary block-end projection. A replay acquires the input again.
 
+For fallback, support canonical hash selectors on `eth_getBalance` for
+rewards, withdrawal recipients and unresolved deletions. On private chains,
+Sync also checks system contract bytecode with `eth_getCode` at the same
+hash. Investigate `native_balance_protocol_unsupported` before retrying.
+Check the bound Genesis and fork rules, provider retention and system
+contract deployments. Nonstandard system transfers require an authenticated
+BAL or a supported protocol rule. Restoring these RPC methods affects
+index construction only. Historical queries remain local.
+
 Inspect `native_balance` in status. `highest_indexed_block` can exceed the
 continuous `indexed_through`. Start with `first_gap`, verify the provider and
 canonical branch, then review a bounded range. Examples below include
@@ -261,8 +270,11 @@ verified endpoint.
 Then run the following for the affected blocks. This starts a new State Diff
 generation, reacquires its primary input and pins any required full prestate
 to that same endpoint.
-A subsequent complete publication wakes missing balance work. Missing-only
-repair never forces a terminal upstream replay.
+A corrected State Diff wakes missing balance work, including exact reads
+made unnecessary by that correction. A terminal exact failure stays with
+its balance generation. If only provider availability changed, request
+a fresh missing-only balance run. Missing-only repair never forces a
+terminal upstream replay.
 
 ```sh
 etherview reindex --config /etc/etherview/config.yaml \
@@ -302,15 +314,23 @@ record the investigation in `--reason`. Check the effective source, coverage
 and conflict again. Never clear quarantine by editing database rows.
 
 A same-hash Core refresh preserves quarantine. Reclaiming an interrupted
-request reuses its authorization. After an unsuccessful repair, investigate
+request reuses its original outcome. A request that encountered a queued
+or leased job cannot authorize a later repair. After an unsuccessful repair, investigate
 the rejected evidence and submit a new reasoned request for the exact range.
 Only an invalidated observation lacking an independent RPC proof can change
 amount. Inspect `native_balance_retirements` by job and repair generation for
-the prior amount. A conflicting independent proof or an address missing
-from the new candidate stays quarantined. If the disputed address did not
-change, or the dispute is at Genesis, ordinary range reindex cannot prove
-it. Keep the affected range unavailable and investigate the independent
-provider and authenticated chain data before rebuilding a clean database.
+the prior amount. A conflicting independent proof stays quarantined.
+An omitted address requires specific proof of no change, such as a reverted
+deletion with a fresh matching exact balance.
+
+If `genesis_complete` is false despite successful Genesis import, check
+`native_balance_conflicts` at block zero. The importer checks previously
+saved RPC amounts, including addresses absent from the allocation. The
+conflict blocks affected proofs and continuous coverage even when
+`gap_ranges` is zero. Ordinary range reindex cannot resolve a Genesis
+dispute. Investigate the provider and authenticated chain data before
+rebuilding a clean database. Unrelated addresses and newer independent
+baselines can still be queried.
 
 `GET /api/v1/addresses/{address}/balance` accepts exactly one of
 `block_number` and `block_hash`. It never calls RPC or submits acquisition

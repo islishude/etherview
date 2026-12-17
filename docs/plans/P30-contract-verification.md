@@ -206,7 +206,7 @@ P70 release gates remain independent.
 
 ### Balance operations and offline reference tests, 2026-12-17
 
-**P30-T160 / M6.** Reproduce F01–F10 with the PostgreSQL normal and race
+**P30-T160 / M6.** Reopened and verified F01 and F04–F06. Reproduce F01–F10 with the PostgreSQL normal and race
 [commands in P20](P20-enrichment.md#native-balances-2026-12-17)
 and `go test -race ./internal/app ./internal/adminstore ./internal/maintenance ./internal/observability ./internal/httpapi`.
 
@@ -214,19 +214,27 @@ and `go test -race ./internal/app ./internal/adminstore ./internal/maintenance .
   with actual historical responses. It covered missing and invalid Genesis,
   Genesis alone and gaps at 2 and 4 with highest indexed block 3 and first
   gap 2. The continuous height and gap count moved from 1/2 to 4/0 after
-  repair, then 2/1 on withdrawal. Core stayed ready.
+  repair, then 2/1 on withdrawal. Core stayed ready. A block-zero conflict
+  cleared continuous coverage and the indexed-through metric without
+  creating a height-one gap. Unaffected addresses were still readable.
 - F04–F05, F07. `TestCLIMissingNativeBalanceReindexSurvivesRestart` and
   `TestCLIReindexRequiresAuditedFinalizedOverride` exercised persisted scope,
   stage validation and finalized-range approval. `TestNativeBalanceAuditedCorrection`
   and `TestNativeBalanceSummaryAndCoreRepairRespectQuarantine` reconstructed
   maintenance executors, protected active leases and kept a repeated request,
   missing-only repair and same-hash Core rebuild from granting a new repair.
+  Explicit requests first seen while queued or leased could not authorize
+  a subsequent dispute on restart. A fresh request could repair it.
 - F06, F08. `TestNativeBalanceStateDiffReacquisition` and
   `TestStateDiffStageCompletePrestatePublishesNativeTransferProjection`
   recovered from invalid primary and supplemental inputs with new acquisition
   generations. `TestNativeBalanceRecoveryAfterMissingDiff` and
   `TestNativeBalanceFencedRefresh` checked automatic wake-up, failed attempts
-  and the distinct earlier serving generation. The production CLI exercised
+  and the distinct earlier serving generation.
+  `TestNativeBalanceCorrectedWithdrawalDiff` expired the failure TTL on
+  exhausted inputs. Neither exact failure nor withdrawal overflow retried
+  against the same Diff. A new publication before or after failure recovered
+  3,000,000,007 Wei without an operator balance replay. The production CLI exercised
   refresh failure during continuous historical reads in both layouts.
   `TestNativeBalanceCorrectedDiff` rejected a discontinuous 1→2, 3→4
   sequence without retrying the same publication. Correcting only State
@@ -244,7 +252,10 @@ and `go test -race ./internal/app ./internal/adminstore ./internal/maintenance .
   tests compared all six metric types and observed outcomes, including
   retained gauges. Unit tests cover bounded labels and redacted logs.
 
-**P30-T161 / M7.** `make IMAGE=etherview:nb287-offline test-preview-metadata`
+**P30-T161 / M7.** Rebuilt the production image with
+`make IMAGE=etherview:nb287-r2 docker-build docker-image-check`. Reused this
+image for all production gates. The command
+`make -o docker-build IMAGE=etherview:nb287-r2 test-preview-metadata`
 passed `TestPreviewBalanceHistory` and the Lighthouse/Kubo Preview smoke.
 The [offline comparison](../reviews/native-balance-offline.json) retains
 the production image digest, chain 48815, Genesis and all canonical hashes,
@@ -255,8 +266,14 @@ The two independent `eth_getBalance` reference captures agreed on all
 
 | Layout    | Heights | BAL / State Diff / protocol only | Offline matches | Replacement / failed refresh reads | Execution RPC attempts | Committed writes |
 | --------- | ------- | -------------------------------- | --------------- | ---------------------------------- | ---------------------- | ---------------- |
-| Split     | 0–7     | 3 / 2 / 2                        | 96/96           | 40 / 40                            | 0                      | 0                |
-| All roles | 0–7     | 3 / 2 / 2                        | 96/96           | 64 / 64                            | 0                      | 0                |
+| Split     | 0–7     | 3 / 2 / 2                        | 96/96           | 64 / 32                            | 0                      | 0                |
+| All roles | 0–7     | 3 / 2 / 2                        | 96/96           | 40 / 48                            | 0                      | 0                |
+
+Across 192 selector requests the offline mismatch count was zero. All
+184 additional reads during successful and failed refreshes remained
+available. The image digest in both oracle files matched the local
+production image. The retained report reproduces all four answers
+per height and address, covering both selectors in each layout.
 
 At 1 and 4 an internal transfer and return changed a contract balance
 from 17 to 0 and back to 17 Wei. A reverted transaction consumed gas.
@@ -277,18 +294,21 @@ retirements. No request submitted work. The target emits
 `{distributed,monolith}-balance-{oracle,responses,offline}.json` in its
 diagnostics. The linked comparison groups those six reports by block.
 
-`make IMAGE=etherview:nb287-runtime test-runtime-e2e` passed with both
+`make -o docker-build IMAGE=etherview:nb287-r2 test-runtime-e2e` passed with both
 Anvil layouts, the Trace and State Diff matrix and both x402 layouts.
 `TestProductionComposeRuntimeE2E` compared both selectors with execution
 paused, rejected the detached hash and recovered after database and process
 restarts. Reth separately covered Genesis allocation and absence.
 
 **Limits.** The [Mainnet samples](../reviews/native-balance-mainnet-samples.md)
-cover PoW blocks 1005 and 1010, DAO Fork 1920000, Merge and Shanghai. They
+cover PoW blocks 1005 and 1010, DAO Fork 1920000, Merge and Shanghai.
+The [independent rerun](../reviews/native-balance-mainnet-samples.md#independent-acceptance-rerun)
+verified 10 canonical hashes, two uncles, 250 exact balances and ordered
+traces for 536 transactions through the public dRPC endpoint. The samples
 do not establish continuous Mainnet coverage or clear P70. The Reth fixture
 models BAL loss with a controlled response. Natural retention expiry was
 not measured. A changed-address index cannot resolve independent RPC
-disagreement at Genesis or for a disputed account absent from the candidate.
+disagreement at Genesis or a disputed omission with no independent evidence.
 The [recovery procedure](../operations/chain-data.md) keeps those disputes
 quarantined.
 

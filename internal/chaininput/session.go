@@ -48,11 +48,12 @@ func (r Request) WithinCallLimits() bool {
 }
 
 type Session struct {
-	q     *dbgen.Queries
-	group int64
-	hash  common.Hash
-	mu    sync.Mutex
-	issue error
+	q                     *dbgen.Queries
+	group                 int64
+	hash                  common.Hash
+	balanceDiffGeneration *int64
+	mu                    sync.Mutex
+	issue                 error
 }
 
 func Open(ctx context.Context, db dbaccess.Database, chain, height pgtype.Numeric, hash common.Hash, consumer string) (*Session, error) {
@@ -70,12 +71,14 @@ func Open(ctx context.Context, db dbaccess.Database, chain, height pgtype.Numeri
 
 // OpenBalance binds the exact-input group to a live balance owner. Its SQL
 // fence serializes creation with replay and generation cleanup.
-func OpenBalance(ctx context.Context, q *dbgen.Queries, hash common.Hash, jobID, generation int64, token string) (*Session, error) {
+func OpenBalance(ctx context.Context, q *dbgen.Queries, hash common.Hash, jobID, generation int64, token string, diffGeneration int64) (*Session, error) {
 	group, err := q.BalanceStateInputGroup(ctx, jobID, generation, token)
 	if err != nil {
 		return nil, err
 	}
-	return &Session{q: q, group: group, hash: hash}, nil
+	// Generation cleanup retires every answer, including failures. Expiring
+	// one while waiting for sibling requests would reset its retry budget.
+	return &Session{q: q, group: group, hash: hash, balanceDiffGeneration: &diffGeneration}, nil
 }
 
 // Err reports an incomplete input even when an optional probe swallowed its error.
@@ -157,7 +160,7 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 	}
 	row, err := s.q.StageInputRead(ctx, s.group, key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err = s.q.StageInputSubmit(ctx, s.group, key); err != nil {
+		if err = s.q.StageInputSubmit(ctx, s.group, key, s.balanceDiffGeneration); err != nil {
 			return s.record(err)
 		}
 		return s.record(ErrPending)

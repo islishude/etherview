@@ -15,7 +15,7 @@ WHERE j.kind='enrichment' AND j.chain_id=sqlc.arg(chain_id)::numeric
 -- name: BalanceTransactionChanges :many
 SELECT address, transaction_index, transaction_hash,
        COALESCE(before_value,'0')::text AS before_balance,
-       COALESCE(after_value,'0')::text AS after_balance
+       after_value AS after_balance
 FROM transaction_state_changes
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
   AND block_hash=sqlc.arg(block_hash) AND canonical AND field_kind='balance'
@@ -37,5 +37,6 @@ WHERE o.chain_id=sqlc.arg(chain_id)::numeric AND o.block_number=sqlc.arg(block_n
 -- name: BalanceSubmittedInputs :many
 -- Keep an in-flight exact request authoritative across lease yields. An RPC
 -- baseline that arrived meanwhile must be compared against its result.
-SELECT s.request FROM stage_state_inputs s JOIN state_input_groups g ON g.id=s.group_id
+SELECT s.request, COALESCE(s.balance_diff_generation, 0)::bigint AS diff_generation
+FROM stage_state_inputs s JOIN state_input_groups g ON g.id=s.group_id
 WHERE g.chain_id=$1 AND g.block_number=$2 AND g.block_hash=$3 AND g.consumer=$4;

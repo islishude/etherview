@@ -1083,7 +1083,7 @@ type DurableJobReplayRequest struct {
 	JobID               int64              `db:"job_id" json:"job_id"`
 	SourceKind          string             `db:"source_kind" json:"source_kind"`
 	SourceKey           string             `db:"source_key" json:"source_key"`
-	RequestedGeneration int64              `db:"requested_generation" json:"requested_generation"`
+	RequestedGeneration *int64             `db:"requested_generation" json:"requested_generation"`
 	RequestedAt         pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
 }
 
@@ -2081,7 +2081,7 @@ type NativeBalanceConflict struct {
 
 type NativeBalanceCoverage struct {
 	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	GenesisComplete     interface{}    `db:"genesis_complete" json:"genesis_complete"`
+	GenesisComplete     *bool          `db:"genesis_complete" json:"genesis_complete"`
 	IndexedThrough      string         `db:"indexed_through" json:"indexed_through"`
 	HighestIndexedBlock interface{}    `db:"highest_indexed_block" json:"highest_indexed_block"`
 	CoverageComplete    *bool          `db:"coverage_complete" json:"coverage_complete"`
@@ -2090,8 +2090,9 @@ type NativeBalanceCoverage struct {
 }
 
 type NativeBalanceGenesi struct {
-	ChainID   pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockHash []byte         `db:"block_hash" json:"block_hash"`
+	ChainID           pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockHash         []byte         `db:"block_hash" json:"block_hash"`
+	DisputedAddresses [][]byte       `db:"disputed_addresses" json:"disputed_addresses"`
 }
 
 type NativeBalanceObservation struct {
@@ -2685,15 +2686,16 @@ type SearchCatalogGeneration struct {
 }
 
 type StageStateInput struct {
-	ID              int64              `db:"id" json:"id"`
-	GroupID         int64              `db:"group_id" json:"group_id"`
-	Request         []byte             `db:"request" json:"request"`
-	RequestHash     []byte             `db:"request_hash" json:"request_hash"`
-	LeaseGeneration int64              `db:"lease_generation" json:"lease_generation"`
-	Attempts        int32              `db:"attempts" json:"attempts"`
-	LeaseUntil      pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
-	Outcome         string             `db:"outcome" json:"outcome"`
-	Result          []byte             `db:"result" json:"result"`
+	ID                    int64              `db:"id" json:"id"`
+	GroupID               int64              `db:"group_id" json:"group_id"`
+	BalanceDiffGeneration *int64             `db:"balance_diff_generation" json:"balance_diff_generation"`
+	Request               []byte             `db:"request" json:"request"`
+	RequestHash           []byte             `db:"request_hash" json:"request_hash"`
+	LeaseGeneration       int64              `db:"lease_generation" json:"lease_generation"`
+	Attempts              int32              `db:"attempts" json:"attempts"`
+	LeaseUntil            pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
+	Outcome               string             `db:"outcome" json:"outcome"`
+	Result                []byte             `db:"result" json:"result"`
 }
 
 type StateInputGroup struct {

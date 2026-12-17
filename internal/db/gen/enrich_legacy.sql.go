@@ -1179,7 +1179,7 @@ type EnrichLegacyInsertReplayRequestParams struct {
 	JobID               int64  `db:"job_id" json:"job_id"`
 	SourceKind          string `db:"source_kind" json:"source_kind"`
 	SourceKey           string `db:"source_key" json:"source_key"`
-	RequestedGeneration int64  `db:"requested_generation" json:"requested_generation"`
+	RequestedGeneration *int64 `db:"requested_generation" json:"requested_generation"`
 }
 
 func (q *Queries) EnrichLegacyInsertReplayRequest(ctx context.Context, arg EnrichLegacyInsertReplayRequestParams) (int64, error) {

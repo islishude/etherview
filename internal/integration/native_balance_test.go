@@ -727,9 +727,12 @@ func TestNativeBalanceFencedRefresh(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE repair_generation IS NULL`, 1)
 	run("automatic", "ready", member(address, 43))
 	read("")
+	var repairID int64 = 7
 	repair := func(body []byte) {
 		t.Helper()
-		if err := queue.Requeue(ctx, initial); err != nil {
+		repairID++
+		if err := executor.Reindex(ctx, maintenance.Request{ID: repairID, ChainID: "1", Operation: maintenance.OperationReindex,
+			Stage: "native_balance", FromBlock: 1, ToBlock: 1, Reason: "reconcile conflicting proof"}); err != nil {
 			t.Fatal(err)
 		}
 		prepare("ready", body)

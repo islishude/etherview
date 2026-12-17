@@ -25,6 +25,8 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/maintenance"
+	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/syncer"
@@ -42,6 +44,7 @@ type gethBalanceBlock struct {
 }
 
 type gethBalanceNode struct {
+	beaconCode       hexutil.Bytes
 	blocks           map[common.Hash]gethBalanceBlock
 	unsupportedRaw   atomic.Bool
 	jsonCalls        atomic.Int32
@@ -49,6 +52,19 @@ type gethBalanceNode struct {
 	jsonBAL          json.RawMessage
 	pruned           atomic.Bool
 	traces, requests atomic.Int32
+}
+
+func (n *gethBalanceNode) GetCode(_ context.Context, address common.Address, at rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
+	if at.BlockHash == nil || !at.RequireCanonical {
+		return nil, errors.New("unbound code query")
+	}
+	if _, ok := n.blocks[*at.BlockHash]; !ok {
+		return nil, errors.New("wrong block")
+	}
+	if address == params.BeaconRootsAddress {
+		return n.beaconCode, nil
+	}
+	return hexutil.Bytes{}, nil
 }
 
 func (n *gethBalanceNode) TraceBlockByHash(_ context.Context, hash common.Hash, options map[string]any) (json.RawMessage, error) {
@@ -129,6 +145,53 @@ func malformedBalanceRPC(t *testing.T, reply string) *rpc.Client {
 // the rawdb BAL RLP, both debug_traceBlockByHash prestateTracer modes,
 // eth_getBlockByHash, receipts and independent EIP-1898 eth_getBalance
 // responses for the addresses affected by each operation.
+func TestNativeBalanceCustomSystemCalls(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	// A private chain can reuse Mainnet's ID while its EIP-4788 hook sends
+	// one wei to 0x1133 before the (empty) transaction list.
+	const chain = "1"
+	b, err := newIntegrationBundle(integrationBundleOptions{
+		Number: 1, BeaconRoot: &common.Hash{}, Withdrawals: types.Withdrawals{},
+		BlobGasUsed: new(uint64), ExcessBlobGas: new(uint64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BindChainIdentity(ctx, db, chain, testHash(42)); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ := store.NewPostgresRepository(db)
+	if err := repo.ConfigureIndex(ctx, chain, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, chain, []chainbundle.Bundle{b}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	node := &gethBalanceNode{
+		blocks:     map[common.Hash]gethBalanceBlock{b.Block.Hash(): {}},
+		beaconCode: hexutil.MustDecode("0x600060006000600060017300000000000000000000000000000000000011335af15000"),
+	}
+	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "custom", Client: newIntegrationRPCClient(t, "eth", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, _ := enrich.NewPostgresJobQueue(db)
+	worker := balanceTestWorker(t, db, q, false)
+	n := enqueueBalanceStage(t, q, chain, b, enrich.NativeBalanceStage, "custom")
+	processOne(t, ctx, worker)
+	assertJobStatus(t, ctx, db, n.ID, "queued")
+	startExactCollector(t, db, pool, chain)
+	waitExactInputs(t, db, 1)
+	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed' AND last_error='native_balance_protocol_unsupported'`, 1, n.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM browsing_blocks WHERE stage='native_balance' AND complete`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs`, 0)
+}
+
 func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	ctx := t.Context()
 	db := newMigratedPostgres(t)
@@ -140,7 +203,7 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
 		t.Fatal(err)
 	}
-	node := &gethBalanceNode{blocks: make(map[common.Hash]gethBalanceBlock)}
+	node := &gethBalanceNode{blocks: make(map[common.Hash]gethBalanceBlock), beaconCode: params.BeaconRootsCode}
 	blocks := make([]chainbundle.Bundle, len(fixtures))
 	for i, f := range fixtures {
 		b, err := chainbundle.DecodeBlock(f.Block, nil)
@@ -194,6 +257,15 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 		}
 		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
 	}
+	startExactCollector(t, db, pool, chain)
+	const systemCalls = 6 // Cancun, Prague and Amsterdam system contracts
+	finishFallback := func() {
+		t.Helper()
+		processOne(t, ctx, worker)
+		waitExactInputs(t, db, systemCalls)
+		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+		processOne(t, ctx, worker)
+	}
 	verify := func(i int, source string) {
 		t.Helper()
 		hash := blocks[i].Block.Hash()
@@ -243,7 +315,7 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 		}
 		processOne(t, ctx, diffWorker)
 		assertJobStatus(t, ctx, db, d.ID, "succeeded")
-		processOne(t, ctx, worker)
+		finishFallback()
 		assertJobStatus(t, ctx, db, n.ID, "succeeded")
 		verify(i, "state_diff")
 	}
@@ -259,7 +331,7 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	processOne(t, ctx, diffWorker)
 	assertJobStatus(t, ctx, db, d.ID, "succeeded")
 	collect()
-	processOne(t, ctx, worker)
+	finishFallback()
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_publications WHERE block_hash=$1 AND state_diff_generation=2`, 1, replaced[:])
 	verify(2, "state_diff")
 	// A complete diff cannot turn an ambiguous RPC reply into a successful
@@ -308,22 +380,27 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 		}
 		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now()+interval '1 hour' WHERE stage='native_balance' AND status='queued'`)
 	}
-	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
-	var group errgroup.Group
-	for range blocks {
-		group.Go(func() error {
-			ok, err := worker.ProcessOne(ctx)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return errors.New("no balance job claimed")
-			}
-			return nil
-		})
-	}
-	if err := group.Wait(); err != nil {
-		t.Fatal(err)
+	for pass := range 2 {
+		if pass == 1 {
+			waitExactInputs(t, db, len(blocks)*systemCalls)
+		}
+		execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
+		var group errgroup.Group
+		for range blocks {
+			group.Go(func() error {
+				ok, err := worker.ProcessOne(ctx)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errors.New("no balance job claimed")
+				}
+				return nil
+			})
+		}
+		if err := group.Wait(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_stage_results WHERE stage='native_balance' AND details->>'outcome'='verified_existing'`, len(blocks))
 	for i := range blocks {
@@ -403,8 +480,10 @@ func TestNativeBalanceProtocolExactInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	// c is deleted, then credited 6 Gwei by a withdrawal. Its exact
+	// balance equals its pre balance, but it is still a changed address.
 	diff, err := json.Marshal(map[string]map[common.Address]map[string]any{
-		"pre":  {a: {"balance": "0x1"}, d: {"balance": "0x2"}, e: {"balance": "0x3"}},
+		"pre":  {a: {"balance": "0x1"}, c: {"balance": "0x165a0bc00"}, d: {"balance": "0x2"}, e: {"balance": "0x3"}},
 		"post": {a: {"balance": "0x7"}, e: {"nonce": 2}},
 	})
 	if err != nil {
@@ -413,19 +492,19 @@ func TestNativeBalanceProtocolExactInputs(t *testing.T) {
 	publishABIStateDiffService(t, ctx, db, mustBlockRef(t, withdrawals), &abiStateDiffService{db: db, raw: diff})
 	cache := state.PostgresNativeBalances{DB: db, ChainID: chain}
 	ref := state.CanonicalRef{Hash: withdrawals.Block.Hash(), Number: 1006}
-	if err := cache.Save(ctx, ref, map[common.Address]string{a: "3000000007", c: "6000000001"}); err != nil {
+	if err := cache.Save(ctx, ref, map[common.Address]string{a: "3000000007", c: "6000000000"}); err != nil {
 		t.Fatal(err)
 	}
 	node := &protocolBalanceRPC{values: map[common.Hash]map[common.Address]hexutil.Big{
 		pow.Block.Hash():     sample.Balances,
-		ref.Hash:             {b: hexutil.Big(*hexutil.MustDecodeBig("0x218711a0d"))},
+		ref.Hash:             {b: hexutil.Big(*hexutil.MustDecodeBig("0x218711a0d")), d: {}},
 		missing.Block.Hash(): {b: hexutil.Big(*hexutil.MustDecodeBig("0x218711a0d"))},
 	}}
 	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "exact", Client: newIntegrationRPCClient(t, "eth", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	startExactCollector(t, db, pool)
+	startExactCollector(t, db, pool, "1")
 	q, _ := enrich.NewPostgresJobQueue(db)
 	worker := balanceTestWorker(t, db, q, false)
 	run := func(block chainbundle.Bundle, expectedStatus string, n int) {
@@ -452,16 +531,136 @@ func TestNativeBalanceProtocolExactInputs(t *testing.T) {
 	for addr, value := range sample.Balances {
 		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1005 AND address=$1 AND balance::text=$2 AND rpc_exact AND acquisition_endpoint='exact' AND indexed_generation IS NOT NULL`, 1, addr[:], value.ToInt().String())
 	}
-	run(withdrawals, "succeeded", 1)
+	run(withdrawals, "succeeded", 2)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1006 AND indexed_generation IS NOT NULL`, 4)
-	for addr, want := range map[common.Address]string{a: "3000000007", b: "9000000013", c: "6000000001", d: "0"} {
-		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1006 AND address=$1 AND balance::text=$2`, 1, addr[:], want)
+	for addr, want := range map[common.Address]string{a: "3000000007", b: "9000000013", c: "6000000000", d: "0"} {
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1006 AND address=$1 AND balance::text=$2 AND rpc_exact`, 1, addr[:], want)
 	}
 	run(missing, "failed", 2)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1007`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE block_number=1007`, 0)
-	if got := node.requests.Load(); got != 5 {
-		t.Fatalf("exact requests %d, want 5", got)
+	if got := node.requests.Load(); got != 6 {
+		t.Fatalf("exact requests %d, want 6", got)
+	}
+}
+
+// Geth 1.17.11, mainnet Paris rules, synthetic block 16100000. Capture both
+// native prestateTracer modes around ApplyTransactionWithEVM and read the
+// child's end balance from StateDB. Its parent CALLs the child, which executes
+// SELFDESTRUCT, then REVERTs. In the second transaction a grandparent catches
+// the failure. Both traces omit the child from post, even with receipt status 1.
+func TestNativeBalanceRevertedSelfDestruct(t *testing.T) {
+	raw, err := os.ReadFile("testdata/geth-reverted-selfdestruct.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures []gethBalanceBlock
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	child := common.HexToAddress("0x1002")
+	for _, tc := range []struct {
+		name           string
+		fixture        gethBalanceBlock
+		pruned, repair bool
+	}{
+		{name: "reverted", fixture: fixtures[0]},
+		{name: "caught", fixture: fixtures[1]},
+		{name: "exact-unavailable", fixture: fixtures[1], pruned: true},
+		{name: "repair", fixture: fixtures[1], repair: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := newMigratedPostgres(t)
+			block, err := chainbundle.DecodeBlock(tc.fixture.Block, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, err = block.WithReceipts(tc.fixture.Receipts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, _ := store.NewPostgresRepository(db)
+			if err := repo.ConfigureIndex(ctx, "1", block.Block.NumberU64()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{block}); err != nil {
+				t.Fatal(err)
+			}
+			execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+			hash := block.Block.Hash()
+			q, _ := enrich.NewPostgresJobQueue(db)
+			worker := balanceTestWorker(t, db, q, true)
+			if tc.repair {
+				// An earlier source explicitly reported zero. Replacing its Diff
+				// withdraws the publication but leaves the old index-only row.
+				bad := fmt.Appendf(nil, `{"pre":{"%s":{"balance":"0xb26e"}},"post":{"%s":{"balance":"0x0"}}}`, child, child)
+				publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: bad})
+				initial := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "initial")
+				processOne(t, ctx, worker)
+				assertJobStatus(t, ctx, db, initial.ID, "succeeded")
+				enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "corrected")
+			}
+			network := &gethBalanceNode{blocks: map[common.Hash]gethBalanceBlock{hash: tc.fixture}}
+			publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), network)
+			job := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "verify")
+			processOne(t, ctx, worker)
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+			assertJobStatus(t, ctx, db, job.ID, "queued")
+
+			node := &protocolBalanceRPC{}
+			if !tc.pruned {
+				node.values = map[common.Hash]map[common.Address]hexutil.Big{hash: tc.fixture.Balances}
+			}
+			pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "geth-exact", Client: newIntegrationRPCClient(t, "eth", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			startExactCollector(t, db, pool, "1")
+			waitExactInputs(t, db, 1)
+			execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+			processOne(t, ctx, worker)
+			if tc.pruned {
+				assertJobStatus(t, ctx, db, job.ID, "failed")
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations`, 0)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
+				return
+			}
+			wantRequests := int32(1)
+			if tc.repair {
+				assertJobStatus(t, ctx, db, job.ID, "failed")
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='rpc_exact' AND $1::bytea=ANY(disputed_addresses)`, 1, child[:])
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_retirements`, 0)
+				executor, err := maintenance.NewReindexExecutor("1", repo, q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				number := block.Block.NumberU64()
+				if err := executor.Reindex(ctx, maintenance.Request{ID: 1, Operation: maintenance.OperationReindex, Stage: "native_balance", ChainID: "1", FromBlock: number, ToBlock: number, Reason: "repair reverted deletion"}); err != nil {
+					t.Fatal(err)
+				}
+				processOne(t, ctx, worker)
+				waitExactInputs(t, db, 1)
+				execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+				processOne(t, ctx, worker)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts`, 0)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_retirements WHERE address=$1 AND balance=0`, 1, child[:])
+				wantRequests++
+			}
+			assertJobStatus(t, ctx, db, job.ID, "succeeded")
+			// Only the sender and fee recipient changed. Reuse the independent
+			// exact proof on the next generation without promoting it to a member.
+			replay := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "replay")
+			processOne(t, ctx, worker)
+			assertJobStatus(t, ctx, db, replay.ID, "succeeded")
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'addresses'='2'`, 1)
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE address=$1 AND rpc_exact AND indexed_generation IS NULL`, 1, child[:])
+			history := state.BalanceHistory{DB: db, ChainID: 1}
+			got, err := history.HistoricalBalance(ctx, publicquery.HistoricalBalanceRequest{Address: child, BlockHash: &hash})
+			if err != nil || got.Balance != "45678" || node.requests.Load() != wantRequests {
+				t.Fatalf("reverted child balance=%q requests=%d err=%v", got.Balance, node.requests.Load(), err)
+			}
+		})
 	}
 }
 
@@ -545,6 +744,13 @@ func TestNativeBalanceStateDiffReacquisition(t *testing.T) {
 	run("malformed", bytes.Replace(fixture.Diff, []byte(`"0xb26e"`), []byte("null"), 1), "failed")
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
 	run("restored", fixture.Diff, "succeeded")
+	// Independently confirm the real deletion at this exact block. It
+	// remains an indexed change as well as a reusable RPC observation.
+	child := common.HexToAddress("0x8800000000000000000000000000000000000088")
+	cache := state.PostgresNativeBalances{DB: db, ChainID: chain}
+	if err := cache.Save(ctx, state.CanonicalRef{Number: block.Block.NumberU64(), Hash: hash}, map[common.Address]string{child: "0"}); err != nil {
+		t.Fatal(err)
+	}
 	// A real Sync publication must wake the terminal balance job.
 	processOne(t, ctx, balances)
 	assertJobStatus(t, ctx, db, job.ID, "succeeded")
@@ -613,7 +819,7 @@ func TestNativeBalanceOverlappingPoWRewards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			startExactCollector(t, db, pool)
+			startExactCollector(t, db, pool, "1")
 			waitExactInputs(t, db, 1)
 			assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome='ready'`, 1)
 			if conflict {
@@ -636,10 +842,9 @@ func TestNativeBalanceOverlappingPoWRewards(t *testing.T) {
 	}
 }
 
-func startExactCollector(t *testing.T, db *pgxpool.Pool, pool *ethrpc.Pool) {
+func startExactCollector(t *testing.T, db *pgxpool.Pool, pool *ethrpc.Pool, chain string) {
 	t.Helper()
 	ctx := t.Context()
-	const chain = "1"
 	collector := syncer.StateInputCollector{DB: db, ChainID: chain, Pool: pool, Timeout: time.Second, PollInterval: time.Millisecond}
 	collectorCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)

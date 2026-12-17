@@ -106,8 +106,14 @@ flowchart TD
    transactions can have no balance rows. Select canonical `field_kind='balance'`
    rows by address and descending transaction index. Keep the final value for
    every address with a real change. An omitted post field on an existing
-   account is unchanged, deletion ends at zero and creation starts at zero.
-   Reject ambiguous or out-of-range evidence. Compare the query plan before
+   account is unchanged. Creation starts at zero. Keep a missing post
+   account distinct from a zero post-balance. Geth can omit an account
+   after a reverted SELFDESTRUCT, even if its caller caught the revert and
+   the receipt reports success. Use the next transaction pre-balance for
+   that address or require its exact final balance at this hash. Include
+   the address if that proves a change, an earlier transaction changed
+   it or another protocol effect requires it. Otherwise keep the exact
+   observation without indexed membership. Reject out-of-range evidence. Compare the query plan before
    adding a partial index. Do not request the trace again.
 3. **`protocol_only`.** A transaction-free block without usable BAL needs no
    trace. Complete the same protocol processing as the State Diff path. An
@@ -120,8 +126,9 @@ completion with bounded polling fallback. Missing unscheduled inputs with no
 producer, disabled acquisition with no evidence and terminal unavailability
 must not wait forever. Report dependency failure separately from unavailability.
 A later successful publication wakes affected missing balances. When
-projection rejects a discontinuity between transactions, the failure
-records the rejected State Diff generation. Check both at failure commit
+projection rejects a discontinuity, a withdrawal overflows or a required
+exact balance is unavailable, record the State Diff generation that
+triggered the failure. Check both at failure commit
 and at upstream publication. Only a different effective generation can
 wake this failure, including when the correction commits first.
 A State Diff reindex gets new primary and supplemental inputs for the new
@@ -147,6 +154,18 @@ from one block into another. Query-time carry-forward is separate.
 | Post-Merge fees                                        | Use actual transaction changes. No PoW reward supplement after the [transition](https://eips.ethereum.org/EIPS/eip-3675).                                                                                                                                                                                                                                                                                                                                                                      |
 | Special transitions                                    | Bind rules to chain ID, Genesis hash and activation. Include the [Mainnet DAO transition](https://eips.ethereum.org/EIPS/eip-779) at 1,920,000, including affected accounts and refund contract before transactions. The hash-bound `dao_fork_balances.json` witness records the 116 pre-fork account balances and identifies 64 funded addresses. Check the refund amount and preserve later transaction changes. Unsupported system transfers, rewards or incomplete membership leave a gap. |
 
+Transaction traces exclude system calls. Identify Mainnet, Sepolia and
+Hoodi by both chain ID and Genesis hash. For other PoS chains with Ethereum
+fork semantics, verify the active system contracts before accepting fallback,
+even on an empty block. Use the header to select the Cancun beacon roots
+contract, Prague history storage and withdrawal and consolidation queues,
+and Amsterdam builder deposit and exit queues. Require standard bytecode
+or no code at each address. The post-Cancun rules preserve pre-existing
+contract code across SELFDESTRUCT. Up to six same-hash `eth_getCode` calls
+use the same pinned group as balance reads. Unknown code or unavailable
+evidence leaves a gap. This check does not support arbitrary private fork
+rules. An authenticated BAL needs no such probes.
+
 Reuse independent exact evidence at the **same hash** when available. A final
 RPC value already includes all protocol effects. Never add another credit.
 Check agreement where a final value can also be computed. Reject overflow,
@@ -154,7 +173,8 @@ missing required recipients or partial input. Do not infer changes from logs.
 
 `chaininput.Session` and Sync's `StateInputCollector` support `balance`
 requests in `state_input_groups` and `stage_state_inputs`. Deduplicate and bound
-the address set. Use one endpoint per group, `eth_getBalance` with
+the address set to 256 distinct recipients per candidate across withdrawals,
+issuance and ambiguous deletions. Exceeding the limit leaves a gap. Use one endpoint per group, `eth_getBalance` with
 `{blockHash, requireCanonical: true}` and an exact unsigned value (zero and
 missing are distinct). No height or latest fallback. Enrich submits missing
 inputs, releases its lease and holds no snapshot during RPC. Retain successful
@@ -167,6 +187,16 @@ answer prevents publication of the set. A confirmed contradiction in a
 different answer still requires quarantine. Group creation requires an
 unexpired matching lease. Replay retires a queued generation's group and its
 requests together and excludes the live lease until handoff.
+
+A balance generation retains every terminal answer until cleanup, including
+when other inputs outlive the ordinary failure TTL. A non-null
+`stage_state_inputs.balance_diff_generation` records the State Diff generation
+at first submission, or zero if no Diff was used. Other consumers retain their
+normal expiry behavior. Drain submitted balance requests even if a replacement
+source fails. Compare every known final amount, excluding intermediate values
+still awaiting exact reads. Incomplete sets cannot establish membership or
+coverage. A failed refresh preserves a valid publication unless independent
+evidence contradicts it.
 
 ## PostgreSQL schema
 
@@ -354,9 +384,15 @@ publication or discard an independent RPC proof. Roll back retirement
 with the candidate on any failure. A Core refresh at the same block hash
 preserves quarantine and independent evidence. Resuming a maintenance
 request cannot authorize another generation for the same job. Key the
-maintenance replay by job, kind and request ID. An ordinary operator reindex
+maintenance replay by job, kind and request ID. A request coalesced with a
+queued or leased job records a receipt with a null `requested_generation`.
+That receipt grants no repair authority, including after a restart. Only a
+new explicit request can authorize another attempt. An operator reindex
 can also retire a withdrawn index-only value when the previous dependency
-was invalidated before any conflict was recorded.
+was invalidated before any conflict was recorded. A pre-only account
+proved unchanged by a fresh, agreeing exact answer can be repaired as an
+independent observation without adding a member. Simply omitting a disputed
+address from a new set cannot resolve it.
 
 `native_balance_retirements` records the job, retired generation, repair
 generation, address and prior Wei amount for each correction. Both generations
@@ -430,6 +466,18 @@ hash, including after a cache hit. Batch history, charts and Etherscan `balanceh
    and coverage 102–104, A observed at 102 is answerable at 104. B last
    observed at 100 remains unknown. Only complete Genesis and continuous
    coverage guarantee answers for every address.
+
+Serialize block-zero RPC writes and authenticated Genesis import with the
+same transaction advisory lock at READ COMMITTED. After acquiring the lock,
+reconcile all existing block-zero exact observations on import and only the
+incoming addresses on a later write. Check absent allocations against zero.
+Keep both proofs and quarantine disagreements in either order. Repeating a
+stored amount cannot clear a dispute. Exclude both disputed sources at height
+zero, including fallback to implicit zero. Affected requests return
+`balance_integrity_conflict` until a later independent baseline applies.
+Other addresses retain valid proofs. Any such conflict clears
+`genesis_complete`, `indexed_through` and `coverage_complete`. Ordinary gap
+counts still cover only heights one through the tip.
 
 | Condition                                           | HTTP | Public code and controlled details                          |
 | --------------------------------------------------- | ---- | ----------------------------------------------------------- |

@@ -145,7 +145,7 @@ func (q *Queries) NativeBalanceEffective(ctx context.Context, chainID pgtype.Num
 
 const nativeBalanceExplicitRepair = `-- name: NativeBalanceExplicitRepair :one
 SELECT EXISTS(SELECT 1 FROM durable_job_replay_requests
- WHERE job_id=$1 AND requested_generation=$2 AND source_kind='native-balance-repair')
+ WHERE job_id=$1 AND requested_generation=$2::bigint AND source_kind='native-balance-repair')
 `
 
 func (q *Queries) NativeBalanceExplicitRepair(ctx context.Context, jobID int64, requestedGeneration int64) (bool, error) {
@@ -352,8 +352,7 @@ WHERE d.chain_id=$1::numeric AND d.block_hash=$2
  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
  AND j.payload->>'block_hash'='0x'||encode($2::bytea,'hex') AND j.status='failed'
  AND (j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
-      OR (j.last_error='native_balance_state_diff_invalid'
-          AND j.result->'details'->>'state_diff_generation' <> d.job_generation::text))
+      OR j.result->'details'->>'state_diff_generation' <> d.job_generation::text)
  AND NOT EXISTS (SELECT 1 FROM native_balance_publications p WHERE p.chain_id=j.chain_id
   AND p.block_number=$3::numeric AND p.block_hash=$2)
  AND NOT EXISTS (SELECT 1 FROM native_balance_conflicts x WHERE x.chain_id=d.chain_id
@@ -425,9 +424,10 @@ func (q *Queries) NativeBalanceWakeWaiters(ctx context.Context, chainID pgtype.N
 const nativeBalanceWriteMembers = `-- name: NativeBalanceWriteMembers :execrows
 INSERT INTO native_balance_observations AS o(chain_id,block_number,block_hash,address,balance,indexed_generation,rpc_exact,canonical,acquisition_endpoint)
 SELECT $1::numeric,$2::numeric,$3,
-       decode(item.address,'hex'),item.balance::numeric,$4::bigint,item.exact,true,
+       decode(item.address,'hex'),item.balance::numeric,
+       CASE WHEN item.member THEN $4::bigint END,item.exact,true,
        CASE WHEN item.exact THEN $5::text END
-FROM jsonb_to_recordset($6::jsonb) AS item(address text,balance text,exact boolean)
+FROM jsonb_to_recordset($6::jsonb) AS item(address text,balance text,exact boolean,member boolean)
 ORDER BY item.address
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE SET
     indexed_generation=EXCLUDED.indexed_generation,canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,

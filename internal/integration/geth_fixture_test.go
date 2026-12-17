@@ -40,6 +40,7 @@ type integrationBundleOptions struct {
 	Amsterdam     bool
 	BALHash       *common.Hash
 	RequestsHash  *common.Hash
+	BeaconRoot    *common.Hash
 	GrossGasExtra uint64
 	Number        uint64
 	ParentHash    common.Hash
@@ -113,23 +114,24 @@ func newIntegrationBundle(options integrationBundleOptions) (chainbundle.Bundle,
 		receipts[index] = receipt
 	}
 	header := &types.Header{
-		BaseFee:       options.BaseFee,
-		RequestsHash:  options.RequestsHash,
-		ParentHash:    options.ParentHash,
-		UncleHash:     types.EmptyUncleHash,
-		Coinbase:      options.Coinbase,
-		Root:          testHash(4),
-		TxHash:        types.DeriveSha(transactions, trie.NewStackTrie(nil)),
-		ReceiptHash:   types.DeriveSha(receipts, trie.NewStackTrie(nil)),
-		Bloom:         types.MergeBloom(receipts),
-		Difficulty:    big.NewInt(0),
-		Number:        new(big.Int).SetUint64(options.Number),
-		GasLimit:      30_000_000,
-		GasUsed:       cumulativeGas,
-		Time:          options.Timestamp,
-		Extra:         common.CopyBytes(options.ExtraData),
-		BlobGasUsed:   cloneIntegrationUint64(options.BlobGasUsed),
-		ExcessBlobGas: cloneIntegrationUint64(options.ExcessBlobGas),
+		BaseFee:          options.BaseFee,
+		RequestsHash:     options.RequestsHash,
+		ParentBeaconRoot: options.BeaconRoot,
+		ParentHash:       options.ParentHash,
+		UncleHash:        types.EmptyUncleHash,
+		Coinbase:         options.Coinbase,
+		Root:             testHash(4),
+		TxHash:           types.DeriveSha(transactions, trie.NewStackTrie(nil)),
+		ReceiptHash:      types.DeriveSha(receipts, trie.NewStackTrie(nil)),
+		Bloom:            types.MergeBloom(receipts),
+		Difficulty:       big.NewInt(0),
+		Number:           new(big.Int).SetUint64(options.Number),
+		GasLimit:         30_000_000,
+		GasUsed:          cumulativeGas,
+		Time:             options.Timestamp,
+		Extra:            common.CopyBytes(options.ExtraData),
+		BlobGasUsed:      cloneIntegrationUint64(options.BlobGasUsed),
+		ExcessBlobGas:    cloneIntegrationUint64(options.ExcessBlobGas),
 	}
 	if options.Difficulty != nil {
 		header.Difficulty = new(big.Int).Set(options.Difficulty)

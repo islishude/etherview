@@ -146,7 +146,9 @@ func (q *Queries) StageInputFinish(ctx context.Context, arg StageInputFinishPara
 }
 
 const stageInputRead = `-- name: StageInputRead :one
-SELECT outcome,result FROM stage_state_inputs WHERE group_id=$1 AND request_hash=sha256($2::bytea) AND request=$2 AND (outcome NOT IN ('failed','exact_unavailable') OR lease_until>clock_timestamp())
+SELECT outcome,result FROM stage_state_inputs
+WHERE group_id=$1 AND request_hash=sha256($2::bytea) AND request=$2
+AND (balance_diff_generation IS NOT NULL OR outcome NOT IN ('failed','exact_unavailable') OR lease_until>clock_timestamp())
 `
 
 type StageInputReadRow struct {
@@ -172,13 +174,14 @@ func (q *Queries) StageInputRetry(ctx context.Context, iD int64, leaseGeneration
 }
 
 const stageInputSubmit = `-- name: StageInputSubmit :exec
-INSERT INTO stage_state_inputs(group_id,request) VALUES($1,$2) ON CONFLICT(group_id,request_hash) DO UPDATE SET outcome='',attempts=0,lease_until='-infinity',result=NULL
+INSERT INTO stage_state_inputs(group_id,request,balance_diff_generation) VALUES($1,$2,$3)
+ON CONFLICT(group_id,request_hash) DO UPDATE SET outcome='',attempts=0,lease_until='-infinity',result=NULL
 WHERE stage_state_inputs.outcome IN ('failed','exact_unavailable') AND stage_state_inputs.lease_until<=clock_timestamp()
-AND stage_state_inputs.request=EXCLUDED.request
+AND stage_state_inputs.request=EXCLUDED.request AND stage_state_inputs.balance_diff_generation IS NULL
 `
 
-func (q *Queries) StageInputSubmit(ctx context.Context, groupID int64, request []byte) error {
-	_, err := q.db.Exec(ctx, stageInputSubmit, groupID, request)
+func (q *Queries) StageInputSubmit(ctx context.Context, groupID int64, request []byte, balanceDiffGeneration *int64) error {
+	_, err := q.db.Exec(ctx, stageInputSubmit, groupID, request, balanceDiffGeneration)
 	return err
 }
 
