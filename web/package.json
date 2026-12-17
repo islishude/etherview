@@ -24,7 +24,7 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
-    "@lezer/highlight": "1.2.4",
+    "@lezer/highlight": "1.2.5",
     "@radix-ui/react-slot": "1.5.0",
     "@radix-ui/react-tabs": "1.2.3",
     "@replit/codemirror-lang-solidity": "6.0.2",
