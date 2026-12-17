@@ -137,7 +137,8 @@ func (r *PostgresReader) status(
 	}
 	var configuredStart, contiguousEnd, checkpointHeight, highestEnd pgtype.Text
 	var contiguousHash, checkpointHash, highestHash []byte
-	var safeHeight, finalizedHeight, traceState, diffState pgtype.Text
+	var safeHeight, finalizedHeight pgtype.Text
+	var traceState, diffState *string
 	if err := func() error {
 		queryRow, err := dbgen.New(queryer).QueryStatusState(ctx, r.chainNumeric)
 		if err != nil {
@@ -258,7 +259,7 @@ func (r *PostgresReader) status(
 		}
 	}
 	// A durable result survives disabling new work or losing an endpoint.
-	if diffState.Valid || snapshot.Completeness.StateDiff != nil && *snapshot.Completeness.StateDiff == gen.StageStatePending {
+	if diffState != nil || snapshot.Completeness.StateDiff != nil && *snapshot.Completeness.StateDiff == gen.StageStatePending {
 		state, err := currentStageCompleteness(contiguousEnd.Valid, diffState)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, err
@@ -716,16 +717,16 @@ func normalizeOptionalStage(state gen.StageState) (gen.StageState, error) {
 	return state, nil
 }
 
-func currentStageCompleteness(indexed bool, state pgtype.Text) (gen.StageState, error) {
-	if !indexed || !state.Valid {
+func currentStageCompleteness(indexed bool, state *string) (gen.StageState, error) {
+	if !indexed || state == nil {
 		return gen.StageStatePending, nil
 	}
-	result := gen.StageState(state.String)
+	result := gen.StageState(*state)
 	switch result {
 	case gen.StageStateComplete, gen.StageStateUnavailable, gen.StageStateFailed:
 		return result, nil
 	default:
-		return "", fmt.Errorf("published stage state %q is invalid", state.String)
+		return "", fmt.Errorf("published stage state %q is invalid", *state)
 	}
 }
 

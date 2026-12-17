@@ -53,15 +53,15 @@ func (q *Queries) ConsensusBindNetwork(ctx context.Context, chainID pgtype.Numer
 }
 
 const consensusBlobHealth = `-- name: ConsensusBlobHealth :one
-SELECT p.state, COALESCE(p.last_error,'')::text AS code FROM published_block_stage_results p
+SELECT p.state, COALESCE(p.last_error,'')::text AS code FROM current_block_stage_results p
 JOIN canonical_blocks c ON c.chain_id=p.chain_id AND c.number=p.block_number AND c.block_hash=p.block_hash
 WHERE p.chain_id=$1::numeric AND p.stage='blob' AND p.stage_version=1
 ORDER BY p.block_number DESC LIMIT 1
 `
 
 type ConsensusBlobHealthRow struct {
-	State pgtype.Text `db:"state" json:"state"`
-	Code  string      `db:"code" json:"code"`
+	State string `db:"state" json:"state"`
+	Code  string `db:"code" json:"code"`
 }
 
 func (q *Queries) ConsensusBlobHealth(ctx context.Context, chainID pgtype.Numeric) (ConsensusBlobHealthRow, error) {
@@ -256,7 +256,7 @@ func (q *Queries) ConsensusPublishOverview(ctx context.Context, arg ConsensusPub
 
 const consensusReadManifest = `-- name: ConsensusReadManifest :one
 SELECT o.manifest, o.durable_job_id, o.job_generation
-FROM blob_manifests o JOIN published_block_stage_results p
+FROM blob_manifests o JOIN current_block_stage_results p
 ON p.chain_id=o.chain_id AND p.block_number=o.block_number AND p.block_hash=o.block_hash
 AND p.stage='blob' AND p.stage_version=1 AND p.state='complete'
 AND p.durable_job_id=o.durable_job_id AND p.job_generation=o.job_generation
@@ -278,7 +278,7 @@ func (q *Queries) ConsensusReadManifest(ctx context.Context, chainID pgtype.Nume
 
 const consensusReadObservation = `-- name: ConsensusReadObservation :one
 SELECT o.observation, o.slot::text AS slot, o.durable_job_id, o.job_generation
-FROM consensus_observations o JOIN published_block_stage_results p
+FROM consensus_observations o JOIN current_block_stage_results p
 ON p.chain_id=o.chain_id AND p.block_number=o.block_number AND p.block_hash=o.block_hash
 AND p.stage='consensus' AND p.stage_version=1 AND p.state='complete'
 AND p.durable_job_id=o.durable_job_id AND p.job_generation=o.job_generation
@@ -347,7 +347,7 @@ func (q *Queries) ConsensusRetainedObservation(ctx context.Context, chainID pgty
 
 const consensusSlots = `-- name: ConsensusSlots :many
 SELECT o.block_hash,o.slot::text AS slot FROM consensus_observations o
-JOIN published_block_stage_results p ON p.chain_id=o.chain_id AND p.block_number=o.block_number AND p.block_hash=o.block_hash
+JOIN current_block_stage_results p ON p.chain_id=o.chain_id AND p.block_number=o.block_number AND p.block_hash=o.block_hash
 AND p.stage='consensus' AND p.stage_version=1 AND p.state='complete' AND p.durable_job_id=o.durable_job_id AND p.job_generation=o.job_generation
 WHERE o.chain_id=$1::numeric AND o.block_hash=ANY($2::bytea[])
 `

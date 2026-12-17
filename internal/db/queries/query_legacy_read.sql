@@ -929,13 +929,13 @@ LEFT JOIN canonical_blocks AS highest_block
  AND highest_block.number = highest.range_end
 LEFT JOIN chain_finality AS finality
   ON finality.chain_id = sqlc.arg('chain_id')::numeric
-LEFT JOIN published_block_stage_results AS trace_result
+LEFT JOIN current_block_stage_results AS trace_result
   ON trace_result.chain_id = sqlc.arg('chain_id')::numeric
  AND trace_result.block_number = contiguous.range_end
  AND trace_result.block_hash = contiguous_block.block_hash
  AND trace_result.stage = 'trace'
  AND trace_result.stage_version = 4
-LEFT JOIN published_block_stage_results AS diff_result
+LEFT JOIN current_block_stage_results AS diff_result
   ON diff_result.chain_id = sqlc.arg('chain_id')::numeric
  AND diff_result.block_number = contiguous.range_end
  AND diff_result.block_hash = contiguous_block.block_hash

@@ -1535,13 +1535,13 @@ LEFT JOIN canonical_blocks AS highest_block
  AND highest_block.number = highest.range_end
 LEFT JOIN chain_finality AS finality
   ON finality.chain_id = $1::numeric
-LEFT JOIN published_block_stage_results AS trace_result
+LEFT JOIN current_block_stage_results AS trace_result
   ON trace_result.chain_id = $1::numeric
  AND trace_result.block_number = contiguous.range_end
  AND trace_result.block_hash = contiguous_block.block_hash
  AND trace_result.stage = 'trace'
  AND trace_result.stage_version = 4
-LEFT JOIN published_block_stage_results AS diff_result
+LEFT JOIN current_block_stage_results AS diff_result
   ON diff_result.chain_id = $1::numeric
  AND diff_result.block_number = contiguous.range_end
  AND diff_result.block_hash = contiguous_block.block_hash
@@ -1559,8 +1559,8 @@ type QueryStatusStateRow struct {
 	HighestBlockHash    []byte         `db:"highest_block_hash" json:"highest_block_hash"`
 	SafeNumber          pgtype.Numeric `db:"safe_number" json:"safe_number"`
 	FinalizedNumber     pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
-	TraceState          pgtype.Text    `db:"trace_state" json:"trace_state"`
-	StateDiffState      pgtype.Text    `db:"state_diff_state" json:"state_diff_state"`
+	TraceState          *string        `db:"trace_state" json:"trace_state"`
+	StateDiffState      *string        `db:"state_diff_state" json:"state_diff_state"`
 	GenesisComplete     bool           `db:"genesis_complete" json:"genesis_complete"`
 	IndexedThrough      string         `db:"indexed_through" json:"indexed_through"`
 	HighestIndexedBlock string         `db:"highest_indexed_block" json:"highest_indexed_block"`

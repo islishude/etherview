@@ -68,7 +68,7 @@ WHERE job.id = $4
       job.stage <> 'abi'
       OR EXISTS (
           SELECT 1
-          FROM published_block_stage_results AS dependency
+          FROM current_block_stage_results AS dependency
           WHERE dependency.chain_id = job.chain_id
             AND dependency.block_hash = decode(substr(job.payload->>'block_hash', 3), 'hex')
             AND dependency.stage = 'proxy'
@@ -80,14 +80,14 @@ WHERE job.id = $4
       job.stage <> 'holder'
       OR (
           EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = job.chain_id
                 AND dependency.block_hash = decode(substr(job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'token' AND dependency.stage_version = 2
                 AND dependency.state = 'complete'
           )
           AND EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = job.chain_id
                 AND dependency.block_hash = decode(substr(job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'proxy' AND dependency.stage_version = $11::bigint
@@ -198,7 +198,7 @@ WHERE exhausted_job.id = $1
       exhausted_job.stage <> 'abi'
       OR EXISTS (
           SELECT 1
-          FROM published_block_stage_results AS dependency
+          FROM current_block_stage_results AS dependency
           WHERE dependency.chain_id = exhausted_job.chain_id
             AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
             AND dependency.stage = 'proxy'
@@ -210,14 +210,14 @@ WHERE exhausted_job.id = $1
       exhausted_job.stage <> 'holder'
       OR (
           EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = exhausted_job.chain_id
                 AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'token' AND dependency.stage_version = 2
                 AND dependency.state = 'complete'
           )
           AND EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = exhausted_job.chain_id
                 AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'proxy' AND dependency.stage_version = $3::bigint
@@ -300,7 +300,7 @@ WHERE candidate_job.kind = 'enrichment'
       candidate_job.stage <> 'abi'
       OR EXISTS (
           SELECT 1
-          FROM published_block_stage_results AS dependency
+          FROM current_block_stage_results AS dependency
           WHERE dependency.chain_id = candidate_job.chain_id
             AND dependency.block_hash = decode(substr(candidate_job.payload->>'block_hash', 3), 'hex')
             AND dependency.stage = 'proxy'
@@ -312,14 +312,14 @@ WHERE candidate_job.kind = 'enrichment'
       candidate_job.stage <> 'holder'
       OR (
           EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = candidate_job.chain_id
                 AND dependency.block_hash = decode(substr(candidate_job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'token' AND dependency.stage_version = 2
                 AND dependency.state = 'complete'
           )
           AND EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = candidate_job.chain_id
                 AND dependency.block_hash = decode(substr(candidate_job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'proxy' AND dependency.stage_version = $2::bigint
@@ -413,7 +413,7 @@ WHERE exhausted_job.kind = 'enrichment'
       exhausted_job.stage <> 'abi'
       OR EXISTS (
           SELECT 1
-          FROM published_block_stage_results AS dependency
+          FROM current_block_stage_results AS dependency
           WHERE dependency.chain_id = exhausted_job.chain_id
             AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
             AND dependency.stage = 'proxy'
@@ -425,14 +425,14 @@ WHERE exhausted_job.kind = 'enrichment'
       exhausted_job.stage <> 'holder'
       OR (
           EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = exhausted_job.chain_id
                 AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'token' AND dependency.stage_version = 2
                 AND dependency.state = 'complete'
           )
           AND EXISTS (
-              SELECT 1 FROM published_block_stage_results AS dependency
+              SELECT 1 FROM current_block_stage_results AS dependency
               WHERE dependency.chain_id = exhausted_job.chain_id
                 AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
                 AND dependency.stage = 'proxy' AND dependency.stage_version = $2::bigint
