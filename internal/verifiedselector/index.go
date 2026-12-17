@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/islishude/etherview/internal/abidecode"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -38,7 +39,7 @@ func Persist(ctx context.Context, tx pgx.Tx, identity Identity, abiJSON []byte) 
 			return 0, err
 		}
 		queryValue2 := dbaccess.NumericFromUint64(identity.ValidFromBlock)
-		if len(selectors) < -2147483648 || len(selectors) > 2147483647 {
+		if len(selectors) > math.MaxInt32 {
 			return 0, errors.New("invalid stored query value")
 		}
 		return dbgen.New(tx).VerifiedSelectorWritePersistStatement1(ctx, dbgen.VerifiedSelectorWritePersistStatement1Params{VerificationJobID: queryValue0, RequestDigest: identity.RequestDigest, ChainID: queryValue1, Address: identity.Address, CodeHash: identity.CodeHash, ValidFromBlock: queryValue2, Status: status, FunctionCount: int32(len(selectors)), Warning: warning})

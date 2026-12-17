@@ -104,12 +104,6 @@ func (observation NFTUpdateObservation) validate() error {
 		if observation.ErrorCode != "" {
 			return errors.New("accepted NFT metadata update contains an error code")
 		}
-		if err := validateDecimal(observation.FromTokenID, "update from token ID"); err != nil {
-			return err
-		}
-		if err := validateDecimal(observation.ToTokenID, "update to token ID"); err != nil {
-			return err
-		}
 		from, fromOK := decimal.ParseUint256(observation.FromTokenID)
 		to, toOK := decimal.ParseUint256(observation.ToTokenID)
 		if !fromOK || !toOK || from.Cmp(to) > 0 {

@@ -47,6 +47,9 @@ func TestEtherscanCoreCoverageDistinguishesGapsFromAuthoritativeResults(t *testi
 		t.Fatalf("commit live coverage island: %v", err)
 	}
 
+	// Coverage on another chain must never fill the gap on chain 1.
+	execFixture(t, ctx, db, "INSERT INTO chains (chain_id) VALUES (2)")
+	execFixture(t, ctx, db, "INSERT INTO core_coverage_ranges (chain_id, range_start, range_end) VALUES (2, 0, 2)")
 	backend, err := etherscan.NewPostgresBackend(db, etherscan.PostgresOptions{ChainID: 1})
 	if err != nil {
 		t.Fatalf("create Etherscan backend: %v", err)
@@ -118,7 +121,7 @@ func TestEtherscanCoreCoverageDistinguishesGapsFromAuthoritativeResults(t *testi
 
 	transactions, err := backend.Execute(ctx, etherscan.Request{
 		Module: "account", Action: "txlist",
-		Values: url.Values{"address": {testAddress(1).String()}, "startblock": {"0"}, "endblock": {"2"}},
+		Values: url.Values{"address": {testAddress(1).String()}, "startblock": {"0"}, "endblock": {"4"}},
 	})
 	if err != nil {
 		t.Fatalf("query covered transactions: %v", err)

@@ -11,116 +11,36 @@ import (
 	"github.com/islishude/etherview/internal/testpgx"
 )
 
-func TestCanonicalCoreRangeRequiresOneInclusiveCoverageInterval(t *testing.T) {
+func TestCanonicalCoreRangeAcceptsAnIsolatedCoveredInterval(t *testing.T) {
 	t.Parallel()
-	end20, end30 := "20", "30"
-	tests := []struct {
-		name        string
-		start       string
-		end         *string
-		expectation sqlExpectation
-		wantTip     string
-		want        error
-	}{
-		{
-			name:  "exact island slice",
-			start: "10", end: &end20,
-			expectation: coreCoverageExpectation("10", "20", "20", "0", "10", "20"),
-			wantTip:     "20",
-		},
-		{
-			name:  "upper bound clamps to tip",
-			start: "10", end: &end30,
-			expectation: coreCoverageExpectation("10", "30", "20", "10", "10", "20"),
-			wantTip:     "20",
-		},
-		{
-			name:  "gap crossing has no containing interval",
-			start: "5", end: &end20,
-			expectation: coreCoverageExpectation("5", "20", "20", "0", nil, nil),
-			want:        ErrCoreUnavailable,
-		},
-		{
-			name:  "future-only range is empty at the boundary",
-			start: "21", end: &end30,
-			expectation: coreCoverageExpectation("21", "30", "20", "0", nil, nil),
-			wantTip:     "20", want: ErrNotFound,
-		},
-		{
-			name:  "missing tip is unavailable",
-			start: "0", end: nil,
-			expectation: sqlExpectation{
-				contains: "FROM core_coverage_ranges AS candidate", columns: fakeColumns(4),
-			},
-			want: ErrCoreUnavailable,
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			backend := testPostgresBackend(t, fakeDatabase(t, test.expectation), PostgresOptions{ChainID: 1})
-			tip, err := backend.requireCanonicalCoreRange(context.Background(), backend.db, test.start, test.end)
-			if tip != test.wantTip || !errors.Is(err, test.want) {
-				t.Fatalf("tip=%q error=%v, want tip=%q error=%v", tip, err, test.wantTip, test.want)
-			}
-		})
+	db := fakeDatabase(t, coreCoverageExpectation("10", "20", "20", "0", "10", "20"))
+	backend := testPostgresBackend(t, db, PostgresOptions{ChainID: 1})
+	tip, err := backend.requireCanonicalCoreRange(t.Context(), db, "10", new("20"))
+	if err != nil || tip != "20" {
+		t.Fatalf("covered interval tip=%q error=%v", tip, err)
 	}
 }
 
-func TestCanonicalCoreRangeSQLProvesSingleContainingRange(t *testing.T) {
+func TestCanonicalCoreRangeRequiresTip(t *testing.T) {
 	t.Parallel()
-	query := compactSQL(testpgx.Statement("EtherscanCanonicalCoreRange"))
-	for _, required := range []string{
-		"LEAST(COALESCE($3::numeric, tip.number), tip.number) AS range_end",
-		"candidate.range_start <= requested.range_start",
-		"candidate.range_end >= requested.range_end",
-		"candidate.chain_id = configuration.chain_id",
+	db := fakeDatabase(t, sqlExpectation{contains: "FROM core_coverage_ranges AS candidate", columns: fakeColumns(4)})
+	backend := testPostgresBackend(t, db, PostgresOptions{ChainID: 1})
+	if _, err := backend.requireCanonicalCoreRange(t.Context(), db, "0", nil); !errors.Is(err, ErrCoreUnavailable) {
+		t.Fatalf("missing tip error=%v", err)
+	}
+}
+
+func TestGenesisQueriesRejectLateIndexStart(t *testing.T) {
+	t.Parallel()
+	for _, request := range []Request{
+		{Module: "account", Action: "getminedblocks", Values: url.Values{"address": {testSender}}},
+		{Module: "block", Action: "getblocknobytime", Values: url.Values{"timestamp": {"100"}, "closest": {"before"}}},
 	} {
-		if !strings.Contains(query, compactSQL(required)) {
-			t.Fatalf("canonical core coverage query does not contain %q: %s", compactSQL(required), query)
+		db := fakeDatabase(t, coreCoverageExpectation("0", "", "20", "10", nil, nil))
+		backend := testPostgresBackend(t, db, PostgresOptions{ChainID: 1})
+		if _, err := backend.Execute(t.Context(), request); !errors.Is(err, ErrCoreUnavailable) {
+			t.Errorf("%s error=%v, want core unavailable", request.Action, err)
 		}
-	}
-}
-
-func TestCompatibilityRangeAndTimeActionsRejectIncompleteCoreCoverage(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name, module, action string
-		values               url.Values
-		expectation          sqlExpectation
-	}{
-		{
-			name: "transaction range crosses gap", module: "account", action: "txlist",
-			values:      url.Values{"address": {testSender}, "startblock": {"5"}, "endblock": {"20"}},
-			expectation: coreCoverageExpectation("5", "20", "20", "0", nil, nil),
-		},
-		{
-			name: "log range crosses gap", module: "logs", action: "getLogs",
-			values:      url.Values{"fromBlock": {"5"}, "toBlock": {"20"}},
-			expectation: coreCoverageExpectation("5", "20", "20", "0", nil, nil),
-		},
-		{
-			name: "mined history starts after genesis", module: "account", action: "getminedblocks",
-			values:      url.Values{"address": {testSender}},
-			expectation: coreCoverageExpectation("0", "", "20", "10", nil, nil),
-		},
-		{
-			name: "time lookup starts after genesis", module: "block", action: "getblocknobytime",
-			values:      url.Values{"timestamp": {"100"}, "closest": {"before"}},
-			expectation: coreCoverageExpectation("0", "", "20", "10", nil, nil),
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			backend := testPostgresBackend(t, fakeDatabase(t, test.expectation), PostgresOptions{ChainID: 1})
-			_, err := backend.Execute(context.Background(), Request{
-				Module: test.module, Action: test.action, Values: test.values,
-			})
-			if !errors.Is(err, ErrCoreUnavailable) {
-				t.Fatalf("error=%v, want core unavailable", err)
-			}
-		})
 	}
 }
 

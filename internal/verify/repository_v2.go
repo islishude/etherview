@@ -116,9 +116,6 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 		if err := queryValue0.Scan(id); err != nil {
 			return VerificationJob{}, err
 		}
-		if repository.options.MaxAttempts < -2147483648 || repository.options.MaxAttempts > 2147483647 {
-			return VerificationJob{}, errors.New("invalid stored query value")
-		}
 		row, err := queries.VerifyV2SubmitJob(ctx, dbgen.VerifyV2SubmitJobParams{ID: queryValue0, Kind: string(request.Kind), Language: language, CatalogLanguage: catalogLanguage, CompilerVersion: version, CompilerPlatform: platform, CatalogGenerationID: generation, CompilerDigest: compilerDigest, ChainID: chainID, Address: address, CodeHash: codeHash, BlockHash: blockHash, Request: metadata, RequestPayload: encoded, RequestDigest: digest[:], MaxAttempts: int32(repository.options.MaxAttempts), AdmissionPrincipal: admissionPrincipal(ctx)})
 		if err != nil {
 			return VerificationJob{}, err

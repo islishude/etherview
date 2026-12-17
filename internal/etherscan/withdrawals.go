@@ -2,7 +2,6 @@ package etherscan
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 
@@ -34,41 +33,29 @@ func (b *PostgresBackend) beaconWithdrawals(ctx context.Context, values url.Valu
 	if _, err := b.requireCanonicalCoreRange(ctx, tx, start, end); err != nil {
 		return nil, err
 	}
-	endArgument := end
-	rows, err := func() ([]dbgen.EtherscanBeaconWithdrawalsRow, error) {
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(start); err != nil {
-			return nil, err
+	var minBlock, maxBlock pgtype.Numeric
+	if err := minBlock.Scan(start); err != nil {
+		return nil, fmt.Errorf("query beacon withdrawals: %w", err)
+	}
+	if end != nil {
+		if err := maxBlock.Scan(*end); err != nil {
+			return nil, fmt.Errorf("query beacon withdrawals: %w", err)
 		}
-		var queryValue2 pgtype.Numeric
-		if endArgument != nil {
-			if err := queryValue2.Scan(*endArgument); err != nil {
-				return nil, err
-			}
-		}
-		if page.limit < -2147483648 || page.limit > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		if page.offset < -2147483648 || page.offset > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).EtherscanBeaconWithdrawals(ctx, dbgen.EtherscanBeaconWithdrawalsParams{ChainID: dbaccess.NumericFromUint64(b.chainID), Address: address, MinBlockNumber: queryValue1, MaxBlockNumber: queryValue2, Limit: int32(page.limit), Offset: int32(page.offset), SortOrder: page.direction})
-	}()
+	}
+	rows, err := dbgen.New(tx).EtherscanBeaconWithdrawals(ctx, dbgen.EtherscanBeaconWithdrawalsParams{
+		ChainID: dbaccess.NumericFromUint64(b.chainID), Address: address,
+		MinBlockNumber: minBlock, MaxBlockNumber: maxBlock,
+		Limit: int32(page.limit), Offset: int32(page.offset), SortOrder: page.direction,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query beacon withdrawals: %w", err)
 	}
 
 	result := make([]beaconWithdrawal, 0, page.limit)
-	for _, storedRow := range rows {
-		var item beaconWithdrawal
-		var addressBytes []byte
-		{
-			item.WithdrawalIndex = storedRow.WithdrawalWithdrawalIndex
-			item.ValidatorIndex = storedRow.WithdrawalValidatorIndex
-			addressBytes = storedRow.Address
-			item.Amount = storedRow.WithdrawalAmount
-			item.BlockNumber = storedRow.WithdrawalBlockNumber
-			item.Timestamp = storedRow.BlockTimestamp
+	for _, row := range rows {
+		item := beaconWithdrawal{
+			WithdrawalIndex: row.WithdrawalWithdrawalIndex, ValidatorIndex: row.WithdrawalValidatorIndex,
+			Amount: row.WithdrawalAmount, BlockNumber: row.WithdrawalBlockNumber, Timestamp: row.BlockTimestamp,
 		}
 		for name, value := range map[string]string{
 			"withdrawal index":  item.WithdrawalIndex,
@@ -81,7 +68,7 @@ func (b *PostgresBackend) beaconWithdrawals(ctx context.Context, values url.Valu
 				return nil, err
 			}
 		}
-		parsed, err := addressFromBytes(addressBytes)
+		parsed, err := addressFromBytes(row.Address)
 		if err != nil {
 			return nil, err
 		}

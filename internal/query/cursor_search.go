@@ -49,27 +49,18 @@ type searchCursor struct {
 }
 
 func (r *PostgresReader) currentBlockCursor(ctx context.Context, tx pgx.Tx) (blockCursor, error) {
-	var numberText string
-	var hashBytes []byte
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, r.chainNumeric)
-		if err != nil {
-			return err
-		}
-		numberText = queryRow.CanonicalNumber
-		hashBytes = queryRow.BlockHash
-		return nil
-	}(); err != nil {
+	tip, err := dbgen.New(tx).GetCurrentQueryTip(ctx, r.chainNumeric)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return blockCursor{}, httpUnavailableNotReady()
 		}
 		return blockCursor{}, fmt.Errorf("query canonical cursor snapshot: %w", err)
 	}
-	number, err := parseDecimalUint64(numberText)
+	number, err := parseDecimalUint64(tip.CanonicalNumber)
 	if err != nil {
 		return blockCursor{}, fmt.Errorf("decode cursor snapshot number: %w", err)
 	}
-	hash, err := decodeHashBytes(hashBytes)
+	hash, err := decodeHashBytes(tip.BlockHash)
 	if err != nil {
 		return blockCursor{}, err
 	}
@@ -91,23 +82,18 @@ func (r *PostgresReader) validateBlockCursor(ctx context.Context, tx pgx.Tx, cur
 	if err != nil {
 		return fmt.Errorf("%w: invalid boundary hash", ErrInvalidCursor)
 	}
-	var valid bool
-	if err := func() error {
-		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
-		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeNumber)
-		queryRow, err := dbgen.New(tx).ValidateBlockCursor(ctx, dbgen.ValidateBlockCursorParams{ChainID: r.chainNumeric, SnapshotNumber: queryValue1, SnapshotHash: snapshotHash.Bytes(), BoundaryNumber: queryValue2, BoundaryHash: beforeHash.Bytes()})
-		if err != nil {
-			return err
-		}
-		if queryRow == nil {
-			return errors.New("invalid stored query value")
-		}
-		valid = *queryRow
-		return nil
-	}(); err != nil {
+	valid, err := dbgen.New(tx).ValidateBlockCursor(ctx, dbgen.ValidateBlockCursorParams{
+		ChainID:        r.chainNumeric,
+		SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), SnapshotHash: snapshotHash.Bytes(),
+		BoundaryNumber: dbaccess.NumericFromUint64(cursor.BeforeNumber), BoundaryHash: beforeHash.Bytes(),
+	})
+	if err != nil {
 		return fmt.Errorf("validate block cursor: %w", err)
 	}
-	if !valid {
+	if valid == nil {
+		return errors.New("validate block cursor: invalid stored query value")
+	}
+	if !*valid {
 		return fmt.Errorf("%w: canonical branch changed", ErrInvalidCursor)
 	}
 	return nil
@@ -121,73 +107,53 @@ func (r *PostgresReader) searchHash(
 	limit int,
 	userOperations userOperationSearchSnapshot,
 ) ([]gen.SearchResult, error) {
-	rows, err := func() ([]dbgen.QuerySearchHashRow, error) {
-		if limit < -2147483648 || limit > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(queryer).QuerySearchHash(ctx, dbgen.QuerySearchHashParams{ChainID: r.chainNumeric, Hash: hash.Bytes(), ValidFromGeneration: generation, Limit: int32(limit)})
-	}()
+	rows, err := dbgen.New(queryer).QuerySearchHash(ctx, dbgen.QuerySearchHashParams{
+		ChainID: r.chainNumeric, Hash: hash.Bytes(), ValidFromGeneration: generation, Limit: int32(limit),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("search hash: %w", err)
 	}
 
 	results := make([]gen.SearchResult, 0, 2)
-	for _, storedRow := range rows {
-		var kind, key, label string
-		var rank int64
-		var canonical bool
-		{
-			kind = storedRow.Kind
-			key = storedRow.Key
-			label = storedRow.Label
-			rank = storedRow.Rank
-			canonical = storedRow.Canonical
-		}
-		if rank > int64(^uint(0)>>1) || rank < -int64(^uint(0)>>1)-1 {
+	for _, row := range rows {
+		if row.Rank > int64(^uint(0)>>1) || row.Rank < -int64(^uint(0)>>1)-1 {
 			return nil, errors.New("search rank exceeds API integer range")
 		}
-		if label == "" || len(label) > 4096 {
+		if row.Label == "" || len(row.Label) > 4096 {
 			return nil, errors.New("database returned an invalid search label")
 		}
-		resultKind := gen.SearchResultKind(kind)
+		resultKind := gen.SearchResultKind(row.Kind)
 		if resultKind != gen.SearchResultKindBlock && resultKind != gen.SearchResultKindTransaction {
-			return nil, fmt.Errorf("database returned unsupported core search kind %q", kind)
+			return nil, fmt.Errorf("database returned unsupported core search kind %q", row.Kind)
 		}
-		parsedKey, err := ethrpc.ParseHash(key)
+		parsedKey, err := ethrpc.ParseHash(row.Key)
 		if err != nil {
 			return nil, fmt.Errorf("database returned invalid search key: %w", err)
 		}
-		canonicalCopy := canonical
+		canonical := row.Canonical
 		results = append(results, gen.SearchResult{
-			Kind: resultKind, Key: strings.ToLower(parsedKey.String()), Label: label,
-			Rank: int(rank), Canonical: &canonicalCopy,
+			Kind: resultKind, Key: strings.ToLower(parsedKey.String()), Label: row.Label,
+			Rank: int(row.Rank), Canonical: &canonical,
 		})
 	}
 
 	if r.userOperations && userOperations.available {
-		var userOpHash, sender []byte
-		err := func() error {
-			queryValue1 := dbaccess.NumericFromUint64(userOperations.end)
-			queryRow, err := dbgen.New(queryer).ERC4337SearchUserOperation(ctx, dbgen.ERC4337SearchUserOperationParams{ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest, UserOpHash: hash[:], SnapshotNumber: queryValue1})
-			if err != nil {
-				return err
-			}
-			userOpHash = queryRow.UserOpHash
-			sender = queryRow.Sender
-			return nil
-		}()
+		op, err := dbgen.New(queryer).ERC4337SearchUserOperation(ctx, dbgen.ERC4337SearchUserOperationParams{
+			ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest,
+			UserOpHash: hash[:], SnapshotNumber: dbaccess.NumericFromUint64(userOperations.end),
+		})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("search UserOperation hash: %w", err)
 		}
 		if err == nil {
-			if len(userOpHash) != common.HashLength || len(sender) != common.AddressLength || common.BytesToHash(userOpHash) != hash {
+			if len(op.UserOpHash) != common.HashLength || len(op.Sender) != common.AddressLength || common.BytesToHash(op.UserOpHash) != hash {
 				return nil, errors.New("UserOperation hash search returned an invalid identity")
 			}
 			canonical := true
 			results = mergeSearchResults(results, gen.SearchResult{
 				Kind:  gen.SearchResultKindUserOperation,
 				Key:   strings.ToLower(hash.Hex()),
-				Label: "UserOperation · " + common.BytesToAddress(sender).Hex(),
+				Label: "UserOperation · " + common.BytesToAddress(op.Sender).Hex(),
 				Rank:  95, Canonical: &canonical,
 			}, limit)
 		}
@@ -201,42 +167,28 @@ func (r *PostgresReader) searchBlockNumber(
 	height uint64,
 	generation int64,
 ) ([]gen.SearchResult, error) {
-	var numberText string
-	var hashBytes []byte
-	var label string
-	var rank int64
-	err := func() error {
-		queryValue1 := dbaccess.NumericFromUint64(height)
-		queryRow, err := dbgen.New(queryer).QuerySearchBlockNumber(ctx, r.chainNumeric, queryValue1, generation)
-		if err != nil {
-			return err
-		}
-		numberText = queryRow.CanonicalNumber
-		hashBytes = queryRow.BlockHash
-		if queryRow.ResultLabel == nil {
-			return errors.New("invalid stored query value")
-		}
-		label = *queryRow.ResultLabel
-		rank = queryRow.Rank
-		return nil
-	}()
+	row, err := dbgen.New(queryer).QuerySearchBlockNumber(ctx, r.chainNumeric, dbaccess.NumericFromUint64(height), generation)
 	if err == pgx.ErrNoRows {
 		return []gen.SearchResult{}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("search block number: %w", err)
 	}
+	if row.ResultLabel == nil {
+		return nil, errors.New("search block number: invalid stored query value")
+	}
+	label, rank := *row.ResultLabel, row.Rank
 	if rank > int64(^uint(0)>>1) || rank < -int64(^uint(0)>>1)-1 {
 		return nil, errors.New("search rank exceeds API integer range")
 	}
 	if label == "" || len(label) > 4096 {
 		return nil, errors.New("database returned an invalid search label")
 	}
-	number, err := parseDecimalUint64(numberText)
+	number, err := parseDecimalUint64(row.CanonicalNumber)
 	if err != nil || number != height {
 		return nil, errors.New("block number search returned an inconsistent height")
 	}
-	hash, err := decodeHashBytes(hashBytes)
+	hash, err := decodeHashBytes(row.BlockHash)
 	if err != nil {
 		return nil, err
 	}
@@ -262,44 +214,27 @@ func (r *PostgresReader) searchText(
 		hasBoundary, afterRank, afterKind, afterKey = true, boundary.AfterRank, boundary.AfterKind,
 			canonicalSearchBoundaryKey(boundary.AfterKey)
 	}
-	rows, err := func() ([]dbgen.QuerySearchTextRow, error) {
-		queryValue1 := dbaccess.NumericFromUint64(snapshotNumber)
-		if limit < -2147483648 || limit > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(queryer).QuerySearchText(ctx, dbgen.QuerySearchTextParams{ChainID: r.chainNumeric, SearchTerm: strings.ToLower(value), MaxBlockNumber: queryValue1, ValidFromGeneration: generation, HasCursor: hasBoundary, MaxRank: int64(afterRank), MinKind: afterKind, MinKey: afterKey, Limit: int32(limit), NamePolicy: r.namePolicy.Bytes()})
-	}()
+	rows, err := dbgen.New(queryer).QuerySearchText(ctx, dbgen.QuerySearchTextParams{
+		ChainID: r.chainNumeric, SearchTerm: strings.ToLower(value), MaxBlockNumber: dbaccess.NumericFromUint64(snapshotNumber),
+		ValidFromGeneration: generation, HasCursor: hasBoundary, MaxRank: int64(afterRank),
+		MinKind: afterKind, MinKey: afterKey, Limit: int32(limit), NamePolicy: r.namePolicy.Bytes(),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("search indexed names and labels: %w", err)
 	}
 
 	results := make([]gen.SearchResult, 0, limit)
 	for _, storedRow := range rows {
-		var kind, key, label string
-		var rank int64
-		var canonical pgtype.Bool
-		if err := func() error {
-			if storedRow.Kind == nil {
-				return errors.New("invalid stored query value")
-			}
-			kind = *storedRow.Kind
-			key = storedRow.Key
-			if storedRow.Label == nil {
-				return errors.New("invalid stored query value")
-			}
-			label = *storedRow.Label
-			rank = storedRow.Rank
-			canonical = pgtype.Bool{Bool: storedRow.Canonical, Valid: storedRow.CanonicalKnown}
-			return nil
-		}(); err != nil {
-			return nil, fmt.Errorf("scan indexed search result: %w", err)
+		if storedRow.Kind == nil || storedRow.Label == nil {
+			return nil, errors.New("scan indexed search result: invalid stored query value")
 		}
-		result, err := normalizeSearchResult(kind, key, label, rank, canonical)
+		canonical := pgtype.Bool{Bool: storedRow.Canonical, Valid: storedRow.CanonicalKnown}
+		result, err := normalizeSearchResult(*storedRow.Kind, storedRow.Key, *storedRow.Label, storedRow.Rank, canonical)
 		if err != nil {
 			return nil, err
 		}
 		if result.Kind == gen.SearchResultKindName {
-			detail, err := ensread.ReadDetail(ctx, dbgen.New(queryer), r.chainID, r.namePolicy, key, storedRow.NameProfilePublicationID, storedRow.NamePublicationID)
+			detail, err := ensread.ReadDetail(ctx, dbgen.New(queryer), r.chainID, r.namePolicy, storedRow.Key, storedRow.NameProfilePublicationID, storedRow.NamePublicationID)
 			if err != nil {
 				return nil, err
 			}
@@ -333,22 +268,17 @@ func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cu
 	if err != nil {
 		return fmt.Errorf("%w: search cursor hash is invalid", ErrInvalidCursor)
 	}
-	var valid bool
-	if err := func() error {
-		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
-		queryRow, err := dbgen.New(tx).ValidateSearchCursor(ctx, dbgen.ValidateSearchCursorParams{ChainID: r.chainNumeric, Number: queryValue1, BlockHash: hash.Bytes(), MinGeneration: cursor.Generation})
-		if err != nil {
-			return err
-		}
-		if queryRow == nil {
-			return errors.New("invalid stored query value")
-		}
-		valid = *queryRow
-		return nil
-	}(); err != nil {
+	valid, err := dbgen.New(tx).ValidateSearchCursor(ctx, dbgen.ValidateSearchCursorParams{
+		ChainID: r.chainNumeric, Number: dbaccess.NumericFromUint64(cursor.SnapshotNumber),
+		BlockHash: hash.Bytes(), MinGeneration: cursor.Generation,
+	})
+	if err != nil {
 		return fmt.Errorf("validate search cursor: %w", err)
 	}
-	if !valid {
+	if valid == nil {
+		return errors.New("validate search cursor: invalid stored query value")
+	}
+	if !*valid {
 		return fmt.Errorf("%w: canonical branch changed", ErrInvalidCursor)
 	}
 	if cursor.UserOperationSnapshot {
@@ -359,19 +289,15 @@ func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cu
 		if err != nil {
 			return fmt.Errorf("%w: UserOperation snapshot hash is invalid", ErrInvalidCursor)
 		}
-		if err := func() error {
-			queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
-			queryValue1 := dbaccess.NumericFromUint64(cursor.UserOperationSnapshotEnd)
-			queryRow, err := dbgen.New(tx).ERC4337ValidateSnapshot(ctx, dbgen.ERC4337ValidateSnapshotParams{IndexStart: queryValue0, SnapshotNumber: queryValue1, SnapshotHash: userOperationHash[:], ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest})
-			if err != nil {
-				return err
-			}
-			valid = queryRow
-			return nil
-		}(); err != nil {
+		covered, err := dbgen.New(tx).ERC4337ValidateSnapshot(ctx, dbgen.ERC4337ValidateSnapshotParams{
+			IndexStart:     dbaccess.NumericFromUint64(r.userOperationStart),
+			SnapshotNumber: dbaccess.NumericFromUint64(cursor.UserOperationSnapshotEnd),
+			SnapshotHash:   userOperationHash[:], ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest,
+		})
+		if err != nil {
 			return fmt.Errorf("validate search UserOperation snapshot: %w", err)
 		}
-		if !valid {
+		if !covered {
 			return fmt.Errorf("%w: UserOperation coverage changed", ErrInvalidCursor)
 		}
 	} else if cursor.UserOperationSnapshotEnd != 0 || cursor.UserOperationSnapshotHash != "" {

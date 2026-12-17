@@ -19,47 +19,28 @@ import (
 var ErrExactNFTSourceConflict = errors.New("exact NFT metadata source observation conflicts with persisted block fact")
 
 func (repository *PostgresRepository) NextNFTSource(ctx context.Context) (NFTSourceCandidate, bool, error) {
-	var (
-		addressBytes, hashBytes        []byte
-		tokenID, blockNumber, standard string
-	)
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(repository.db).MetadataNextNFTSource(ctx, queryValue0)
-		if err != nil {
-			return err
-		}
-		addressBytes = queryRow.TokenAddress
-		tokenID = queryRow.PendingTokenID
-		blockNumber = queryRow.PendingBlockNumber
-		hashBytes = queryRow.BlockHash
-		standard = queryRow.Standard
-		return nil
-	}()
+	row, err := dbgen.New(repository.db).MetadataNextNFTSource(ctx, repository.chainNumeric)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NFTSourceCandidate{}, false, nil
 	}
 	if err != nil {
 		return NFTSourceCandidate{}, false, fmt.Errorf("select NFT metadata source candidate: %w", err)
 	}
-	if len(addressBytes) != common.AddressLength {
+	if len(row.TokenAddress) != common.AddressLength {
 		return NFTSourceCandidate{}, false, errors.New("decode NFT metadata source address")
 	}
-	address := common.BytesToAddress(addressBytes)
-	if len(hashBytes) != common.HashLength {
+	address := common.BytesToAddress(row.TokenAddress)
+	if len(row.BlockHash) != common.HashLength {
 		return NFTSourceCandidate{}, false, errors.New("decode NFT metadata source block hash")
 	}
-	hash := common.BytesToHash(hashBytes)
-	height, err := parseSourceBlockNumber(blockNumber)
+	hash := common.BytesToHash(row.BlockHash)
+	height, err := parseSourceBlockNumber(row.PendingBlockNumber)
 	if err != nil {
 		return NFTSourceCandidate{}, false, err
 	}
 	candidate := NFTSourceCandidate{
-		ChainID: repository.chainID, Token: address, TokenID: tokenID,
-		BlockNumber: height, BlockHash: hash, Standard: NFTStandard(standard),
+		ChainID: repository.chainID, Token: address, TokenID: row.PendingTokenID,
+		BlockNumber: height, BlockHash: hash, Standard: NFTStandard(row.Standard),
 	}
 	if err := candidate.validate(); err != nil {
 		return NFTSourceCandidate{}, false, fmt.Errorf("decode NFT metadata source candidate: %w", err)
@@ -74,20 +55,7 @@ func (repository *PostgresRepository) NFTSourceCanonical(ctx context.Context, ca
 	if candidate.ChainID != repository.chainID {
 		return false, errors.New("NFT metadata source chain differs from repository chain")
 	}
-	var canonical bool
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(candidate.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(candidate.BlockNumber)
-		queryRow, err := dbgen.New(repository.db).MetadataCanonicalObservation(ctx, queryValue0, queryValue1, mustHashBytes(candidate.BlockHash))
-		if err != nil {
-			return err
-		}
-		canonical = queryRow
-		return nil
-	}()
+	canonical, err := dbgen.New(repository.db).MetadataCanonicalObservation(ctx, repository.chainNumeric, dbaccess.NumericFromUint64(candidate.BlockNumber), candidate.BlockHash.Bytes())
 	if err != nil {
 		return false, fmt.Errorf("check NFT metadata source canonicality: %w", err)
 	}
@@ -101,79 +69,45 @@ func (repository *PostgresRepository) RecordNFTSource(ctx context.Context, obser
 	if observation.Candidate.ChainID != repository.chainID {
 		return errors.New("NFT metadata source chain differs from repository chain")
 	}
-	address := observation.Candidate.Token.Bytes()
-	hash := mustHashBytes(observation.Candidate.BlockHash)
-
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(observation.Candidate.TokenID); err != nil {
-			return err
-		}
-		queryValue2 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
-		queryRow, err := dbgen.New(repository.db).MetadataWriteInsertNFTSource(ctx, dbgen.MetadataWriteInsertNFTSourceParams{ChainID: queryValue0, TokenAddress: address, TokenID: queryValue1, BlockNumber: queryValue2, BlockHash: hash, Standard: string(observation.Candidate.Standard), State: string(observation.State), SourceUri: nullableString(observation.SourceURI), ErrorCode: nullableString(observation.ErrorCode)})
-		if err != nil {
-			return err
-		}
-		_ = int(queryRow)
-		return nil
-	}()
+	candidate := observation.Candidate
+	address, hash := candidate.Token.Bytes(), candidate.BlockHash.Bytes()
+	var tokenID pgtype.Numeric
+	if err := tokenID.Scan(candidate.TokenID); err != nil {
+		return err
+	}
+	queries := dbgen.New(repository.db)
+	_, err := queries.MetadataWriteInsertNFTSource(ctx, dbgen.MetadataWriteInsertNFTSourceParams{
+		ChainID: repository.chainNumeric, TokenAddress: address, TokenID: tokenID,
+		BlockNumber: dbaccess.NumericFromUint64(candidate.BlockNumber), BlockHash: hash,
+		Standard: string(candidate.Standard), State: string(observation.State),
+		SourceUri: nullableString(observation.SourceURI), ErrorCode: nullableString(observation.ErrorCode),
+	})
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("insert NFT metadata source observation: %w", err)
 	}
-	var (
-		storedAddress, storedHash                         []byte
-		storedTokenID, storedBlock, storedStandard, state string
-		storedURI, storedCode                             pgtype.Text
-	)
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(observation.Candidate.TokenID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(repository.db).MetadataExistingNFTSource(ctx, dbgen.MetadataExistingNFTSourceParams{ChainID: queryValue0, TokenAddress: address, TokenID: queryValue1, BlockHash: hash})
-		if err != nil {
-			return err
-		}
-		storedAddress = queryRow.TokenAddress
-		storedTokenID = queryRow.TokenID
-		storedBlock = queryRow.BlockNumber
-		storedHash = queryRow.BlockHash
-		storedStandard = queryRow.Standard
-		state = queryRow.State
-		var resultValue6 pgtype.Text
-		if queryRow.SourceUri != nil {
-			resultValue6 = pgtype.Text{String: *queryRow.SourceUri, Valid: true}
-		}
-		storedURI = resultValue6
-		var resultValue8 pgtype.Text
-		if queryRow.ErrorCode != nil {
-			resultValue8 = pgtype.Text{String: *queryRow.ErrorCode, Valid: true}
-		}
-		storedCode = resultValue8
-		return nil
-	}()
+	stored, err := queries.MetadataExistingNFTSource(ctx, dbgen.MetadataExistingNFTSourceParams{
+		ChainID: repository.chainNumeric, TokenAddress: address, TokenID: tokenID, BlockHash: hash,
+	})
 	if err != nil {
 		return fmt.Errorf("read existing NFT metadata source observation: %w", err)
 	}
-	if !bytes.Equal(storedAddress, address) || storedTokenID != observation.Candidate.TokenID ||
-		storedBlock != strconv.FormatUint(observation.Candidate.BlockNumber, 10) || !bytes.Equal(storedHash, hash) ||
-		storedStandard != string(observation.Candidate.Standard) || state != string(observation.State) ||
-		storedURI.String != observation.SourceURI || storedURI.Valid != (observation.SourceURI != "") ||
-		storedCode.String != observation.ErrorCode || storedCode.Valid != (observation.ErrorCode != "") {
+	if !bytes.Equal(stored.TokenAddress, address) || stored.TokenID != candidate.TokenID ||
+		stored.BlockNumber != strconv.FormatUint(candidate.BlockNumber, 10) || !bytes.Equal(stored.BlockHash, hash) ||
+		stored.Standard != string(candidate.Standard) || stored.State != string(observation.State) ||
+		!matchesNullableString(stored.SourceUri, observation.SourceURI) || !matchesNullableString(stored.ErrorCode, observation.ErrorCode) {
 		return ErrExactNFTSourceConflict
 	}
 	return nil
+}
+
+func matchesNullableString(stored *string, value string) bool {
+	if stored == nil {
+		return value == ""
+	}
+	return value != "" && *stored == value
 }
 
 func nullableString(value string) *string {

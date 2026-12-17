@@ -31,7 +31,7 @@ func durableSourcifyJob(request Request, sequence int) VerificationJob {
 	}
 	return VerificationJob{
 		ID: verificationID(sequence), Request: request,
-		RequestDigest: verificationRequestDigest(encoded, false), Status: JobQueued,
+		RequestDigest: verificationRequestDigest(encoded), Status: JobQueued,
 	}
 }
 

@@ -282,10 +282,7 @@ func loadAndReplayDiamondHistory(
 		if job.Stage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		if DiamondMaxHistoryChanges+1 < -2147483648 || DiamondMaxHistoryChanges+1 > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).EnrichInlineLoadAndReplayDiamondHistoryStatement1(ctx, dbgen.EnrichInlineLoadAndReplayDiamondHistoryStatement1Params{ChainID: queryValue0, DiamondAddress: diamond[:], MaxBlockNumber: queryValue1, BlockHash: job.BlockHash[:], StageVersion: int32(job.Stage.Version), Limit: int32(DiamondMaxHistoryChanges + 1)})
+		return dbgen.New(tx).EnrichInlineLoadAndReplayDiamondHistoryStatement1(ctx, dbgen.EnrichInlineLoadAndReplayDiamondHistoryStatement1Params{ChainID: queryValue0, DiamondAddress: diamond[:], MaxBlockNumber: queryValue1, BlockHash: job.BlockHash[:], StageVersion: int32(job.Stage.Version), Limit: DiamondMaxHistoryChanges + 1})
 	}()
 	if err != nil {
 		return diamondHistoryUnavailable, "", fmt.Errorf("query DiamondCut history: %w", err)

@@ -185,33 +185,13 @@ func validTransactionMethodSignature(signature string) bool {
 }
 
 func (r *PostgresReader) currentTransactionCursor(ctx context.Context, tx pgx.Tx) (transactionCursor, error) {
-	var numberText string
-	var hashBytes []byte
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, r.chainNumeric)
-		if err != nil {
-			return err
-		}
-		numberText = queryRow.CanonicalNumber
-		hashBytes = queryRow.BlockHash
-		return nil
-	}(); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return transactionCursor{}, httpUnavailableNotReady()
-		}
-		return transactionCursor{}, fmt.Errorf("query transaction cursor snapshot: %w", err)
-	}
-	number, err := parseDecimalUint64(numberText)
-	if err != nil {
-		return transactionCursor{}, fmt.Errorf("decode transaction cursor snapshot number: %w", err)
-	}
-	hash, err := decodeHashBytes(hashBytes)
+	tip, err := r.currentBlockCursor(ctx, tx)
 	if err != nil {
 		return transactionCursor{}, err
 	}
 	return transactionCursor{
-		ChainID: r.chainID, SnapshotNumber: number, SnapshotHash: hash.String(),
-		BeforeBlockNumber: number, BeforeBlockHash: hash.String(),
+		ChainID: r.chainID, SnapshotNumber: tip.SnapshotNumber, SnapshotHash: tip.SnapshotHash,
+		BeforeBlockNumber: tip.SnapshotNumber, BeforeBlockHash: tip.SnapshotHash,
 	}, nil
 }
 
@@ -231,26 +211,18 @@ func (r *PostgresReader) validateTransactionCursor(ctx context.Context, tx pgx.T
 	if err != nil {
 		return fmt.Errorf("%w: invalid transaction boundary hash", ErrInvalidCursor)
 	}
-	var valid bool
-	if err := func() error {
-		queryValue1 := dbaccess.NumericFromUint64(cursor.SnapshotNumber)
-		queryValue2 := dbaccess.NumericFromUint64(cursor.BeforeBlockNumber)
-		if cursor.BeforeTxIndex > 9223372036854775807 {
-			return errors.New("invalid stored query value")
-		}
-		queryRow, err := dbgen.New(tx).QueryValidateTransactionCursor(ctx, dbgen.QueryValidateTransactionCursorParams{ChainID: r.chainNumeric, Number: queryValue1, BlockHash: snapshotHash.Bytes(), BlockNumber: queryValue2, BlockHash2: beforeBlockHash.Bytes(), TxIndex: int64(cursor.BeforeTxIndex), TxHash: beforeTxHash.Bytes()})
-		if err != nil {
-			return err
-		}
-		if queryRow == nil {
-			return errors.New("invalid stored query value")
-		}
-		valid = *queryRow
-		return nil
-	}(); err != nil {
+	valid, err := dbgen.New(tx).QueryValidateTransactionCursor(ctx, dbgen.QueryValidateTransactionCursorParams{
+		ChainID: r.chainNumeric, Number: dbaccess.NumericFromUint64(cursor.SnapshotNumber), BlockHash: snapshotHash.Bytes(),
+		BlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), BlockHash2: beforeBlockHash.Bytes(),
+		TxIndex: int64(cursor.BeforeTxIndex), TxHash: beforeTxHash.Bytes(),
+	})
+	if err != nil {
 		return fmt.Errorf("validate transaction cursor: %w", err)
 	}
-	if !valid {
+	if valid == nil {
+		return errors.New("validate transaction cursor: invalid stored query value")
+	}
+	if !*valid {
 		return fmt.Errorf("%w: canonical transaction branch changed", ErrInvalidCursor)
 	}
 	return nil

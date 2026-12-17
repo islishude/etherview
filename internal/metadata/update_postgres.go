@@ -18,47 +18,27 @@ import (
 var ErrExactNFTUpdateConflict = errors.New("exact NFT metadata update observation conflicts with persisted log fact")
 
 func (repository *PostgresRepository) NextNFTUpdate(ctx context.Context) (NFTUpdateCandidate, bool, error) {
-	var (
-		blockNumber, standard                         string
-		blockHash, transactionHash, addressBytes, raw []byte
-		logIndex                                      int64
-	)
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(repository.db).MetadataNextNFTUpdateLog(ctx, dbgen.MetadataNextNFTUpdateLogParams{ChainID: queryValue0, Topic0: metadataUpdateTopic[:], Topic02: batchMetadataUpdateTopic[:], Topic03: erc1155URITopic[:]})
-		if err != nil {
-			return err
-		}
-		blockNumber = queryRow.LogBlockNumber
-		blockHash = queryRow.BlockHash
-		logIndex = queryRow.LogIndex
-		transactionHash = queryRow.TxHash
-		addressBytes = queryRow.Address
-		raw = queryRow.Raw
-		standard = queryRow.Standard
-		return nil
-	}()
+	row, err := dbgen.New(repository.db).MetadataNextNFTUpdateLog(ctx, dbgen.MetadataNextNFTUpdateLogParams{
+		ChainID: repository.chainNumeric, Topic0: metadataUpdateTopic[:], Topic02: batchMetadataUpdateTopic[:], Topic03: erc1155URITopic[:],
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NFTUpdateCandidate{}, false, nil
 	}
 	if err != nil {
 		return NFTUpdateCandidate{}, false, fmt.Errorf("select NFT metadata update candidate: %w", err)
 	}
-	if logIndex < 0 || len(blockHash) != common.HashLength || len(transactionHash) != common.HashLength ||
-		len(addressBytes) != common.AddressLength {
+	if row.LogIndex < 0 || len(row.BlockHash) != common.HashLength || len(row.TxHash) != common.HashLength ||
+		len(row.Address) != common.AddressLength {
 		return NFTUpdateCandidate{}, false, errors.New("decode NFT metadata update identity")
 	}
-	height, err := parseSourceBlockNumber(blockNumber)
+	height, err := parseSourceBlockNumber(row.LogBlockNumber)
 	if err != nil {
 		return NFTUpdateCandidate{}, false, err
 	}
 	candidate := NFTUpdateCandidate{
-		ChainID: repository.chainID, BlockNumber: height, BlockHash: common.BytesToHash(blockHash),
-		LogIndex: uint64(logIndex), TransactionHash: common.BytesToHash(transactionHash),
-		Token: common.BytesToAddress(addressBytes), Standard: NFTStandard(standard), Raw: append([]byte(nil), raw...),
+		ChainID: repository.chainID, BlockNumber: height, BlockHash: common.BytesToHash(row.BlockHash),
+		LogIndex: uint64(row.LogIndex), TransactionHash: common.BytesToHash(row.TxHash),
+		Token: common.BytesToAddress(row.Address), Standard: NFTStandard(row.Standard), Raw: row.Raw,
 	}
 	if err := candidate.validate(); err != nil {
 		return NFTUpdateCandidate{}, false, fmt.Errorf("decode NFT metadata update candidate: %w", err)
@@ -73,109 +53,48 @@ func (repository *PostgresRepository) RecordNFTUpdate(ctx context.Context, obser
 	if observation.Candidate.ChainID != repository.chainID {
 		return false, errors.New("NFT metadata update chain differs from repository chain")
 	}
-	var fromTokenID *string
-	var toTokenID *string
-	var errorCode *string
+	candidate := observation.Candidate
+	var from, to pgtype.Numeric
 	if observation.State == NFTUpdateAccepted {
-		fromTokenID, toTokenID = new(observation.FromTokenID), new(observation.ToTokenID)
-	} else {
-		errorCode = new(observation.ErrorCode)
+		if err := from.Scan(observation.FromTokenID); err != nil {
+			return false, err
+		}
+		if err := to.Scan(observation.ToTokenID); err != nil {
+			return false, err
+		}
 	}
-
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
-		var queryValue2 pgtype.Numeric
-		if fromTokenID != nil {
-			if err := queryValue2.Scan(*fromTokenID); err != nil {
-				return err
-			}
-		}
-		var queryValue3 pgtype.Numeric
-		if toTokenID != nil {
-			if err := queryValue3.Scan(*toTokenID); err != nil {
-				return err
-			}
-		}
-		queryRow, err := dbgen.New(repository.db).MetadataWriteInsertNFTUpdateObservation(ctx, dbgen.MetadataWriteInsertNFTUpdateObservationParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: mustHashBytes(observation.Candidate.BlockHash), LogIndex: int64(observation.Candidate.LogIndex), TokenAddress: observation.Candidate.Token.Bytes(), Standard: string(observation.Candidate.Standard), EventKind: string(observation.Kind), State: string(observation.State), FromTokenID: queryValue2, ToTokenID: queryValue3, ErrorCode: errorCode})
-		if err != nil {
-			return err
-		}
-		_ = int(queryRow)
-		return nil
-	}()
+	blockNumber := dbaccess.NumericFromUint64(candidate.BlockNumber)
+	hash := candidate.BlockHash.Bytes()
+	queries := dbgen.New(repository.db)
+	_, err := queries.MetadataWriteInsertNFTUpdateObservation(ctx, dbgen.MetadataWriteInsertNFTUpdateObservationParams{
+		ChainID: repository.chainNumeric, BlockNumber: blockNumber, BlockHash: hash, LogIndex: int64(candidate.LogIndex),
+		TokenAddress: candidate.Token.Bytes(), Standard: string(candidate.Standard), EventKind: string(observation.Kind),
+		State: string(observation.State), FromTokenID: from, ToTokenID: to, ErrorCode: nullableString(observation.ErrorCode),
+	})
 	if err == nil {
 		return true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("insert NFT metadata update observation: %w", err)
 	}
-	var (
-		storedBlock, storedStandard, storedKind, storedState string
-		storedFrom, storedTo                                 string
-		storedHash, storedAddress                            []byte
-		storedLogIndex                                       int64
-		storedCode                                           pgtype.Text
-	)
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
-		queryRow, err := dbgen.New(repository.db).MetadataExistingNFTUpdateObservation(ctx, dbgen.MetadataExistingNFTUpdateObservationParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: mustHashBytes(observation.Candidate.BlockHash), LogIndex: int64(observation.Candidate.LogIndex)})
-		if err != nil {
-			return err
-		}
-		storedBlock = queryRow.BlockNumber
-		storedHash = queryRow.BlockHash
-		storedLogIndex = queryRow.LogIndex
-		storedAddress = queryRow.TokenAddress
-		storedStandard = queryRow.Standard
-		storedKind = queryRow.EventKind
-		storedState = queryRow.State
-		storedFrom = queryRow.FromTokenID
-		storedTo = queryRow.ToTokenID
-		var resultValue9 pgtype.Text
-		if queryRow.ErrorCode != nil {
-			resultValue9 = pgtype.Text{String: *queryRow.ErrorCode, Valid: true}
-		}
-		storedCode = resultValue9
-		return nil
-	}()
+	stored, err := queries.MetadataExistingNFTUpdateObservation(ctx, dbgen.MetadataExistingNFTUpdateObservationParams{
+		ChainID: repository.chainNumeric, BlockNumber: blockNumber, BlockHash: hash, LogIndex: int64(candidate.LogIndex),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read existing NFT metadata update observation: %w", err)
 	}
-	if storedBlock != strconv.FormatUint(observation.Candidate.BlockNumber, 10) ||
-		!bytes.Equal(storedHash, mustHashBytes(observation.Candidate.BlockHash)) ||
-		storedLogIndex != int64(observation.Candidate.LogIndex) ||
-		!bytes.Equal(storedAddress, observation.Candidate.Token.Bytes()) ||
-		storedStandard != string(observation.Candidate.Standard) || storedKind != string(observation.Kind) ||
-		storedState != string(observation.State) || storedFrom != observation.FromTokenID ||
-		storedTo != observation.ToTokenID || storedCode.String != observation.ErrorCode ||
-		storedCode.Valid != (observation.ErrorCode != "") {
+	if stored.BlockNumber != strconv.FormatUint(candidate.BlockNumber, 10) || !bytes.Equal(stored.BlockHash, hash) ||
+		stored.LogIndex != int64(candidate.LogIndex) || !bytes.Equal(stored.TokenAddress, candidate.Token.Bytes()) ||
+		stored.Standard != string(candidate.Standard) || stored.EventKind != string(observation.Kind) ||
+		stored.State != string(observation.State) || stored.FromTokenID != observation.FromTokenID ||
+		stored.ToTokenID != observation.ToTokenID || !matchesNullableString(stored.ErrorCode, observation.ErrorCode) {
 		return false, ErrExactNFTUpdateConflict
 	}
-	var canonical bool
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(observation.Candidate.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(observation.Candidate.BlockNumber)
-		queryRow, err := dbgen.New(repository.db).MetadataCanonicalObservation(ctx, queryValue0, queryValue1, mustHashBytes(observation.Candidate.BlockHash))
-		if err != nil {
-			return err
-		}
-		canonical = queryRow
-		return nil
-	}(); err != nil {
+	canonical, err := queries.MetadataCanonicalObservation(ctx, repository.chainNumeric, blockNumber, hash)
+	if err != nil {
 		return false, fmt.Errorf("recheck existing NFT metadata update canonicality: %w", err)
 	}
 	return canonical, nil

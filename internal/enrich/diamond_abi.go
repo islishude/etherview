@@ -323,10 +323,7 @@ func loadDiamondAuxiliaryABIBindings(
 		if ProxyStage.Version > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		if diamondMaxAuxiliaryFacetCandidates+1 < -2147483648 || diamondMaxAuxiliaryFacetCandidates+1 > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1(ctx, dbgen.EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1Params{ChainID: queryValue0, DiamondAddress: target.Address[:], MaxBlockNumber: queryValue1, BlockHash: job.BlockHash[:], StageVersion: int32(ProxyStage.Version), Limit: int32(diamondMaxAuxiliaryFacetCandidates + 1)})
+		return dbgen.New(tx).EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1(ctx, dbgen.EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1Params{ChainID: queryValue0, DiamondAddress: target.Address[:], MaxBlockNumber: queryValue1, BlockHash: job.BlockHash[:], StageVersion: int32(ProxyStage.Version), Limit: diamondMaxAuxiliaryFacetCandidates + 1})
 	}()
 	if err != nil {
 		return nil, "", fmt.Errorf("query Diamond auxiliary ABI facets: %w", err)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 
@@ -149,10 +148,7 @@ func loadLogABICandidatesForCodeHash(
 		if err := queryValue1.Scan(fmt.Sprint(blockNumber)); err != nil {
 			return nil, err
 		}
-		if maxReadTimeLogABICandidates+1 < -2147483648 || maxReadTimeLogABICandidates+1 > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).CatalogTransactionLogABICandidates(ctx, dbgen.CatalogTransactionLogABICandidatesParams{ChainID: queryValue0, Address: address[:], MaxBlockNumber: queryValue1, Limit: int32(maxReadTimeLogABICandidates + 1), CodeHash: expectedCodeHash})
+		return dbgen.New(tx).CatalogTransactionLogABICandidates(ctx, dbgen.CatalogTransactionLogABICandidatesParams{ChainID: queryValue0, Address: address[:], MaxBlockNumber: queryValue1, Limit: maxReadTimeLogABICandidates + 1, CodeHash: expectedCodeHash})
 	}()
 	if err != nil {
 		return identity, nil, fmt.Errorf("load log ABI candidates: %w", err)

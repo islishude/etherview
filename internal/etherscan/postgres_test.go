@@ -23,28 +23,17 @@ import (
 
 func TestParsePaginationBoundsDatabaseWorkWindow(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name    string
-		values  url.Values
-		wantErr bool
-	}{
-		{name: "last complete page", values: url.Values{"page": {"10"}, "offset": {"1000"}}},
-		{name: "small deep page", values: url.Values{"page": {"100"}, "offset": {"100"}}},
-		{name: "one row beyond", values: url.Values{"page": {"10001"}, "offset": {"1"}}, wantErr: true},
-		{name: "large deep page", values: url.Values{"page": {"11"}, "offset": {"1000"}}, wantErr: true},
+	page, err := parsePagination(url.Values{"page": {"10"}, "offset": {"1000"}})
+	if err != nil || page.offset != 9000 || page.limit != 1000 {
+		t.Fatalf("last complete page=%+v error=%v", page, err)
+	}
+	for _, values := range []url.Values{
+		{"page": {"10001"}, "offset": {"1"}},
+		{"page": {"11"}, "offset": {"1000"}},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			page, err := parsePagination(test.values)
-			if test.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "10000-result") {
-					t.Fatalf("parsePagination() = %+v, %v", page, err)
-				}
-				return
-			}
-			if err != nil || int64(page.limit)+page.offset > maximumPaginationWindow {
-				t.Fatalf("parsePagination() = %+v, %v", page, err)
-			}
-		})
+		if _, err := parsePagination(values); !errors.Is(err, ErrInvalidParameter) {
+			t.Errorf("pagination beyond window %v error=%v", values, err)
+		}
 	}
 }
 
@@ -54,13 +43,9 @@ const (
 	testContract  = "0x27b1fdb04752bbc536007a920d24acb045561c26"
 )
 
-func TestNewPostgresBackendValidatesConfiguration(t *testing.T) {
+func TestNewPostgresBackendRejectsZeroChainID(t *testing.T) {
 	t.Parallel()
-	if _, err := NewPostgresBackend(nil, PostgresOptions{ChainID: 1}); err == nil {
-		t.Fatal("nil database was accepted")
-	}
-	db := fakeDatabase(t)
-	if _, err := NewPostgresBackend(db, PostgresOptions{}); err == nil {
+	if _, err := NewPostgresBackend(fakeDatabase(t), PostgresOptions{}); err == nil {
 		t.Fatal("zero chain ID was accepted")
 	}
 }

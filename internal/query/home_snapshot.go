@@ -50,127 +50,72 @@ func (r *PostgresReader) HomeSnapshot(ctx context.Context) (publicquery.HomeSnap
 }
 
 func (r *PostgresReader) homeEventID(ctx context.Context, tx pgx.Tx) (uint64, error) {
-	var id pgtype.Int8
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).GetHomeRuntimeEventID(ctx, r.chainNumeric)
-		if err != nil {
-			return err
-		}
-		id = pgtype.Int8{Int64: queryRow, Valid: true}
-		return nil
-	}(); err != nil {
+	id, err := dbgen.New(tx).GetHomeRuntimeEventID(ctx, r.chainNumeric)
+	if err != nil {
 		return 0, fmt.Errorf("query home runtime event identity: %w", err)
 	}
-	if !id.Valid {
-		return 0, nil
-	}
-	if id.Int64 < 0 {
+	if id < 0 {
 		return 0, errors.New("home runtime event identity is invalid")
 	}
-	return uint64(id.Int64), nil
+	return uint64(id), nil
 }
 
 func (r *PostgresReader) transactionRuntimeStatus(tx pgx.Tx) RuntimeStatusFunc {
 	return func(ctx context.Context) (RuntimeStatus, bool, error) {
-		var latest, indexed, highest pgtype.Text
-		var status RuntimeStatus
-		err := func() error {
-			queryRow, err := dbgen.New(tx).GetHomeRuntimeStatus(ctx, r.chainNumeric)
-			if err != nil {
-				return err
-			}
-			resultValue0, err := dbaccess.NumericText(queryRow.LatestNumber)
-			if err != nil {
-				return err
-			}
-			latest = resultValue0
-			resultValue2, err := dbaccess.NumericText(queryRow.IndexedNumber)
-			if err != nil {
-				return err
-			}
-			indexed = resultValue2
-			resultValue4, err := dbaccess.NumericText(queryRow.HighestCoveredNumber)
-			if err != nil {
-				return err
-			}
-			highest = resultValue4
-			status.BackfillComplete = queryRow.BackfillComplete
-			status.Ready = queryRow.Ready
-			return nil
-		}()
+		row, err := dbgen.New(tx).GetHomeRuntimeStatus(ctx, r.chainNumeric)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return RuntimeStatus{}, false, nil
 		}
 		if err != nil {
 			return RuntimeStatus{}, false, fmt.Errorf("query home runtime status: %w", err)
 		}
-		var parseErr error
-		status.Latest, status.LatestKnown, parseErr = nullableRuntimeQuantity(latest)
-		if parseErr != nil {
-			return RuntimeStatus{}, false, fmt.Errorf("decode home latest block: %w", parseErr)
+		status := RuntimeStatus{BackfillComplete: row.BackfillComplete, Ready: row.Ready}
+		status.Latest, status.LatestKnown, err = nullableRuntimeQuantity(row.LatestNumber)
+		if err != nil {
+			return RuntimeStatus{}, false, fmt.Errorf("decode home latest block: %w", err)
 		}
-		status.Indexed, status.IndexedKnown, parseErr = nullableRuntimeQuantity(indexed)
-		if parseErr != nil {
-			return RuntimeStatus{}, false, fmt.Errorf("decode home indexed block: %w", parseErr)
+		status.Indexed, status.IndexedKnown, err = nullableRuntimeQuantity(row.IndexedNumber)
+		if err != nil {
+			return RuntimeStatus{}, false, fmt.Errorf("decode home indexed block: %w", err)
 		}
-		status.HighestCovered, status.HighestCoveredKnown, parseErr = nullableRuntimeQuantity(highest)
-		if parseErr != nil {
-			return RuntimeStatus{}, false, fmt.Errorf("decode home highest covered block: %w", parseErr)
+		status.HighestCovered, status.HighestCoveredKnown, err = nullableRuntimeQuantity(row.HighestCoveredNumber)
+		if err != nil {
+			return RuntimeStatus{}, false, fmt.Errorf("decode home highest covered block: %w", err)
 		}
 		return status, true, nil
 	}
 }
 
-func nullableRuntimeQuantity(value pgtype.Text) (uint64, bool, error) {
+func nullableRuntimeQuantity(value pgtype.Numeric) (uint64, bool, error) {
 	if !value.Valid {
 		return 0, false, nil
 	}
-	parsed, err := parseDecimalUint64(value.String)
-	if err != nil {
-		return 0, false, err
-	}
-	return parsed, true, nil
+	number, err := storedHeight(value)
+	return number, err == nil, err
 }
 
 func (r *PostgresReader) homeActivity(
 	ctx context.Context,
 	tx pgx.Tx,
 ) ([]gen.Block, []gen.Transaction, error) {
-	var tipNumberText string
-	var tipHash []byte
-	err := func() error {
-		queryRow, err := dbgen.New(tx).GetCurrentQueryTip(ctx, r.chainNumeric)
-		if err != nil {
-			return err
-		}
-		tipNumberText = queryRow.CanonicalNumber
-		tipHash = queryRow.BlockHash
-		return nil
-	}()
+	queries := dbgen.New(tx)
+	tip, err := queries.GetCurrentQueryTip(ctx, r.chainNumeric)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return []gen.Block{}, []gen.Transaction{}, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("query home canonical tip: %w", err)
 	}
-	tipNumber, err := parseDecimalUint64(tipNumberText)
+	tipNumber, err := parseDecimalUint64(tip.CanonicalNumber)
 	if err != nil {
 		return nil, nil, fmt.Errorf("decode home canonical tip: %w", err)
 	}
-	if _, err := decodeHashBytes(tipHash); err != nil {
+	if _, err := decodeHashBytes(tip.BlockHash); err != nil {
 		return nil, nil, fmt.Errorf("decode home canonical tip: %w", err)
 	}
 
-	blockRows, err := func() ([]dbgen.QueryListBlocksFirstRow, error) {
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(tipNumberText); err != nil {
-			return nil, err
-		}
-		if homeSnapshotLimit < -2147483648 || homeSnapshotLimit > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).QueryListBlocksFirst(ctx, r.chainNumeric, queryValue1, int32(homeSnapshotLimit))
-	}()
+	height := dbaccess.NumericFromUint64(tipNumber)
+	blockRows, err := queries.QueryListBlocksFirst(ctx, r.chainNumeric, height, homeSnapshotLimit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("query home blocks: %w", err)
 	}
@@ -184,16 +129,7 @@ func (r *PostgresReader) homeActivity(
 		blocks = append(blocks, record.Model)
 	}
 
-	transactionRows, err := func() ([]dbgen.QueryListTransactionsFirstRow, error) {
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(tipNumberText); err != nil {
-			return nil, err
-		}
-		if homeSnapshotLimit < -2147483648 || homeSnapshotLimit > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).QueryListTransactionsFirst(ctx, r.chainNumeric, queryValue1, int32(homeSnapshotLimit))
-	}()
+	transactionRows, err := queries.QueryListTransactionsFirst(ctx, r.chainNumeric, height, homeSnapshotLimit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("query home transactions: %w", err)
 	}

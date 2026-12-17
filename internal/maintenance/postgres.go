@@ -82,7 +82,7 @@ type claimCandidate struct {
 	reason         string
 	status         string
 	finalized      pgtype.Text
-	statusRank     int64
+	statusRank     int32
 	requestedAt    time.Time
 }
 
@@ -118,7 +118,7 @@ func (candidate claimCandidate) request() (Request, error) {
 
 type claimCursor struct {
 	set         bool
-	statusRank  int64
+	statusRank  int32
 	requestedAt time.Time
 	id          int64
 }
@@ -137,54 +137,31 @@ func queryCandidateBatch(ctx context.Context, tx pgx.Tx, cursor claimCursor, ope
 	if requestedAt.IsZero() {
 		requestedAt = time.Unix(0, 0).UTC()
 	}
-	rows, err := func() ([]dbgen.MaintenanceLegacyClaimCandidatesRow, error) {
-		if claimBatchSize < -2147483648 || claimBatchSize > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		if cursor.statusRank < -2147483648 || cursor.statusRank > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).MaintenanceLegacyClaimCandidates(ctx, dbgen.MaintenanceLegacyClaimCandidatesParams{OperationFilter: string(operation), Limit: int32(claimBatchSize), HasCursor: cursor.set, CursorStatusRank: int32(cursor.statusRank), CursorRequestedAt: pgtype.Timestamptz{Time: requestedAt, Valid: true}, CursorID: cursor.id})
-	}()
+	rows, err := dbgen.New(tx).MaintenanceLegacyClaimCandidates(ctx, dbgen.MaintenanceLegacyClaimCandidatesParams{
+		OperationFilter: string(operation), Limit: claimBatchSize, HasCursor: cursor.set,
+		CursorStatusRank: cursor.statusRank, CursorID: cursor.id,
+		CursorRequestedAt: pgtype.Timestamptz{Time: requestedAt, Valid: true},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query maintenance candidates: %w", err)
 	}
 
-	candidates := make([]claimCandidate, 0, claimBatchSize)
-	for _, storedRow := range rows {
-		var candidate claimCandidate
-		if err := func() error {
-			candidate.id = storedRow.ID
-			candidate.chainID = storedRow.RequestChainID
-			candidate.operation = storedRow.Operation
-			candidate.stage = storedRow.Stage
-			candidate.fromBlock = storedRow.RequestFromBlock
-			candidate.toBlock = storedRow.RequestToBlock
-			candidate.allowFinalized = storedRow.AllowFinalized
-			candidate.onlyMissing = storedRow.OnlyMissing
-			candidate.reason = storedRow.Reason
-			candidate.status = storedRow.Status
-			queryValue9, err := dbaccess.NumericText(storedRow.FinalizedNumber)
-			if err != nil {
-				return err
-			}
-			candidate.finalized = queryValue9
-			candidate.statusRank = int64(storedRow.StatusRank)
-			if !storedRow.RequestedAt.Valid {
-				return errors.New("invalid stored query value")
-			}
-			if storedRow.RequestedAt.InfinityModifier != pgtype.Finite {
-				return errors.New("invalid stored query value")
-			}
-			candidate.requestedAt = storedRow.RequestedAt.Time
-			return nil
-		}(); err != nil {
+	candidates := make([]claimCandidate, 0, len(rows))
+	for _, row := range rows {
+		finalized, err := dbaccess.NumericText(row.FinalizedNumber)
+		if err != nil {
 			return nil, fmt.Errorf("scan maintenance candidate: %w", err)
 		}
-		candidate.requestedAt = candidate.requestedAt.UTC()
-		candidates = append(candidates, candidate)
+		if !row.RequestedAt.Valid || row.RequestedAt.InfinityModifier != pgtype.Finite {
+			return nil, errors.New("scan maintenance candidate: invalid stored query value")
+		}
+		candidates = append(candidates, claimCandidate{
+			id: row.ID, chainID: row.RequestChainID, operation: row.Operation, stage: row.Stage,
+			fromBlock: row.RequestFromBlock, toBlock: row.RequestToBlock,
+			allowFinalized: row.AllowFinalized, onlyMissing: row.OnlyMissing, reason: row.Reason,
+			status: row.Status, statusRank: row.StatusRank, finalized: finalized, requestedAt: row.RequestedAt.Time.UTC(),
+		})
 	}
-
 	return candidates, nil
 }
 
@@ -325,32 +302,22 @@ func (repository *PostgresRepository) GuardFinalized(ctx context.Context, lease 
 	if session.released {
 		return ErrLeaseLost
 	}
-	var status string
-	var finalized pgtype.Text
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(lease.Request.ChainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(session.conn).MaintenanceLegacyCurrentFinality(ctx, lease.Request.ID, queryValue0)
-		if err != nil {
-			return err
-		}
-		status = queryRow.Status
-		resultValue1, err := dbaccess.NumericText(queryRow.FinalizedNumber)
-		if err != nil {
-			return err
-		}
-		finalized = resultValue1
-		return nil
-	}()
+	var chain pgtype.Numeric
+	if err := chain.Scan(lease.Request.ChainID); err != nil {
+		return fmt.Errorf("refresh maintenance finality guard: %w", err)
+	}
+	row, err := dbgen.New(session.conn).MaintenanceLegacyCurrentFinality(ctx, lease.Request.ID, chain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrLeaseLost
 	}
 	if err != nil {
 		return fmt.Errorf("refresh maintenance finality guard: %w", err)
 	}
-	if status != "running" {
+	finalized, err := dbaccess.NumericText(row.FinalizedNumber)
+	if err != nil {
+		return fmt.Errorf("refresh maintenance finality guard: %w", err)
+	}
+	if row.Status != "running" {
 		return ErrLeaseLost
 	}
 	if lease.Request.AllowFinalized {

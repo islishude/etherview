@@ -62,20 +62,17 @@ func (r *PostgresReader) BlockTransactions(
 		}
 	}
 
-	rows, err := func() ([]dbgen.ListBlockTransactionsRow, error) {
-		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
-		if limit+1 < -2147483648 || limit+1 > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).ListBlockTransactions(ctx, dbgen.ListBlockTransactionsParams{ChainID: r.chainNumeric, BlockNumber: queryValue1, BlockHash: blockHash.Bytes(), TxIndex: cursor.AfterIndex, Limit: int32(limit + 1)})
-	}()
+	rows, err := dbgen.New(tx).ListBlockTransactions(ctx, dbgen.ListBlockTransactionsParams{
+		ChainID: r.chainNumeric, BlockNumber: dbaccess.NumericFromUint64(blockNumber),
+		BlockHash: blockHash.Bytes(), TxIndex: cursor.AfterIndex, Limit: int32(limit + 1),
+	})
 	if err != nil {
 		return nil, "", fmt.Errorf("query block transaction page: %w", err)
 	}
 
 	records := make([]transactionRecord, 0, limit+1)
 	for _, storedRow := range rows {
-		record, err := r.decodeTransaction(dbgen.ListBlockTransactionsRow(storedRow), tip.SnapshotNumber)
+		record, err := r.decodeTransaction(storedRow, tip.SnapshotNumber)
 		if err != nil {
 			return nil, "", err
 		}
@@ -94,7 +91,7 @@ func (r *PostgresReader) BlockTransactions(
 	for index := range records {
 		items[index] = records[index].Model
 	}
-	if !hasMore || len(records) == 0 {
+	if !hasMore {
 		return items, "", nil
 	}
 	last := records[len(records)-1]
@@ -116,27 +113,18 @@ func (r *PostgresReader) resolveBlockTransactionTarget(
 	if hash, isHash, err := parseHashIdentifier(identifier); err != nil {
 		return 0, common.Hash{}, err
 	} else if isHash {
-		var numberText string
-		var hashBytes []byte
-		if err := func() error {
-			queryRow, err := dbgen.New(tx).GetBlockTransactionTargetByHash(ctx, r.chainNumeric, hash.Bytes())
-			if err != nil {
-				return err
-			}
-			numberText = queryRow.BlockNumber
-			hashBytes = queryRow.BlockHash
-			return nil
-		}(); err != nil {
+		target, err := dbgen.New(tx).GetBlockTransactionTargetByHash(ctx, r.chainNumeric, hash.Bytes())
+		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return 0, common.Hash{}, publicquery.ErrNotFound
 			}
 			return 0, common.Hash{}, fmt.Errorf("query block transaction target by hash: %w", err)
 		}
-		number, err := parseDecimalUint64(numberText)
+		number, err := parseDecimalUint64(target.BlockNumber)
 		if err != nil {
 			return 0, common.Hash{}, fmt.Errorf("decode block transaction target number: %w", err)
 		}
-		resolved, err := decodeHashBytes(hashBytes)
+		resolved, err := decodeHashBytes(target.BlockHash)
 		if err != nil {
 			return 0, common.Hash{}, err
 		}
@@ -150,28 +138,18 @@ func (r *PostgresReader) resolveBlockTransactionTarget(
 	if err != nil {
 		return 0, common.Hash{}, err
 	}
-	var numberText string
-	var hashBytes []byte
-	if err := func() error {
-		queryValue1 := dbaccess.NumericFromUint64(number)
-		queryRow, err := dbgen.New(tx).GetBlockTransactionTargetByNumber(ctx, r.chainNumeric, queryValue1)
-		if err != nil {
-			return err
-		}
-		numberText = queryRow.BlockNumber
-		hashBytes = queryRow.BlockHash
-		return nil
-	}(); err != nil {
+	target, err := dbgen.New(tx).GetBlockTransactionTargetByNumber(ctx, r.chainNumeric, dbaccess.NumericFromUint64(number))
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, common.Hash{}, publicquery.ErrNotFound
 		}
 		return 0, common.Hash{}, fmt.Errorf("query block transaction target by number: %w", err)
 	}
-	resolvedNumber, err := parseDecimalUint64(numberText)
+	resolvedNumber, err := parseDecimalUint64(target.BlockNumber)
 	if err != nil {
 		return 0, common.Hash{}, fmt.Errorf("decode block transaction target canonical number: %w", err)
 	}
-	resolvedHash, err := decodeHashBytes(hashBytes)
+	resolvedHash, err := decodeHashBytes(target.BlockHash)
 	if err != nil {
 		return 0, common.Hash{}, err
 	}
@@ -195,16 +173,8 @@ func (r *PostgresReader) validateBlockTransactionCursor(
 	if err != nil || cursorHash != blockHash {
 		return fmt.Errorf("%w: block transaction cursor block hash is invalid", ErrInvalidCursor)
 	}
-	var exists bool
-	if err := func() error {
-		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
-		queryRow, err := dbgen.New(tx).ValidateBlockTransactionCursor(ctx, r.chainNumeric, queryValue1, blockHash.Bytes())
-		if err != nil {
-			return err
-		}
-		exists = queryRow
-		return nil
-	}(); err != nil {
+	exists, err := dbgen.New(tx).ValidateBlockTransactionCursor(ctx, r.chainNumeric, dbaccess.NumericFromUint64(blockNumber), blockHash.Bytes())
+	if err != nil {
 		return fmt.Errorf("validate block transaction cursor: %w", err)
 	}
 	if !exists {

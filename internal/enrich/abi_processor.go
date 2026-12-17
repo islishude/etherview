@@ -1038,10 +1038,7 @@ func loadSignatureABIBinding(
 			if limits.MaxDocumentBytes-2 < -2147483648 || limits.MaxDocumentBytes-2 > 2147483647 {
 				return nil, errors.New("invalid stored query value")
 			}
-			if abiSignatureCandidatesPerID < -2147483648 || abiSignatureCandidatesPerID > 2147483647 {
-				return nil, errors.New("invalid stored query value")
-			}
-			return dbgen.New(tx).EnrichInlineLoadSignatureABIBindingStatement1(ctx, dbgen.EnrichInlineLoadSignatureABIBindingStatement1Params{Kind: string(identifier.kind), Identifier: identifier.bytes, MaxSignatureBytes: int32(limits.MaxSignatureBytes), MaxAbiBytes: int32(limits.MaxDocumentBytes - 2), Limit: int32(abiSignatureCandidatesPerID)})
+			return dbgen.New(tx).EnrichInlineLoadSignatureABIBindingStatement1(ctx, dbgen.EnrichInlineLoadSignatureABIBindingStatement1Params{Kind: string(identifier.kind), Identifier: identifier.bytes, MaxSignatureBytes: int32(limits.MaxSignatureBytes), MaxAbiBytes: int32(limits.MaxDocumentBytes - 2), Limit: abiSignatureCandidatesPerID})
 		}()
 		if err != nil {
 			return persistedABIBinding{}, invalid, fmt.Errorf("query ABI signature candidates: %w", err)
