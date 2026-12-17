@@ -44,6 +44,17 @@ func (h *harness) assertOfflineHistory(ctx context.Context, oracle balanceoracle
 		}
 		return n
 	}
+	// A normal READ COMMITTED query releases its snapshot at statement
+	// end but keeps the relation lock until the transaction ends. Both
+	// monitor boundaries must work while other processes read coverage.
+	reader, err := h.db.Begin(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = reader.Rollback(ctx) }()
+	if _, err := reader.Exec(ctx, `SELECT 1 FROM native_balance_publications LIMIT 1`); err != nil {
+		h.t.Fatal(err)
+	}
 	if _, err := h.db.Exec(ctx, balanceoracle.InstallWriteMonitor(1, 1, h.fixture.finalHeight)); err != nil {
 		h.t.Fatal(err)
 	}

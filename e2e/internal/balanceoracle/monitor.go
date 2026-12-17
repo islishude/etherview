@@ -16,14 +16,15 @@ func InstallWriteMonitor(chain, first, last uint64) string {
 DECLARE relation text;
 BEGIN
 	CREATE SCHEMA balance_monitor;
-	-- Trigger DDL must not wait on a second relation while a worker reads
-	-- the first in reverse order. Each failed subtransaction releases every
-	-- lock before retrying. No DDL locks are held during the HTTP queries.
+	-- Installing and disabling triggers require SHARE ROW EXCLUSIVE. This
+	-- drains writers while allowing ongoing reads. Acquire the entire set
+	-- without waiting so workers can lock the tables in a different order.
+	-- No DDL locks are held during the HTTP queries.
 	CREATE FUNCTION balance_monitor.lock_tables() RETURNS void LANGUAGE plpgsql AS $lock$
 	BEGIN
 		FOR attempt IN 1..500 LOOP
 			BEGIN
-				LOCK TABLE %[4]s IN ACCESS EXCLUSIVE MODE NOWAIT;
+				LOCK TABLE %[4]s IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 				RETURN;
 			EXCEPTION WHEN lock_not_available THEN
 				IF attempt=500 THEN RAISE; END IF;
@@ -72,12 +73,16 @@ BEGIN
 		WHERE chain_id=%[1]d AND block_number BETWEEN %[2]d AND %[3]d AND starts_with(consumer,'native_balance@2/');
 
 	CREATE FUNCTION balance_monitor.stop() RETURNS jsonb LANGUAGE plpgsql AS $stop$
-	DECLARE report jsonb;
+	DECLARE report jsonb; relation text;
 	BEGIN
 		PERFORM balance_monitor.lock_tables();
 		SELECT coalesce(jsonb_object_agg(operation,n),'{}') INTO report
 		  FROM (SELECT operation,count(*) n FROM balance_monitor.events GROUP BY operation) counts;
-		DROP SCHEMA balance_monitor CASCADE;
+		-- Dropping the triggers would require exclusive access against
+		-- live readers. The disposable fixture owns the disabled triggers.
+		FOREACH relation IN ARRAY string_to_array('%[4]s',',') LOOP
+			EXECUTE format('ALTER TABLE %%I DISABLE TRIGGER balance_monitor',relation);
+		END LOOP;
 		RETURN report;
 	END $stop$;
 END $install$`, chain, first, last, monitoredTables)

@@ -98,6 +98,11 @@ func (h *harness) balanceChain(ctx context.Context, layout string) (*balanceChai
 			h.t.Fatal(err)
 		}
 	}
+	// Sync reads this public bind mount as UID 65532 on Linux. Keep the
+	// Engine JWT private to the fixture owner and the execution client.
+	if err := os.Chmod(filepath.Join(network, "metadata/genesis.json"), 0644); err != nil {
+		h.t.Fatal(err)
+	}
 	h.project.Env["BALANCE_TRACE_ENABLED"] = "true"
 	h.project.Files = append(h.project.Files, "e2e/previewmetadata/balance.compose.yaml")
 	if layout == "monolith" {
