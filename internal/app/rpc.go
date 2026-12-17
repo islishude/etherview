@@ -42,6 +42,10 @@ func buildRPC(ctx context.Context, cfg config.Config, logger *slog.Logger, obser
 	endpoints := make([]ethrpc.Endpoint, 0, len(cfg.RPC.Endpoints))
 	var pending []ethrpc.Endpoint
 	var firstHistoryUnavailable *ethrpc.HistoryUnavailableError
+	options := ethrpc.ProbeOptions{
+		Expected: &expected, StartBlock: cfg.Chain.StartBlock,
+		Trace: cfg.Features.Trace, StateDiff: cfg.Features.StateDiff,
+	}
 	for _, item := range cfg.RPC.Endpoints {
 		parsed, err := url.Parse(item.URL)
 		if err != nil {
@@ -72,10 +76,7 @@ func buildRPC(ctx context.Context, cfg config.Config, logger *slog.Logger, obser
 			return RPCBuild{}, fmt.Errorf("configure RPC endpoint %q: %w", item.Name, err)
 		}
 		endpoint := ethrpc.Endpoint{Name: item.Name, Client: client, Purposes: rpcPurposes(item.Purposes)}
-		report, err := ethrpc.ProbeEndpoint(ctx, &endpoint, ethrpc.ProbeOptions{
-			Expected:   &expected,
-			StartBlock: cfg.Chain.StartBlock,
-		})
+		report, err := ethrpc.ProbeEndpoint(ctx, &endpoint, options)
 		if err != nil {
 			if ctx.Err() == nil && transientRPCProbe(err) {
 				pending = append(pending, endpoint)
@@ -147,7 +148,7 @@ func buildRPC(ctx context.Context, cfg config.Config, logger *slog.Logger, obser
 	result.Pool = pool
 	result.Identity = expected
 	result.EndpointNum = len(endpoints)
-	result.Recovery = &rpcRecovery{pool: pool, pending: pending, expected: expected, startBlock: cfg.Chain.StartBlock, timeout: cfg.RPC.RequestTimeout, logger: logger}
+	result.Recovery = &rpcRecovery{pool: pool, pending: pending, options: options, timeout: cfg.RPC.RequestTimeout, logger: logger}
 	return result, nil
 }
 

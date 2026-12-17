@@ -68,19 +68,71 @@ func TestEnrichRoleRequiresRPC(t *testing.T) {
 
 func TestEnrichmentDispatcherAlwaysSchedulesABIStage(t *testing.T) {
 	t.Parallel()
-	if got, want := enrichmentDispatchStages(false, false), []enrich.StageID{enrich.ProxyStage, enrich.ABIStage, enrich.TokenStage, enrich.HolderStage, enrich.StatsStage, enrich.NativeTransferStage, enrich.NativeBalanceStage}; !slices.Equal(got, want) {
+	if got, want := enrichmentDispatchStages(config.FeatureConfig{}), []enrich.StageID{enrich.ProxyStage, enrich.ABIStage, enrich.TokenStage, enrich.HolderStage, enrich.StatsStage, enrich.NativeTransferStage, enrich.NativeBalanceStage}; !slices.Equal(got, want) {
 		t.Fatalf("core enrichment stages=%v want=%v", got, want)
 	}
-	got := enrichmentDispatchStages(true, true)
+	got := enrichmentDispatchStages(config.FeatureConfig{Trace: true, StateDiff: true, UserOperations: true})
 	if !slices.Contains(got, enrich.ProxyStage) ||
 		!slices.Contains(got, enrich.ABIStage) || !slices.Contains(got, enrich.TraceStage) ||
 		!slices.Contains(got, enrich.StateDiffStage) || !slices.Contains(got, enrich.UserOperationStage) {
 		t.Fatalf("trace-enabled enrichment stages=%v", got)
 	}
+	for _, pair := range [][2]enrich.StageID{
+		{enrich.StateDiffStage, enrich.NativeBalanceStage},
+		{enrich.StateDiffStage, enrich.TraceStage},
+		{enrich.TraceStage, enrich.ProxyStage},
+		{enrich.ProxyStage, enrich.ABIStage},
+	} {
+		if slices.Index(got, pair[0]) >= slices.Index(got, pair[1]) {
+			t.Errorf("reattachment must lock %s before %s", pair[0], pair[1])
+		}
+	}
 	for _, stage := range got {
 		if err := stage.Validate(); err != nil {
 			t.Errorf("trace-enabled stage %s is invalid: %v", stage, err)
 		}
+	}
+}
+
+func TestTraceWorkerSelectionAndDispatch(t *testing.T) {
+	t.Parallel()
+	for _, features := range []config.FeatureConfig{{}, {Trace: true}, {StateDiff: true}, {Trace: true, StateDiff: true}} {
+		cfg := config.Default()
+		cfg.Features = features
+		cfg.Adapters.NATSURL = "nats://example.invalid"
+		stages := enrichmentDispatchStages(features)
+		active := features.Trace || features.StateDiff
+		workerComponents := productionComponentKeys(cfg, []components.Role{components.RoleTrace}, false)
+		syncComponents := productionComponentKeys(cfg, []components.Role{components.RoleSync}, false)
+		if slices.Contains(stages, enrich.TraceStage) != features.Trace ||
+			slices.Contains(stages, enrich.StateDiffStage) != features.StateDiff ||
+			!slices.Contains(stages, enrich.NativeBalanceStage) ||
+			!slices.Contains(syncComponents, "11-bal-acquisition") ||
+			slices.Contains(syncComponents, "16-trace-inputs") != active ||
+			slices.Contains(workerComponents, "37-trace-enrichment-01") != active ||
+			slices.Contains(workerComponents, "04-optional-nats-wake") != active ||
+			slices.Contains(workerComponents, "50-role-trace") == active {
+			t.Errorf("features=%+v stages=%v trace=%v sync=%v", features, stages, workerComponents, syncComponents)
+		}
+	}
+}
+
+func TestStateDiffCapabilityRequiresIndependentEvidence(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Features.Trace, cfg.Features.StateDiff = true, true
+	cfg.RPC.Endpoints = []config.RPCEndpoint{{Name: "parity", Purposes: []string{"trace"}}}
+	report := ethrpc.CapabilityReport{Methods: map[string]ethrpc.Availability{
+		ethrpc.CapabilityParityTrace: ethrpc.AvailabilityAvailable,
+		ethrpc.CapabilityStateDiff:   ethrpc.AvailabilityUnavailable,
+	}}
+	build := &RPCBuild{Reports: map[string]ethrpc.CapabilityReport{"parity": report}}
+	if got := configuredCompleteness(cfg, build); got.Trace != gen.StageStatePending || *got.StateDiff != gen.StageStateUnavailable {
+		t.Fatalf("Parity-only availability = %+v", got)
+	}
+	report.Methods[ethrpc.CapabilityStateDiff] = ethrpc.AvailabilityAvailable
+	if stateDiffCapability(cfg, build) != gen.StageStateComplete || *configuredCompleteness(cfg, build).StateDiff != gen.StageStatePending {
+		t.Fatal("a successful probe should not publish block coverage")
 	}
 }
 
@@ -159,6 +211,7 @@ func TestProductionMonolithGraphEqualsUnionOfSplitRoleGraphs(t *testing.T) {
 			cfg.Consensus.Enabled = true
 			cfg.Consensus.Blobs.Enabled = true
 			cfg.Features.Trace = true
+			cfg.Features.StateDiff = true
 			cfg.Features.Verification = true
 			cfg.Features.NFTMetadata = true
 			cfg.Features.UserAuth = true
@@ -166,6 +219,12 @@ func TestProductionMonolithGraphEqualsUnionOfSplitRoleGraphs(t *testing.T) {
 			cfg.Observability.OTLPTraceEndpoint = "https://otel.example:4318"
 			return cfg
 		}(), wake: true},
+		{name: "state diff without trace", cfg: func() config.Config {
+			cfg := config.Default()
+			cfg.Adapters.NATSURL = "nats://127.0.0.1:4222"
+			cfg.Features.StateDiff = true
+			return cfg
+		}()},
 		{name: "optional NATS wake", cfg: func() config.Config {
 			cfg := config.Default()
 			cfg.Adapters.NATSURL = "nats://127.0.0.1:4222"
@@ -736,6 +795,16 @@ func TestCatalogHousekeeperRegistrationReadinessAndShutdown(t *testing.T) {
 	}
 }
 
+func TestOnlyMissingRejectsOtherOperationsBeforeOpeningDatabase(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ operation, stage string }{{"repair", "core"}, {"reindex", "state_diff"}} {
+		err := new(Backend).Repair(t.Context(), config.Default(), test.operation, []string{"--stage", test.stage, "--only-missing", "--from", "1", "--to", "2", "--reason", "fill gaps"})
+		if !errors.Is(err, maintenance.ErrInvalidRequest) {
+			t.Fatalf("%s %s accepted: %v", test.operation, test.stage, err)
+		}
+	}
+}
+
 func TestValidateMaintenanceOperationStage(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -753,7 +822,7 @@ func TestValidateMaintenanceOperationStage(t *testing.T) {
 		{"reindex", "", false},
 		{"unknown", "core", false},
 	} {
-		err := validateMaintenanceOperationStage(test.operation, test.stage)
+		err := maintenance.ValidateOperationStage(maintenance.Operation(test.operation), test.stage, false)
 		if (err == nil) != test.valid {
 			t.Fatalf("operation=%q stage=%q valid=%v error=%v", test.operation, test.stage, test.valid, err)
 		}

@@ -1,0 +1,40 @@
+# A disposable execution chain driven through the Engine API. Disable only
+# services requiring a Beacon network, generated manifests or the mempool poll.
+x-balance-env: &balance-env
+  ETHERVIEW_CONSENSUS_ENABLED: "false"
+  ETHERVIEW_CONSENSUS_BLOBS_ENABLED: "false"
+  ETHERVIEW_FEATURE_MEMPOOL: "false"
+  ETHERVIEW_FEATURE_ENS: "false"
+  ETHERVIEW_ENS_MANIFEST: ""
+  ETHERVIEW_ENS_POLICY_DIGEST: ""
+  ETHERVIEW_DEFI_MANIFEST: ""
+  ETHERVIEW_DEFI_ENABLED: "false"
+  ETHERVIEW_FEATURE_STATE_DIFF: ${BALANCE_TRACE_ENABLED:-true}
+  ETHERVIEW_FEATURE_TRACE: ${BALANCE_TRACE_ENABLED:-true}
+services:
+  execution:
+    ports:
+      - "127.0.0.1::8551"
+  migration:
+    environment: *balance-env
+  api:
+    ports:
+      - "127.0.0.1::8080"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      <<: *balance-env
+      ETHERVIEW_ANONYMOUS_RATE: "1000"
+      ETHERVIEW_ANONYMOUS_BURST: "2000"
+  sync:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: *balance-env
+  trace:
+    environment: *balance-env
+  maintenance:
+    environment: *balance-env
+  metadata:
+    environment: *balance-env
+  verification:
+    environment: *balance-env
+  enrich:
+    environment: *balance-env

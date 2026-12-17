@@ -386,6 +386,7 @@ config:
     unsafe_allow_private_networks: false
   features:
     trace: false
+    state_diff: false
     mempool: false
     historical_state: false
     verification: false

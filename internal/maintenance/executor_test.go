@@ -223,6 +223,20 @@ func TestExecutorReindexPropagatesIdentityMismatchInsteadOfHidingIt(t *testing.T
 	}
 }
 
+func TestMissingOnlyRejectedBeforeRangeExecution(t *testing.T) {
+	t.Parallel()
+	executor := mustExecutor(t, &executorBundleSource{}, &executorCanonicalizer{}, &executorCanonicalSource{}, &executorReplayQueue{})
+	request := validRequest()
+	request.OnlyMissing = true
+	if err := executor.Repair(t.Context(), request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("repair accepted: %v", err)
+	}
+	request.Operation, request.Stage = OperationReindex, "state_diff"
+	if err := executor.Reindex(t.Context(), request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("state diff reindex accepted: %v", err)
+	}
+}
+
 func TestExecutorNeverAliasesRepairAndReindex(t *testing.T) {
 	t.Parallel()
 	source := &executorBundleSource{

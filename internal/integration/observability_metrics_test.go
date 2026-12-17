@@ -191,6 +191,10 @@ func TestPostgresMetricSnapshotIsChainScopedAndRetainedAfterRefreshFailure(t *te
 		}
 		return true
 	})
+	if strings.Contains(initial, "\netherview_native_balance_indexed_through ") ||
+		scalarMetric(t, initial, "etherview_native_balance_coverage_gaps") != 0 {
+		t.Fatalf("empty network without authenticated genesis has no continuous height or missing intervals:\n%s", initial)
+	}
 	oldest := scalarMetric(t, initial, "etherview_repair_oldest_queued_seconds")
 	if oldest < 100 || oldest > 300 {
 		t.Fatalf("oldest chain-1 repair age=%v; chain scope or fixture age is wrong\n%s", oldest, initial)

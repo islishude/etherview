@@ -116,7 +116,7 @@ exact block hash identify the inputs retained in PostgreSQL.
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Trace, state diff and full prestate | `block_inputs` retains the adapter response and endpoint. Supplementary prestate uses the endpoint that supplied the diff.                                                              |
 | Beacon block and execution requests | `block_inputs` retains the network identity, header, root-pinned block and applicable envelope. Enrich verifies and publishes the association. Blob bodies live in the durable archive. |
-| BAL body                            | `bal_acquisitions` tracks acquisition for an authenticated BAL-bearing header. `native_balance_blocks` retains the verified body for replay.                                            |
+| BAL projection                      | `bal_acquisitions` holds only the verified end balances until this job generation terminates.                                                                                           |
 | Code, storage and contract calls    | `state_input_groups` pins related reads to an endpoint. `stage_state_inputs` retains each result or revert, so a processor can release its lease while an input is missing.             |
 | Interactive account and token state | `balance_acquisitions` and `account_inputs` coalesce bounded requests. Waiters release their snapshots and recheck canonicality before returning.                                       |
 
@@ -186,7 +186,10 @@ Repair and reindex intentionally have different authority. `repair --stage
 core` can rewrite a known block's core bundle after an RPC refetch, but the
 database rechecks canonical identity and finality inside one chain-locked
 transaction. Refreshing a finalized height requires an explicit audited
-override and still cannot replace its hash or parent.
+override and still cannot replace its hash or parent. Same-hash Core repair
+withdraws the serving balance reference and preserves observations, independent
+RPC proofs and existing quarantine. Only an explicit balance reindex can
+authorize correction of withdrawn index-only observations.
 
 `reindex --stage requests|consensus|blob|native_balance|native_transfer|proxy|abi|token|stats|trace|state_diff|userop|holder` schedules or
 replays immutable block-hash-scoped jobs. Existing queued or leased jobs remain
@@ -229,18 +232,24 @@ proxy interaction coverage, chart source, then browsing stages. This prefix also
 applies when an earlier source mutation queues browsing ahead of outbox work.
 Heartbeat expiry extensions do not refresh publication; changing
 whether the expiry is null still does. Canonical switches cover every stage,
-while outbox changes affect core only. Revision, coverage and events remain atomic.
+while outbox changes refresh Core and native balance coverage. Revision,
+coverage and events remain atomic.
 
 ## Native balance publication
 
-`native_balance@1` authenticates an exact block header before any BAL request.
-Only `BlockAccessListHash` presence enables fetching. The validated body and its
-balance projection publish together under the job lease and generation fence.
-`native_balance_changes` retains every post-balance by block access index;
-`native_balance_observations` stores the final balance per address and exact
-request-driven RPC baselines. Orphan history remains available internally.
-Publication-aware `browsing_coverage` proves continuity from a known observation
-to the requested canonical hash. A read-only BAL account supplies no baseline.
-Missing coverage falls back to EIP-1898 and saves the exact observation; conflicting
-values fail closed. No balance polling task is introduced. See the
+`native_balance@2` computes each ordinary canonical block independently.
+Sync verifies the full BAL when the header commits to one. Enrich consumes
+the last post-balance of each changed address. Pre-BAL blocks and unavailable
+bodies use published State Diff and applicable protocol transitions. Invalid
+BAL input fails the attempt. A validated empty set still covers a block.
+
+[Calculation and publication](native-balances.md) use a serving generation
+that survives ordinary refresh failures. Detaching a block or invalidating
+the referenced State Diff removes its coverage. Historical queries require an
+exact observation or a baseline with continuous coverage through the target.
+Latest reads may additionally acquire exact EIP-1898 state through Sync.
+State Diff reindex acquires both prestate modes together for the new
+generation as needed, so a repaired provider can replace invalid evidence.
+A balance-only reindex reuses any still-valid published State Diff.
+See the
 [chain-data runbook](../operations/chain-data.md#amsterdam-protocol-data).

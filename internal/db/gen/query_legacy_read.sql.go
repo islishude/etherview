@@ -750,7 +750,7 @@ SELECT
     block.base_fee_per_gas_quantity AS block_base_fee_per_gas,
     EXISTS (
 	    SELECT 1
-	    FROM published_block_stage_results AS published_state_diff
+	    FROM current_block_stage_results AS published_state_diff
 	    WHERE published_state_diff.chain_id = inclusion.chain_id
 	      AND published_state_diff.block_number = inclusion.block_number
 	      AND published_state_diff.block_hash = inclusion.block_hash
@@ -796,7 +796,7 @@ LEFT JOIN LATERAL (
           AND effective.canonical
           AND EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_abi
+              FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = effective.chain_id
                 AND published_abi.block_number = effective.block_number
                 AND published_abi.block_hash = effective.block_hash
@@ -818,7 +818,7 @@ LEFT JOIN LATERAL (
           AND raw.canonical
           AND NOT EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_abi
+              FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = raw.chain_id
                 AND published_abi.block_number = raw.block_number
                 AND published_abi.block_hash = raw.block_hash
@@ -828,7 +828,7 @@ LEFT JOIN LATERAL (
           )
           AND EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_state_diff
+              FROM current_block_stage_results AS published_state_diff
               WHERE published_state_diff.chain_id = raw.chain_id
                 AND published_state_diff.block_number = raw.block_number
                 AND published_state_diff.block_hash = raw.block_hash
@@ -853,7 +853,7 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.canonical
  AND EXISTS (
      SELECT 1
-     FROM published_block_stage_results AS published_abi
+     FROM current_block_stage_results AS published_abi
      WHERE published_abi.chain_id = decoding.chain_id
        AND published_abi.block_number = decoding.block_number
        AND published_abi.block_hash = decoding.block_hash
@@ -957,7 +957,7 @@ SELECT
     block.base_fee_per_gas_quantity AS block_base_fee_per_gas,
     EXISTS (
 	    SELECT 1
-	    FROM published_block_stage_results AS published_state_diff
+	    FROM current_block_stage_results AS published_state_diff
 	    WHERE published_state_diff.chain_id = inclusion.chain_id
 	      AND published_state_diff.block_number = inclusion.block_number
 	      AND published_state_diff.block_hash = inclusion.block_hash
@@ -1003,7 +1003,7 @@ LEFT JOIN LATERAL (
           AND effective.canonical
           AND EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_abi
+              FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = effective.chain_id
                 AND published_abi.block_number = effective.block_number
                 AND published_abi.block_hash = effective.block_hash
@@ -1025,7 +1025,7 @@ LEFT JOIN LATERAL (
           AND raw.canonical
           AND NOT EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_abi
+              FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = raw.chain_id
                 AND published_abi.block_number = raw.block_number
                 AND published_abi.block_hash = raw.block_hash
@@ -1035,7 +1035,7 @@ LEFT JOIN LATERAL (
           )
           AND EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_state_diff
+              FROM current_block_stage_results AS published_state_diff
               WHERE published_state_diff.chain_id = raw.chain_id
                 AND published_state_diff.block_number = raw.block_number
                 AND published_state_diff.block_hash = raw.block_hash
@@ -1060,7 +1060,7 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.canonical
  AND EXISTS (
      SELECT 1
-     FROM published_block_stage_results AS published_abi
+     FROM current_block_stage_results AS published_abi
      WHERE published_abi.chain_id = decoding.chain_id
        AND published_abi.block_number = decoding.block_number
        AND published_abi.block_hash = decoding.block_hash
@@ -1502,8 +1502,17 @@ SELECT
 	highest_block.block_hash AS highest_block_hash,
     finality.safe_number AS safe_number,
     finality.finalized_number AS finalized_number,
-    trace_result.state
+    trace_result.state AS trace_state,
+    diff_result.state AS state_diff_state,
+    COALESCE(balance.genesis_complete,false)::boolean AS genesis_complete,
+    COALESCE(balance.indexed_through,'')::text AS indexed_through,
+    COALESCE(balance.highest_indexed_block,'')::text AS highest_indexed_block,
+    COALESCE(balance.coverage_complete,false)::boolean AS coverage_complete,
+    COALESCE(balance.first_gap,'')::text AS first_gap,
+    COALESCE(balance.gap_ranges,'0')::text AS gap_ranges
 FROM (SELECT 1) AS singleton
+LEFT JOIN native_balance_coverage balance
+  ON balance.chain_id = $1::numeric
 LEFT JOIN core_index_configuration AS configuration
   ON configuration.chain_id = $1::numeric
 LEFT JOIN core_coverage_ranges AS contiguous
@@ -1526,12 +1535,18 @@ LEFT JOIN canonical_blocks AS highest_block
  AND highest_block.number = highest.range_end
 LEFT JOIN chain_finality AS finality
   ON finality.chain_id = $1::numeric
-LEFT JOIN published_block_stage_results AS trace_result
+LEFT JOIN current_block_stage_results AS trace_result
   ON trace_result.chain_id = $1::numeric
  AND trace_result.block_number = contiguous.range_end
  AND trace_result.block_hash = contiguous_block.block_hash
  AND trace_result.stage = 'trace'
  AND trace_result.stage_version = 4
+LEFT JOIN current_block_stage_results AS diff_result
+  ON diff_result.chain_id = $1::numeric
+ AND diff_result.block_number = contiguous.range_end
+ AND diff_result.block_hash = contiguous_block.block_hash
+ AND diff_result.stage = 'state_diff'
+ AND diff_result.stage_version = 3
 `
 
 type QueryStatusStateRow struct {
@@ -1544,7 +1559,14 @@ type QueryStatusStateRow struct {
 	HighestBlockHash    []byte         `db:"highest_block_hash" json:"highest_block_hash"`
 	SafeNumber          pgtype.Numeric `db:"safe_number" json:"safe_number"`
 	FinalizedNumber     pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
-	State               pgtype.Text    `db:"state" json:"state"`
+	TraceState          *string        `db:"trace_state" json:"trace_state"`
+	StateDiffState      *string        `db:"state_diff_state" json:"state_diff_state"`
+	GenesisComplete     bool           `db:"genesis_complete" json:"genesis_complete"`
+	IndexedThrough      string         `db:"indexed_through" json:"indexed_through"`
+	HighestIndexedBlock string         `db:"highest_indexed_block" json:"highest_indexed_block"`
+	CoverageComplete    bool           `db:"coverage_complete" json:"coverage_complete"`
+	FirstGap            string         `db:"first_gap" json:"first_gap"`
+	GapRanges           string         `db:"gap_ranges" json:"gap_ranges"`
 }
 
 func (q *Queries) QueryStatusState(ctx context.Context, chainID pgtype.Numeric) (QueryStatusStateRow, error) {
@@ -1560,7 +1582,14 @@ func (q *Queries) QueryStatusState(ctx context.Context, chainID pgtype.Numeric) 
 		&i.HighestBlockHash,
 		&i.SafeNumber,
 		&i.FinalizedNumber,
-		&i.State,
+		&i.TraceState,
+		&i.StateDiffState,
+		&i.GenesisComplete,
+		&i.IndexedThrough,
+		&i.HighestIndexedBlock,
+		&i.CoverageComplete,
+		&i.FirstGap,
+		&i.GapRanges,
 	)
 	return i, err
 }
@@ -1747,7 +1776,7 @@ WITH request(
          AND generation.proxy_address = observation.proxy_address
          AND generation.observation_block_hash = observation.block_hash
          AND generation.observation_stage_version = observation.stage_version
-        JOIN published_block_stage_results AS published
+        JOIN current_block_stage_results AS published
           ON published.chain_id = generation.chain_id
          AND published.block_hash = generation.observation_block_hash
          AND published.stage = 'proxy'

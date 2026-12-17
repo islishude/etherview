@@ -30,6 +30,20 @@ func TestBusinessObserverLogsBoundedDurableTransitionsAndPreservesMetrics(t *tes
 		JobStatus: "succeeded", StageState: enrich.ResultComplete, Result: "succeeded",
 		Details: map[string]string{"transactions": "2", "changes": "4"},
 	})
+	observer.RecordEnrichmentJob(enrich.JobTransition{
+		Event: enrich.JobEventTransitioned, Job: enrich.Job{Stage: enrich.NativeBalanceStage},
+		Result: "succeeded", StageState: enrich.ResultComplete,
+		Details: map[string]string{"source": "state_diff", "outcome": "verified_existing", "addresses": "0", "retained_generation": "1"},
+	})
+	observer.RecordEnrichmentJob(enrich.JobTransition{
+		Event: enrich.JobEventTransitioned, Job: enrich.Job{Stage: enrich.NativeBalanceStage},
+		Result: "failed", StageState: enrich.ResultFailed,
+		Details: map[string]string{"source": "hostile-secret-source", "outcome": "hostile-secret-outcome",
+			"addresses": "hostile-secret-address", "endpoint": "https://hostile-secret-url"},
+	})
+	registry.ObserveNativeBalanceCommit(2, "hostile-secret-source", "indexed")
+	registry.ObserveNativeBalanceCommit(2, "bal", "hostile-secret-outcome")
+	registry.ObserveNativeBalanceHistory("hostile-secret-query")
 	observer.RecordVerificationJob(verify.JobTransition{
 		Event: verify.JobEventTransitioned, Component: "contract-verification-worker-01",
 		WorkerID: "verify-worker-01", Result: "retry",
@@ -57,6 +71,7 @@ func TestBusinessObserverLogsBoundedDurableTransitionsAndPreservesMetrics(t *tes
 		`"job":{"id":"41","worker":"trace-worker-01","attempt":1,"max_attempts":10,"generation":"2"}`,
 		`"block":{"number":"48","hash":"0xdbe5e5d7c61b447253523cb300f575de8d48a0a0503542cfb4072e7b95ca0798"}`,
 		`"summary":{"changes":4,"transactions":2}`,
+		`"summary":{"outcome":"verified_existing","source":"state_diff","addresses":0,"retained_generation":1}`,
 		`"result":"succeeded"`,
 		`"msg":"verification job transitioned"`,
 		`"result":"retry"`,
@@ -84,6 +99,9 @@ func TestBusinessObserverLogsBoundedDurableTransitionsAndPreservesMetrics(t *tes
 		t.Fatalf("business logs leaked unbounded input: %s", logs)
 	}
 	metrics := registry.Gather()
+	if strings.Contains(metrics, "hostile-secret") {
+		t.Fatalf("business metrics leaked unbounded input: %s", metrics)
+	}
 	for _, expected := range []string{
 		`etherview_enrichment_jobs_total{stage="state_diff",result="succeeded"} 1`,
 		`etherview_enrichment_jobs_total{stage="other",result="other"} 1`,

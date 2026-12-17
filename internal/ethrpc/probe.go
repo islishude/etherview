@@ -31,6 +31,7 @@ const (
 	CapabilityHistoricalData  = "historical_blocks"
 	CapabilityHistoricalState = "historical_state"
 	CapabilityDebugTrace      = "debug_trace"
+	CapabilityStateDiff       = "state_diff"
 	CapabilityParityTrace     = "trace_module"
 	CapabilityTxPool          = "txpool_module"
 )
@@ -104,8 +105,9 @@ type ChainIdentity struct {
 }
 
 type ProbeOptions struct {
-	Expected   *ChainIdentity
-	StartBlock uint64
+	Trace, StateDiff bool
+	Expected         *ChainIdentity
+	StartBlock       uint64
 }
 
 type IdentityMismatchError struct {
@@ -169,11 +171,16 @@ func ProbeEndpoint(ctx context.Context, endpoint *Endpoint, options ProbeOptions
 	if endpoint.Supports(PurposeState) {
 		probeHistoricalState(ctx, endpoint, options.StartBlock, &report)
 	}
-	if endpoint.Supports(PurposeTrace) || endpoint.Supports(PurposeMempool) {
+	if endpoint.Supports(PurposeTrace) && options.Trace || endpoint.Supports(PurposeMempool) {
 		probeModules(ctx, endpoint, &report)
 	}
 	if endpoint.Supports(PurposeTrace) {
-		probeDebugTraceBlockByHash(ctx, endpoint, &report)
+		if options.Trace {
+			probeDebugTraceBlockByHash(ctx, endpoint, &report)
+		}
+		if options.StateDiff {
+			report.Methods[CapabilityStateDiff] = probeStateDiff(ctx, endpoint, max(1, options.StartBlock))
+		}
 	}
 	return report, nil
 }
@@ -304,6 +311,44 @@ func probeDebugTraceBlockByHash(ctx context.Context, endpoint *Endpoint, report 
 		report.Methods[CapabilityDebugTrace] = AvailabilityUnknown
 		report.Warnings = append(report.Warnings, "debug_traceBlockByHash probe failed")
 	}
+}
+
+func PrestateOptions(diff bool) map[string]any {
+	return map[string]any{"tracer": "prestateTracer", "tracerConfig": map[string]any{"diffMode": diff}}
+}
+
+// A module listing or an empty block cannot establish support for diff mode.
+// Probe the first requested non-genesis block by hash. A missing historical
+// sample leaves per-block acquisition enabled for more recent blocks.
+func probeStateDiff(ctx context.Context, endpoint *Endpoint, height uint64) Availability {
+	var header *types.Header
+	if err := endpoint.CallContext(ctx, &header, "eth_getBlockByNumber", hexutil.EncodeUint64(height), false); err != nil ||
+		header == nil || header.Number == nil || !header.Number.IsUint64() || header.Number.Uint64() != height {
+		return AvailabilityUnknown
+	}
+	var results []struct {
+		Result struct {
+			Pre  map[string]json.RawMessage
+			Post map[string]json.RawMessage
+		}
+		Error string
+	}
+	err := endpoint.CallContext(ctx, &results, "debug_traceBlockByHash", header.Hash(), PrestateOptions(true))
+	if rpcErr, ok := errors.AsType[rpc.Error](err); ok && (rpcErr.ErrorCode() == -32602 || IsMethodNotFound(err)) {
+		return AvailabilityUnavailable
+	}
+	if err != nil || len(results) == 0 {
+		return AvailabilityUnknown
+	}
+	for _, item := range results {
+		if item.Error != "" {
+			return AvailabilityUnknown
+		}
+		if item.Result.Pre == nil || item.Result.Post == nil {
+			return AvailabilityUnavailable
+		}
+	}
+	return AvailabilityAvailable
 }
 
 func NormalizeChainID(value string) (string, error) {

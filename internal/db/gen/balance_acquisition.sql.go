@@ -74,7 +74,48 @@ func (q *Queries) BalanceDemandLock(ctx context.Context, chain string) error {
 	return err
 }
 
-const balanceDemandSubmit = `-- name: BalanceDemandSubmit :execrows
+const balanceDemandStatus = `-- name: BalanceDemandStatus :one
+SELECT EXISTS (
+    SELECT 1 FROM canonical_blocks
+    WHERE chain_id=$1::numeric AND number=$2::numeric
+      AND block_hash=$3::bytea
+) AS canonical, EXISTS (
+    SELECT 1 FROM native_balance_conflicts
+    WHERE chain_id=$1::numeric AND block_number=$2::numeric
+      AND block_hash=$3::bytea AND disputed_addresses && $4::bytea[]
+) AS disputed, EXISTS (
+    SELECT 1 FROM balance_acquisitions WHERE id=$5
+) AS pending
+`
+
+type BalanceDemandStatusParams struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	Addresses   [][]byte       `db:"addresses" json:"addresses"`
+	ID          int64          `db:"id" json:"id"`
+}
+
+type BalanceDemandStatusRow struct {
+	Canonical bool `db:"canonical" json:"canonical"`
+	Disputed  bool `db:"disputed" json:"disputed"`
+	Pending   bool `db:"pending" json:"pending"`
+}
+
+func (q *Queries) BalanceDemandStatus(ctx context.Context, arg BalanceDemandStatusParams) (BalanceDemandStatusRow, error) {
+	row := q.db.QueryRow(ctx, balanceDemandStatus,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.Addresses,
+		arg.ID,
+	)
+	var i BalanceDemandStatusRow
+	err := row.Scan(&i.Canonical, &i.Disputed, &i.Pending)
+	return i, err
+}
+
+const balanceDemandSubmit = `-- name: BalanceDemandSubmit :one
 INSERT INTO balance_acquisitions (chain_id,block_number,block_hash,addresses,expires_at)
 SELECT $1::numeric, $2::numeric, $3::bytea,
        $4::bytea, now()+interval '2 minutes'
@@ -83,6 +124,7 @@ WHERE (SELECT count(*) FROM balance_acquisitions WHERE chain_id=$1::numeric) < 1
        AND block_hash=$3 AND batch_digest=sha256($4::bytea))
 ON CONFLICT (chain_id,block_hash,batch_digest) DO UPDATE SET expires_at=balance_acquisitions.expires_at
 WHERE balance_acquisitions.addresses=EXCLUDED.addresses AND balance_acquisitions.block_number=EXCLUDED.block_number
+RETURNING id
 `
 
 type BalanceDemandSubmitParams struct {
@@ -93,14 +135,13 @@ type BalanceDemandSubmitParams struct {
 }
 
 func (q *Queries) BalanceDemandSubmit(ctx context.Context, arg BalanceDemandSubmitParams) (int64, error) {
-	result, err := q.db.Exec(ctx, balanceDemandSubmit,
+	row := q.db.QueryRow(ctx, balanceDemandSubmit,
 		arg.ChainID,
 		arg.BlockNumber,
 		arg.BlockHash,
 		arg.Addresses,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }

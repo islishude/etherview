@@ -28,6 +28,7 @@ availability does not gate core readiness.
 
 ## References
 
+- [Native Balance Index V2](../architecture/native-balances.md)
 - [Architecture](../architecture/overview.md)
 - [Proxy deployment review template](../reviews/proxy-detection-deployment-review-template.md)
 - [Testing](../testing.md)
@@ -66,8 +67,78 @@ availability does not gate core readiness.
 | P30-T156 | done   | P30-T10, P30-T153                                             | Compact verification inputs, durable admission budgets, lightweight status and bounded input retention                                                                                                                  | Input boundaries, multi-replica quotas, retention, compiler and all/split acceptance                                                                                    |
 | P30-T158 | todo   | P20-T35, P40-T36, P50-T90                                     | DeFi production all/split parity and independent deployed-protocol reconciliation                                                                                                                                       | Pinned real-contract runtime fixtures and separate live coverage evidence                                                                                               |
 | P30-T159 | done   | P20-T35, P40-T36, P50-T90                                     | Custom-chain DeFi manifest examples and six-protocol Preview demonstration assets                                                                                                                                       | Deterministic genesis identities, resumable CLI and split/all browser acceptance; local demonstrations only                                                             |
+| P30-T160 | done   | P40-T37, P30-T37                                              | M6 Balance coverage, operational metrics and missing-only reindex                                                                                                                                                       | F01–F10 including bounded recovery                                                                                                                                      |
+| P30-T161 | done   | P30-T160, P30-T157                                            | M7 Offline balance acceptance in both production layouts                                                                                                                                                                | Independent per-address references, outages and Mainnet samples                                                                                                         |
 
 ## Acceptance
+
+### Balance operations
+
+**M6 / P30-T160.** Implement the [coverage and recovery contract](../architecture/native-balances.md#coverage-and-recovery)
+alongside P40-T37. Accept it after M5. Derive status on one canonical snapshot. Update OpenAPI and
+generated clients, `internal/observability` metrics and the operational guide.
+Carry `--only-missing` from `internal/app/backend.go` through Admin Store,
+`repair_requests`, `internal/maintenance` validation, claim and range execution.
+Preserve the existing `--from`, `--to`, mandatory `--reason` and explicit
+`--allow-finalized` rules. Document refresh, recovery of failed inputs,
+quarantine and audited repair in the [runbook](../operations/chain-data.md)
+when delivered. Verify CLI, worker restart and API behavior together.
+
+- [x] F01 With complete Genesis and gap-free coverage, continuous height equals canonical tip. Test Genesis-only and missing-Genesis boundaries too.
+- [x] F02 Create disjoint gaps and check highest height, first gap and range count separately.
+- [x] F03 Fill a middle gap and verify automatic continuous-height advancement.
+- [x] F04 Persist and resume a missing-only request. Schedule only uncovered canonical blocks, without implicit terminal State Diff reindex.
+- [x] F05 Duplicate repair submissions coalesce without duplicate effective work, lease theft or quarantine bypass.
+- [x] F06 Successful State Diff republication wakes waiting or unavailable balance work. No perpetual scanner is required.
+- [x] F07 Reject the flag for other stages and operations at admission and execution. Retain finalized-range checks.
+- [x] F08 Report the latest failed refresh and the earlier serving generation separately while users can still query.
+- [x] F09 Loss of balance coverage leaves Core readiness unchanged.
+- [x] F10 Verify all six metric types, units and collection boundaries against actual outcomes. Check label cardinality and redaction in metrics and logs.
+
+### Offline balance acceptance
+
+**M7 / P30-T161.** Run the same production image as `serve --roles=all` and
+as split roles on equivalent fresh data. Extend `e2e/previewmetadata/amsterdam_test.go`
+and production runtime fixtures. Preserve real Reth raw/JSON authentication
+and exact balance parity. Require explicit effective source and matching
+observation generation so a saved RPC row cannot satisfy a BAL assertion.
+
+1. Before cutting off RPC, save an independent reference fixture from exact
+   block-hash reads with a separate client. Record chain and Genesis hash,
+   client/image versions, ordered canonical heights and hashes, address set,
+   expected Wei strings and sampling method. Never ask the tested API to
+   populate the oracle or pre-seed its RPC baselines.
+2. Exercise allocated and unseen accounts, transfers, internal calls, failed
+   transactions and gas, intra-block reversals, zero balances, withdrawals,
+   empty blocks, reorg and reattach. Build from Genesis through a State Diff
+   range, a BAL range, a forced missing/pruned BAL range with real State Diff,
+   and restored BAL availability. Check actual source identities and full
+   coverage. Record controlled pruning separately from natural retention.
+3. Isolate every execution RPC endpoint while keeping API and PostgreSQL
+   available. Use cold readers and previously unqueried addresses. Query
+   every fixture block by both selectors. Count attempted network calls
+   as well as successful calls, and compare relevant input and observation
+   state before and after. Include a deliberate gap and a detached branch
+   as negative controls, separately from the full-coverage run.
+4. Exercise ordinary refresh during concurrent reads, including loss of both
+   new sources. Check coverage and values across the whole refresh window.
+   Save a per-layout report with denominators, mismatches, call counters,
+   write deltas and source distribution. Record test commands, artifact paths
+   and unresolved limits in Evidence before marking the task done.
+
+- [x] Each layout covers 100% of the canonical test range with the expected source transitions.
+- [x] Both selectors match 100% of independent reference balances, including previously unseen addresses, with zero erroneous answers.
+- [x] Offline history causes zero execution RPC attempts, zero acquisition submissions and zero balance writes.
+- [x] No raw BAL persists, no orphan value is served and ordinary refresh causes zero interruptions to valid coverage.
+- [x] Keep separate independent Mainnet samples for PoW with uncles, DAO Fork, Merge and Shanghai. Record network identity, exact blocks and outcomes. Samples cannot establish full Mainnet backfill or clear P70.
+
+Run focused regressions first, then `make check`, `make test-integration`,
+`make test-integration-race`, `make test-schema-e2e`, `make test-runtime-e2e`
+and `make test-preview-metadata`, plus each affected overlay under the
+[production testing rules](../testing/runtime.md). Keep missing external
+evidence open. Existing V1 parity results do not satisfy M7.
+
+### Previously accepted runtime work
 
 - [x] Primary Preview uses pinned Reth/Lighthouse PoS with header-gated BAL;
       native balances, contracts, safe Bundler validation, payments and role
@@ -132,6 +203,114 @@ of P30-T138; its completed local acceptance does not establish writer IAM enforc
 P70 release gates remain independent.
 
 ## Evidence
+
+### Balance operations and offline reference tests, 2026-12-17
+
+**P30-T160 / M6.** Reopened and verified F01 and F04–F06. Reproduce F01–F10 with the PostgreSQL normal and race
+[commands in P20](P20-enrichment.md#native-balances-2026-12-17)
+and `go test -race ./internal/app ./internal/adminstore ./internal/maintenance ./internal/observability ./internal/httpapi`.
+
+- F01–F03, F09. `TestHistoricalNativeBalanceOfflineProofs` compared status
+  with actual historical responses. It covered missing and invalid Genesis,
+  Genesis alone and gaps at 2 and 4 with highest indexed block 3 and first
+  gap 2. The continuous height and gap count moved from 1/2 to 4/0 after
+  repair, then 2/1 on withdrawal. Core stayed ready. A block-zero conflict
+  cleared continuous coverage and the indexed-through metric without
+  creating a height-one gap. Unaffected addresses were still readable.
+- F04–F05, F07. `TestCLIMissingNativeBalanceReindexSurvivesRestart` and
+  `TestCLIReindexRequiresAuditedFinalizedOverride` exercised persisted scope,
+  stage validation and finalized-range approval. `TestNativeBalanceAuditedCorrection`
+  and `TestNativeBalanceSummaryAndCoreRepairRespectQuarantine` reconstructed
+  maintenance executors, protected active leases and kept a repeated request,
+  missing-only repair and same-hash Core rebuild from granting a new repair.
+  Explicit requests first seen while queued or leased could not authorize
+  a subsequent dispute on restart. A fresh request could repair it.
+- F06, F08. `TestNativeBalanceStateDiffReacquisition` and
+  `TestStateDiffStageCompletePrestatePublishesNativeTransferProjection`
+  recovered from invalid primary and supplemental inputs with new acquisition
+  generations. `TestNativeBalanceRecoveryAfterMissingDiff` and
+  `TestNativeBalanceFencedRefresh` checked automatic wake-up, failed attempts
+  and the distinct earlier serving generation.
+  `TestNativeBalanceCorrectedWithdrawalDiff` expired the failure TTL on
+  exhausted inputs. Neither exact failure nor withdrawal overflow retried
+  against the same Diff. A new publication before or after failure recovered
+  3,000,000,007 Wei without an operator balance replay. The production CLI exercised
+  refresh failure during continuous historical reads in both layouts.
+  `TestNativeBalanceCorrectedDiff` rejected a discontinuous 1→2, 3→4
+  sequence without retrying the same publication. Correcting only State
+  Diff to 1→2, 2→4 woke balance generation 2 and published 4 Wei.
+  `TestProductionTraceAndStateDiffModes` recovered a capability outage
+  in both layouts through provider restoration, restart and upstream CLI
+  reindex. The runbook query was executed against PostgreSQL 19 at height
+  1 before and after a reorg. It returned one canonical row for a serving
+  job, a dispute without a job and the same dispute after enqueue. The
+  orphaned job at the same height never appeared.
+- F10. `TestNativeBalanceSyncConflictCount` measured one committed event for
+  a batch with new disputes and none for a duplicate. The original waiter
+  and later reads reported conflict. `TestNativeBalanceWaiterConflict`
+  forced a competing cache fill before Sync returned the conflicting value. The history, publication and snapshot
+  tests compared all six metric types and observed outcomes, including
+  retained gauges. Unit tests cover bounded labels and redacted logs.
+
+**P30-T161 / M7.** Rebuilt the production image with
+`make IMAGE=etherview:nb287-r2 docker-build docker-image-check`. Reused this
+image for all production gates. The command
+`make -o docker-build IMAGE=etherview:nb287-r2 test-preview-metadata`
+passed `TestPreviewBalanceHistory` and the Lighthouse/Kubo Preview smoke.
+The [offline comparison](../reviews/native-balance-offline.json) retains
+the production image digest, chain 48815, Genesis and all canonical hashes,
+addresses, expected and actual decimal Wei amounts, sources and counters.
+Each layout used its own fresh database and Reth v2.12.1-749867f node.
+The two independent `eth_getBalance` reference captures agreed on all
+48 (hash, address) pairs. Both required canonical hashes.
+
+| Layout    | Heights | BAL / State Diff / protocol only | Offline matches | Replacement / failed refresh reads | Execution RPC attempts | Committed writes |
+| --------- | ------- | -------------------------------- | --------------- | ---------------------------------- | ---------------------- | ---------------- |
+| Split     | 0–7     | 3 / 2 / 2                        | 96/96           | 64 / 32                            | 0                      | 0                |
+| All roles | 0–7     | 3 / 2 / 2                        | 96/96           | 40 / 48                            | 0                      | 0                |
+
+Across 192 selector requests the offline mismatch count was zero. All
+184 additional reads during successful and failed refreshes remained
+available. The image digest in both oracle files matched the local
+production image. The retained report reproduces all four answers
+per height and address, covering both selectors in each layout.
+
+At 1 and 4 an internal transfer and return changed a contract balance
+from 17 to 0 and back to 17 Wei. A reverted transaction consumed gas.
+Blocks 2 and 3 isolated withdrawal-only and empty cases. BAL activated at 4.
+Block 5 detached and reattached with generation 1 replaced by 2. A controlled
+null BAL at 6 used real State Diff. BAL returned at 7 with Trace and State
+Diff disabled. The raw-body scan found no stored BAL. A deliberate Core
+gap returned HTTP 503 `balance_coverage_incomplete` before repair.
+
+Each serving process restarted after refresh. Split stopped Sync. All roles
+paused the background head poll. The proxy blocked and counted all methods
+during the offline sweep. Each of eight heights had six addresses and both
+selectors, including a funded address and an unseen address reserved for the
+offline API. The orphan hash returned 404. In both layouts the before/after
+counts for observations, exact acquisitions, BAL acquisitions and sampled
+account inputs stayed at `15/0/0/0`. The database write monitor also covered
+retirements. No request submitted work. The target emits
+`{distributed,monolith}-balance-{oracle,responses,offline}.json` in its
+diagnostics. The linked comparison groups those six reports by block.
+
+`make -o docker-build IMAGE=etherview:nb287-r2 test-runtime-e2e` passed with both
+Anvil layouts, the Trace and State Diff matrix and both x402 layouts.
+`TestProductionComposeRuntimeE2E` compared both selectors with execution
+paused, rejected the detached hash and recovered after database and process
+restarts. Reth separately covered Genesis allocation and absence.
+
+**Limits.** The [Mainnet samples](../reviews/native-balance-mainnet-samples.md)
+cover PoW blocks 1005 and 1010, DAO Fork 1920000, Merge and Shanghai.
+The [independent rerun](../reviews/native-balance-mainnet-samples.md#independent-acceptance-rerun)
+verified 10 canonical hashes, two uncles, 250 exact balances and ordered
+traces for 536 transactions through the public dRPC endpoint. The samples
+do not establish continuous Mainnet coverage or clear P70. The Reth fixture
+models BAL loss with a controlled response. Natural retention expiry was
+not measured. A changed-address index cannot resolve independent RPC
+disagreement at Genesis or a disputed omission with no independent evidence.
+The [recovery procedure](../operations/chain-data.md) keeps those disputes
+quarantined.
 
 P30-T159 completed locally on 2026-11-14 in the ARM64/Docker Desktop worktree
 based on `09623327`, using Reth v2.11.0 and Lighthouse v8.3.2. The complete tool

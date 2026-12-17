@@ -11,6 +11,63 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const enrichAtomicPublishResult = `-- name: EnrichAtomicPublishResult :execrows
+UPDATE durable_jobs
+SET status = CASE WHEN $1::jsonb->>'state'='complete' THEN 'succeeded' ELSE 'failed' END,
+    result = $1::jsonb,
+    last_error = $1::jsonb->>'error',
+    completed_generation = $2,
+    leased_by = NULL,
+    lease_token = NULL,
+    lease_expires_at = NULL,
+    leased_generation = NULL,
+    updated_at = clock_timestamp()
+WHERE id = $3
+  AND kind = 'enrichment'
+  AND chain_id = $4::numeric
+  AND stage = $5
+  AND stage_version = $6
+  AND payload->>'block_hash' = $7
+  AND payload->>'block_number' = $8
+  AND status = 'leased'
+  AND lease_token = $9
+  AND lease_expires_at > clock_timestamp()
+  AND claimed_generation = $2
+  AND leased_generation = $2
+  AND requested_generation = $2
+  AND completed_generation < $2
+`
+
+type EnrichAtomicPublishResultParams struct {
+	Result              []byte         `db:"result" json:"result"`
+	CompletedGeneration int64          `db:"completed_generation" json:"completed_generation"`
+	ID                  int64          `db:"id" json:"id"`
+	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Stage               string         `db:"stage" json:"stage"`
+	StageVersion        int32          `db:"stage_version" json:"stage_version"`
+	Payload             []byte         `db:"payload" json:"payload"`
+	Payload2            []byte         `db:"payload_2" json:"payload_2"`
+	LeaseToken          *string        `db:"lease_token" json:"lease_token"`
+}
+
+func (q *Queries) EnrichAtomicPublishResult(ctx context.Context, arg EnrichAtomicPublishResultParams) (int64, error) {
+	result, err := q.db.Exec(ctx, enrichAtomicPublishResult,
+		arg.Result,
+		arg.CompletedGeneration,
+		arg.ID,
+		arg.ChainID,
+		arg.Stage,
+		arg.StageVersion,
+		arg.Payload,
+		arg.Payload2,
+		arg.LeaseToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const enrichLegacyAtomicConsumePendingReplay = `-- name: EnrichLegacyAtomicConsumePendingReplay :execrows
 UPDATE durable_jobs
 SET status = 'queued',
@@ -53,63 +110,6 @@ type EnrichLegacyAtomicConsumePendingReplayParams struct {
 
 func (q *Queries) EnrichLegacyAtomicConsumePendingReplay(ctx context.Context, arg EnrichLegacyAtomicConsumePendingReplayParams) (int64, error) {
 	result, err := q.db.Exec(ctx, enrichLegacyAtomicConsumePendingReplay,
-		arg.CompletedGeneration,
-		arg.ID,
-		arg.ChainID,
-		arg.Stage,
-		arg.StageVersion,
-		arg.Payload,
-		arg.Payload2,
-		arg.LeaseToken,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const enrichLegacyAtomicPublishSuccess = `-- name: EnrichLegacyAtomicPublishSuccess :execrows
-UPDATE durable_jobs
-SET status = 'succeeded',
-    result = $1::jsonb,
-    last_error = NULL,
-    completed_generation = $2,
-    leased_by = NULL,
-    lease_token = NULL,
-    lease_expires_at = NULL,
-    leased_generation = NULL,
-    updated_at = clock_timestamp()
-WHERE id = $3
-  AND kind = 'enrichment'
-  AND chain_id = $4::numeric
-  AND stage = $5
-  AND stage_version = $6
-  AND payload->>'block_hash' = $7
-  AND payload->>'block_number' = $8
-  AND status = 'leased'
-  AND lease_token = $9
-  AND lease_expires_at > clock_timestamp()
-  AND claimed_generation = $2
-  AND leased_generation = $2
-  AND requested_generation = $2
-  AND completed_generation < $2
-`
-
-type EnrichLegacyAtomicPublishSuccessParams struct {
-	Result              []byte         `db:"result" json:"result"`
-	CompletedGeneration int64          `db:"completed_generation" json:"completed_generation"`
-	ID                  int64          `db:"id" json:"id"`
-	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Stage               string         `db:"stage" json:"stage"`
-	StageVersion        int32          `db:"stage_version" json:"stage_version"`
-	Payload             []byte         `db:"payload" json:"payload"`
-	Payload2            []byte         `db:"payload_2" json:"payload_2"`
-	LeaseToken          *string        `db:"lease_token" json:"lease_token"`
-}
-
-func (q *Queries) EnrichLegacyAtomicPublishSuccess(ctx context.Context, arg EnrichLegacyAtomicPublishSuccessParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enrichLegacyAtomicPublishSuccess,
-		arg.Result,
 		arg.CompletedGeneration,
 		arg.ID,
 		arg.ChainID,
@@ -1179,7 +1179,7 @@ type EnrichLegacyInsertReplayRequestParams struct {
 	JobID               int64  `db:"job_id" json:"job_id"`
 	SourceKind          string `db:"source_kind" json:"source_kind"`
 	SourceKey           string `db:"source_key" json:"source_key"`
-	RequestedGeneration int64  `db:"requested_generation" json:"requested_generation"`
+	RequestedGeneration *int64 `db:"requested_generation" json:"requested_generation"`
 }
 
 func (q *Queries) EnrichLegacyInsertReplayRequest(ctx context.Context, arg EnrichLegacyInsertReplayRequestParams) (int64, error) {
@@ -1759,7 +1759,7 @@ func (q *Queries) EnrichLegacyRequestReplayJob(ctx context.Context, iD int64, re
 	return result.RowsAffected(), nil
 }
 
-const enrichLegacyRequeueJob = `-- name: EnrichLegacyRequeueJob :execrows
+const enrichLegacyRequeueJob = `-- name: EnrichLegacyRequeueJob :one
 UPDATE durable_jobs
 SET status = 'queued',
     attempts = 0,
@@ -1779,6 +1779,7 @@ WHERE id = $1
   AND stage_version = $4
   AND idempotency_key = $5
   AND status IN ('succeeded', 'failed')
+RETURNING requested_generation
 `
 
 type EnrichLegacyRequeueJobParams struct {
@@ -1790,17 +1791,16 @@ type EnrichLegacyRequeueJobParams struct {
 }
 
 func (q *Queries) EnrichLegacyRequeueJob(ctx context.Context, arg EnrichLegacyRequeueJobParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enrichLegacyRequeueJob,
+	row := q.db.QueryRow(ctx, enrichLegacyRequeueJob,
 		arg.ID,
 		arg.ChainID,
 		arg.Stage,
 		arg.StageVersion,
 		arg.IdempotencyKey,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var requested_generation int64
+	err := row.Scan(&requested_generation)
+	return requested_generation, err
 }
 
 const enrichLegacyRetryJob = `-- name: EnrichLegacyRetryJob :one
@@ -1919,25 +1919,11 @@ SELECT id
 FROM durable_jobs
 WHERE chain_id = $1::numeric
   AND kind = 'enrichment'
-  AND payload->>'block_hash' = $2
-  AND stage = $3
-  AND stage_version = $4
+  AND idempotency_key = $2
 `
 
-type EnrichLegacySelectDependentReplayTargetIDParams struct {
-	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Payload      []byte         `db:"payload" json:"payload"`
-	Stage        string         `db:"stage" json:"stage"`
-	StageVersion int32          `db:"stage_version" json:"stage_version"`
-}
-
-func (q *Queries) EnrichLegacySelectDependentReplayTargetID(ctx context.Context, arg EnrichLegacySelectDependentReplayTargetIDParams) (int64, error) {
-	row := q.db.QueryRow(ctx, enrichLegacySelectDependentReplayTargetID,
-		arg.ChainID,
-		arg.Payload,
-		arg.Stage,
-		arg.StageVersion,
-	)
+func (q *Queries) EnrichLegacySelectDependentReplayTargetID(ctx context.Context, chainID pgtype.Numeric, idempotencyKey string) (int64, error) {
+	row := q.db.QueryRow(ctx, enrichLegacySelectDependentReplayTargetID, chainID, idempotencyKey)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -1981,7 +1967,7 @@ SELECT id, chain_id::text, stage, stage_version, attempts, max_attempts, payload
        requested_generation, status
 FROM durable_jobs
 WHERE id = $1
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type EnrichLegacySelectReplayTargetByIDRow struct {
@@ -1996,6 +1982,8 @@ type EnrichLegacySelectReplayTargetByIDRow struct {
 	Status              string `db:"status" json:"status"`
 }
 
+// Replay never changes the durable identity. A late exact read can already
+// own the canonical mapping when its quarantine FK needs KEY SHARE here.
 func (q *Queries) EnrichLegacySelectReplayTargetByID(ctx context.Context, id int64) (EnrichLegacySelectReplayTargetByIDRow, error) {
 	row := q.db.QueryRow(ctx, enrichLegacySelectReplayTargetByID, id)
 	var i EnrichLegacySelectReplayTargetByIDRow
@@ -2049,7 +2037,8 @@ func (q *Queries) EnrichLegacySelectStageJournalPublications(ctx context.Context
 }
 
 const enrichLegacySelectStageResultPublication = `-- name: EnrichLegacySelectStageResultPublication :one
-SELECT durable_job_id, job_generation
+SELECT durable_job_id, job_generation,
+       COALESCE(details->>'execution_resolutions' <> '0', false)::boolean AS has_executions
 FROM block_stage_results
 WHERE chain_id = $1::numeric
   AND block_hash = $2
@@ -2068,6 +2057,7 @@ type EnrichLegacySelectStageResultPublicationParams struct {
 type EnrichLegacySelectStageResultPublicationRow struct {
 	DurableJobID  *int64 `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration *int64 `db:"job_generation" json:"job_generation"`
+	HasExecutions bool   `db:"has_executions" json:"has_executions"`
 }
 
 func (q *Queries) EnrichLegacySelectStageResultPublication(ctx context.Context, arg EnrichLegacySelectStageResultPublicationParams) (EnrichLegacySelectStageResultPublicationRow, error) {
@@ -2078,7 +2068,7 @@ func (q *Queries) EnrichLegacySelectStageResultPublication(ctx context.Context, 
 		arg.StageVersion,
 	)
 	var i EnrichLegacySelectStageResultPublicationRow
-	err := row.Scan(&i.DurableJobID, &i.JobGeneration)
+	err := row.Scan(&i.DurableJobID, &i.JobGeneration, &i.HasExecutions)
 	return i, err
 }
 

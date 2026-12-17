@@ -93,6 +93,11 @@ func (f *BALFetcher) Fetch(ctx context.Context, block *types.Block) (BALResult, 
 				continue
 			}
 			if err != nil {
+				// A broken RPC envelope or over-budget response is invalid
+				// evidence, even when another source can supply the balances.
+				if errors.Is(err, ErrInvalidResponse) || errors.Is(err, ErrResponseTooLarge) {
+					return BALResult{}, ErrBALInvalid
+				}
 				f.Pool.ReportFailure(name)
 				transportFailed = true
 				break
@@ -115,8 +120,7 @@ func (f *BALFetcher) Fetch(ctx context.Context, block *types.Block) (BALResult, 
 	return BALResult{}, ErrBALUnavailable
 }
 
-// DecodeBAL is also used for retained bodies during replay. A matching hash
-// authenticates the entire BAL, not only its balance projection.
+// DecodeBAL authenticates the entire BAL before Sync projects its balances.
 func DecodeBAL(raw json.RawMessage, method string, block *types.Block) (BALResult, error) {
 	if block == nil {
 		return BALResult{}, ErrBALInvalid

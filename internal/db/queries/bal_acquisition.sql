@@ -1,11 +1,25 @@
 -- name: BALDemandSubmit :one
-INSERT INTO bal_acquisitions(chain_id,block_number,block_hash,generation)
-VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(generation)::bigint)
+INSERT INTO bal_acquisitions AS b(chain_id,block_number,block_hash,generation)
+SELECT sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash)::bytea,sqlc.arg(generation)::bigint
+FROM durable_jobs owner
+WHERE owner.id=sqlc.arg(job_id)::bigint AND owner.chain_id=sqlc.arg(chain_id)
+  AND owner.kind='enrichment' AND owner.stage='native_balance' AND owner.stage_version=2
+  AND owner.payload->>'block_hash'='0x'||encode(sqlc.arg(block_hash)::bytea,'hex')
+  AND owner.payload->>'block_number'=sqlc.arg(block_number)::numeric::text
+  AND owner.status='leased' AND owner.leased_generation=sqlc.arg(generation)
+  AND owner.requested_generation=owner.leased_generation
+  AND owner.lease_token=sqlc.arg(token)::text AND owner.lease_expires_at>clock_timestamp()
+FOR SHARE OF owner
 ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET
-    code=CASE WHEN (bal_acquisitions.code IN ('invalid','unavailable') AND EXCLUDED.generation>bal_acquisitions.generation) OR (bal_acquisitions.code='ready' AND NOT EXISTS (SELECT 1 FROM native_balance_blocks n WHERE n.chain_id=EXCLUDED.chain_id AND n.block_number=EXCLUDED.block_number AND n.block_hash=EXCLUDED.block_hash)) THEN 'pending' ELSE bal_acquisitions.code END,
-    attempts=CASE WHEN (bal_acquisitions.code IN ('invalid','unavailable') AND EXCLUDED.generation>bal_acquisitions.generation) OR (bal_acquisitions.code='ready' AND NOT EXISTS (SELECT 1 FROM native_balance_blocks n WHERE n.chain_id=EXCLUDED.chain_id AND n.block_number=EXCLUDED.block_number AND n.block_hash=EXCLUDED.block_hash)) THEN 0 ELSE bal_acquisitions.attempts END,
-    generation=GREATEST(bal_acquisitions.generation,EXCLUDED.generation)
-RETURNING code;
+    code=CASE WHEN EXCLUDED.generation>b.generation THEN 'pending' ELSE b.code END,
+    observations=CASE WHEN EXCLUDED.generation=b.generation THEN b.observations END,
+    attempts=CASE WHEN EXCLUDED.generation>b.generation THEN 0 ELSE b.attempts END,
+    endpoint=CASE WHEN EXCLUDED.generation>b.generation THEN '' ELSE b.endpoint END,
+    claim_token=CASE WHEN EXCLUDED.generation=b.generation THEN b.claim_token END,
+    lease_until=CASE WHEN EXCLUDED.generation>b.generation THEN '-infinity' ELSE b.lease_until END,
+    generation=EXCLUDED.generation
+WHERE b.generation<=EXCLUDED.generation
+RETURNING code,observations;
 
 -- name: BALDemandClaim :one
 WITH candidate AS (
@@ -13,17 +27,12 @@ WITH candidate AS (
   WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.code='pending' AND b.lease_until<=clock_timestamp()
   ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-UPDATE bal_acquisitions b SET attempts=b.attempts+1,lease_until=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
+-- Core refresh can recreate the same generation and attempt at this hash.
+UPDATE bal_acquisitions b SET claim_token=gen_random_uuid(),attempts=b.attempts+1,lease_until=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
 FROM candidate c WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.block_number=c.block_number AND b.block_hash=c.block_hash
-RETURNING b.block_number,b.block_hash,b.attempts,b.generation;
+RETURNING b.block_number,b.block_hash,b.attempts,b.generation,b.claim_token;
 
 -- name: BALDemandFinish :execrows
-UPDATE bal_acquisitions SET code=sqlc.arg(code),endpoint=sqlc.arg(endpoint),lease_until='-infinity'
+UPDATE bal_acquisitions SET claim_token=NULL,observations=sqlc.narg(observations),code=sqlc.arg(code),endpoint=sqlc.arg(endpoint),lease_until='-infinity'
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)
-  AND code='pending' AND attempts=sqlc.arg(attempts) AND generation=sqlc.arg(generation) AND lease_until>clock_timestamp();
-
--- name: BALStoreAcquiredBody :execrows
-INSERT INTO native_balance_blocks(chain_id,block_number,block_hash,method,raw,canonical)
-VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(method),sqlc.arg(raw)::jsonb,false)
-ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET raw=native_balance_blocks.raw
-WHERE native_balance_blocks.raw=EXCLUDED.raw AND native_balance_blocks.method=EXCLUDED.method;
+  AND code='pending' AND claim_token=sqlc.arg(claim_token) AND attempts=sqlc.arg(attempts) AND generation=sqlc.arg(generation) AND lease_until>clock_timestamp();

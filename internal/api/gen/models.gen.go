@@ -5533,11 +5533,12 @@ type CompilerCatalogResponse struct {
 
 // Completeness defines model for Completeness.
 type Completeness struct {
-	Core           StageState `json:"core"`
-	Metadata       StageState `json:"metadata"`
-	State          StageState `json:"state"`
-	Trace          StageState `json:"trace"`
-	UserOperations StageState `json:"user_operations"`
+	Core           StageState  `json:"core"`
+	Metadata       StageState  `json:"metadata"`
+	State          StageState  `json:"state"`
+	StateDiff      *StageState `json:"state_diff,omitempty"`
+	Trace          StageState  `json:"trace"`
+	UserOperations StageState  `json:"user_operations"`
 }
 
 // ConsensusCheckpoint defines model for ConsensusCheckpoint.
@@ -6190,6 +6191,30 @@ type GenesisAccountListResponse struct {
 // Hash A 32-byte hash; responses use normalized lowercase hexadecimal.
 type Hash = string
 
+// HistoricalBalance defines model for HistoricalBalance.
+type HistoricalBalance struct {
+	// Address A 20-byte address; responses use the EIP-55 checksum form.
+	Address Address `json:"address"`
+
+	// Balance A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Balance Quantity `json:"balance"`
+
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber Quantity `json:"block_number"`
+
+	// ChainId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	ChainId Quantity `json:"chain_id"`
+}
+
+// HistoricalBalanceResponse defines model for HistoricalBalanceResponse.
+type HistoricalBalanceResponse struct {
+	Data HistoricalBalance `json:"data"`
+	Meta Meta              `json:"meta"`
+}
+
 // HomeSnapshot defines model for HomeSnapshot.
 type HomeSnapshot struct {
 	Blocks       []Block       `json:"blocks"`
@@ -6561,6 +6586,25 @@ type NameSourceStatusProtocols string
 
 // NameSourceStatusState defines model for NameSourceStatus.State.
 type NameSourceStatusState string
+
+// NativeBalanceCoverage defines model for NativeBalanceCoverage.
+type NativeBalanceCoverage struct {
+	// CoverageComplete Genesis and all ordinary blocks through the local canonical tip are covered.
+	CoverageComplete bool `json:"coverage_complete"`
+
+	// FirstGap First missing ordinary block through the local tip, null without gaps.
+	FirstGap *Quantity `json:"first_gap"`
+
+	// GapRanges A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	GapRanges       Quantity `json:"gap_ranges"`
+	GenesisComplete bool     `json:"genesis_complete"`
+
+	// HighestIndexedBlock Highest covered ordinary block, null before the first publication.
+	HighestIndexedBlock *Quantity `json:"highest_indexed_block"`
+
+	// IndexedThrough Highest contiguous height from authenticated Genesis, null without Genesis.
+	IndexedThrough *Quantity `json:"indexed_through"`
+}
 
 // NativeTransfer defines model for NativeTransfer.
 type NativeTransfer struct {
@@ -7209,8 +7253,9 @@ type Status struct {
 	Lag Quantity `json:"lag"`
 
 	// LatestBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	LatestBlock Quantity            `json:"latest_block"`
-	Names       *[]NameSourceStatus `json:"names,omitempty"`
+	LatestBlock   Quantity              `json:"latest_block"`
+	Names         *[]NameSourceStatus   `json:"names,omitempty"`
+	NativeBalance NativeBalanceCoverage `json:"native_balance"`
 
 	// SafeBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	SafeBlock *Quantity `json:"safe_block,omitempty"`
@@ -8697,6 +8742,13 @@ type VerificationAccepted = VerificationJobResponse
 type ListAddressNamesParams struct {
 	Addresses string        `form:"addresses" json:"addresses"`
 	Snapshot  *OpaqueCursor `form:"snapshot,omitempty" json:"snapshot,omitempty"`
+}
+
+// GetAddressBalanceParams defines parameters for GetAddressBalance.
+type GetAddressBalanceParams struct {
+	// BlockNumber Canonical unsigned decimal uint64 including zero.
+	BlockNumber *Quantity `form:"block_number,omitempty" json:"block_number,omitempty"`
+	BlockHash   *Hash     `form:"block_hash,omitempty" json:"block_hash,omitempty"`
 }
 
 // ListAddressDeFiPositionsParams defines parameters for ListAddressDeFiPositions.

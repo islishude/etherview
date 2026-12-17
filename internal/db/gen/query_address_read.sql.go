@@ -47,7 +47,7 @@ SELECT
     block.base_fee_per_gas_quantity AS block_base_fee_per_gas,
     EXISTS (
 	    SELECT 1
-	    FROM published_block_stage_results AS published_state_diff
+	    FROM current_block_stage_results AS published_state_diff
 	    WHERE published_state_diff.chain_id = inclusion.chain_id
 	      AND published_state_diff.block_number = inclusion.block_number
 	      AND published_state_diff.block_hash = inclusion.block_hash
@@ -98,7 +98,7 @@ LEFT JOIN LATERAL (
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
           AND effective.canonical
           AND EXISTS (
-              SELECT 1 FROM published_block_stage_results AS published_abi
+              SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = effective.chain_id
                 AND published_abi.block_number = effective.block_number
                 AND published_abi.block_hash = effective.block_hash
@@ -119,7 +119,7 @@ LEFT JOIN LATERAL (
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
           AND raw.canonical
           AND NOT EXISTS (
-              SELECT 1 FROM published_block_stage_results AS published_abi
+              SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = raw.chain_id
                 AND published_abi.block_number = raw.block_number
                 AND published_abi.block_hash = raw.block_hash
@@ -129,7 +129,7 @@ LEFT JOIN LATERAL (
           )
           AND EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_state_diff
+              FROM current_block_stage_results AS published_state_diff
               WHERE published_state_diff.chain_id = raw.chain_id
                 AND published_state_diff.block_number = raw.block_number
                 AND published_state_diff.block_hash = raw.block_hash
@@ -154,7 +154,7 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.canonical
  AND EXISTS (
      SELECT 1
-     FROM published_block_stage_results AS published_abi
+     FROM current_block_stage_results AS published_abi
      WHERE published_abi.chain_id = decoding.chain_id
        AND published_abi.block_number = decoding.block_number
        AND published_abi.block_hash = decoding.block_hash
@@ -276,7 +276,7 @@ SELECT
     block.base_fee_per_gas_quantity AS block_base_fee_per_gas,
     EXISTS (
 	    SELECT 1
-	    FROM published_block_stage_results AS published_state_diff
+	    FROM current_block_stage_results AS published_state_diff
 	    WHERE published_state_diff.chain_id = inclusion.chain_id
 	      AND published_state_diff.block_number = inclusion.block_number
 	      AND published_state_diff.block_hash = inclusion.block_hash
@@ -327,7 +327,7 @@ LEFT JOIN LATERAL (
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
           AND effective.canonical
           AND EXISTS (
-              SELECT 1 FROM published_block_stage_results AS published_abi
+              SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = effective.chain_id
                 AND published_abi.block_number = effective.block_number
                 AND published_abi.block_hash = effective.block_hash
@@ -348,7 +348,7 @@ LEFT JOIN LATERAL (
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
           AND raw.canonical
           AND NOT EXISTS (
-              SELECT 1 FROM published_block_stage_results AS published_abi
+              SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = raw.chain_id
                 AND published_abi.block_number = raw.block_number
                 AND published_abi.block_hash = raw.block_hash
@@ -358,7 +358,7 @@ LEFT JOIN LATERAL (
           )
           AND EXISTS (
               SELECT 1
-              FROM published_block_stage_results AS published_state_diff
+              FROM current_block_stage_results AS published_state_diff
               WHERE published_state_diff.chain_id = raw.chain_id
                 AND published_state_diff.block_number = raw.block_number
                 AND published_state_diff.block_hash = raw.block_hash
@@ -383,7 +383,7 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.canonical
  AND EXISTS (
      SELECT 1
-     FROM published_block_stage_results AS published_abi
+     FROM current_block_stage_results AS published_abi
      WHERE published_abi.chain_id = decoding.chain_id
        AND published_abi.block_number = decoding.block_number
        AND published_abi.block_hash = decoding.block_hash

@@ -191,6 +191,31 @@ cloud acceptance milestones.
   This gate remains outside `make check` and does not establish public IPFS
   availability. Image pulls/builds require normal registry/toolchain access.
 
+### Historical ETH balances
+
+The metadata target also runs `TestPreviewBalanceHistory`. Each production
+layout starts with its own empty PostgreSQL database and isolated Reth node.
+The fixture drives Reth through an authenticated loopback Engine API, with
+Amsterdam activated at block four. The ordinary Lighthouse smoke test keeps
+its original Genesis settings. Both layouts must produce identical chain
+identities and reference balances from the same application image.
+
+The fixture reverses a contract balance across transactions, checks failed
+execution and gas, applies grouped withdrawals, mines an empty block and
+switches between competing heads before reattaching the original hash. It
+then simulates BAL pruning with a null result and restores BAL with both
+Trace and State Diff disabled. A deliberate Core gap must reject stale
+balances. Reads continue through successful and failed refreshes.
+
+After saving exact-hash Reth samples the test recreates the API, stops split
+Sync or holds the monolith head poll, and blocks the sole execution endpoint.
+The explorer first queries the fee recipient and a never-used address during
+this offline sweep. Every new RPC attempt fails the test. PostgreSQL triggers
+count committed writes. Reports in each printed diagnostics directory include
+`*-balance-oracle.json`, `*-balance-responses.json` (number then hash for
+each sample), and `*-balance-offline.json`. This controlled fixture does
+not measure natural BAL retention.
+
 ## x402 billing gate
 
 `make test-preview-x402` builds the production image and local helper images,

@@ -42,7 +42,7 @@ paths = [
 description = "Public block access list commitments in Geth and Reth Amsterdam fixtures"
 condition = "AND"
 targetRules = ["generic-api-key"]
-paths = ['''^internal/chainbundle/testdata/amsterdam-block\.json$''', '''^internal/ethrpc/testdata/reth-bal/header\.json$''']
+paths = ['''^internal/chainbundle/testdata/amsterdam-block\.json$''', '''^internal/ethrpc/testdata/reth-bal/header\.json$''', '''^internal/integration/testdata/geth-balance-amsterdam\.json$''']
 regexTarget = "match"
 regexes = ['''^blockAccessListHash"[ \t]*:[ \t]*"0x[0-9a-f]{64}"$''']
 

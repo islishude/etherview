@@ -65,6 +65,19 @@ BEGIN
     END IF;
 
     IF current_job.status = 'succeeded' THEN
+        IF current_job.stage='native_balance' AND current_job.stage_version=2
+           AND exact_result.details->>'outcome'='verified_existing' THEN
+            IF exact_result.state='complete' AND exact_result.details->>'source'='state_diff'
+               AND exact_result.details->>'retained_source'='bal' AND EXISTS (
+                SELECT 1 FROM effective_native_balances p
+                WHERE p.chain_id=current_job.chain_id AND p.block_number=exact_result.block_number
+                  AND p.block_hash=exact_result.block_hash AND p.durable_job_id=current_job.id
+                  AND p.job_generation<current_job.completed_generation AND p.details->>'source'='bal'
+                  AND p.details->>'addresses'=exact_result.details->>'addresses'
+                  AND p.job_generation::text=exact_result.details->>'retained_generation'
+            ) THEN RETURN NULL; END IF;
+            RAISE EXCEPTION 'verified balance lacks retained BAL proof' USING ERRCODE='integrity_constraint_violation';
+        END IF;
         IF exact_result.state <> 'complete'
            OR NOT EXISTS (
                SELECT 1 FROM block_journals AS journal
@@ -233,9 +246,14 @@ CREATE TABLE durable_job_replay_requests (
     job_id bigint NOT NULL,
     source_kind text NOT NULL,
     source_key text NOT NULL,
-    requested_generation bigint NOT NULL,
+    -- A balance range request that met busy work is consumed without
+    -- requesting a generation. Such a receipt never authorizes a repair.
+    requested_generation bigint,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT durable_job_replay_requests_positive_generation_check CHECK ((requested_generation >= 1)),
+    CONSTRAINT durable_job_replay_requests_positive_generation_check CHECK (
+        requested_generation >= 1 AND requested_generation IS NOT NULL OR
+        requested_generation IS NULL AND source_kind IN ('native-balance-repair','native-balance-missing')
+    ),
     CONSTRAINT durable_job_replay_requests_source_key_check CHECK (((length(source_key) >= 1) AND (length(source_key) <= 256))),
     CONSTRAINT durable_job_replay_requests_source_kind_check CHECK (((length(source_kind) >= 1) AND (length(source_kind) <= 64))),
     CONSTRAINT durable_job_replay_requests_job_id_requested_generation_key UNIQUE (job_id, requested_generation),
@@ -282,6 +300,7 @@ CREATE TABLE repair_requests (
     from_block numeric(78,0) NOT NULL,
     to_block numeric(78,0) NOT NULL,
     allow_finalized boolean DEFAULT false NOT NULL,
+    only_missing boolean NOT NULL DEFAULT false CONSTRAINT repair_requests_only_missing_check CHECK (NOT only_missing OR (operation='reindex' AND stage='native_balance')),
     reason text NOT NULL,
     status text DEFAULT 'queued'::text NOT NULL,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,

@@ -29,6 +29,12 @@ type Registry struct {
 	version string
 	role    string
 
+	balancePublications           map[string]uint64
+	balanceRefresh                map[string]uint64
+	balanceConflicts              uint64
+	balanceIndexedThrough         *uint64
+	balanceGapRanges              *uint64
+	balanceHistory                map[string]uint64
 	httpRequests                  map[requestKey]uint64
 	httpDuration                  map[requestKey]*histogram
 	httpPanics                    map[pair]uint64
@@ -109,6 +115,9 @@ func NewRegistry(version, role string) *Registry {
 	return &Registry{
 		version:                       safeLabel(version),
 		role:                          safeLabel(role),
+		balancePublications:           make(map[string]uint64),
+		balanceRefresh:                make(map[string]uint64),
+		balanceHistory:                make(map[string]uint64),
 		httpRequests:                  make(map[requestKey]uint64),
 		httpDuration:                  make(map[requestKey]*histogram),
 		httpPanics:                    make(map[pair]uint64),
@@ -223,6 +232,56 @@ func (registry *Registry) RecordProxyDetectionResult(detector, family, status, c
 // the response status already committed to the client.
 func (registry *Registry) RecordHTTPPanic(method, route string) {
 	registry.incrementPair(registry.httpPanics, boundedMethod(method), boundedRoute(route))
+}
+
+func validNativeBalanceSource(source string) bool {
+	switch source {
+	case "bal", "state_diff", "protocol_only":
+		return true
+	}
+	return false
+}
+
+// ObserveNativeBalanceCommit runs after the publication transaction. An
+// installation and its refresh are separate events for replay generations.
+func (registry *Registry) ObserveNativeBalanceCommit(generation uint64, source, outcome string) {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	switch outcome {
+	case "indexed":
+		if !validNativeBalanceSource(source) {
+			return
+		}
+		registry.balancePublications[source]++
+	case "integrity_conflict":
+		registry.balanceConflicts++
+	case "verified_existing", "unavailable", "failed":
+	default:
+		return // Includes superseded work and stale canonical skips.
+	}
+	if generation > 1 {
+		registry.balanceRefresh[outcome]++
+	}
+}
+
+// RecordNativeBalanceConflict counts a committed disagreement discovered by
+// a late Sync read. This transaction is independent of any refresh attempt.
+func (registry *Registry) RecordNativeBalanceConflict() {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	registry.balanceConflicts++
+}
+
+// ObserveNativeBalanceHistory counts one completed request, including proof
+// misses. Only stable public outcomes are permitted as labels.
+func (registry *Registry) ObserveNativeBalanceHistory(result string) {
+	switch result {
+	case "known", "invalid_query", "not_found", "not_ready",
+		"balance_baseline_missing", "balance_coverage_incomplete", "balance_integrity_conflict":
+	default:
+		result = "error"
+	}
+	registry.increment(registry.balanceHistory, result)
 }
 
 // ObserveHTTPRequest records one completed HTTP request.
@@ -475,6 +534,19 @@ func (registry *Registry) Gather() string {
 	fmt.Fprintf(&output, "etherview_reorg_depth_blocks %s\n", formatFloat(registry.reorgDepth))
 	writeGaugeMap(&output, "etherview_sync_halted", "Whether core sync is halted on a fatal canonical-safety error.", "reason", registry.syncHalted)
 
+	writeHelp(&output, "etherview_native_balance_indexed_through", "Highest continuous native balance block starting at authenticated genesis.", "gauge")
+	if registry.balanceIndexedThrough != nil {
+		fmt.Fprintf(&output, "etherview_native_balance_indexed_through %d\n", *registry.balanceIndexedThrough)
+	}
+	writeHelp(&output, "etherview_native_balance_coverage_gaps", "Missing native balance ranges through the canonical tip.", "gauge")
+	if registry.balanceGapRanges != nil {
+		fmt.Fprintf(&output, "etherview_native_balance_coverage_gaps %d\n", *registry.balanceGapRanges)
+	}
+	writeCounters(&output, "etherview_native_balance_publications_total", "Committed native balance installations by source.", "source", registry.balancePublications)
+	writeCounters(&output, "etherview_native_balance_refresh_total", "Terminal native balance replay generations by result.", "result", registry.balanceRefresh)
+	writeHelp(&output, "etherview_native_balance_integrity_conflicts_total", "Committed native balance integrity conflicts.", "counter")
+	fmt.Fprintf(&output, "etherview_native_balance_integrity_conflicts_total %d\n", registry.balanceConflicts)
+	writeCounters(&output, "etherview_native_balance_history_queries_total", "Historical native balance requests by outcome.", "result", registry.balanceHistory)
 	writeHelp(&output, "etherview_http_requests_total", "Completed HTTP requests.", "counter")
 	requestKeys := sortedRequestKeys(registry.httpRequests)
 	for _, key := range requestKeys {
@@ -771,7 +843,7 @@ func boundedJobStage(value string) string {
 		return "state_diff"
 	case "requests", "requests@1":
 		return "requests"
-	case "native_balance", "native_balance@1":
+	case "native_balance", "native_balance@2":
 		return "native_balance"
 	case "native_transfer", "native_transfer@1":
 		return "native_transfer"

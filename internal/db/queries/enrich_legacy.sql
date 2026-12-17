@@ -26,11 +26,11 @@ WHERE id = sqlc.arg('id')
   AND requested_generation > sqlc.arg('completed_generation')
   AND completed_generation < sqlc.arg('completed_generation');
 
--- name: EnrichLegacyAtomicPublishSuccess :execrows
+-- name: EnrichAtomicPublishResult :execrows
 UPDATE durable_jobs
-SET status = 'succeeded',
+SET status = CASE WHEN sqlc.arg('result')::jsonb->>'state'='complete' THEN 'succeeded' ELSE 'failed' END,
     result = sqlc.arg('result')::jsonb,
-    last_error = NULL,
+    last_error = sqlc.arg('result')::jsonb->>'error',
     completed_generation = sqlc.arg('completed_generation'),
     leased_by = NULL,
     lease_token = NULL,
@@ -736,7 +736,7 @@ SET requested_generation = $2,
 WHERE id = $1
   AND requested_generation = $2 - 1;
 
--- name: EnrichLegacyRequeueJob :execrows
+-- name: EnrichLegacyRequeueJob :one
 UPDATE durable_jobs
 SET status = 'queued',
     attempts = 0,
@@ -755,7 +755,8 @@ WHERE id = sqlc.arg('id')
   AND stage = sqlc.arg('stage')
   AND stage_version = sqlc.arg('stage_version')
   AND idempotency_key = sqlc.arg('idempotency_key')
-  AND status IN ('succeeded', 'failed');
+  AND status IN ('succeeded', 'failed')
+RETURNING requested_generation;
 
 -- name: EnrichLegacyRetryJob :one
 UPDATE durable_jobs
@@ -825,9 +826,7 @@ SELECT id
 FROM durable_jobs
 WHERE chain_id = sqlc.arg('chain_id')::numeric
   AND kind = 'enrichment'
-  AND payload->>'block_hash' = sqlc.arg('payload')
-  AND stage = sqlc.arg('stage')
-  AND stage_version = sqlc.arg('stage_version');
+  AND idempotency_key = sqlc.arg('idempotency_key');
 
 -- name: EnrichLegacySelectExistingJob :one
 SELECT id, chain_id::text, stage, stage_version, attempts, max_attempts, payload, requested_generation
@@ -835,11 +834,13 @@ FROM durable_jobs
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND kind = sqlc.arg('kind') AND idempotency_key = sqlc.arg('idempotency_key');
 
 -- name: EnrichLegacySelectReplayTargetByID :one
+-- Replay never changes the durable identity. A late exact read can already
+-- own the canonical mapping when its quarantine FK needs KEY SHARE here.
 SELECT id, chain_id::text, stage, stage_version, attempts, max_attempts, payload,
        requested_generation, status
 FROM durable_jobs
 WHERE id = $1
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: EnrichLegacySelectStageJournalPublications :many
 SELECT durable_job_id, job_generation
@@ -851,7 +852,8 @@ ORDER BY sequence
 FOR UPDATE;
 
 -- name: EnrichLegacySelectStageResultPublication :one
-SELECT durable_job_id, job_generation
+SELECT durable_job_id, job_generation,
+       COALESCE(details->>'execution_resolutions' <> '0', false)::boolean AS has_executions
 FROM block_stage_results
 WHERE chain_id = sqlc.arg('chain_id')::numeric
   AND block_hash = sqlc.arg('block_hash')

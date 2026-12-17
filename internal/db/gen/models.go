@@ -260,14 +260,16 @@ type AuthChallenge struct {
 }
 
 type BalAcquisition struct {
-	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash   []byte             `db:"block_hash" json:"block_hash"`
-	Generation  int64              `db:"generation" json:"generation"`
-	Endpoint    string             `db:"endpoint" json:"endpoint"`
-	Attempts    int32              `db:"attempts" json:"attempts"`
-	LeaseUntil  pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
-	Code        string             `db:"code" json:"code"`
+	Observations []byte             `db:"observations" json:"observations"`
+	ChainID      pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber  pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash    []byte             `db:"block_hash" json:"block_hash"`
+	Generation   int64              `db:"generation" json:"generation"`
+	Endpoint     string             `db:"endpoint" json:"endpoint"`
+	Attempts     int32              `db:"attempts" json:"attempts"`
+	ClaimToken   pgtype.UUID        `db:"claim_token" json:"claim_token"`
+	LeaseUntil   pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
+	Code         string             `db:"code" json:"code"`
 }
 
 type BalanceAcquisition struct {
@@ -848,6 +850,20 @@ type CoreIndexConfiguration struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type CurrentBlockStageResult struct {
+	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber   pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
+	Stage         string             `db:"stage" json:"stage"`
+	StageVersion  int32              `db:"stage_version" json:"stage_version"`
+	State         string             `db:"state" json:"state"`
+	Details       []byte             `db:"details" json:"details"`
+	LastError     *string            `db:"last_error" json:"last_error"`
+	CompletedAt   pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
+	DurableJobID  *int64             `db:"durable_job_id" json:"durable_job_id"`
+	JobGeneration *int64             `db:"job_generation" json:"job_generation"`
+}
+
 type DefiCandidate struct {
 	RunID     string `db:"run_id" json:"run_id"`
 	Key       string `db:"key" json:"key"`
@@ -1067,7 +1083,7 @@ type DurableJobReplayRequest struct {
 	JobID               int64              `db:"job_id" json:"job_id"`
 	SourceKind          string             `db:"source_kind" json:"source_kind"`
 	SourceKey           string             `db:"source_key" json:"source_key"`
-	RequestedGeneration int64              `db:"requested_generation" json:"requested_generation"`
+	RequestedGeneration *int64             `db:"requested_generation" json:"requested_generation"`
 	RequestedAt         pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
 }
 
@@ -1083,6 +1099,28 @@ type DurableStagePublication struct {
 	Details       []byte             `db:"details" json:"details"`
 	LastError     *string            `db:"last_error" json:"last_error"`
 	CommittedAt   pgtype.Timestamptz `db:"committed_at" json:"committed_at"`
+}
+
+type EffectiveBalanceStateDiff struct {
+	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
+	DurableJobID  *int64         `db:"durable_job_id" json:"durable_job_id"`
+	JobGeneration *int64         `db:"job_generation" json:"job_generation"`
+}
+
+type EffectiveNativeBalance struct {
+	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber   pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
+	Stage         string             `db:"stage" json:"stage"`
+	StageVersion  int32              `db:"stage_version" json:"stage_version"`
+	State         string             `db:"state" json:"state"`
+	Details       []byte             `db:"details" json:"details"`
+	LastError     *string            `db:"last_error" json:"last_error"`
+	CompletedAt   pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
+	DurableJobID  int64              `db:"durable_job_id" json:"durable_job_id"`
+	JobGeneration int64              `db:"job_generation" json:"job_generation"`
 }
 
 type Eip7702Authorization struct {
@@ -2027,61 +2065,34 @@ type MempoolTransactionReplacement struct {
 	ReplacementHash []byte         `db:"replacement_hash" json:"replacement_hash"`
 }
 
-type NativeBalanceBlock struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Raw         []byte         `db:"raw" json:"raw"`
-	Method      string         `db:"method" json:"method"`
-	Canonical   bool           `db:"canonical" json:"canonical"`
+type NativeBalanceConflict struct {
+	ChainID            pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber        pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash          []byte             `db:"block_hash" json:"block_hash"`
+	JobID              *int64             `db:"job_id" json:"job_id"`
+	JobGeneration      *int64             `db:"job_generation" json:"job_generation"`
+	LateExact          []byte             `db:"late_exact" json:"late_exact"`
+	PreviousGeneration *int64             `db:"previous_generation" json:"previous_generation"`
+	RepairGeneration   *int64             `db:"repair_generation" json:"repair_generation"`
+	Reason             string             `db:"reason" json:"reason"`
+	DisputedAddresses  [][]byte           `db:"disputed_addresses" json:"disputed_addresses"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
-type NativeBalanceBlocksDefault struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Raw         []byte         `db:"raw" json:"raw"`
-	Method      string         `db:"method" json:"method"`
-	Canonical   bool           `db:"canonical" json:"canonical"`
+type NativeBalanceCoverage struct {
+	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	GenesisComplete     *bool          `db:"genesis_complete" json:"genesis_complete"`
+	IndexedThrough      string         `db:"indexed_through" json:"indexed_through"`
+	HighestIndexedBlock interface{}    `db:"highest_indexed_block" json:"highest_indexed_block"`
+	CoverageComplete    *bool          `db:"coverage_complete" json:"coverage_complete"`
+	FirstGap            interface{}    `db:"first_gap" json:"first_gap"`
+	GapRanges           string         `db:"gap_ranges" json:"gap_ranges"`
 }
 
-type NativeBalanceBlocksP01000000 struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Raw         []byte         `db:"raw" json:"raw"`
-	Method      string         `db:"method" json:"method"`
-	Canonical   bool           `db:"canonical" json:"canonical"`
-}
-
-type NativeBalanceChange struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Address     []byte         `db:"address" json:"address"`
-	AccessIndex int64          `db:"access_index" json:"access_index"`
-	Balance     pgtype.Numeric `db:"balance" json:"balance"`
-	Canonical   bool           `db:"canonical" json:"canonical"`
-}
-
-type NativeBalanceChangesDefault struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Address     []byte         `db:"address" json:"address"`
-	AccessIndex int64          `db:"access_index" json:"access_index"`
-	Balance     pgtype.Numeric `db:"balance" json:"balance"`
-	Canonical   bool           `db:"canonical" json:"canonical"`
-}
-
-type NativeBalanceChangesP01000000 struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Address     []byte         `db:"address" json:"address"`
-	AccessIndex int64          `db:"access_index" json:"access_index"`
-	Balance     pgtype.Numeric `db:"balance" json:"balance"`
-	Canonical   bool           `db:"canonical" json:"canonical"`
+type NativeBalanceGenesi struct {
+	ChainID           pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockHash         []byte         `db:"block_hash" json:"block_hash"`
+	DisputedAddresses [][]byte       `db:"disputed_addresses" json:"disputed_addresses"`
 }
 
 type NativeBalanceObservation struct {
@@ -2090,6 +2101,7 @@ type NativeBalanceObservation struct {
 	BlockHash           []byte         `db:"block_hash" json:"block_hash"`
 	Address             []byte         `db:"address" json:"address"`
 	Balance             pgtype.Numeric `db:"balance" json:"balance"`
+	IndexedGeneration   *int64         `db:"indexed_generation" json:"indexed_generation"`
 	RpcExact            bool           `db:"rpc_exact" json:"rpc_exact"`
 	Canonical           bool           `db:"canonical" json:"canonical"`
 	AcquisitionEndpoint *string        `db:"acquisition_endpoint" json:"acquisition_endpoint"`
@@ -2101,6 +2113,7 @@ type NativeBalanceObservationsDefault struct {
 	BlockHash           []byte         `db:"block_hash" json:"block_hash"`
 	Address             []byte         `db:"address" json:"address"`
 	Balance             pgtype.Numeric `db:"balance" json:"balance"`
+	IndexedGeneration   *int64         `db:"indexed_generation" json:"indexed_generation"`
 	RpcExact            bool           `db:"rpc_exact" json:"rpc_exact"`
 	Canonical           bool           `db:"canonical" json:"canonical"`
 	AcquisitionEndpoint *string        `db:"acquisition_endpoint" json:"acquisition_endpoint"`
@@ -2112,9 +2125,57 @@ type NativeBalanceObservationsP01000000 struct {
 	BlockHash           []byte         `db:"block_hash" json:"block_hash"`
 	Address             []byte         `db:"address" json:"address"`
 	Balance             pgtype.Numeric `db:"balance" json:"balance"`
+	IndexedGeneration   *int64         `db:"indexed_generation" json:"indexed_generation"`
 	RpcExact            bool           `db:"rpc_exact" json:"rpc_exact"`
 	Canonical           bool           `db:"canonical" json:"canonical"`
 	AcquisitionEndpoint *string        `db:"acquisition_endpoint" json:"acquisition_endpoint"`
+}
+
+type NativeBalancePublication struct {
+	ChainID             pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber         pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash           []byte             `db:"block_hash" json:"block_hash"`
+	JobID               int64              `db:"job_id" json:"job_id"`
+	PublishedGeneration int64              `db:"published_generation" json:"published_generation"`
+	Source              string             `db:"source" json:"source"`
+	StateDiffJobID      *int64             `db:"state_diff_job_id" json:"state_diff_job_id"`
+	StateDiffGeneration *int64             `db:"state_diff_generation" json:"state_diff_generation"`
+	AddressCount        int32              `db:"address_count" json:"address_count"`
+	PublishedAt         pgtype.Timestamptz `db:"published_at" json:"published_at"`
+}
+
+type NativeBalancePublicationsDefault struct {
+	ChainID             pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber         pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash           []byte             `db:"block_hash" json:"block_hash"`
+	JobID               int64              `db:"job_id" json:"job_id"`
+	PublishedGeneration int64              `db:"published_generation" json:"published_generation"`
+	Source              string             `db:"source" json:"source"`
+	StateDiffJobID      *int64             `db:"state_diff_job_id" json:"state_diff_job_id"`
+	StateDiffGeneration *int64             `db:"state_diff_generation" json:"state_diff_generation"`
+	AddressCount        int32              `db:"address_count" json:"address_count"`
+	PublishedAt         pgtype.Timestamptz `db:"published_at" json:"published_at"`
+}
+
+type NativeBalancePublicationsP01000000 struct {
+	ChainID             pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber         pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash           []byte             `db:"block_hash" json:"block_hash"`
+	JobID               int64              `db:"job_id" json:"job_id"`
+	PublishedGeneration int64              `db:"published_generation" json:"published_generation"`
+	Source              string             `db:"source" json:"source"`
+	StateDiffJobID      *int64             `db:"state_diff_job_id" json:"state_diff_job_id"`
+	StateDiffGeneration *int64             `db:"state_diff_generation" json:"state_diff_generation"`
+	AddressCount        int32              `db:"address_count" json:"address_count"`
+	PublishedAt         pgtype.Timestamptz `db:"published_at" json:"published_at"`
+}
+
+type NativeBalanceRetirement struct {
+	JobID             int64          `db:"job_id" json:"job_id"`
+	RepairGeneration  int64          `db:"repair_generation" json:"repair_generation"`
+	RetiredGeneration int64          `db:"retired_generation" json:"retired_generation"`
+	Address           []byte         `db:"address" json:"address"`
+	Balance           pgtype.Numeric `db:"balance" json:"balance"`
 }
 
 type NativeTransfer struct {
@@ -2570,6 +2631,7 @@ type RepairRequest struct {
 	FromBlock      pgtype.Numeric     `db:"from_block" json:"from_block"`
 	ToBlock        pgtype.Numeric     `db:"to_block" json:"to_block"`
 	AllowFinalized bool               `db:"allow_finalized" json:"allow_finalized"`
+	OnlyMissing    bool               `db:"only_missing" json:"only_missing"`
 	Reason         string             `db:"reason" json:"reason"`
 	Status         string             `db:"status" json:"status"`
 	RequestedAt    pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
@@ -2624,15 +2686,16 @@ type SearchCatalogGeneration struct {
 }
 
 type StageStateInput struct {
-	ID              int64              `db:"id" json:"id"`
-	GroupID         int64              `db:"group_id" json:"group_id"`
-	Request         []byte             `db:"request" json:"request"`
-	RequestHash     []byte             `db:"request_hash" json:"request_hash"`
-	LeaseGeneration int64              `db:"lease_generation" json:"lease_generation"`
-	Attempts        int32              `db:"attempts" json:"attempts"`
-	LeaseUntil      pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
-	Outcome         string             `db:"outcome" json:"outcome"`
-	Result          []byte             `db:"result" json:"result"`
+	ID                    int64              `db:"id" json:"id"`
+	GroupID               int64              `db:"group_id" json:"group_id"`
+	BalanceDiffGeneration *int64             `db:"balance_diff_generation" json:"balance_diff_generation"`
+	Request               []byte             `db:"request" json:"request"`
+	RequestHash           []byte             `db:"request_hash" json:"request_hash"`
+	LeaseGeneration       int64              `db:"lease_generation" json:"lease_generation"`
+	Attempts              int32              `db:"attempts" json:"attempts"`
+	LeaseUntil            pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
+	Outcome               string             `db:"outcome" json:"outcome"`
+	Result                []byte             `db:"result" json:"result"`
 }
 
 type StateInputGroup struct {
@@ -2648,6 +2711,7 @@ type SyncCapability struct {
 	ChainID         pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	HistoricalState string         `db:"historical_state" json:"historical_state"`
 	Trace           string         `db:"trace" json:"trace"`
+	StateDiff       string         `db:"state_diff" json:"state_diff"`
 }
 
 type SyncRuntimeStatus struct {

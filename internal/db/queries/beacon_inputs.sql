@@ -4,11 +4,21 @@ WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_numbe
 AND kind=sqlc.arg(kind) AND version=1;
 
 -- name: BlockInputSubmit :exec
+-- Primary and supplementary prestate are a single acquisition. A new
+-- State Diff generation can switch providers, even if the rejected
+-- response looked successful to Sync. Fence late supplementary replies.
+WITH retired AS (
+ DELETE FROM block_inputs
+ WHERE sqlc.arg(kind)::text='state_diff@3' AND kind='full_prestate@1' AND version=1
+ AND chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
+ AND block_hash=sqlc.arg(block_hash) AND generation<sqlc.arg(generation)::bigint
+)
 INSERT INTO block_inputs(chain_id,block_number,block_hash,kind,version,generation)
 VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(kind),1,sqlc.arg(generation)::bigint)
 ON CONFLICT(chain_id,block_number,block_hash,kind,version) DO UPDATE
 SET generation=EXCLUDED.generation,attempts=0,error_code='',evidence=NULL,lease_until='-infinity'
-WHERE (block_inputs.error_code<>'' OR block_inputs.kind='blob') AND block_inputs.generation<EXCLUDED.generation;
+WHERE (block_inputs.error_code<>'' OR block_inputs.kind IN ('blob','state_diff@3','full_prestate@1'))
+ AND block_inputs.generation<EXCLUDED.generation;
 
 -- name: BlockInputClaim :one
 WITH next AS (
@@ -34,7 +44,7 @@ SELECT tx_hash FROM transaction_inclusions WHERE chain_id=$1 AND block_number=$2
 
 -- name: BlockInputTraceEndpoint :one
 SELECT (evidence->>'endpoint')::text AS endpoint FROM block_inputs
-WHERE chain_id=$1 AND block_number=$2 AND block_hash=$3 AND kind='state_diff@3' AND version=1 AND error_code='' AND evidence IS NOT NULL;
+WHERE chain_id=$1 AND block_number=$2 AND block_hash=$3 AND generation=$4 AND kind='state_diff@3' AND version=1 AND error_code='' AND evidence IS NOT NULL;
 
 -- A processor may discover that a slot has moved, or an acquired blob has
 -- disappeared from the archive. Preserve the lease counter and retry budget.

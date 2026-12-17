@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
@@ -24,6 +25,7 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/jsonstrict"
 )
 
 var (
@@ -147,10 +149,11 @@ type stateDiffWire struct {
 }
 
 type stateAccountWire struct {
-	Balance *string           `json:"balance"`
-	Nonce   json.RawMessage   `json:"nonce"`
-	Code    *string           `json:"code"`
-	Storage map[string]string `json:"storage"`
+	CodeHash json.RawMessage   `json:"codeHash"` // Optional prestateTracer metadata.
+	Balance  json.RawMessage   `json:"balance"`
+	Nonce    json.RawMessage   `json:"nonce"`
+	Code     *string           `json:"code"`
+	Storage  map[string]string `json:"storage"`
 }
 
 type stateAccountPair struct {
@@ -206,12 +209,9 @@ func (processor *StateDiffRPCProcessor) Process(ctx context.Context, job Job) (S
 		result.diagnostic.Endpoint = input.Endpoint
 		return result, err
 	}
-	endpoint, err := processor.pool.Acquire(ethrpc.PurposeTrace)
+	endpoint, err := processor.pool.AcquireFor(ethrpc.PurposeTrace, ethrpc.CapabilityStateDiff)
 	if err != nil {
 		return StageResult{}, Unavailable(err)
-	}
-	if endpoint.Capabilities.Status(ethrpc.CapabilityDebugTrace) == ethrpc.AvailabilityUnavailable {
-		return StageResult{}, Unavailable(errStateDiffRPCAbsent)
 	}
 	budget := &stateDiffBudget{}
 	if err := processor.fetch(ctx, endpoint.Client, job, transactions, budget); err != nil {
@@ -240,7 +240,7 @@ func (processor *StateDiffRPCProcessor) fetch(
 		expected[index] = transactions[index].hash
 	}
 	var diffRaw json.RawMessage
-	if err := caller.CallContext(ctx, &diffRaw, debugTraceBlockByHashMethod, job.BlockHash, prestateOptions(true)); err != nil {
+	if err := caller.CallContext(ctx, &diffRaw, debugTraceBlockByHashMethod, job.BlockHash, ethrpc.PrestateOptions(true)); err != nil {
 		return sanitizeTraceRPCError(err)
 	}
 	if err := budget.add(len(diffRaw), normalizedStateDiffCounts{}, processor.limits); err != nil {
@@ -260,24 +260,20 @@ func (processor *StateDiffRPCProcessor) fetch(
 				TransactionIndex: transactions[index].index, HasTransaction: true,
 			})
 		}
-		changes, counts, err := normalizeStateDiff(results[index].result, processor.limits)
+		diff, err := normalizeStateDiff(results[index].result, processor.limits)
 		if err != nil {
 			return withStageDiagnostic(
 				Permanent(fmt.Errorf("normalize transaction state difference: %w", err)),
 				StageDiagnostic{Code: "state_diff_response_invalid", Phase: "normalize_diff", TransactionHash: transactions[index].hash, TransactionIndex: transactions[index].index, HasTransaction: true},
 			)
 		}
-		if err := budget.add(0, counts, processor.limits); err != nil {
+		if err := budget.add(0, diff.counts, processor.limits); err != nil {
 			return Permanent(err)
 		}
-		transactions[index].changes = changes
-		evidence, err := decodeTransactionStateEvidence(results[index].result)
-		if err != nil {
-			return Permanent(fmt.Errorf("decode transaction state evidence: %w", err))
-		}
-		evidenceByTransaction[index] = evidence
+		transactions[index].changes = diff.changes
+		evidenceByTransaction[index] = diff.evidence
 		authorities, executions, err := deriveEIP7702Evidence(
-			job.ChainID, transactions[index].tx, transactions[index].sender, evidence,
+			job.ChainID, transactions[index].tx, transactions[index].sender, diff.evidence,
 		)
 		if err != nil {
 			return Permanent(fmt.Errorf("derive EIP-7702 evidence: %w", err))
@@ -292,7 +288,7 @@ func (processor *StateDiffRPCProcessor) fetch(
 		return nil
 	}
 	var prestateRaw json.RawMessage
-	if err := caller.CallContext(ctx, &prestateRaw, debugTraceBlockByHashMethod, job.BlockHash, prestateOptions(false)); err != nil {
+	if err := caller.CallContext(ctx, &prestateRaw, debugTraceBlockByHashMethod, job.BlockHash, ethrpc.PrestateOptions(false)); err != nil {
 		return sanitizeTraceRPCError(err)
 	}
 	if err := budget.add(len(prestateRaw), normalizedStateDiffCounts{}, processor.limits); err != nil {
@@ -449,81 +445,15 @@ func (processor *StateDiffRPCProcessor) transactions(
 	return result, true, nil
 }
 
-func decodeTransactionStateEvidence(raw json.RawMessage) (transactionStateEvidence, error) {
-	var wire stateDiffWire
-	if err := json.Unmarshal(raw, &wire); err != nil || wire.Pre == nil || wire.Post == nil {
-		return transactionStateEvidence{}, errors.New("invalid state difference JSON")
-	}
-	pairs := make(map[common.Address]*stateAccountPair, len(wire.Pre)+len(wire.Post))
-	for addressText, account := range wire.Pre {
-		address, err := ethrpc.ParseAddress(addressText)
-		if err != nil {
-			return transactionStateEvidence{}, errors.New("state difference contains invalid account address")
-		}
-		pair := pairs[address]
-		if pair == nil {
-			pair = &stateAccountPair{address: address}
-			pairs[address] = pair
-		}
-		pair.pre, pair.hasPre = account, true
-	}
-	for addressText, account := range wire.Post {
-		address, err := ethrpc.ParseAddress(addressText)
-		if err != nil {
-			return transactionStateEvidence{}, errors.New("state difference contains invalid account address")
-		}
-		pair := pairs[address]
-		if pair == nil {
-			pair = &stateAccountPair{address: address}
-			pairs[address] = pair
-		}
-		pair.post, pair.hasPost = account, true
-	}
-	evidence := transactionStateEvidence{
-		pre:  make(map[common.Address]stateAccountEvidence, len(pairs)),
-		post: make(map[common.Address]stateAccountEvidence, len(pairs)),
-	}
-	for address, pair := range pairs {
-		preWire, err := decodeStateAccount(pair.pre)
-		if err != nil {
-			return transactionStateEvidence{}, err
-		}
-		postWire, err := decodeStateAccount(pair.post)
-		if err != nil {
-			return transactionStateEvidence{}, err
-		}
-		pre, err := decodeStateAccountEvidence(preWire)
-		if err != nil {
-			return transactionStateEvidence{}, err
-		}
-		post, err := decodeStateAccountEvidence(postWire)
-		if err != nil {
-			return transactionStateEvidence{}, err
-		}
-		if pair.hasPre {
-			evidence.pre[address] = pre
-		}
-		if pair.hasPre && pair.hasPost {
-			if len(postWire.Nonce) == 0 || bytes.Equal(postWire.Nonce, []byte("null")) {
-				post.nonce = pre.nonce
-			}
-			if postWire.Code == nil {
-				post.code = append([]byte(nil), pre.code...)
-			}
-		}
-		if pair.hasPost {
-			evidence.post[address] = post
-		}
-	}
-	return evidence, nil
-}
-
 func decodeTransactionPrestate(
 	raw json.RawMessage,
 	limits StateDiffLimits,
 ) (map[common.Address]stateAccountEvidence, normalizedStateDiffCounts, error) {
 	if len(raw) > limits.MaxPayloadBytes {
 		return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
+	}
+	if err := jsonstrict.Validate(raw, jsonstrict.Limits{MaxNodes: len(raw)}); err != nil {
+		return nil, normalizedStateDiffCounts{}, errors.New("invalid complete prestate JSON")
 	}
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &wire); err != nil || wire == nil {
@@ -542,29 +472,22 @@ func decodeTransactionPrestate(
 		if _, exists := result[address]; exists {
 			return nil, normalizedStateDiffCounts{}, errors.New("complete prestate contains duplicate account address")
 		}
-		accountWire, err := decodeStateAccount(rawAccount)
+		account, err := decodeStateAccount(rawAccount)
 		if err != nil {
 			return nil, normalizedStateDiffCounts{}, errors.New("complete prestate contains invalid account")
 		}
-		if accountWire.Balance != nil {
-			balance := canonicalStateQuantity(accountWire.Balance)
-			if balance == nil || *balance == "" {
-				return nil, normalizedStateDiffCounts{}, errors.New("complete prestate contains invalid quantity")
-			}
-			counts.text += len(*balance)
+		if account.balance != nil {
+			counts.text += len(*account.balance)
 		}
-		account, err := decodeStateAccountEvidence(accountWire)
-		if err != nil {
-			return nil, normalizedStateDiffCounts{}, err
-		}
-		counts.code += len(account.code)
-		counts.slots += len(accountWire.Storage)
+		evidence := account.evidence()
+		counts.code += len(evidence.code)
+		counts.slots += len(account.storage)
 		counts.text += len(addressText)
 		if counts.code > limits.MaxCodeBytes || counts.slots > limits.MaxStorageSlots ||
 			counts.text > limits.MaxTextBytes {
 			return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
 		}
-		for keyText, valueText := range accountWire.Storage {
+		for keyText, valueText := range account.storage {
 			if _, err := ethrpc.ParseHash(keyText); err != nil {
 				return nil, normalizedStateDiffCounts{}, errors.New("complete prestate contains invalid storage key")
 			}
@@ -576,31 +499,9 @@ func decodeTransactionPrestate(
 				return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
 			}
 		}
-		result[address] = account
+		result[address] = evidence
 	}
 	return result, counts, nil
-}
-
-func decodeStateAccountEvidence(wire stateAccountWire) (stateAccountEvidence, error) {
-	nonceText, err := canonicalStateNonce(wire.Nonce)
-	if err != nil {
-		return stateAccountEvidence{}, errors.New("state difference contains invalid quantity")
-	}
-	var nonce uint64
-	if nonceText != nil {
-		nonce, err = strconv.ParseUint(*nonceText, 10, 64)
-		if err != nil {
-			return stateAccountEvidence{}, errors.New("state difference contains invalid quantity")
-		}
-	}
-	var code []byte
-	if wire.Code != nil {
-		code, err = ethrpc.ParseData(*wire.Code)
-		if err != nil {
-			return stateAccountEvidence{}, errors.New("state difference contains invalid code")
-		}
-	}
-	return stateAccountEvidence{nonce: nonce, code: append([]byte(nil), code...)}, nil
 }
 
 func deriveEIP7702Evidence(
@@ -737,85 +638,90 @@ type normalizedStateDiffCounts struct {
 	text     int
 }
 
-func normalizeStateDiff(raw json.RawMessage, limits StateDiffLimits) ([]stateChange, normalizedStateDiffCounts, error) {
+type normalizedStateDiff struct {
+	changes  []stateChange
+	evidence transactionStateEvidence
+	counts   normalizedStateDiffCounts
+}
+
+func normalizeStateDiff(raw json.RawMessage, limits StateDiffLimits) (normalizedStateDiff, error) {
 	if len(raw) > limits.MaxPayloadBytes {
-		return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
+		return normalizedStateDiff{}, ErrStateDiffLimit
+	}
+	// Keep the nesting budget even for fields decoded as raw JSON. Use
+	// exact typed names so aliases cannot overwrite balances or pre/post.
+	if err := jsonstrict.Validate(raw, jsonstrict.Limits{MaxNodes: len(raw)}); err != nil {
+		return normalizedStateDiff{}, errors.New("invalid state difference JSON")
 	}
 	var wire stateDiffWire
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		return nil, normalizedStateDiffCounts{}, errors.New("invalid state difference JSON")
+	if err := jsonv2.Unmarshal(raw, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return normalizedStateDiff{}, errors.New("invalid state difference JSON")
 	}
 	if wire.Pre == nil || wire.Post == nil {
-		return nil, normalizedStateDiffCounts{}, errors.New("state difference must contain pre and post objects")
+		return normalizedStateDiff{}, errors.New("state difference must contain pre and post objects")
 	}
 	accounts, err := stateDiffAccountPairs(wire)
 	if err != nil {
-		return nil, normalizedStateDiffCounts{}, err
+		return normalizedStateDiff{}, err
 	}
 	if len(accounts) > limits.MaxAccounts {
-		return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
+		return normalizedStateDiff{}, ErrStateDiffLimit
 	}
 	counts := normalizedStateDiffCounts{accounts: len(accounts)}
+	evidence := transactionStateEvidence{
+		pre:  make(map[common.Address]stateAccountEvidence, len(wire.Pre)),
+		post: make(map[common.Address]stateAccountEvidence, len(wire.Post)),
+	}
 	var changes []stateChange
 	for _, pair := range accounts {
 		pre, err := decodeStateAccount(pair.pre)
 		if err != nil {
-			return nil, normalizedStateDiffCounts{}, err
+			return normalizedStateDiff{}, err
 		}
 		post, err := decodeStateAccount(pair.post)
 		if err != nil {
-			return nil, normalizedStateDiffCounts{}, err
+			return normalizedStateDiff{}, err
 		}
-		preNonce, err := canonicalStateNonce(pre.Nonce)
-		if err != nil {
-			return nil, normalizedStateDiffCounts{}, errors.New("state difference contains invalid quantity")
+		// Only a post-only account starts at zero. A reported balance
+		// or possible deletion needs a known pre-balance. An existing
+		// account with no balance in either object has no balance delta.
+		if pair.hasPre && pre.balance == nil && (!pair.hasPost || post.balance != nil) {
+			return normalizedStateDiff{}, errors.New("state difference lacks initial balance")
 		}
-		postNonce, err := canonicalStateNonce(post.Nonce)
-		if err != nil {
-			return nil, normalizedStateDiffCounts{}, errors.New("state difference contains invalid quantity")
+		// Count only bytes received, before restoring sparse post fields.
+		counts.code += len(pre.evidence().code) + len(post.evidence().code)
+		if counts.code > limits.MaxCodeBytes {
+			return normalizedStateDiff{}, ErrStateDiffLimit
 		}
-		preBalance := canonicalStateQuantity(pre.Balance)
-		postBalance := canonicalStateQuantity(post.Balance)
-		preCode := canonicalStateCode(pre.Code, &counts)
-		postCode := canonicalStateCode(post.Code, &counts)
-		// geth's prestateTracer diffMode emits complete scalar pre-state but
-		// only changed scalar fields in an existing account's post-state. An
-		// omitted post field therefore means unchanged, while an account
-		// omitted from post means deleted. Storage is intentionally excluded:
-		// a changed slot omitted from post is a clear-to-zero operation.
+		// Omitted scalars in an existing account are unchanged. A missing
+		// post account is a possible deletion. Preserve that distinction
+		// for balance verification. A missing changed storage slot is a clear.
 		if pair.hasPre && pair.hasPost {
-			if post.Balance == nil {
-				postBalance = preBalance
+			if post.balance == nil {
+				post.balance = pre.balance
 			}
-			if len(post.Nonce) == 0 || bytes.Equal(post.Nonce, []byte("null")) {
-				postNonce = preNonce
+			if post.nonce == nil {
+				post.nonce = pre.nonce
 			}
-			if post.Code == nil {
-				postCode = preCode
+			if post.code == nil {
+				post.code = pre.code
 			}
+		}
+		if pair.hasPre {
+			evidence.pre[pair.address] = pre.evidence()
+		}
+		if pair.hasPost {
+			evidence.post[pair.address] = post.evidence()
 		}
 		for _, field := range []struct {
 			kind   string
 			before *string
 			after  *string
 		}{
-			{kind: "balance", before: preBalance, after: postBalance},
-			{kind: "nonce", before: preNonce, after: postNonce},
-			{kind: "code", before: preCode, after: postCode},
+			{kind: "balance", before: pre.balance, after: post.balance},
+			{kind: "nonce", before: pre.nonceText(), after: post.nonceText()},
+			{kind: "code", before: pre.codeText(), after: post.codeText()},
 		} {
-			if field.kind == "balance" || field.kind == "nonce" {
-				if (field.before != nil && *field.before == "") || (field.after != nil && *field.after == "") {
-					return nil, normalizedStateDiffCounts{}, errors.New("state difference contains invalid quantity")
-				}
-			}
-			if field.kind == "code" {
-				if (field.before != nil && *field.before == "") || (field.after != nil && *field.after == "") {
-					return nil, normalizedStateDiffCounts{}, errors.New("state difference contains invalid code")
-				}
-				if counts.code > limits.MaxCodeBytes {
-					return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
-				}
-			}
 			if stateValuesEqual(field.before, field.after) {
 				continue
 			}
@@ -824,29 +730,29 @@ func normalizeStateDiff(raw json.RawMessage, limits StateDiffLimits) ([]stateCha
 				before: field.before, after: field.after,
 			})
 		}
-		storageKeys := make(map[string]struct{}, len(pre.Storage)+len(post.Storage))
-		for key := range pre.Storage {
+		storageKeys := make(map[string]struct{}, len(pre.storage)+len(post.storage))
+		for key := range pre.storage {
 			storageKeys[key] = struct{}{}
 		}
-		for key := range post.Storage {
+		for key := range post.storage {
 			storageKeys[key] = struct{}{}
 		}
 		counts.slots += len(storageKeys)
 		if counts.slots > limits.MaxStorageSlots {
-			return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
+			return normalizedStateDiff{}, ErrStateDiffLimit
 		}
 		for keyText := range storageKeys {
 			key, err := ethrpc.ParseHash(keyText)
 			if err != nil {
-				return nil, normalizedStateDiffCounts{}, errors.New("state difference contains invalid storage key")
+				return normalizedStateDiff{}, errors.New("state difference contains invalid storage key")
 			}
-			before, err := canonicalStorageValue(pre.Storage, keyText)
+			before, err := canonicalStorageValue(pre.storage, keyText)
 			if err != nil {
-				return nil, normalizedStateDiffCounts{}, err
+				return normalizedStateDiff{}, err
 			}
-			after, err := canonicalStorageValue(post.Storage, keyText)
+			after, err := canonicalStorageValue(post.storage, keyText)
 			if err != nil {
-				return nil, normalizedStateDiffCounts{}, err
+				return normalizedStateDiff{}, err
 			}
 			if stateValuesEqual(before, after) {
 				continue
@@ -875,9 +781,9 @@ func normalizeStateDiff(raw json.RawMessage, limits StateDiffLimits) ([]stateCha
 		}
 	}
 	if counts.text > limits.MaxTextBytes {
-		return nil, normalizedStateDiffCounts{}, ErrStateDiffLimit
+		return normalizedStateDiff{}, ErrStateDiffLimit
 	}
-	return changes, counts, nil
+	return normalizedStateDiff{changes: changes, counts: counts, evidence: evidence}, nil
 }
 
 func stateDiffAccountPairs(wire stateDiffWire) (map[common.Address]*stateAccountPair, error) {
@@ -924,31 +830,77 @@ func mergeStateDiffAccount(
 	return nil
 }
 
-func decodeStateAccount(raw json.RawMessage) (stateAccountWire, error) {
-	if len(raw) == 0 {
-		return stateAccountWire{}, nil
+// Keep scalar presence until sparse post fields have been restored. Both
+// transaction changes and EIP-7702 evidence use these decoded values.
+type stateAccount struct {
+	balance *string
+	nonce   *uint64
+	code    *hexutil.Bytes
+	storage map[string]string
+}
+
+func (a stateAccount) evidence() stateAccountEvidence {
+	var evidence stateAccountEvidence
+	if a.nonce != nil {
+		evidence.nonce = *a.nonce
 	}
-	var account stateAccountWire
-	if err := json.Unmarshal(raw, &account); err != nil {
-		return stateAccountWire{}, errors.New("state difference contains invalid account")
+	if a.code != nil {
+		evidence.code = *a.code
+	}
+	return evidence
+}
+
+func (a stateAccount) nonceText() *string {
+	if a.nonce == nil {
+		return nil
+	}
+	return new(strconv.FormatUint(*a.nonce, 10))
+}
+
+func (a stateAccount) codeText() *string {
+	if a.code == nil {
+		return nil
+	}
+	return new(a.code.String())
+}
+
+func decodeStateAccount(raw json.RawMessage) (stateAccount, error) {
+	if len(raw) == 0 {
+		return stateAccount{}, nil
+	}
+	var wire *stateAccountWire
+	if err := jsonv2.Unmarshal(raw, &wire, jsonv2.RejectUnknownMembers(true)); err != nil || wire == nil {
+		return stateAccount{}, errors.New("state difference contains invalid account")
+	}
+	nonce, err := decodeStateNonce(wire.Nonce)
+	if err != nil {
+		return stateAccount{}, errors.New("state difference contains invalid quantity")
+	}
+	account := stateAccount{nonce: nonce, storage: wire.Storage}
+	// Only an omitted balance is unchanged. Explicit null and non-string
+	// quantities cannot establish an account's balance.
+	if wire.Balance != nil {
+		var value string
+		if err := json.Unmarshal(wire.Balance, &value); err != nil {
+			return stateAccount{}, errors.New("state difference contains invalid quantity")
+		}
+		quantity, err := ethrpc.ParseQuantity(value)
+		if err != nil {
+			return stateAccount{}, errors.New("state difference contains invalid quantity")
+		}
+		account.balance = new(quantity.String())
+	}
+	if wire.Code != nil {
+		code, err := ethrpc.ParseData(*wire.Code)
+		if err != nil {
+			return stateAccount{}, errors.New("state difference contains invalid code")
+		}
+		account.code = &code
 	}
 	return account, nil
 }
 
-func canonicalStateQuantity(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	quantity, err := ethrpc.ParseQuantity(*value)
-	if err != nil {
-		invalid := ""
-		return &invalid
-	}
-	canonical := quantity.String()
-	return &canonical
-}
-
-func canonicalStateNonce(raw json.RawMessage) (*string, error) {
+func decodeStateNonce(raw json.RawMessage) (*uint64, error) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return nil, nil
 	}
@@ -961,29 +913,13 @@ func canonicalStateNonce(raw json.RawMessage) (*string, error) {
 		if err != nil || !quantity.IsUint64() {
 			return nil, ethrpc.ErrInvalidQuantity
 		}
-		canonical := quantity.String()
-		return &canonical, nil
+		return new(quantity.Uint64()), nil
 	}
 	var nonce uint64
 	if err := json.Unmarshal(raw, &nonce); err != nil {
 		return nil, err
 	}
-	canonical := strconv.FormatUint(nonce, 10)
-	return &canonical, nil
-}
-
-func canonicalStateCode(value *string, counts *normalizedStateDiffCounts) *string {
-	if value == nil {
-		return nil
-	}
-	decoded, err := ethrpc.ParseData(*value)
-	if err != nil {
-		invalid := ""
-		return &invalid
-	}
-	counts.code += len(decoded)
-	canonical := hexutil.Encode(decoded)
-	return &canonical
+	return &nonce, nil
 }
 
 func canonicalStorageValue(storage map[string]string, key string) (*string, error) {
@@ -1102,11 +1038,25 @@ func (processor *StateDiffRPCProcessor) persist(
 				executionCount++
 			}
 		}
-		traceRequeued := false
+		var traceRequeued, proxyRequeued, abiRequeued bool
 		if canonical {
-			traceRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, TraceStage)
+			if executionCount > 0 {
+				traceRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, TraceStage)
+				if err != nil {
+					return StageResult{}, err
+				}
+			}
+			// Proxy stores both coverage witnesses, including complete empty
+			// evidence. ABI consumes execution identities and proxy changes.
+			proxyRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, ProxyStage)
 			if err != nil {
 				return StageResult{}, err
+			}
+			if executionCount > 0 || proxyRelevantChanges > 0 {
+				abiRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, ABIStage)
+				if err != nil {
+					return StageResult{}, err
+				}
 			}
 		}
 		return StageResult{State: ResultComplete, Details: map[string]string{
@@ -1116,6 +1066,8 @@ func (processor *StateDiffRPCProcessor) persist(
 			"execution_resolutions":  strconv.Itoa(executionCount),
 			"proxy_relevant_changes": strconv.Itoa(proxyRelevantChanges),
 			"trace_requeued":         strconv.FormatBool(traceRequeued),
+			"proxy_requeued":         strconv.FormatBool(proxyRequeued),
+			"abi_requeued":           strconv.FormatBool(abiRequeued),
 		}}, nil
 	})
 }

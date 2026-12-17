@@ -510,6 +510,7 @@ func applyDurationEnvironment(cfg *Config, lookup func(string) (string, bool)) e
 func applyBooleanEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	for name, target := range map[string]*bool{
 		"FEATURE_TRACE":                                       &cfg.Features.Trace,
+		"FEATURE_STATE_DIFF":                                  &cfg.Features.StateDiff,
 		"FEATURE_MEMPOOL":                                     &cfg.Features.Mempool,
 		"FEATURE_HISTORICAL_STATE":                            &cfg.Features.HistoricalState,
 		"FEATURE_VERIFICATION":                                &cfg.Features.Verification,

@@ -39,6 +39,7 @@ type RepairRequest struct {
 	FromBlock      uint64     `json:"from_block"`
 	ToBlock        uint64     `json:"to_block"`
 	AllowFinalized bool       `json:"allow_finalized"`
+	OnlyMissing    bool       `json:"only_missing"`
 	Reason         string     `json:"reason"`
 	Status         string     `json:"status"`
 	RequestedAt    time.Time  `json:"requested_at"`
@@ -152,7 +153,7 @@ func (r *Repository) EnqueueRepair(ctx context.Context, request RepairRequest) (
 		}
 		queryValue1 := dbaccess.NumericFromUint64(request.FromBlock)
 		queryValue2 := dbaccess.NumericFromUint64(request.ToBlock)
-		queryRow, err := dbgen.New(r.db).AdminWriteEnqueueRepairStatement1(ctx, dbgen.AdminWriteEnqueueRepairStatement1Params{ChainID: queryValue0, Operation: request.Operation, Stage: request.Stage, FromBlock: queryValue1, ToBlock: queryValue2, AllowFinalized: request.AllowFinalized, Reason: request.Reason})
+		queryRow, err := dbgen.New(r.db).AdminWriteEnqueueRepairStatement1(ctx, dbgen.AdminWriteEnqueueRepairStatement1Params{ChainID: queryValue0, Operation: request.Operation, Stage: request.Stage, FromBlock: queryValue1, ToBlock: queryValue2, AllowFinalized: request.AllowFinalized, OnlyMissing: request.OnlyMissing, Reason: request.Reason})
 		if err != nil {
 			return err
 		}
@@ -194,7 +195,7 @@ func (r *Repository) RepairRequests(ctx context.Context, limit int) ([]RepairReq
 	for _, row := range rows {
 		request := RepairRequest{
 			ID: row.ID, Operation: row.Operation, Stage: row.Stage,
-			AllowFinalized: row.AllowFinalized, Reason: row.Reason,
+			AllowFinalized: row.AllowFinalized, OnlyMissing: row.OnlyMissing, Reason: row.Reason,
 			Status: row.Status, FailurePresent: row.FailurePresent,
 		}
 		request.FromBlock, err = strconv.ParseUint(row.FromBlock, 10, 64)
@@ -233,7 +234,7 @@ func validateRepairRequest(request RepairRequest) error {
 	if request.Stage == "" || len(request.Stage) > 64 {
 		return errors.New("stage must contain 1 to 64 bytes")
 	}
-	if err := maintenance.ValidateOperationStage(maintenance.Operation(request.Operation), request.Stage); err != nil {
+	if err := maintenance.ValidateOperationStage(maintenance.Operation(request.Operation), request.Stage, request.OnlyMissing); err != nil {
 		return err
 	}
 	if request.ToBlock < request.FromBlock {

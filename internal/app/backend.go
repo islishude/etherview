@@ -213,13 +213,13 @@ func writeRepairRequests(writer io.Writer, format string, requests []adminstore.
 		return writeIndentedJSON(writer, requests)
 	case "table":
 		table := tabwriter.NewWriter(writer, 0, 4, 2, ' ', 0)
-		if _, err := fmt.Fprintln(table, "ID\tOPERATION\tSTAGE\tFROM\tTO\tSTATUS\tFAILURE_PRESENT\tREQUESTED_AT"); err != nil {
+		if _, err := fmt.Fprintln(table, "ID\tOPERATION\tSTAGE\tFROM\tTO\tONLY_MISSING\tSTATUS\tFAILURE_PRESENT\tREQUESTED_AT"); err != nil {
 			return err
 		}
 		for _, request := range requests {
-			if _, err := fmt.Fprintf(table, "%d\t%s\t%s\t%d\t%d\t%s\t%t\t%s\n",
+			if _, err := fmt.Fprintf(table, "%d\t%s\t%s\t%d\t%d\t%t\t%s\t%t\t%s\n",
 				request.ID, request.Operation, request.Stage, request.FromBlock, request.ToBlock,
-				request.Status, request.FailurePresent, request.RequestedAt.UTC().Format(time.RFC3339),
+				request.OnlyMissing, request.Status, request.FailurePresent, request.RequestedAt.UTC().Format(time.RFC3339),
 			); err != nil {
 				return err
 			}
@@ -364,6 +364,7 @@ func (b *Backend) Repair(ctx context.Context, cfg config.Config, operation strin
 	stage := fs.String("stage", defaultStage, "stage to replay")
 	reason := fs.String("reason", "", "operator audit reason")
 	allowFinalized := fs.Bool("allow-finalized", false, "explicit finalized override")
+	onlyMissing := fs.Bool("only-missing", false, "schedule only uncovered native balance blocks")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -379,7 +380,7 @@ func (b *Backend) Repair(ctx context.Context, cfg config.Config, operation strin
 	if operation == "reindex" && !seen["stage"] {
 		return errors.New("reindex requires --stage native_balance, native_transfer, proxy, abi, token, holder, stats, trace, state_diff, userop, consensus, blob, or requests")
 	}
-	if err := validateMaintenanceOperationStage(operation, normalizedStage); err != nil {
+	if err := maintenance.ValidateOperationStage(maintenance.Operation(operation), normalizedStage, *onlyMissing); err != nil {
 		return err
 	}
 	db, err := openDatabase(ctx, cfg.Database)
@@ -405,16 +406,12 @@ func (b *Backend) Repair(ctx context.Context, cfg config.Config, operation strin
 	}
 	request, err := repository.EnqueueRepair(ctx, adminstore.RepairRequest{
 		Operation: operation, Stage: normalizedStage, FromBlock: *from, ToBlock: *to,
-		AllowFinalized: *allowFinalized, Reason: *reason,
+		AllowFinalized: *allowFinalized, OnlyMissing: *onlyMissing, Reason: *reason,
 	})
 	if err != nil {
 		return err
 	}
 	return writeIndentedJSON(b.output(), request)
-}
-
-func validateMaintenanceOperationStage(operation, stage string) error {
-	return maintenance.ValidateOperationStage(maintenance.Operation(operation), stage)
 }
 
 func finalizedHeight(ctx context.Context, db *pgxpool.Pool, chainID uint64) (uint64, bool, error) {

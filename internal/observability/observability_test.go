@@ -231,7 +231,9 @@ func TestDurableMetricRefreshRetainsLastPostgresSnapshotOnFailure(t *testing.T) 
 			{First: "hostile-wallet", Second: "hostile-remote-message"}: 3,
 			{First: "getBillingConfig", Second: "settlement_unknown"}:   4,
 		},
-		repairOldestSeconds: 91,
+		repairOldestSeconds:   91,
+		balanceIndexedThrough: new(uint64(17)),
+		balanceGapRanges:      new(uint64(3)),
 	}}
 	collector, err := NewDurableCollector(source, registry, DurableCollectorOptions{
 		Interval: time.Second, Timeout: time.Second, Now: func() time.Time { return time.Unix(123, 0) },
@@ -248,6 +250,8 @@ func TestDurableMetricRefreshRetainsLastPostgresSnapshotOnFailure(t *testing.T) 
 		`etherview_verification_jobs{status="running"} 3`,
 		`etherview_repair_requests{operation="reindex",status="running"} 4`,
 		`etherview_repair_oldest_queued_seconds 91`,
+		`etherview_native_balance_indexed_through 17`,
+		`etherview_native_balance_coverage_gaps 3`,
 		`etherview_x402_stale_settling_payments{operation="listBlocks",reason="settlement_unknown"} 2`,
 		`etherview_x402_stale_settling_payments{operation="getTransaction",reason="unmarked_after_timeout"} 1`,
 		`etherview_x402_stale_settling_payments{operation="other",reason="other"} 3`,

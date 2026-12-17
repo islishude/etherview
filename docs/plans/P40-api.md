@@ -22,6 +22,7 @@ canonical snapshot with explicit admission, size, time, and coverage limits.
 
 ## References
 
+- [Native Balance Index V2](../architecture/native-balances.md)
 - [Architecture](../architecture/overview.md)
 - [Etherscan V2 compatibility matrix](../architecture/etherscan-v2-compatibility.md)
 - [Testing](../testing.md)
@@ -55,8 +56,53 @@ canonical snapshot with explicit admission, size, time, and coverage limits.
 | P40-T34 | done   | P40-T33                            | Inclusive address-log block ranges and range-scoped event directory, coverage and cursors                                                                                              | Inclusive ranges, revision/cursor isolation, indexed plans, integration race and all/split runtime                       |
 | P40-T35 | done   | P40-T34                            | Multi-topic AND filters and publication-bound historical event definitions with recursive indexed ABI metadata                                                                         | Typed encoding, historical identity, pagination, database/browser and all/split acceptance                               |
 | P40-T36 | done   | P20-T35                            | Read-only address DeFi positions with publication-bound pagination and explicit coverage                                                                                               | OpenAPI, typed errors, read-only and cursor regressions                                                                  |
+| P40-T37 | done   | P20-T39, P40-T02                   | M5 Read-only historical ETH balances by canonical height or hash                                                                                                                       | E01–E17 including offline and read-only checks                                                                           |
 
 ## Acceptance
+
+### Historical balance implementation
+
+**M5 / P40-T37** requires effective V2 publication for acceptance. Deliver the
+[historical query contract](../architecture/native-balances.md#historical-query-contract)
+in three steps.
+
+1. Implement the shared, generation-aware local proof lookup in
+   `internal/db/queries/native_balances.sql` and `internal/state`. Extend
+   `NativeBalanceRead` with authenticated Genesis absence, independent exact
+   evidence, quarantine and range containment. Check point/range query plans
+   against representative partitions. Preserve the existing latest fallback.
+2. Define `GET /api/v1/addresses/{address}/balance` in `api/openapi.yaml`.
+   Add a narrow `internal/publicquery` contract and a history reader on the
+   writer's read-only snapshot. Wire `internal/httpapi` and
+   `internal/app/runtime_api.go` without RPC or demand submission. Regenerate
+   Go, sqlc and TypeScript outputs. Keep Etherscan latest-only behavior.
+3. Extend state, HTTP and PostgreSQL tests with the same fixtures. Use an
+   independent oracle, deny RPC and check acquisition/observation counts before
+   and after. Run focused checks, `make openapi-check`, `make generate-check`,
+   `make lint-go`, `make test`, `make test-race` and the managed integration
+   and race suites. Record commands, API fixtures and results here. P30-T161
+   owns [production offline evidence](P30-contract-verification.md#offline-balance-acceptance).
+
+- [x] E01 At height zero a Genesis allocation returns its exact Wei balance.
+- [x] E02 With verified complete Genesis an unallocated address returns zero at zero and through continuous unchanged history.
+- [x] E03 Missing or unverified Genesis without another proof returns unavailable, never implicit zero.
+- [x] E04 Exact target-height evidence answers even if an earlier range is incomplete.
+- [x] E05 A baseline followed by uninterrupted coverage carries forward correctly.
+- [x] E06 A gap after the last observation prevents stale answers.
+- [x] E07 After a gap, a new observation restores queries for that address alone.
+- [x] E08 Mixed BAL, protocol-only and State Diff coverage works across source boundaries.
+- [x] E09 A previously saved independent RPC baseline can answer locally but cannot establish block coverage.
+- [x] E10 Height and hash selectors resolve the same canonical identity, amount and chain.
+- [x] E11 Unknown blocks and orphan hashes return 404, with no substitution by height.
+- [x] E12 Missing, duplicate, malformed or simultaneous selectors and illegal addresses return 422.
+- [x] E13 Values above JavaScript safe precision, including maximum uint256, round-trip as decimal strings.
+- [x] E14 Force a reorg during a read. One response contains one coherent snapshot, and new requests reject the detached hash.
+- [x] E15 Missing proof returns the specified pending, gap, baseline or conflict 503 without RPC, input submissions or balance writes.
+- [x] E16 Disconnect all execution RPC. Fully covered historical requests still match the independent oracle.
+- [x] E17 Use SELECT-only database permissions for the historical reader. Hits and misses require no writes.
+- [x] Latest balance reads resolve a pending exact acquisition before returning and submit newly missing addresses after a same-hash withdrawal.
+
+### Previously accepted API work
 
 - [x] Spec-first generated contracts use exact strings for unsafe integers,
       stable typed errors and explicit canonicality/coverage/capability states.
@@ -102,6 +148,49 @@ Full directory coverage remains separately reported deployment progress; P70
 retains its release security, capacity, recovery and other existing gates.
 
 ## Evidence
+
+### Historical native balances, 2026-12-17
+
+**P40-T37 / M5.** Reopened and verified E01–E02, E09 and E15. Reproduce E01–E17 with `make openapi-check`,
+`pnpm --dir web exec tsc -b`, `go test ./internal/httpapi ./internal/query ./internal/state`
+and the PostgreSQL [commands in P20](P20-enrichment.md#native-balances-2026-12-17).
+
+- E01–E09. `TestHistoricalNativeBalanceOfflineProofs` used SELECT-only
+  permissions for allocated and unseen accounts, missing Genesis, incorrect
+  root and chain Genesis hash, and verified zero. It exercised exact values
+  across earlier gaps, uninterrupted carry-forward, recovery for one address
+  and independent RPC evidence without block coverage. All three sources
+  contributed to the covered range.
+- E01–E02, E09, E15. `TestGenesisStateImportReconcilesExactBalances`
+  exercised RPC-first values of 99 and 88 Wei against an allocation of
+  42 and an absent account. A concurrent 66 Wei writer waited behind the
+  importer on a connection defaulting to repeatable read. The import and
+  late writer retained five exact rows and four disputed addresses, including
+  an earlier dispute. Replaying a disputed value failed. In the read-only
+  HTTP test both selectors returned 503 `balance_integrity_conflict` for
+  affected proofs. An unrelated zero and a later independent observation
+  remained readable. No branch used a historical RPC lookup.
+- E10–E15. The same test and `TestHistoricalBalanceSelectorsAndMetrics`
+  checked selector identity, malformed and duplicate input, orphan and
+  unknown blocks, maximum uint256 strings, snapshot isolation during a
+  reorg and typed unavailable responses. A queued State Diff job alone
+  did not turn a gap into `not_ready`. `TestNativeBalanceSummaryAndCoreRepairRespectQuarantine`
+  verified that cached nonce and code cannot return a withdrawn balance.
+  The two `TestGenesisStateImport*` cases checked status events on commit
+  and silence after rollback.
+- E16–E17. The [Reth comparison](../reviews/native-balance-offline.json)
+  matched every number and hash response with RPC disconnected. No
+  acquisition or balance mutation occurred. PostgreSQL hit and miss tests
+  used a SELECT-only role. `TestHistoricalNativeBalancePartitionPlan` probed
+  19,999 observations across two partitions and found the address index and
+  coverage primary key at both heights.
+- Latest reads. `TestNativeBalanceWaiterConflict` held the original Sync
+  request open while another writer filled the address. The waiter
+  reported the eventual conflict. `TestNativeBalanceWaiterNewMiss`
+  withdrew a previous hit during a two-address request. Re-reading the
+  batch requested only the new miss and preserved order and duplicates
+  with two total RPC calls. `TestSyncBalanceDemandReplay` checked typed
+  unavailability for both coalesced waiters.
 
 P40-T01/P40-T02/P40-T03/P40-T04/P40-T05/P40-T06/P40-T07/P40-T08/
 P40-T09/P40-T10/P40-T12/P40-T15/P40-T17 passed generated-contract,

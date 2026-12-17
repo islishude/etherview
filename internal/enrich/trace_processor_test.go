@@ -162,7 +162,7 @@ func TestTraceRPCProcessorUsesOneEndpointAndPersistsNormalizedFrames(t *testing.
 	job := Job{ID: "12", Stage: TraceStage, ChainID: "1", BlockHash: uintWord(12), BlockNumber: 12}
 	txHash1, txHash2 := uintWord(120), uintWord(121)
 	queryCount, insertedFrames := 0, 0
-	var replayStages []string
+	var replayKeys []string
 	stageWritten, journalWritten := false, false
 	backend := &fakeSQLBackend{
 		query: func(query string, arguments []any) (pgx.Rows, error) {
@@ -180,10 +180,8 @@ func TestTraceRPCProcessorUsesOneEndpointAndPersistsNormalizedFrames(t *testing.
 				return &testpgx.Rows{ColumnNames: []string{"log_index", "raw", "amsterdam"}}, nil
 			case strings.Contains(query, "FOR KEY SHARE"):
 				return &testpgx.Rows{ColumnNames: []string{"one"}, ValuesList: [][]any{{int64(1)}}}, nil
-			case strings.Contains(query, "FROM durable_jobs"):
-				if len(arguments) >= 3 {
-					replayStages = append(replayStages, fmt.Sprint(arguments[2]))
-				}
+			case strings.Contains(query, "EnrichLegacySelectDependentReplayTargetID"):
+				replayKeys = append(replayKeys, arguments[1].(string))
 				return emptyReplayTargetRows(), nil
 			default:
 				return nil, fmt.Errorf("unexpected query: %s", query)
@@ -243,8 +241,18 @@ func TestTraceRPCProcessorUsesOneEndpointAndPersistsNormalizedFrames(t *testing.
 	if queryCount != 8 || insertedFrames != 2 || !stageWritten || !journalWritten || len(first.calls) != 1 || len(second.calls) != 0 {
 		t.Fatalf("queries=%d frames=%d stage=%v journal=%v first=%v second=%v", queryCount, insertedFrames, stageWritten, journalWritten, first.calls, second.calls)
 	}
-	if !reflect.DeepEqual(replayStages, []string{"proxy", "abi"}) {
-		t.Fatalf("ordinary CALL replay stages = %v, want Proxy then ABI", replayStages)
+	var wantKeys []string
+	for _, stage := range []StageID{ProxyStage, ABIStage} {
+		peer := job
+		peer.Stage = stage
+		key, err := peer.IdempotencyKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKeys = append(wantKeys, key)
+	}
+	if !reflect.DeepEqual(replayKeys, wantKeys) {
+		t.Fatalf("ordinary CALL replay keys = %v, want Proxy then ABI %v", replayKeys, wantKeys)
 	}
 	if first.calls[0].hash != job.BlockHash.String() || first.calls[0].tracer != "callTracer" {
 		t.Fatalf("calls=%+v", first.calls)

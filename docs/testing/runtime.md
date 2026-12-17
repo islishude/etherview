@@ -47,7 +47,10 @@
   and run the build-tagged Go E2E suite against the production Compose file in
   monolith and all-seven-application-role layouts. Each layout gets a
   deterministic Prague chain from the current stable Foundry image and a
-  fresh PostgreSQL volume. The Go harness derives deterministic temporary
+  fresh PostgreSQL volume. The runtime and x402 packages run serially with
+  a 20-minute timeout per package. The runtime budget includes browser
+  verification, topology parity, the Trace/State Diff matrix and teardown.
+  The Go harness derives deterministic temporary
   keys, funds them with `anvil_setBalance`, signs authorization tuples and raw
   type-4 transactions with go-ethereum, and deploys two delegate contracts; it
   never depends on host `cast` or fixture private keys. The suite submits an
@@ -75,8 +78,10 @@
   projections and decoded revert event in both topologies. Decoder unit vectors
   independently cover the v0.6-v0.9 wire layouts and aggregated operations. The
   test-only ordinary-response write timeout and load request timeout share one
-  2-second budget; the SSE client is independently context-bounded and stays
-  idle for three times that budget before requiring the durable event.
+  5-second budget. The bounded load gate requires p95 below one second
+  and at least 32 successful requests per second at a target of 40. The SSE
+  client has its own context deadline and stays idle for three times the
+  write timeout before requiring the durable event.
   The distributed scenario additionally proves config-only identity binding
   and continues after one of two sync and enrichment replicas is stopped. It
   then recreates the production API with a Go-generated, test-only temporary
@@ -106,6 +111,20 @@
   `runtime-e2e-diagnostics-<run-id>-<attempt>` for seven days. Developers
   should continue to use `make test-runtime-e2e`, which rebuilds the current
   working tree first.
+  `TestProductionTraceAndStateDiffModes` runs each layout with all four
+  Trace/State Diff configurations. At the new block hash it checks durable
+  jobs, primary and supplemental inputs, publications and the effective
+  balance source. Disabled stages must have no jobs. It also rejects the
+  prestate tracer while call trees remain available. After restoring the provider and
+  restarting, the test reindexes only State Diff and checks automatic
+  balance recovery at the missing height. The split Trace process then
+  runs with a one-hour fallback poll. Two new empty blocks must publish
+  through NATS job hints within 30 seconds.
+  The ordinary Anvil fixture verifies
+  both historical selectors during an RPC outage and rejects a detached
+  hash. Its funded addresses have a post-Genesis setup, so independent
+  comparisons begin at block 1. [Reth Preview](chain-data.md#amsterdam-acceptance)
+  exercises the verified Genesis baseline as well.
   Verification, Sourcify, and pricing stay disabled because they require
   separately approved compiler or external-service boundaries.
   Preview metadata has a [separate acceptance gate](../../preview/docs/testing.md#metadata-gate).

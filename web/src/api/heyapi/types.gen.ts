@@ -387,6 +387,7 @@ export type BillingSummary = {
 export type Completeness = {
     core: StageState;
     trace: StageState;
+    state_diff?: StageState;
     metadata: StageState;
     state: StageState;
     user_operations: StageState;
@@ -416,6 +417,27 @@ export type Meta = {
     coverage_end?: Quantity;
 };
 
+export type NativeBalanceCoverage = {
+    genesis_complete: boolean;
+    /**
+     * Highest contiguous height from authenticated Genesis, null without Genesis.
+     */
+    indexed_through: Quantity | null;
+    /**
+     * Highest covered ordinary block, null before the first publication.
+     */
+    highest_indexed_block: Quantity | null;
+    /**
+     * Genesis and all ordinary blocks through the local canonical tip are covered.
+     */
+    coverage_complete: boolean;
+    /**
+     * First missing ordinary block through the local tip, null without gaps.
+     */
+    first_gap: Quantity | null;
+    gap_ranges: Quantity;
+};
+
 export type Status = {
     consensus?: ConsensusOverview;
     chain_id: Quantity;
@@ -431,6 +453,7 @@ export type Status = {
     finalized_block?: Quantity;
     lag: Quantity;
     completeness: Completeness;
+    native_balance: NativeBalanceCoverage;
     names?: Array<NameSourceStatus>;
 };
 
@@ -2452,6 +2475,19 @@ export type UserOperationListResponse = {
 export type PendingTransactionListResponse = {
     data: Array<PendingTransaction>;
     meta: PendingMeta;
+};
+
+export type HistoricalBalance = {
+    chain_id: Quantity;
+    address: Address;
+    block_number: Quantity;
+    block_hash: Hash;
+    balance: Quantity;
+};
+
+export type HistoricalBalanceResponse = {
+    data: HistoricalBalance;
+    meta: Meta;
 };
 
 export type AddressResponse = {
@@ -4617,6 +4653,39 @@ export type GetAddressResponses = {
 };
 
 export type GetAddressResponse = GetAddressResponses[keyof GetAddressResponses];
+
+export type GetAddressBalanceData = {
+    body?: never;
+    path: {
+        address: Address;
+    };
+    query?: {
+        /**
+         * Canonical unsigned decimal uint64 including zero.
+         */
+        block_number?: Quantity;
+        block_hash?: Hash;
+    };
+    url: '/addresses/{address}/balance';
+};
+
+export type GetAddressBalanceErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetAddressBalanceError = GetAddressBalanceErrors[keyof GetAddressBalanceErrors];
+
+export type GetAddressBalanceResponses = {
+    /**
+     * Balance and exact canonical identity in one database snapshot.
+     */
+    200: HistoricalBalanceResponse;
+};
+
+export type GetAddressBalanceResponse = GetAddressBalanceResponses[keyof GetAddressBalanceResponses];
 
 export type ListAddressDelegationsData = {
     body?: never;

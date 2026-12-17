@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const balanceStateInputGroup = `-- name: BalanceStateInputGroup :one
+INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer)
+SELECT j.chain_id,(j.payload->>'block_number')::numeric,decode(substr(j.payload->>'block_hash',3),'hex'),
+       'native_balance@2/' || j.leased_generation::text
+FROM durable_jobs j WHERE j.id=$1::bigint
+  AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
+  AND j.status='leased' AND j.requested_generation=$2::bigint
+  AND j.leased_generation=j.requested_generation AND j.lease_token=$3::text
+  AND j.lease_expires_at>clock_timestamp()
+FOR SHARE OF j
+ON CONFLICT(chain_id,block_hash,consumer) DO UPDATE SET consumer=EXCLUDED.consumer
+RETURNING id
+`
+
+// A stale worker cannot recreate an already retired input group.
+func (q *Queries) BalanceStateInputGroup(ctx context.Context, jobID int64, generation int64, token string) (int64, error) {
+	row := q.db.QueryRow(ctx, balanceStateInputGroup, jobID, generation, token)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockStateInputGroup = `-- name: LockStateInputGroup :one
 SELECT endpoint FROM state_input_groups WHERE id=$1 FOR UPDATE
 `
@@ -23,28 +45,41 @@ func (q *Queries) LockStateInputGroup(ctx context.Context, id int64) (string, er
 }
 
 const readSyncCapabilities = `-- name: ReadSyncCapabilities :one
-SELECT historical_state,trace FROM sync_capabilities WHERE chain_id=$1
+SELECT historical_state,trace,state_diff FROM sync_capabilities WHERE chain_id=$1
 `
 
 type ReadSyncCapabilitiesRow struct {
 	HistoricalState string `db:"historical_state" json:"historical_state"`
 	Trace           string `db:"trace" json:"trace"`
+	StateDiff       string `db:"state_diff" json:"state_diff"`
 }
 
 func (q *Queries) ReadSyncCapabilities(ctx context.Context, chainID pgtype.Numeric) (ReadSyncCapabilitiesRow, error) {
 	row := q.db.QueryRow(ctx, readSyncCapabilities, chainID)
 	var i ReadSyncCapabilitiesRow
-	err := row.Scan(&i.HistoricalState, &i.Trace)
+	err := row.Scan(&i.HistoricalState, &i.Trace, &i.StateDiff)
 	return i, err
 }
 
 const recordSyncCapabilities = `-- name: RecordSyncCapabilities :exec
-INSERT INTO sync_capabilities(chain_id,historical_state,trace) VALUES($1,$2,$3)
-ON CONFLICT(chain_id) DO UPDATE SET historical_state=EXCLUDED.historical_state,trace=EXCLUDED.trace
+INSERT INTO sync_capabilities(chain_id,historical_state,trace,state_diff) VALUES($1,$2,$3,$4)
+ON CONFLICT(chain_id) DO UPDATE SET historical_state=EXCLUDED.historical_state,trace=EXCLUDED.trace,state_diff=EXCLUDED.state_diff
 `
 
-func (q *Queries) RecordSyncCapabilities(ctx context.Context, chainID pgtype.Numeric, historicalState string, trace string) error {
-	_, err := q.db.Exec(ctx, recordSyncCapabilities, chainID, historicalState, trace)
+type RecordSyncCapabilitiesParams struct {
+	ChainID         pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	HistoricalState string         `db:"historical_state" json:"historical_state"`
+	Trace           string         `db:"trace" json:"trace"`
+	StateDiff       string         `db:"state_diff" json:"state_diff"`
+}
+
+func (q *Queries) RecordSyncCapabilities(ctx context.Context, arg RecordSyncCapabilitiesParams) error {
+	_, err := q.db.Exec(ctx, recordSyncCapabilities,
+		arg.ChainID,
+		arg.HistoricalState,
+		arg.Trace,
+		arg.StateDiff,
+	)
 	return err
 }
 
@@ -111,7 +146,9 @@ func (q *Queries) StageInputFinish(ctx context.Context, arg StageInputFinishPara
 }
 
 const stageInputRead = `-- name: StageInputRead :one
-SELECT outcome,result FROM stage_state_inputs WHERE group_id=$1 AND request_hash=sha256($2::bytea) AND request=$2 AND (outcome NOT IN ('failed','exact_unavailable') OR lease_until>clock_timestamp())
+SELECT outcome,result FROM stage_state_inputs
+WHERE group_id=$1 AND request_hash=sha256($2::bytea) AND request=$2
+AND (balance_diff_generation IS NOT NULL OR outcome NOT IN ('failed','exact_unavailable') OR lease_until>clock_timestamp())
 `
 
 type StageInputReadRow struct {
@@ -137,13 +174,14 @@ func (q *Queries) StageInputRetry(ctx context.Context, iD int64, leaseGeneration
 }
 
 const stageInputSubmit = `-- name: StageInputSubmit :exec
-INSERT INTO stage_state_inputs(group_id,request) VALUES($1,$2) ON CONFLICT(group_id,request_hash) DO UPDATE SET outcome='',attempts=0,lease_until='-infinity',result=NULL
+INSERT INTO stage_state_inputs(group_id,request,balance_diff_generation) VALUES($1,$2,$3)
+ON CONFLICT(group_id,request_hash) DO UPDATE SET outcome='',attempts=0,lease_until='-infinity',result=NULL
 WHERE stage_state_inputs.outcome IN ('failed','exact_unavailable') AND stage_state_inputs.lease_until<=clock_timestamp()
-AND stage_state_inputs.request=EXCLUDED.request
+AND stage_state_inputs.request=EXCLUDED.request AND stage_state_inputs.balance_diff_generation IS NULL
 `
 
-func (q *Queries) StageInputSubmit(ctx context.Context, groupID int64, request []byte) error {
-	_, err := q.db.Exec(ctx, stageInputSubmit, groupID, request)
+func (q *Queries) StageInputSubmit(ctx context.Context, groupID int64, request []byte, balanceDiffGeneration *int64) error {
+	_, err := q.db.Exec(ctx, stageInputSubmit, groupID, request, balanceDiffGeneration)
 	return err
 }
 

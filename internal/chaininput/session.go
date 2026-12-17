@@ -40,6 +40,9 @@ type Request struct {
 	Data    hexutil.Bytes   `json:",omitempty"`
 	From    *common.Address `json:",omitempty"`
 	Gas     hexutil.Uint64  `json:",omitempty"`
+	// Only a possible deletion can be absent from a replacement source
+	// without a membership conflict. Keep its original pre-balance locally.
+	PreBalance string `json:",omitempty"`
 }
 
 // WithinCallLimits checks the input and gas budgets for a stage eth_call.
@@ -48,11 +51,12 @@ func (r Request) WithinCallLimits() bool {
 }
 
 type Session struct {
-	q     *dbgen.Queries
-	group int64
-	hash  common.Hash
-	mu    sync.Mutex
-	issue error
+	q                     *dbgen.Queries
+	group                 int64
+	hash                  common.Hash
+	balanceDiffGeneration *int64
+	mu                    sync.Mutex
+	issue                 error
 }
 
 func Open(ctx context.Context, db dbaccess.Database, chain, height pgtype.Numeric, hash common.Hash, consumer string) (*Session, error) {
@@ -66,6 +70,18 @@ func Open(ctx context.Context, db dbaccess.Database, chain, height pgtype.Numeri
 		return nil, err
 	}
 	return &Session{q: q, group: group, hash: hash}, nil
+}
+
+// OpenBalance binds the exact-input group to a live balance owner. Its SQL
+// fence serializes creation with replay and generation cleanup.
+func OpenBalance(ctx context.Context, q *dbgen.Queries, hash common.Hash, jobID, generation int64, token string, diffGeneration int64) (*Session, error) {
+	group, err := q.BalanceStateInputGroup(ctx, jobID, generation, token)
+	if err != nil {
+		return nil, err
+	}
+	// Generation cleanup retires every answer, including failures. Expiring
+	// one while waiting for sibling requests would reset its retry budget.
+	return &Session{q: q, group: group, hash: hash, balanceDiffGeneration: &diffGeneration}, nil
 }
 
 // Err reports an incomplete input even when an optional probe swallowed its error.
@@ -94,7 +110,7 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 	}
 	var r Request
 	switch method {
-	case "eth_getCode", "eth_getStorageAt":
+	case "eth_getCode", "eth_getStorageAt", "eth_getBalance":
 		address, ok := args[0].(common.Address)
 		if !ok {
 			return s.record(ErrInvalid)
@@ -113,6 +129,8 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 			r.Kind = "storage"
 		} else if len(args) != 2 {
 			return s.record(ErrInvalid)
+		} else if method == "eth_getBalance" {
+			r.Kind = "balance"
 		}
 	case "eth_call":
 		object, ok := args[0].(map[string]any)
@@ -139,13 +157,27 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 	default:
 		return s.record(ErrInvalid)
 	}
+	return s.read(ctx, result, r)
+}
+
+// Balance reads the group's pinned hash. A retry reuses the original
+// pre-balance in the request key even if the current State Diff changed.
+func (s *Session) Balance(ctx context.Context, address common.Address, preBalance string) (string, error) {
+	var quantity hexutil.Big
+	if err := s.read(ctx, &quantity, Request{Kind: "balance", Address: address, PreBalance: preBalance}); err != nil {
+		return "", err
+	}
+	return quantity.ToInt().String(), nil
+}
+
+func (s *Session) read(ctx context.Context, result any, r Request) error {
 	key, err := json.Marshal(r)
 	if err != nil {
 		return s.record(err)
 	}
 	row, err := s.q.StageInputRead(ctx, s.group, key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err = s.q.StageInputSubmit(ctx, s.group, key); err != nil {
+		if err = s.q.StageInputSubmit(ctx, s.group, key, s.balanceDiffGeneration); err != nil {
 			return s.record(err)
 		}
 		return s.record(ErrPending)
@@ -161,6 +193,14 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 	case "reverted":
 		return Reverted{Data: row.Result}
 	case "ready":
+		if r.Kind == "balance" {
+			quantity, ok := result.(*hexutil.Big)
+			if !ok || quantity == nil || len(row.Result) != common.HashLength {
+				return s.record(ErrInvalid)
+			}
+			quantity.ToInt().SetBytes(row.Result)
+			return nil
+		}
 		encoded, err := json.Marshal(hexutil.Bytes(row.Result))
 		if err != nil {
 			return s.record(err)

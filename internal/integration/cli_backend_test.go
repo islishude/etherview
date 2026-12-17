@@ -363,6 +363,104 @@ func TestCLIOperatorLabelsAreCanonicalChainScopedAndSearchable(t *testing.T) {
 	}
 }
 
+func TestCLIMissingNativeBalanceReindexSurvivesRestart(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	var schema string
+	if err := db.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(t.TempDir(), "etherview.yaml")
+	configBody := fmt.Sprintf("database:\n  url: %s\n", strconv.Quote(isolatedDatabaseURL(t, schema)))
+	if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	core, _ := store.NewPostgresRepository(db)
+	if err := core.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	blocks := make([]chainbundle.Bundle, 5)
+	var options integrationBundleOptions
+	for i := range blocks {
+		block, err := newIntegrationBundle(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocks[i] = block
+		options.Number++
+		options.ParentHash = block.Block.Hash()
+	}
+	if _, err := core.CommitCanonicalSegment(ctx, "1", blocks); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
+	queue, _ := enrich.NewPostgresJobQueue(db)
+	// Block 1 is covered, 2 failed, 3 has no balance job yet, 4 is leased.
+	enqueueBalanceStage(t, queue, "1", blocks[1], enrich.NativeBalanceStage, "initial")
+	processOne(t, ctx, balanceTestWorker(t, db, queue, false))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE block_number=1`, 1)
+	claim := func(i int, stage enrich.StageID) enrich.Lease {
+		t.Helper()
+		enqueueBalanceStage(t, queue, "1", blocks[i], stage, "initial")
+		l, ok, err := queue.Claim(ctx, "owner", []enrich.StageID{stage}, time.Minute)
+		if err != nil || !ok {
+			t.Fatalf("claim %d/%s = %v %v", i, stage, ok, err)
+		}
+		return l
+	}
+	missing := claim(2, enrich.NativeBalanceStage)
+	diff := claim(3, enrich.StateDiffStage)
+	for _, l := range []enrich.Lease{missing, diff} {
+		if err := queue.Finish(ctx, l, enrich.StageResult{State: enrich.ResultUnavailable, Error: "input_unavailable"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := claim(4, enrich.NativeBalanceStage)
+	runner := newCLIRunner()
+	submit := func() {
+		t.Helper()
+		code, stdout, stderr := runner.run(ctx, "reindex", "--config", configPath, "--from", "0", "--to", "4", "--stage", "native_balance", "--only-missing", "--reason", "recover missing balances")
+		if code != 0 || stderr != "" || !strings.Contains(stdout, `"only_missing": true`) {
+			t.Fatalf("submit = %d %s %s", code, stdout, stderr)
+		}
+	}
+	submit()
+	requests, _ := maintenance.NewPostgresRepository(db)
+	lease, ok, err := requests.Claim(ctx, "interrupted")
+	if err != nil || !ok || !lease.Request.OnlyMissing {
+		t.Fatalf("claim missing-only = %+v %v", lease.Request, err)
+	}
+	if err := requests.Release(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	executor, err := maintenance.NewReindexExecutor("1", core, queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := maintenance.NewWorker(requests, executor, maintenance.WorkerOptions{WorkerID: "resumed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if done, err := worker.ProcessOne(ctx); err != nil || !done {
+			t.Fatalf("resumed worker = %v %v", done, err)
+		}
+		if err := queue.Renew(ctx, active, time.Minute); err != nil {
+			t.Fatalf("lease stolen: %v", err)
+		}
+		if i == 0 {
+			submit()
+		}
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM repair_requests WHERE status='done' AND only_missing`, 2)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE stage='native_balance'`, 4)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE stage='native_balance' AND status='queued' AND payload->>'block_number' IN ('2','3')`, 2)
+	assertReplayGeneration(t, ctx, db, missing.Job.ID, replayGenerationState{Status: "queued", Requested: 2, Claimed: 1, Completed: 1})
+	assertReplayGeneration(t, ctx, db, diff.Job.ID, replayGenerationState{Status: "failed", Requested: 1, Claimed: 1, Completed: 1})
+	assertReplayGeneration(t, ctx, db, active.Job.ID, replayGenerationState{Status: "leased", Requested: 1, Claimed: 1, Leased: true})
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE stage='native_balance' AND requested_generation=1 AND status='succeeded'`, 1)
+}
+
 func TestCLIMaintenanceWorkerExecutesRepairAndReindex(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)

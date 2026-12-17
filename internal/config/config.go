@@ -198,6 +198,7 @@ type MetadataConfig struct {
 
 type FeatureConfig struct {
 	Trace                 bool `yaml:"trace"`
+	StateDiff             bool `yaml:"state_diff"`
 	Mempool               bool `yaml:"mempool"`
 	HistoricalState       bool `yaml:"historical_state"`
 	Verification          bool `yaml:"verification"`

@@ -395,6 +395,9 @@ func (dispatcher *OutboxDispatcher) processCanonical(ctx context.Context, tx pgx
 	}
 	audit := dispatchAudit{Outcome: "enrichment_enqueued", Replayed: true}
 	for _, stage := range dispatcher.options.Stages {
+		if stage == NativeBalanceStage && message.BlockNumber == 0 {
+			continue
+		}
 		request := EnqueueRequest{
 			Stage: stage, ChainID: message.ChainID, BlockHash: message.BlockHash, BlockNumber: message.BlockNumber,
 			Payload: append(json.RawMessage(nil), message.Payload...), Priority: dispatcher.options.JobPriority,

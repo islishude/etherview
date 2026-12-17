@@ -48,9 +48,11 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 	if err := componentRegistry.Register(components.RoleSync, "06-rpc-recovery", func() (components.Service, error) { return rpcBuild.Recovery, nil }); err != nil {
 		return err
 	}
-	if cfg.Features.Trace {
+	if traceWorkersEnabled(cfg.Features) {
 		if err := componentRegistry.Register(components.RoleSync, "16-trace-inputs", func() (components.Service, error) {
-			return &enrich.TraceInputCollector{DB: db, Pool: rpcBuild.Pool, ChainID: assembly.chainID, Timeout: cfg.Runtime.LeaseDuration, PollInterval: cfg.Runtime.PollInterval, Logger: assembly.logger}, nil
+			return &enrich.TraceInputCollector{DB: db, Pool: rpcBuild.Pool, ChainID: assembly.chainID,
+				Trace: cfg.Features.Trace, StateDiff: cfg.Features.StateDiff,
+				Timeout: cfg.Runtime.LeaseDuration, PollInterval: cfg.Runtime.PollInterval, Logger: assembly.logger}, nil
 		}); err != nil {
 			return err
 		}
@@ -106,7 +108,10 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 		return err
 	}
 	if err := componentRegistry.Register(components.RoleSync, "11-balance-acquisition", func() (components.Service, error) {
-		return &state.BalanceCollector{Store: state.PostgresNativeBalances{DB: db, ChainID: chainID}, Pool: rpcBuild.Pool, Timeout: cfg.RPC.RequestTimeout, Logger: logger}, nil
+		return &state.BalanceCollector{
+			Store: state.PostgresNativeBalances{DB: db, ChainID: chainID}, Pool: rpcBuild.Pool,
+			Timeout: cfg.RPC.RequestTimeout, Logger: logger, BalanceConflict: registry.RecordNativeBalanceConflict,
+		}, nil
 	}); err != nil {
 		return err
 	}
@@ -142,6 +147,7 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 	if err != nil {
 		return err
 	}
+	genesisImporter.BalanceConflict = registry.RecordNativeBalanceConflict
 	if err := componentRegistry.Register(components.RoleSync, "12-genesis-state", func() (components.Service, error) {
 		return genesisImporter, nil
 	}); err != nil {

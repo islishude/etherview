@@ -39,7 +39,7 @@ func encodeDerivedJournal(stage StageID) ([]byte, error) {
 	case BlobStage:
 		relations = []string{"blob_manifests"}
 	case NativeBalanceStage:
-		relations = []string{"native_balance_blocks", "native_balance_changes", "native_balance_observations"}
+		relations = []string{"native_balance_publications", "native_balance_observations"}
 	case NativeTransferStage:
 		relations = []string{"native_transfers"}
 	case ProxyStage:

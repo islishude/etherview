@@ -77,11 +77,32 @@ stream. Fixture coverage remains distinct from complete live history.
 `make test-preview-metadata` also sends a real EIP-7708 ETH transfer on the
 pinned Reth Amsterdam Preview chain, authenticates its BAL against the header,
 compares indexed native balances to exact EIP-1898 reads in all/split roles,
-and checks exact transaction/address API
-amounts above JavaScript's safe integer range. It then stops the split workers
-in its disposable project, recreates the API as `serve --roles=all`, and checks
-newly mined transfers through the same contracts. The normal production runtime,
-Hardhat and Foundry suites continue to cover their pinned Prague fixtures.
+and checks exact transaction/address API amounts above JavaScript's safe
+integer range. This Lighthouse smoke test switches its running project to
+`serve --roles=all` and checks newly mined transfers again.
+
+The [historical ETH balance fixture](../../preview/docs/testing.md#historical-eth-balances)
+starts an independent Reth chain and fresh PostgreSQL database per layout.
+Both build from Genesis through the Amsterdam transition with the same image.
+The fixture exercises State Diff before the fork, authenticated BAL, controlled
+pruning and restored BAL with Trace and State Diff disabled. Reads must keep
+working across a consistent replacement and a refresh that loses both sources.
+
+With execution RPC blocked, the cold API must match independent EIP-1898
+samples by both selectors at every height with zero RPC attempts. PostgreSQL
+triggers count committed input and balance writes, including updates and
+transient insert/delete pairs. The reported diagnostics retain
+`{distributed,monolith}-balance-{oracle,responses,offline}.json`.
+The production runtime, Hardhat and Foundry suites continue to cover their
+pinned Prague fixtures.
+
+For a pre-only account in a State Diff, exercise both a successful
+SELFDESTRUCT and a reverted child call. The Geth Paris captures in
+`internal/integration/testdata/geth-reverted-selfdestruct.json` include
+outer transactions that revert and that catch the inner revert. Compare
+both membership and the exact final balance with the execution result.
+Also exercise a private chain with a transferring EIP-4788 hook. An empty
+transaction list alone cannot certify an empty balance set.
 
 The chainbundle test retains a real Geth contract-creation block whose charged
 receipt gas exceeds the header's maximum execution/state dimension. Integration

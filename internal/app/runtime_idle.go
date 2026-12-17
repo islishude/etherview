@@ -13,7 +13,7 @@ func (assembly runtimeAssembly) registerIdleRoleComponents() error {
 		if !roleSet[role] {
 			continue
 		}
-		if role == components.RoleEnrich || role == components.RoleTrace && cfg.Features.Trace ||
+		if role == components.RoleEnrich || role == components.RoleTrace && traceWorkersEnabled(cfg.Features) ||
 			role == components.RoleMetadata && cfg.Features.NFTMetadata {
 			continue
 		}

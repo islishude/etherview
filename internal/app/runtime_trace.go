@@ -12,18 +12,25 @@ func (assembly runtimeAssembly) registerTraceComponents() error {
 	businessObserver := assembly.businessObserver
 	traceJobWake := assembly.traceJobWake
 	componentRegistry := assembly.componentRegistry
-	if cfg.Features.Trace && roleSet[components.RoleTrace] {
+	if traceWorkersEnabled(cfg.Features) && roleSet[components.RoleTrace] {
 		queue, err := enrich.NewPostgresJobQueue(db)
 		if err != nil {
 			return err
 		}
-		traceProcessor, err := enrich.NewTraceRPCProcessor(db, nil, enrich.TraceLimits{})
-		if err != nil {
-			return err
+		var processors []enrich.Processor
+		if cfg.Features.Trace {
+			processor, err := enrich.NewTraceRPCProcessor(db, nil, enrich.TraceLimits{})
+			if err != nil {
+				return err
+			}
+			processors = append(processors, processor)
 		}
-		stateDiffProcessor, err := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
-		if err != nil {
-			return err
+		if cfg.Features.StateDiff {
+			processor, err := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+			if err != nil {
+				return err
+			}
+			processors = append(processors, processor)
 		}
 		if err := registerWorkerPool(
 			componentRegistry,
@@ -32,7 +39,7 @@ func (assembly runtimeAssembly) registerTraceComponents() error {
 			"trace-enrichment-worker",
 			cfg.Runtime.WorkerCount,
 			func(index int, serviceName string) (components.Service, error) {
-				return enrich.NewWorker(queue, []enrich.Processor{traceProcessor, stateDiffProcessor}, enrich.WorkerOptions{
+				return enrich.NewWorker(queue, processors, enrich.WorkerOptions{
 					ServiceName:   serviceName,
 					ID:            runtimeWorkerID(indexedWorkerName("trace", index)),
 					LeaseDuration: cfg.Runtime.LeaseDuration,

@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -126,6 +127,13 @@ func TestDecodeTransactionPrestateRejectsMalformedUnrelatedEvidence(t *testing.T
 	), DefaultStateDiffLimits())
 	if err == nil || !strings.Contains(err.Error(), "invalid storage key") {
 		t.Fatalf("error = %v, want invalid storage key", err)
+	}
+}
+
+func TestCompletePrestateRejectsAmbiguousAccount(t *testing.T) {
+	raw := json.RawMessage(`{"0x0000000000000000000000000000000000000001":{"code":"0x1234","Code":"0x"}}`)
+	if _, _, err := decodeTransactionPrestate(raw, DefaultStateDiffLimits()); err == nil {
+		t.Fatal("aliased code fields could change execution evidence")
 	}
 }
 
@@ -451,7 +459,7 @@ func TestStateDiffClearRequiresExplicitTransactionPostCode(t *testing.T) {
 		{"wrong nonce", `"nonce":3,"code":"0x"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := json.RawMessage(`{"pre":{"` + authority.Hex() + `":{"balance":"0x1","nonce":3,"code":"` + before + `"},"` + sender.Hex() + `":{"nonce":1}},"post":{"` + authority.Hex() + `":{` + tc.post + `}}}`)
+			raw := json.RawMessage(`{"pre":{"` + authority.Hex() + `":{"balance":"0x1","nonce":3,"code":"` + before + `"},"` + sender.Hex() + `":{"nonce":1,"balance":"0x0"}},"post":{"` + authority.Hex() + `":{` + tc.post + `}}}`)
 			caller := &traceTestCaller{handler: func(method, hash string) (json.RawMessage, error) {
 				if method != debugTraceBlockByHashMethod || hash != job.BlockHash.Hex() {
 					t.Fatal("state evidence must remain bound to the exact block")
@@ -539,10 +547,11 @@ func TestNormalizeStateDiffCanonicalizesAndSortsChanges(t *testing.T) {
 		}
 	}`)
 
-	changes, counts, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes, counts := diff.changes, diff.counts
 	if counts.accounts != 2 || counts.slots != 1 || counts.code != 4 || counts.text == 0 {
 		t.Fatalf("counts = %+v", counts)
 	}
@@ -568,10 +577,11 @@ func TestNormalizeStateDiffAcceptsGethNumericNonce(t *testing.T) {
 		"post":{"` + address + `":{"balance":"0x1","nonce":1}}
 	}`)
 
-	changes, _, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes := diff.changes
 	if len(changes) != 1 || changes[0].kind != "nonce" ||
 		changes[0].key == nil || len(changes[0].key) != 0 ||
 		changes[0].before != nil || changes[0].after == nil || *changes[0].after != "1" {
@@ -595,12 +605,17 @@ func TestNormalizeStateDiffTreatsOmittedPostScalarsAsUnchanged(t *testing.T) {
 		}}
 	}`)
 
-	changes, counts, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes, counts := diff.changes, diff.counts
 	if len(changes) != 1 || changes[0].kind != "storage" {
 		t.Fatalf("sparse post-state changes = %+v, want only storage", changes)
+	}
+	post := diff.evidence.post[common.HexToAddress(address)]
+	if post.nonce != 7 || !bytes.Equal(post.code, []byte{0x60, 0x00}) {
+		t.Fatalf("sparse post-state evidence = %+v", post)
 	}
 	if counts.code != 2 {
 		t.Fatalf("validated code bytes = %d, want 2", counts.code)
@@ -615,10 +630,11 @@ func TestNormalizeStateDiffDistinguishesExplicitCodeClearFromOmission(t *testing
 		"post":{"` + address + `":{"code":"0x"}}
 	}`)
 
-	changes, _, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
+	diff, err := normalizeStateDiff(raw, DefaultStateDiffLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	changes := diff.changes
 	if len(changes) != 1 || changes[0].kind != "code" ||
 		changes[0].before == nil || *changes[0].before != "0x6000" ||
 		changes[0].after == nil || *changes[0].after != "0x" {
@@ -640,7 +656,32 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 	}{
 		{name: "malformed JSON", raw: json.RawMessage(`{"pre":`)},
 		{name: "missing post", raw: json.RawMessage(`{"pre":{}}`)},
+		{name: "duplicate account", raw: json.RawMessage(
+			`{"pre":{},"post":{"` + address + `":{"balance":"0x1"},"` + address + `":{"balance":"0x2"}}}`,
+		)},
+		{name: "duplicate balance", raw: json.RawMessage(
+			`{"pre":{},"post":{"` + address + `":{"balance":"0x1","balance":"0x2"}}}`,
+		)},
+		{name: "aliased post", raw: json.RawMessage(`{"pre":{},"post":{},"Post":{}}`)},
+		{name: "aliased balance", raw: json.RawMessage(
+			`{"pre":{},"post":{"` + address + `":{"balance":"0x1","Balance":"0x2"}}}`,
+		)},
+		{name: "aliased address", raw: json.RawMessage(
+			`{"pre":{},"post":{"0x000000000000000000000000000000000000000a":{},"0x000000000000000000000000000000000000000A":{}}}`,
+		)},
 		{name: "invalid address", raw: json.RawMessage(`{"pre":{"0x1":{}},"post":{}}`)},
+		{name: "null account", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"balance":"0x1"}},"post":{"` + address + `":null}}`,
+		)},
+		{name: "missing initial balance before zero", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"nonce":1}},"post":{"` + address + `":{"balance":"0x0"}}}`,
+		)},
+		{name: "missing initial balance on possible deletion", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"nonce":1}},"post":{}}`,
+		)},
+		{name: "null balance", raw: json.RawMessage(
+			`{"pre":{"` + address + `":{"balance":"0x1"}},"post":{"` + address + `":{"balance":null}}}`,
+		)},
 		{name: "invalid quantity", raw: json.RawMessage(
 			`{"pre":{"` + address + `":{"balance":"1"}},"post":{}}`,
 		)},
@@ -667,7 +708,7 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 		{
 			name: "storage budget",
 			raw: json.RawMessage(
-				`{"pre":{"` + address + `":{"storage":{"` + key + `":"` + value + `"}}},"post":{}}`,
+				`{"pre":{"` + address + `":{"balance":"0x0","storage":{"` + key + `":"` + value + `"}}},"post":{}}`,
 			),
 			mutate: func(limits *StateDiffLimits) { limits.MaxStorageSlots = 0 },
 			target: ErrStateDiffLimit,
@@ -675,7 +716,7 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 		{
 			name: "code budget",
 			raw: json.RawMessage(
-				`{"pre":{"` + address + `":{"code":"0x6000"}},"post":{}}`,
+				`{"pre":{"` + address + `":{"balance":"0x0","code":"0x6000"}},"post":{}}`,
 			),
 			mutate: func(limits *StateDiffLimits) { limits.MaxCodeBytes = 1 },
 			target: ErrStateDiffLimit,
@@ -702,7 +743,7 @@ func TestNormalizeStateDiffRejectsMalformedAndOverBudgetPayloads(t *testing.T) {
 			if test.mutate != nil {
 				test.mutate(&limits)
 			}
-			_, _, err := normalizeStateDiff(test.raw, limits)
+			_, err := normalizeStateDiff(test.raw, limits)
 			if err == nil {
 				t.Fatal("normalizeStateDiff succeeded")
 			}

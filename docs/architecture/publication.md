@@ -12,6 +12,10 @@ See [operator procedures](../operations/observability.md) and
 
 ## Lease-fenced stage publication
 
+The [V2 balance publication rules](native-balances.md#publication-state-machine)
+separate the serving generation from the latest refresh attempt. Other stages
+keep the lease and replay rules below.
+
 - Proxy/code, ABI, token, statistics, normalized-trace, state-difference, and
   UserOperation production processors atomically persist their block-local
   output, exact durable-job
@@ -47,8 +51,16 @@ See [operator procedures](../operations/observability.md) and
   keeps coverage atomic with its source rows without holding the chain coverage
   lock while a batch replay waits for another publisher's job lock.
 
-- `published_block_stage_results` is the only readiness relation. It excludes
-  direct fixture rows, mismatched or superseded generations, active leases,
+- `published_block_stage_results` defines stage readiness. Fixed-stage lookups
+  can read its `current_block_stage_results` branch directly when the stage
+  excludes native balances. Transaction lists, Diamond selectors, status,
+  consensus reads and enrichment queue dependencies use this branch to keep
+  native balance joins out of their query plans.
+  Queries that can include native balances must use the combined view or
+  `effective_native_balances` because the serving generation can differ from
+  the latest attempt.
+  The current-generation branch excludes direct fixture rows,
+  mismatched or superseded generations, active leases,
   result mismatches, and `stale_canonical_skipped` audit rows. A same-hash
   reattach therefore remains explicitly incomplete until its canonical outbox
   generation is dispatched and successfully republished. Etherscan

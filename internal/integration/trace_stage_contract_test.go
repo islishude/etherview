@@ -35,6 +35,7 @@ type stateDiffBlockFailureService struct {
 }
 
 type stateDiffCompletePrestateService struct {
+	malformed       bool
 	blockHash       common.Hash
 	transactionHash common.Hash
 	diffModes       []bool
@@ -57,6 +58,8 @@ func (service *stateDiffCompletePrestateService) TraceBlockByHash(
 	result := json.RawMessage(`{}`)
 	if diffMode {
 		result = json.RawMessage(`{"pre":{},"post":{}}`)
+	} else if service.malformed {
+		result = json.RawMessage(`{"0x1":{}}`)
 	}
 	return marshalIntegrationBlockTraceResults(
 		[]common.Hash{service.transactionHash},
@@ -352,19 +355,6 @@ func TestStateDiffStageCompletePrestatePublishesNativeTransferProjection(t *test
 		t.Fatal(err)
 	}
 	transactionHash := bundle.Block.Transactions()[0].Hash()
-	service := &stateDiffCompletePrestateService{
-		blockHash: bundle.Block.Hash(), transactionHash: transactionHash,
-	}
-	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
-		Name: "state-diff-complete-prestate", Client: newIntegrationRPCClient(t, "debug", service),
-		Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeTrace: true},
-		Capabilities: ethrpc.CapabilityReport{Methods: map[string]ethrpc.Availability{
-			ethrpc.CapabilityDebugTrace: ethrpc.AvailabilityAvailable,
-		}},
-	}}, ethrpc.PoolOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	processor, err := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
@@ -386,29 +376,48 @@ func TestStateDiffStageCompletePrestatePublishesNativeTransferProjection(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	processed, err := worker.ProcessOne(ctx)
-	if err != nil || !processed {
-		t.Fatalf("process state difference job=%t err=%v", processed, err)
+	// A semantically invalid supplementary response can only be detected
+	// by Enrich. Repair must repin both inputs to the replacement provider.
+	acquire := func(name string, malformed bool) {
+		t.Helper()
+		service := &stateDiffCompletePrestateService{
+			malformed: malformed, blockHash: bundle.Block.Hash(), transactionHash: transactionHash,
+		}
+		pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
+			Name: name, Client: newIntegrationRPCClient(t, "debug", service),
+			Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeTrace: true},
+			Capabilities: ethrpc.CapabilityReport{Methods: map[string]ethrpc.Availability{
+				ethrpc.CapabilityDebugTrace: ethrpc.AvailabilityAvailable,
+			}},
+		}}, ethrpc.PoolOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector := enrich.TraceInputCollector{StateDiff: true, DB: db, Pool: pool, ChainID: "1", Timeout: 5 * time.Second}
+		traceOnly := collector
+		traceOnly.Trace, traceOnly.StateDiff = true, false
+		processOne(t, ctx, worker)
+		for _, kind := range []string{"diff", "supplementary"} {
+			if found, err := traceOnly.CollectOne(ctx); found || err != nil {
+				t.Fatalf("trace-only collector claimed %s: %v %v", kind, found, err)
+			}
+			if found, err := collector.CollectOne(ctx); !found || err != nil {
+				t.Fatalf("collect %s from %s: %v %v", kind, name, found, err)
+			}
+			execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='state_diff' AND last_error='sync_input_pending'`)
+			processOne(t, ctx, worker)
+		}
+		if fmt.Sprint(service.diffModes) != "[true false]" {
+			t.Fatalf("state difference diff modes = %v, want [true false]", service.diffModes)
+		}
 	}
-	collector := enrich.TraceInputCollector{DB: db, Pool: pool, ChainID: "1", Timeout: 5 * time.Second}
-	if found, err := collector.CollectOne(ctx); err != nil || !found {
-		t.Fatalf("collect coherent trace input=%v err=%v", found, err)
+	acquire("malformed", true)
+	assertEnrichmentJobTerminal(t, ctx, db, enqueued.Job.ID, "failed", 1)
+	if err := queue.Requeue(ctx, enqueued.Job); err != nil {
+		t.Fatal(err)
 	}
-	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='state_diff' AND last_error='sync_input_pending'`)
-	if found, err := worker.ProcessOne(ctx); err != nil || !found {
-		t.Fatalf("request supplementary prestate = %v, %v", found, err)
-	}
-	if found, err := collector.CollectOne(ctx); err != nil || !found {
-		t.Fatalf("collect supplementary prestate = %v, %v", found, err)
-	}
-	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='state_diff' AND last_error='sync_input_pending'`)
-	if found, err := worker.ProcessOne(ctx); err != nil || !found {
-		t.Fatalf("offline projection=%v err=%v", found, err)
-	}
+	acquire("repaired", false)
 	assertEnrichmentJobTerminal(t, ctx, db, enqueued.Job.ID, "succeeded", 1)
-	if fmt.Sprint(service.diffModes) != "[true false]" {
-		t.Fatalf("state difference diff modes = %v, want [true false]", service.diffModes)
-	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at = clock_timestamp()`)
 	transactionReader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
 	if err != nil {

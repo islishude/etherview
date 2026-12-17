@@ -74,6 +74,17 @@ func (c *StateInputCollector) collect(ctx context.Context, chain pgtype.Numeric)
 		selector := rpc.BlockNumberOrHashWithHash(common.BytesToHash(job.BlockHash), true)
 		var value hexutil.Bytes
 		switch req.Kind {
+		case "balance":
+			var raw string
+			err = ep.CallContext(fetchCtx, &raw, "eth_getBalance", req.Address, selector)
+			if err == nil {
+				quantity, invalid := ethrpc.ParseQuantity(raw)
+				if invalid != nil {
+					err = chaininput.ErrInvalid
+				} else {
+					value = quantity.FillBytes(make([]byte, common.HashLength))
+				}
+			}
 		case "code":
 			err = ep.CallContext(fetchCtx, &value, "eth_getCode", req.Address, selector)
 		case "storage":

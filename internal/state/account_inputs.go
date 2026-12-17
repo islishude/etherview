@@ -29,7 +29,8 @@ const (
 
 type accountInput struct {
 	Endpoint            string
-	Balance, Nonce      string
+	Balance             string `json:"-"`
+	Nonce               string
 	Code, DelegateCode  hexutil.Bytes
 	DelegateUnavailable bool
 	TokenValue          string
@@ -93,6 +94,16 @@ func (r *Reader) accountInput(ctx context.Context, ref CanonicalRef, op string, 
 			var input accountInput
 			if json.Unmarshal(raw, &input) != nil || input.Endpoint == "" {
 				return input, stateUnavailable(nil)
+			}
+			if op == accountSummary {
+				// A cached nonce and code survive withdrawal or quarantine at
+				// the same hash. Always resolve the balance from current proof.
+				values, err := d.Read(ctx, ref, []common.Address{address})
+				if err != nil {
+					return accountInput{}, err
+				}
+				input.Balance = values[0]
+				return input, nil
 			}
 			return input, r.confirmNativeCanonical(ctx, ref)
 		}
@@ -183,25 +194,14 @@ func (c *BalanceCollector) collectAccount(ctx context.Context, chain pgtype.Nume
 			return err
 		}
 		input = accountInput{}
+		cache.fresh = nil
 	}
 	raw, err := json.Marshal(input)
 	if err != nil {
 		return err
 	}
-	return dbaccess.WithTransaction(ctx, c.Store.DB, func(q *dbgen.Queries) error {
-		n, err := q.AccountInputFinish(ctx, dbgen.AccountInputFinishParams{ID: job.ID, Attempts: job.Attempts, Evidence: raw, Success: input.Endpoint != ""})
-		if err != nil || n == 0 || input.Endpoint == "" {
-			return err
-		}
-		observations := cache.fresh
-		if len(observations) == 0 {
-			return nil
-		}
-		var height pgtype.Numeric
-		if err := height.Scan(job.Height); err != nil {
-			return err
-		}
-		return saveNativeBalances(ctx, q, chain, height, ref, observations, input.Endpoint)
+	return c.finish(ctx, chain, ref, cache.fresh, input.Endpoint, func(q *dbgen.Queries) (int64, error) {
+		return q.AccountInputFinish(ctx, dbgen.AccountInputFinishParams{ID: job.ID, Attempts: job.Attempts, Evidence: raw, Success: input.Endpoint != ""})
 	})
 }
 

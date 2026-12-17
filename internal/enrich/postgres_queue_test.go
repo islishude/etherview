@@ -187,8 +187,11 @@ func TestPostgresEnqueueRecordsInitialReplaySource(t *testing.T) {
 			}
 			if len(arguments) != 4 || arguments[0] != int64(42) ||
 				arguments[1] != "verification-publication" ||
-				arguments[2] != "verification-job" || arguments[3] != int64(1) {
+				arguments[2] != "verification-job" {
 				t.Fatalf("initial replay source arguments = %+v", arguments)
+			}
+			if generation, ok := arguments[3].(*int64); !ok || generation == nil || *generation != 1 {
+				t.Fatal("initial replay did not record generation 1")
 			}
 			recorded = true
 			return testpgx.Affected(1), nil
@@ -366,7 +369,7 @@ func TestLeaseMutationsBindExactEnrichmentJobIdentity(t *testing.T) {
 		"renew":               testpgx.Statement("EnrichLegacyRenewJob"),
 		"finish":              testpgx.Statement("EnrichLegacyFinishJob"),
 		"retry":               testpgx.Statement("EnrichLegacyRetryJob"),
-		"publish success":     testpgx.Statement("EnrichLegacyAtomicPublishSuccess"),
+		"publish success":     testpgx.Statement("EnrichAtomicPublishResult"),
 		"consume replay":      testpgx.Statement("EnrichLegacyAtomicConsumePendingReplay"),
 		"claim":               testpgx.Statement("EnrichClaimCandidate"),
 		"terminal exhaustion": testpgx.Statement("EnrichLegacyTerminalizeExhaustedJob"),
@@ -507,24 +510,9 @@ func TestPostgresLeaseMutationsAreTokenAndExpiryConditional(t *testing.T) {
 func TestPostgresRequeueResetsOnlyAnUnleasedMatchingJob(t *testing.T) {
 	t.Parallel()
 	var sawRequeue, sawStageClear bool
-	backend := &fakeSQLBackend{query: func(query string, _ []any) (pgx.Rows, error) {
+	backend := &fakeSQLBackend{query: func(query string, arguments []any) (pgx.Rows, error) {
 		if strings.Contains(query, "SELECT durable_job_id, job_generation") {
 			return &testpgx.Rows{ColumnNames: []string{"durable_job_id", "job_generation"}}, nil
-		}
-		return nil, fmt.Errorf("unexpected query: %s", query)
-	}, exec: func(query string, arguments []any) (pgconn.CommandTag, error) {
-		if isPublicationControlSQL(query) {
-			return testpgx.Affected(1), nil
-		}
-		if strings.Contains(query, "DELETE FROM block_stage_results") {
-			sawStageClear = true
-			if len(arguments) != 4 || !testpgx.NumericEquals(arguments[0], "1") || arguments[2] != "token" || arguments[3] != int32(1) {
-				t.Fatalf("stage clear arguments=%+v", arguments)
-			}
-			return testpgx.Affected(1), nil
-		}
-		if strings.Contains(query, "DELETE FROM block_journals") {
-			return testpgx.Affected(1), nil
 		}
 		sawRequeue = true
 		for _, fragment := range []string{
@@ -542,7 +530,22 @@ func TestPostgresRequeueResetsOnlyAnUnleasedMatchingJob(t *testing.T) {
 		if len(arguments) != 5 || arguments[0] != int64(17) || !testpgx.NumericEquals(arguments[1], "1") || arguments[2] != "token" || arguments[3] != int32(1) {
 			t.Fatalf("requeue arguments=%+v", arguments)
 		}
-		return testpgx.Affected(1), nil
+		return &testpgx.Rows{ColumnNames: []string{"requested_generation"}, ValuesList: [][]any{{int64(2)}}}, nil
+	}, exec: func(query string, arguments []any) (pgconn.CommandTag, error) {
+		if isPublicationControlSQL(query) {
+			return testpgx.Affected(1), nil
+		}
+		if strings.Contains(query, "DELETE FROM block_stage_results") {
+			sawStageClear = true
+			if len(arguments) != 4 || !testpgx.NumericEquals(arguments[0], "1") || arguments[2] != "token" || arguments[3] != int32(1) {
+				t.Fatalf("stage clear arguments=%+v", arguments)
+			}
+			return testpgx.Affected(1), nil
+		}
+		if strings.Contains(query, "DELETE FROM block_journals") {
+			return testpgx.Affected(1), nil
+		}
+		return pgconn.CommandTag{}, fmt.Errorf("unexpected exec: %s", query)
 	}}
 	queue, _ := NewPostgresJobQueue(openFakeSQLDB(t, backend))
 	job := Job{ID: "17", Stage: StageID{Name: "token", Version: 1}, ChainID: "1", BlockHash: uintWord(17), BlockNumber: 17, Generation: 1}
@@ -567,6 +570,9 @@ func TestPostgresRequeueDoesNotStealActiveLease(t *testing.T) {
 					return testpgx.Affected(0), nil
 				},
 				query: func(query string, arguments []any) (pgx.Rows, error) {
+					if strings.Contains(query, "RETURNING requested_generation") {
+						return &testpgx.Rows{ColumnNames: []string{"requested_generation"}}, nil
+					}
 					if !strings.Contains(query, "SELECT status") || len(arguments) != 1 || arguments[0] != int64(19) {
 						t.Fatalf("status query=%q arguments=%+v", query, arguments)
 					}
@@ -603,9 +609,9 @@ func TestDependentReplayGenerationPersistsAcrossActiveLeaseWithoutStealing(t *te
 	backend := &fakeSQLBackend{
 		query: func(query string, _ []any) (pgx.Rows, error) {
 			switch {
-			case strings.Contains(query, "SELECT id") && !strings.Contains(query, "FOR UPDATE"):
+			case strings.Contains(query, "-- name: EnrichLegacySelectDependentReplayTargetID "):
 				return &testpgx.Rows{ColumnNames: []string{"id"}, ValuesList: [][]any{{int64(30)}}}, nil
-			case strings.Contains(query, "FROM durable_jobs") && strings.Contains(query, "FOR UPDATE"):
+			case strings.Contains(query, "-- name: EnrichLegacySelectReplayTargetByID "):
 				return replayTargetRow(30, 1, requestedGeneration, ABIStage, hash, 29, "leased"), nil
 			default:
 				return nil, fmt.Errorf("unexpected query: %s", query)

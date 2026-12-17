@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -214,13 +215,9 @@ func requestIDs(request *http.Request) (map[string]struct{}, bool, error) {
 }
 
 func validateResponse(body []byte, expected map[string]struct{}, batch bool) error {
-	raw, err := oneJSONValue(body)
-	if err != nil {
-		return err
-	}
 	if batch {
 		var responses []json.RawMessage
-		if err := json.Unmarshal(raw, &responses); err != nil || len(responses) != len(expected) {
+		if err := json.Unmarshal(body, &responses); err != nil || len(responses) != len(expected) {
 			return ErrInvalidResponse
 		}
 		seen := make(map[string]struct{}, len(responses))
@@ -242,7 +239,7 @@ func validateResponse(body []byte, expected map[string]struct{}, batch bool) err
 		}
 		return nil
 	}
-	id, err := validateResponseEnvelope(raw)
+	id, err := validateResponseEnvelope(body)
 	if err != nil {
 		return err
 	}
@@ -253,24 +250,31 @@ func validateResponse(body []byte, expected map[string]struct{}, batch bool) err
 }
 
 func validateResponseEnvelope(raw json.RawMessage) (string, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &envelope); err != nil || envelope == nil {
+	// Validate before go-ethereum can fold field names, overwrite duplicate
+	// members or report a malformed error as a method capability failure.
+	var envelope struct {
+		Version string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if jsonv2.Unmarshal(raw, &envelope, jsonv2.RejectUnknownMembers(true)) != nil ||
+		envelope.Version != "2.0" || len(envelope.ID) == 0 || isNullJSON(envelope.ID) ||
+		(envelope.Result == nil) == (envelope.Error == nil) {
 		return "", ErrInvalidResponse
 	}
-	var version string
-	if err := json.Unmarshal(envelope["jsonrpc"], &version); err != nil || version != "2.0" {
-		return "", ErrInvalidResponse
+	if envelope.Error != nil {
+		var failure struct {
+			Code    *int            `json:"code"`
+			Message *string         `json:"message"`
+			Data    json.RawMessage `json:"data"`
+		}
+		if jsonv2.Unmarshal(envelope.Error, &failure, jsonv2.RejectUnknownMembers(true)) != nil ||
+			failure.Code == nil || failure.Message == nil {
+			return "", ErrInvalidResponse
+		}
 	}
-	id, exists := envelope["id"]
-	if !exists || isNullJSON(id) {
-		return "", ErrInvalidResponse
-	}
-	_, hasResult := envelope["result"]
-	errorValue, hasError := envelope["error"]
-	if hasResult == hasError || hasError && isNullJSON(errorValue) {
-		return "", ErrInvalidResponse
-	}
-	return string(bytes.TrimSpace(id)), nil
+	return string(envelope.ID), nil
 }
 
 func oneJSONValue(data []byte) (json.RawMessage, error) {

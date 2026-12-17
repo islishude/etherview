@@ -534,7 +534,7 @@ func boundedStageState(state enrich.ResultState) string {
 
 func boundedEnrichmentCode(code string) string {
 	switch code {
-	case "attempts_exhausted", "capability_unavailable", "execution_failed",
+	case "attempts_exhausted", "balance_integrity_conflict", "capability_unavailable", "execution_failed",
 		"permanent_failure", "retryable_failure", "rpc_request_failed",
 		"resource_limit", "state_diff_response_invalid", "state_diff_transaction_failed",
 		"superseded", "trace_identity_mismatch", "trace_response_invalid",
@@ -563,6 +563,22 @@ func boundedEnrichmentPhase(phase string) string {
 func boundedEnrichmentSummary(stage string, details map[string]string) []slog.Attr {
 	if len(details) == 0 {
 		return nil
+	}
+	if stage == "native_balance" {
+		var attributes []slog.Attr
+		switch value := details["outcome"]; value {
+		case "indexed", "verified_existing", "integrity_conflict", "stale_canonical_skipped", "genesis":
+			attributes = append(attributes, slog.String("outcome", value))
+		}
+		if source := details["source"]; validNativeBalanceSource(source) {
+			attributes = append(attributes, slog.String("source", source))
+		}
+		for _, key := range []string{"addresses", "retained_generation", "state_diff_generation"} {
+			if value, err := strconv.ParseUint(details[key], 10, 64); err == nil {
+				attributes = append(attributes, slog.Uint64(key, value))
+			}
+		}
+		return attributes
 	}
 	integerKeys := map[string]bool{
 		"abi_requeued": false, "ambiguous": true, "attributed_logs": true,

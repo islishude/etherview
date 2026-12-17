@@ -13,6 +13,10 @@ See [operator procedures](../operations/deployment.md) and
 
 ## Component assembly and lifecycle
 
+[Independent Trace and State Diff switches](native-balances.md#roles-and-inputs)
+control input selection in Sync and processor registration in the trace role.
+Set `features.state_diff` explicitly when building historical ETH balances.
+
 Etherview is a modular monolith packaged as one Go binary. Components are
 selected by roles and are instantiated identically whether all roles share one
 process or run in separate deployments.

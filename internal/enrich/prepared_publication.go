@@ -90,6 +90,6 @@ func (queue *PostgresJobQueue) ReplayPreparedTx(ctx context.Context, tx pgx.Tx, 
 	if err != nil {
 		return err
 	}
-	_, err = dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{JobID: id, SourceKind: request.Replay.Kind, SourceKey: request.Replay.Key, RequestedGeneration: generation})
+	_, err = dbgen.New(tx).EnrichLegacyInsertReplayRequest(ctx, dbgen.EnrichLegacyInsertReplayRequestParams{JobID: id, SourceKind: request.Replay.Kind, SourceKey: request.Replay.Key, RequestedGeneration: &generation})
 	return err
 }

@@ -79,12 +79,14 @@ type harness struct {
 }
 
 type rpcReceipt struct {
-	TransactionHash common.Hash     `json:"transactionHash"`
-	BlockHash       common.Hash     `json:"blockHash"`
-	BlockNumber     hexutil.Uint64  `json:"blockNumber"`
-	ContractAddress *common.Address `json:"contractAddress"`
-	Status          hexutil.Uint64  `json:"status"`
-	Logs            []rpcLog        `json:"logs"`
+	TransactionHash  common.Hash     `json:"transactionHash"`
+	TransactionIndex hexutil.Uint64  `json:"transactionIndex"`
+	GasUsed          hexutil.Uint64  `json:"gasUsed"`
+	BlockHash        common.Hash     `json:"blockHash"`
+	BlockNumber      hexutil.Uint64  `json:"blockNumber"`
+	ContractAddress  *common.Address `json:"contractAddress"`
+	Status           hexutil.Uint64  `json:"status"`
+	Logs             []rpcLog        `json:"logs"`
 }
 
 type rpcLog struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
@@ -118,17 +119,14 @@ func (executor *Executor) Reindex(ctx context.Context, request Request) error {
 	if err := executor.validate(request, OperationReindex); err != nil {
 		return err
 	}
-	stage, ok := replayStage(request.Stage)
-	if !ok {
-		return fmt.Errorf(
-			"%w: reindex only supports proxy v2, abi v4, token v1, holder v1, stats v3, trace v3, state_diff v3, or userop v1, got %q",
-			ErrInvalidRequest, request.Stage,
-		)
-	}
+	stage, _ := replayStage(request.Stage) // Validated by the shared admission rule.
 	// Success means that every immutable block/stage job was scheduled,
 	// explicitly replayed, or was already protected by an active lease. It does
 	// not claim that the asynchronous enrichment output is already complete.
 	return forBlockRange(ctx, request.FromBlock, request.ToBlock, func(number uint64) error {
+		if number == 0 && stage == stagecontract.NativeBalance {
+			return nil // Genesis is authenticated by the allocation importer.
+		}
 		reference, exists, err := executor.canonical.CanonicalBlock(ctx, executor.chainID, number)
 		if err != nil {
 			return fmt.Errorf("reindex %s block %d: read canonical block: %w", stage, number, err)
@@ -139,14 +137,22 @@ func (executor *Executor) Reindex(ctx context.Context, request Request) error {
 		if reference.Number != number {
 			return fmt.Errorf("reindex %s block %d: canonical source returned height %d", stage, number, reference.Number)
 		}
-		result, err := executor.queue.Enqueue(ctx, stagecontract.EnqueueRequest{
+		work := stagecontract.EnqueueRequest{
 			Stage: stage, ChainID: executor.chainID,
 			BlockHash: reference.Hash, BlockNumber: number,
-		})
+		}
+		if stage == stagecontract.NativeBalance {
+			kind := enrich.NativeBalanceRepairReplay
+			if request.OnlyMissing {
+				kind = enrich.NativeBalanceMissingReplay
+			}
+			work.Replay = stagecontract.ReplaySource{Kind: kind, Key: strconv.FormatInt(request.ID, 10)}
+		}
+		result, err := executor.queue.Enqueue(ctx, work)
 		if err != nil {
 			return fmt.Errorf("reindex %s block %d: enqueue durable job: %w", stage, number, err)
 		}
-		if result.Created {
+		if stage == stagecontract.NativeBalance || result.Created {
 			return nil
 		}
 		if err := executor.queue.Requeue(ctx, result.Job); err != nil && !errors.Is(err, enrich.ErrJobBusy) {

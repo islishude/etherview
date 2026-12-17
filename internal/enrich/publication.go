@@ -28,6 +28,7 @@ type stagePublicationOutcome uint8
 const (
 	stagePublicationNone stagePublicationOutcome = iota
 	stagePublicationSucceeded
+	stagePublicationFailed
 	stagePublicationSuperseded
 )
 
@@ -90,11 +91,25 @@ func (queue *PostgresJobQueue) publishSuccess(
 	if err := enablePublicationProtocolTx(ctx, tx); err != nil {
 		return StageResult{}, err
 	}
+	// State Diff invalidation takes the same locks in this order. A refreshed
+	// BAL may replace a diff-backed pointer, so it also needs this fence.
+	if lease.Job.Stage == NativeBalanceStage {
+		if _, err := lockPeerStageTx(ctx, tx, lease.Job, StateDiffStage); err != nil {
+			return StageResult{}, err
+		}
+	}
 	// Every transaction that can touch both a durable job and its publication
 	// rows takes the same advisory lock before any output, marker, or job row.
 	// This is the cross-process lock order shared with replay and exhaustion.
 	if err := lockPublicationJobTx(ctx, tx, identity.jobID); err != nil {
 		return StageResult{}, err
+	}
+	// The first Diff job can appear after a balance publisher's peer lookup.
+	// Join the balance fence before taking any canonical or output row locks.
+	if lease.Job.Stage == StateDiffStage {
+		if _, err := lockPeerStageTx(ctx, tx, lease.Job, NativeBalanceStage); err != nil {
+			return StageResult{}, err
+		}
 	}
 	if err := dbgen.New(tx).EnrichSavepointStageOutput(ctx); err != nil {
 		return StageResult{}, fmt.Errorf("create atomic stage output savepoint: %w", err)
@@ -106,14 +121,20 @@ func (queue *PostgresJobQueue) publishSuccess(
 	if err := result.validateForFinish(); err != nil {
 		return StageResult{}, err
 	}
-	if result.State != ResultComplete {
+	// A failed balance set can commit independent exact observations or
+	// quarantine under this same lease, but never a journal or membership.
+	failed := result.State != ResultComplete
+	if failed && lease.Job.Stage != NativeBalanceStage {
 		return StageResult{}, ErrAtomicPublicationRequired
 	}
 	if err := persistPublishedStageResultTx(ctx, tx, lease.Job, result, identity); err != nil {
 		return StageResult{}, err
 	}
-	if err := persistPublishedJournalTx(ctx, tx, lease.Job, identity); err != nil {
-		return StageResult{}, err
+	verified := lease.Job.Stage == NativeBalanceStage && result.Details["outcome"] == balanceOutcomeVerified
+	if !failed && !verified {
+		if err := persistPublishedJournalTx(ctx, tx, lease.Job, identity); err != nil {
+			return StageResult{}, err
+		}
 	}
 	encodedResult, err := json.Marshal(result)
 	if err != nil {
@@ -137,23 +158,36 @@ func (queue *PostgresJobQueue) publishSuccess(
 		if lease.Job.Stage.Version > 2147483647 {
 			return 0, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).EnrichLegacyAtomicPublishSuccess(ctx, dbgen.EnrichLegacyAtomicPublishSuccessParams{ID: identity.jobID, LeaseToken: new(lease.Token), CompletedGeneration: identity.generation, Result: []byte(string(encodedResult)), ChainID: queryValue0, Stage: lease.Job.Stage.Name, StageVersion: int32(lease.Job.Stage.Version), Payload: []byte(lease.Job.BlockHash.String()), Payload2: []byte(strconv.FormatUint(lease.Job.BlockNumber, 10))})
+		return dbgen.New(tx).EnrichAtomicPublishResult(ctx, dbgen.EnrichAtomicPublishResultParams{ID: identity.jobID, LeaseToken: new(lease.Token), CompletedGeneration: identity.generation, Result: []byte(string(encodedResult)), ChainID: queryValue0, Stage: lease.Job.Stage.Name, StageVersion: int32(lease.Job.Stage.Version), Payload: []byte(lease.Job.BlockHash.String()), Payload2: []byte(strconv.FormatUint(lease.Job.BlockNumber, 10))})
 	}()
 	if err != nil {
 		return StageResult{}, fmt.Errorf("publish successful enrichment generation: %w", err)
 	}
 	affected := updated
 	if affected == 1 {
-		if err := persistDurablePublicationTx(ctx, tx, lease.Job, result, identity, string(ResultComplete)); err != nil {
+		if err := persistDurablePublicationTx(ctx, tx, lease.Job, result, identity, string(result.State)); err != nil {
 			return StageResult{}, err
 		}
+		if failed && result.Error != balanceIntegrityConflict {
+			if err := wakeBalanceAfterDiff(ctx, tx, lease.Job); err != nil {
+				return StageResult{}, err
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
-			if !queue.confirmPublishedSuccess(ctx, identity) {
+			if failed {
+				if !queue.confirmBalanceOutcome(ctx, identity, false, string(result.State), result.Error) {
+					return StageResult{}, fmt.Errorf("commit balance failure: %w", err)
+				}
+			} else if !queue.confirmPublishedSuccess(ctx, identity) {
 				return StageResult{}, fmt.Errorf("commit successful enrichment publication: %w", err)
 			}
 		}
 		guard.finished = true
+		queue.observeBalanceCommit(lease.Job, result)
 		result.publication = stagePublicationSucceeded
+		if failed {
+			result.publication = stagePublicationFailed
+		}
 		return result, nil
 	}
 
@@ -335,6 +369,12 @@ func persistDurablePublicationTx(
 	if err != nil {
 		return fmt.Errorf("persist durable stage publication: %w", err)
 	}
+	if job.Stage == NativeBalanceStage {
+		return finishBalancePublication(ctx, dbgen.New(tx), job, result, identity, state)
+	}
+	if job.Stage == StateDiffStage && state == string(ResultComplete) && result.Details["outcome"] == "complete" {
+		return wakeBalanceAfterDiff(ctx, tx, job)
+	}
 	return nil
 }
 
@@ -367,5 +407,16 @@ func (queue *PostgresJobQueue) confirmSupersededPublication(ctx context.Context,
 		confirmed = queryRow
 		return nil
 	}()
+	return err == nil && confirmed
+}
+
+func (queue *PostgresJobQueue) confirmBalanceOutcome(ctx context.Context, id durablePublicationIdentity, superseded bool, state, reason string) bool {
+	if superseded {
+		return queue.confirmSupersededPublication(ctx, id)
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	confirmed, err := dbgen.New(queue.db).NativeBalanceConfirmedTerminal(check, dbgen.NativeBalanceConfirmedTerminalParams{
+		JobID: id.jobID, JobGeneration: id.generation, State: state, Reason: reason})
 	return err == nil && confirmed
 }

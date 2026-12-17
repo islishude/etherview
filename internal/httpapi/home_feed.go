@@ -275,6 +275,7 @@ func nonNilTransactions(items []gen.Transaction) []gen.Transaction {
 
 func statusModel(chainID uint64, snapshot StatusSnapshot) gen.Status {
 	data := gen.Status{
+		NativeBalance:    snapshot.NativeBalance,
 		Consensus:        snapshot.Consensus,
 		ChainId:          quantity(chainID),
 		CoreReady:        snapshot.CoreReady,

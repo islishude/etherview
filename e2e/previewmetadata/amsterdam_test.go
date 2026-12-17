@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -57,8 +58,9 @@ func (h *harness) assertAmsterdam(ctx context.Context, recipient string) rpcRece
 		var balance string
 		err := h.db.QueryRow(ctx, `SELECT o.balance::text FROM native_balance_observations o
      JOIN published_block_stage_results p ON p.chain_id=o.chain_id AND p.block_hash=o.block_hash
-     WHERE o.chain_id=48815 AND o.block_hash=$1 AND o.address=$2 AND NOT o.rpc_exact
-       AND p.stage='native_balance' AND p.state='complete' AND p.details->>'outcome'='indexed'`, receipt.BlockHash.Bytes(), destination.Bytes()).Scan(&balance)
+       AND p.block_number=o.block_number AND p.job_generation=o.indexed_generation
+     WHERE o.chain_id=48815 AND o.block_hash=$1 AND o.address=$2 AND o.canonical
+       AND p.stage='native_balance' AND p.stage_version=2 AND p.details->>'source'='bal' AND p.state='complete' AND p.details->>'outcome'='indexed'`, receipt.BlockHash.Bytes(), destination.Bytes()).Scan(&balance)
 		if err == pgx.ErrNoRows {
 			return false, "BAL publication pending", nil
 		}
@@ -140,6 +142,32 @@ func (h *harness) assertPreviewRepair(ctx context.Context, receipt rpcReceipt) {
 		return status == "done" && trace, status, err
 	})
 
+	// Core repair removes derived facts without scheduling enrichment.
+	// A cold address must not silently carry its Genesis zero across this gap.
+	cold := common.BytesToAddress([]byte("gap-" + height))
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+"/api/v1/addresses/"+cold.Hex()+"/balance?block_number="+height, nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	response, err := h.http.Do(request)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var gap gen.ErrorResponse
+	err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&gap)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable || err != nil || gap.Error.Code != "capability_unavailable" ||
+		gap.Error.Details == nil || (*gap.Error.Details)["code"] != "balance_coverage_incomplete" {
+		h.t.Fatalf("history across repair gap returned HTTP %d %+v, %v", response.StatusCode, gap.Error, err)
+	}
+	if _, err := h.project.Run(ctx, "exec", "-T", "api", "/etherview", "reindex", "--config=/etc/etherview/config.yaml", "--stage", "native_balance", "--only-missing", "--from", height, "--to", height, "--allow-finalized", "--reason", "Preview balance recovery "+receipt.BlockHash.Hex()); err != nil {
+		h.t.Fatal(err)
+	}
+	waitFor(h.t, ctx, "effective balance after Core repair", func() (bool, string, error) {
+		var effective bool
+		err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM effective_native_balances WHERE chain_id=48815 AND block_hash=$1 AND details->>'source'='bal')`, receipt.BlockHash.Bytes()).Scan(&effective)
+		return effective, "waiting for fresh BAL", err
+	})
 }
 
 // Switch only this disposable project to the production all-role builder, then
@@ -148,6 +176,14 @@ func (h *harness) assertAmsterdamMonolith(ctx context.Context) {
 	if _, err := h.project.Run(ctx, "stop", "sync", "enrich", "trace", "metadata", "maintenance", "verification"); err != nil {
 		h.t.Fatal(err)
 	}
+	h.project.Files = append(h.project.Files, h.monolithConfig())
+	if _, err := h.project.Run(ctx, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "180", "api"); err != nil {
+		h.t.Fatal(err)
+	}
+	h.assertPreviewRepair(ctx, h.assertAmsterdam(ctx, "0x1235"))
+}
+
+func (h *harness) monolithConfig() string {
 	override := filepath.Join(h.artifacts, "amsterdam-monolith.yaml")
 	config := `services:
   api:
@@ -170,9 +206,5 @@ func (h *harness) assertAmsterdamMonolith(ctx context.Context) {
 	if err := os.WriteFile(override, []byte(config), 0600); err != nil {
 		h.t.Fatal(err)
 	}
-	h.project.Files = append(h.project.Files, override)
-	if _, err := h.project.Run(ctx, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "180", "api"); err != nil {
-		h.t.Fatal(err)
-	}
-	h.assertPreviewRepair(ctx, h.assertAmsterdam(ctx, "0x1235"))
+	return override
 }

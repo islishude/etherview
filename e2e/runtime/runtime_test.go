@@ -552,7 +552,9 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 	h.enterPhase("RPC outage recovery")
 	{
 		before := h.canonicalHash(ctx, h.fixture.finalHeight)
+		oracle := h.historyOracle(ctx)
 		h.compose(ctx, "pause", "runtime-fixture")
+		h.assertOfflineHistory(ctx, oracle)
 		response := h.requireHTTPStatus(ctx, "/api/v1/status", http.StatusOK)
 		_ = response.Body.Close()
 		if after := h.canonicalHash(ctx, h.fixture.finalHeight); after != before {
@@ -686,6 +688,9 @@ func runtimeEnvironment(root string, baseTimestamp uint64, userOperations bool) 
 		"ETHERVIEW_CHAIN_GENESIS_HASH":              "",
 		"ETHERVIEW_ADAPTER_NAMESPACE":               "runtime-e2e",
 		"ETHERVIEW_RUNTIME_SERVER_WRITE_TIMEOUT":    runtimeServerWriteTimeout.String(),
+		"ETHERVIEW_RUNTIME_FEATURE_TRACE":           "true",
+		"ETHERVIEW_RUNTIME_FEATURE_STATE_DIFF":      "true",
+		"ETHERVIEW_RUNTIME_FEATURE_ENS":             "true",
 		"ETHERVIEW_RUNTIME_FEATURE_USER_OPERATIONS": strconv.FormatBool(userOperations),
 		"ETHERVIEW_PORT":                            "0",
 		"ETHERVIEW_METRICS_PORT":                    "0",
@@ -1720,6 +1725,7 @@ func assertRuntimeAuthorization(
 }
 
 type receiptProxy struct {
+	balanceRequests   atomic.Uint64
 	executionRequests atomic.Uint64
 	websocketRequests atomic.Uint64
 	websocketProxy    http.Handler
@@ -1731,6 +1737,7 @@ type receiptProxy struct {
 	blockTraceCalls   atomic.Uint64
 	transactionTraces atomic.Uint64
 	ensOffline        atomic.Bool
+	rejectStateDiff   atomic.Bool
 }
 
 func startReceiptProxy(t *testing.T, upstream string) *receiptProxy {
@@ -1793,6 +1800,9 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		http.Error(writer, "bounded JSON-RPC request required", http.StatusBadRequest)
 		return
 	}
+	if bytes.Contains(body, []byte(`"eth_getBalance"`)) {
+		p.balanceRequests.Add(1)
+	}
 	requestMethod := rpcRequestMethod(body)
 	if requestMethod == "eth_call" && p.ensOffline.Load() {
 		http.Error(writer, "isolated call outage", http.StatusServiceUnavailable)
@@ -1801,6 +1811,18 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 	switch requestMethod {
 	case "debug_traceBlockByHash":
 		p.blockTraceCalls.Add(1)
+		if p.rejectStateDiff.Load() && bytes.Contains(body, []byte(`"prestateTracer"`)) {
+			var call struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if err := json.Unmarshal(body, &call); err != nil {
+				http.Error(writer, "invalid request", http.StatusBadRequest)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(writer, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"prestate unavailable"}}`, call.ID)
+			return
+		}
 	case "debug_traceTransaction":
 		p.transactionTraces.Add(1)
 	}

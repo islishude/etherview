@@ -184,7 +184,7 @@ func TestAtomicPublisherDiscardsStaleAndPendingGenerationOutput(t *testing.T) {
 						return testpgx.Affected(0), nil
 					case strings.Contains(query, "INSERT INTO fixture_output"):
 						return testpgx.Affected(1), nil
-					case strings.Contains(query, "SET status = 'succeeded'"):
+					case strings.Contains(query, "-- name: EnrichAtomicPublishResult"):
 						return testpgx.Affected(0), nil
 					case strings.Contains(query, "EnrichRollbackStageOutput"):
 						rolledToSavepoint.Store(true)
@@ -241,7 +241,7 @@ func TestHeartbeatCannotRenewAfterAtomicCommit(t *testing.T) {
 				return testpgx.Affected(1), nil
 			case strings.Contains(query, "EnrichSavepointStageOutput"):
 				return testpgx.Affected(0), nil
-			case strings.Contains(query, "SET status = 'succeeded'"):
+			case strings.Contains(query, "-- name: EnrichAtomicPublishResult"):
 				return testpgx.Affected(1), nil
 			case strings.Contains(query, "SET lease_expires_at"):
 				renewals.Add(1)
@@ -313,7 +313,7 @@ func TestAtomicPublisherTreatsCommittedGenerationSupersededDuringConfirmationAsS
 				return testpgx.Affected(1), nil
 			case strings.Contains(query, "EnrichSavepointStageOutput"):
 				return testpgx.Affected(0), nil
-			case strings.Contains(query, "SET status = 'succeeded'"):
+			case strings.Contains(query, "-- name: EnrichAtomicPublishResult"):
 				return testpgx.Affected(1), nil
 			default:
 				return pgconn.CommandTag{}, fmt.Errorf("unexpected exec: %s", query)

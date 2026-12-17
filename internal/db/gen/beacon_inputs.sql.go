@@ -165,11 +165,18 @@ func (q *Queries) BlockInputRejectEvidence(ctx context.Context, arg BlockInputRe
 }
 
 const blockInputSubmit = `-- name: BlockInputSubmit :exec
+WITH retired AS (
+ DELETE FROM block_inputs
+ WHERE $4::text='state_diff@3' AND kind='full_prestate@1' AND version=1
+ AND chain_id=$1::numeric AND block_number=$2::numeric
+ AND block_hash=$3 AND generation<$5::bigint
+)
 INSERT INTO block_inputs(chain_id,block_number,block_hash,kind,version,generation)
 VALUES($1::numeric,$2::numeric,$3,$4,1,$5::bigint)
 ON CONFLICT(chain_id,block_number,block_hash,kind,version) DO UPDATE
 SET generation=EXCLUDED.generation,attempts=0,error_code='',evidence=NULL,lease_until='-infinity'
-WHERE (block_inputs.error_code<>'' OR block_inputs.kind='blob') AND block_inputs.generation<EXCLUDED.generation
+WHERE (block_inputs.error_code<>'' OR block_inputs.kind IN ('blob','state_diff@3','full_prestate@1'))
+ AND block_inputs.generation<EXCLUDED.generation
 `
 
 type BlockInputSubmitParams struct {
@@ -180,6 +187,9 @@ type BlockInputSubmitParams struct {
 	Generation  int64          `db:"generation" json:"generation"`
 }
 
+// Primary and supplementary prestate are a single acquisition. A new
+// State Diff generation can switch providers, even if the rejected
+// response looked successful to Sync. Fence late supplementary replies.
 func (q *Queries) BlockInputSubmit(ctx context.Context, arg BlockInputSubmitParams) error {
 	_, err := q.db.Exec(ctx, blockInputSubmit,
 		arg.ChainID,
@@ -193,11 +203,23 @@ func (q *Queries) BlockInputSubmit(ctx context.Context, arg BlockInputSubmitPara
 
 const blockInputTraceEndpoint = `-- name: BlockInputTraceEndpoint :one
 SELECT (evidence->>'endpoint')::text AS endpoint FROM block_inputs
-WHERE chain_id=$1 AND block_number=$2 AND block_hash=$3 AND kind='state_diff@3' AND version=1 AND error_code='' AND evidence IS NOT NULL
+WHERE chain_id=$1 AND block_number=$2 AND block_hash=$3 AND generation=$4 AND kind='state_diff@3' AND version=1 AND error_code='' AND evidence IS NOT NULL
 `
 
-func (q *Queries) BlockInputTraceEndpoint(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (string, error) {
-	row := q.db.QueryRow(ctx, blockInputTraceEndpoint, chainID, blockNumber, blockHash)
+type BlockInputTraceEndpointParams struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	Generation  int64          `db:"generation" json:"generation"`
+}
+
+func (q *Queries) BlockInputTraceEndpoint(ctx context.Context, arg BlockInputTraceEndpointParams) (string, error) {
+	row := q.db.QueryRow(ctx, blockInputTraceEndpoint,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.Generation,
+	)
 	var endpoint string
 	err := row.Scan(&endpoint)
 	return endpoint, err

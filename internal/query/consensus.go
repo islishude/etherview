@@ -224,7 +224,7 @@ func (r *PostgresReader) consensusBlobHealth(ctx context.Context, q dbgen.DBTX, 
 		result.BlobState = gen.ConsensusStateFailed
 		return
 	}
-	result.BlobState = gen.ConsensusState(row.State.String)
+	result.BlobState = gen.ConsensusState(row.State)
 	if row.Code == "not_applicable" {
 		result.BlobState = gen.ConsensusStateNotApplicable
 	}
