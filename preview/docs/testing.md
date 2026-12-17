@@ -341,7 +341,7 @@ API/enrich restart and read-only reconciliation. Screenshots cover English deskt
 Chinese mobile, both themes and protocol filtering. The full gate's report and
 browser assertions remain separate from unperformed manual wallet checks.
 For focused isolation after building the production image and preparing Preview
-images, run `IMAGE=etherview:local DOCKER=docker COMPOSE=.github/scripts/compose.sh go test -count=1 -v -timeout=20m -tags=previewmetadatae2e -run '^TestPreviewDeFi$' ./e2e/previewmetadata`.
+images, run `IMAGE=etherview:local go test -count=1 -v -timeout=20m -tags=previewmetadatae2e -run '^TestPreviewDeFi$' ./e2e/previewmetadata`.
 It uses the same six-protocol, browser, lifecycle, restart and repeated-wallet
 assertions in fresh all/split projects. It does not replace the complete catalog
 gate or conceal failures in other scenarios.
@@ -368,6 +368,6 @@ mobile screenshots. These checks establish inclusion/display, not successful
 validator or builder state transitions.
 
 For focused isolation after building the production image and preparing Preview
-images, run `IMAGE=etherview:local DOCKER=docker COMPOSE=.github/scripts/compose.sh go test -count=1 -v -timeout=20m -tags=previewmetadatae2e -run '^TestPreviewRequests$' ./e2e/previewmetadata`.
+images, run `IMAGE=etherview:local go test -count=1 -v -timeout=20m -tags=previewmetadatae2e -run '^TestPreviewRequests$' ./e2e/previewmetadata`.
 It retains both layouts, initial/final browser evidence, restarts and read-only
 checks. It does not replace the complete catalog gate.

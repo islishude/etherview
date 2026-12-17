@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 
 import {
@@ -81,22 +82,29 @@ async function transactions(e, s) {
     );
 }
 function uploadIPFS(e, content) {
-  const cid = e
-    .compose(
-      [
-        "exec",
-        "-T",
-        "ipfs",
-        "ipfs",
-        "add",
-        "--offline",
-        "--quieter",
-        "--cid-version=1",
-        "--pin=true",
-      ],
-      content,
-    )
-    .trim();
+  const { error, status, stdout } = spawnSync(
+    process.env.DOCKER || "docker",
+    [
+      ...e.composeArgs,
+      "exec",
+      "-T",
+      "ipfs",
+      "ipfs",
+      "add",
+      "--offline",
+      "--quieter",
+      "--cid-version=1",
+      "--pin=true",
+    ],
+    {
+      cwd: new URL("../../../", import.meta.url),
+      encoding: "utf8",
+      timeout: 30000,
+      input: content,
+    },
+  );
+  if (error || status !== 0) throw new Error("Local IPFS upload failed");
+  const cid = stdout.trim();
   if (!/^b[a-z2-7]{20,120}$/.test(cid)) throw Error("Invalid local IPFS upload result");
   return "ipfs://" + cid;
 }

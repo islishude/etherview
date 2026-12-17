@@ -21,7 +21,8 @@ func (e *recordingExecutor) Run(_ context.Context, command Command) ([]byte, err
 }
 
 func TestProjectCommandKeepsFilesProfilesAndEnvironment(t *testing.T) {
-	t.Setenv("COMPOSE", "docker compose")
+	const docker = "/tools with spaces/docker"
+	t.Setenv("DOCKER", docker)
 	executor := &recordingExecutor{}
 	project := New("/repo", "runtime", "deploy/compose.yaml", "/tmp/overlay.yaml")
 	project.Profiles = []string{"distributed"}
@@ -32,8 +33,8 @@ func TestProjectCommandKeepsFilesProfilesAndEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if executor.command.Name != "docker" {
-		t.Fatalf("command name = %q, want docker", executor.command.Name)
+	if executor.command.Name != docker {
+		t.Fatalf("command name = %q, want %q", executor.command.Name, docker)
 	}
 	wantArguments := []string{
 		"compose", "--project-directory", "/repo", "-p", "runtime",
@@ -51,7 +52,6 @@ func TestProjectCommandKeepsFilesProfilesAndEnvironment(t *testing.T) {
 }
 
 func TestProjectDownRemovesAllResources(t *testing.T) {
-	t.Setenv("COMPOSE", "docker compose")
 	executor := &recordingExecutor{}
 	project := New("/repo", "runtime", "compose.yaml")
 	project.Profiles = []string{"distributed"}
@@ -73,13 +73,14 @@ func TestProjectDownRemovesAllResources(t *testing.T) {
 }
 
 func TestProjectCommandPreservesStandaloneFixtureDirectory(t *testing.T) {
-	t.Setenv("COMPOSE", "docker compose")
 	project := New("/repo", "x402", "e2e/x402local/compose.yaml")
 	project.ProjectDirectory = filepath.Join(project.Root, "e2e/x402local")
-	command, err := project.Command("config")
-	if err != nil {
+	executor := &recordingExecutor{}
+	project.Executor = executor
+	if _, err := project.Run(context.Background(), "config"); err != nil {
 		t.Fatal(err)
 	}
+	command := executor.command
 	want := []string{
 		"compose", "--project-directory", "/repo/e2e/x402local", "-p", "x402",
 		"-f", "/repo/e2e/x402local/compose.yaml", "config",
@@ -101,7 +102,6 @@ func TestProjectPortNormalizesIPv4AndIPv6Bindings(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			executor := &recordingExecutor{output: []byte(test.output)}
 			project := New("/repo", "runtime", "compose.yaml")
-			project.Compose = "compose"
 			project.Executor = executor
 
 			got, err := project.Port(context.Background(), "postgres", 5432)

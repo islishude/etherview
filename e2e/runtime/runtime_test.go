@@ -258,7 +258,6 @@ func TestCaptureRuntimeDiagnostics(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			artifacts := t.TempDir()
 			project := testcompose.NewQuiet("/repo", "runtime", "deploy/compose.yaml")
-			project.Compose = "compose"
 			project.Executor = diagnosticExecutor{
 				psOutput:  []byte("NAME STATUS\napi restarting\n"),
 				logOutput: []byte("api | partial service log diagnostic-secret\n"),

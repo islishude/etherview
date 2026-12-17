@@ -12,8 +12,7 @@ assert(
 assert(["amd64", "arm64"].includes(architecture), "unsupported architecture");
 const bundle = resolve(directory);
 const image = process.env.IMAGE ?? "etherview:local";
-const docker = (...args) =>
-  execFileSync(process.env.DOCKER ?? "docker", args, { encoding: "utf8" });
+const docker = process.env.DOCKER ?? "docker";
 const revision =
   process.env.GITHUB_SHA ?? execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 assert.match(revision, /^[a-f0-9]{40}$/, "invalid source revision");
@@ -24,15 +23,18 @@ if (mode !== "save") {
   assert.equal(expected.revision, revision, "image source revision mismatch");
   assert.equal(expected.architecture, architecture, "image architecture mismatch");
   assert.match(expected.image_id, /^sha256:[a-f0-9]{64}$/);
-  if (mode === "load") docker("image", "load", "--input", join(bundle, "production-image.tar"));
+  if (mode === "load")
+    execFileSync(docker, ["image", "load", "--input", join(bundle, "production-image.tar")]);
 }
-const [actual] = JSON.parse(docker("image", "inspect", image));
+const [actual] = JSON.parse(
+  execFileSync(docker, ["image", "inspect", image], { encoding: "utf8" }),
+);
 assert.equal(actual.Architecture, architecture, "production image architecture mismatch");
 assert.equal(actual.Os, "linux", "production image must target Linux");
 assert.match(actual.Id, /^sha256:[a-f0-9]{64}$/);
 if (mode === "save") {
   mkdirSync(bundle, { recursive: true });
-  docker("image", "save", "--output", join(bundle, "production-image.tar"), image);
+  execFileSync(docker, ["image", "save", "--output", join(bundle, "production-image.tar"), image]);
   const identity = {
     schema: "etherview-production-image-v1",
     revision,

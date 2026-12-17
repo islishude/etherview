@@ -9,7 +9,6 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runCompose } from "../../.github/scripts/compose.mjs";
 const require = createRequire(new URL("../contracts/package.json", import.meta.url));
 const { createPublicClient, createWalletClient, http, defineChain } = require("viem");
 const { mnemonicToAccount } = require("viem/accounts");
@@ -27,10 +26,17 @@ test(
   "Reth persists both token balances and spent authorization across restart and rejects changed seeds",
   { timeout: 120000 },
   async () => {
-    const rethImage = runCompose(["-f", "compose.yaml", "config", "--images", "reth"], {
-      stdio: ["ignore", "pipe", "inherit"],
-      timeout: 10000,
-    }).trim();
+    const docker = globalThis.process.env.DOCKER || "docker";
+    const rethImage = execFileSync(
+      docker,
+      ["compose", "-f", "compose.yaml", "config", "--images", "reth"],
+      {
+        cwd: new URL("../../", import.meta.url),
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "inherit"],
+        timeout: 10000,
+      },
+    ).trim();
     assert.ok(rethImage, "Preview payment service must resolve a Reth image");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "etherview-reth-"));
     const seed = path.join(dir, "seed.json");
@@ -50,7 +56,6 @@ test(
       { addressIndex: 2 },
     ).address;
     const wallet = createWalletClient({ chain, transport, account: payer });
-    const docker = globalThis.process.env.DOCKER || "docker";
     const container = `etherview-reth-${globalThis.process.pid}-${port}`;
     const volume = `${container}-data`;
     const dataMount = ["--mount", `type=volume,source=${volume},target=/data`];

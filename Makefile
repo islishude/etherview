@@ -6,9 +6,7 @@ GO ?= go
 NODE ?= node
 PNPM ?= pnpm
 PYTHON ?= python3.13
-DOCKER ?= docker
-BUILDX ?= .github/scripts/buildx.sh
-COMPOSE ?= .github/scripts/compose.sh
+export DOCKER ?= docker
 HELM ?= helm
 MKCERT ?= mkcert
 FORGE ?= forge
@@ -44,7 +42,7 @@ HARDHAT3_IMAGE ?= etherview-hardhat3:local
 VERIFICATION_PARALLEL ?= 1
 FOUNDRY_IMAGE ?= etherview-foundry:local
 export PREVIEW_GATEWAY_IMAGE
-preview_gateway_image = "$${PREVIEW_GATEWAY_IMAGE:-$$(DOCKER="$(DOCKER)" $(COMPOSE) -f preview/compose/compose.gateway.yaml config --images preview-gateway)}"
+preview_gateway_image = "$${PREVIEW_GATEWAY_IMAGE:-$$("$(DOCKER)" compose -f preview/compose/compose.gateway.yaml config --images preview-gateway)}"
 HELM_CHART ?= deploy/helm/etherview
 PREVIEW_APP_SERVICES := api sync enrich trace metadata maintenance
 PREVIEW_RUNTIME_SERVICES := nats bundler x402-facilitator reth execution lighthouse validator object-storage ipfs preview-gateway migration $(PREVIEW_APP_SERVICES)
@@ -61,7 +59,7 @@ X402_LOCAL_TOPOLOGY ?= monolith
 
 # Arguments: image reference, failure message. Keep checks at their call sites.
 define require-image
-$(DOCKER) image inspect "$(1)" >/dev/null 2>&1 || { \
+"$(DOCKER)" image inspect "$(1)" >/dev/null 2>&1 || { \
 	echo "$(2)"; \
 	exit 1; \
 }
@@ -114,23 +112,23 @@ generate-check:
 
 docker-build:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-build: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load --target production --tag "$(IMAGE)" \
+	"$(DOCKER)" buildx build --pull --load --target production --tag "$(IMAGE)" \
 		--build-arg "ETHERVIEW_WEB_BRANDING_DIR=$${ETHERVIEW_WEB_BRANDING_DIR:-web/branding/default}" .
 
 hardhat3-client-image-build:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "hardhat3-client-image-build: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load \
+	"$(DOCKER)" buildx build --pull --load \
 		--tag "$(HARDHAT3_IMAGE)" -f e2e/hardhat3/Dockerfile .
 
 foundry-client-image-build:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "foundry-client-image-build: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load \
+	"$(DOCKER)" buildx build --pull --load \
 		--tag "$(FOUNDRY_IMAGE)" e2e/foundry
 
 test-preview-gateway:
 	@gateway_image=$(preview_gateway_image) && \
-		$(DOCKER) pull "$$gateway_image" && \
-		PREVIEW_GATEWAY_IMAGE="$$gateway_image" DOCKER="$(DOCKER)" $(GO) test -race -count=1 -tags=previewgatewaye2e -timeout=10m ./e2e/previewgateway
+		"$(DOCKER)" pull "$$gateway_image" && \
+		PREVIEW_GATEWAY_IMAGE="$$gateway_image" $(GO) test -race -count=1 -tags=previewgatewaye2e -timeout=10m ./e2e/previewgateway
 
 
 # Quality checks
@@ -251,19 +249,17 @@ test-race: web-build compiler-install
 # Compose project. Supplying a URL remains useful for an explicitly disposable
 # external database.
 test-integration: web-build compiler-install
-	@INTEGRATION_DATABASE_URL="$(INTEGRATION_DATABASE_URL)" COMPOSE="$(COMPOSE)" \
-		DOCKER="$(DOCKER)" GO="$(GO)" \
+	@INTEGRATION_DATABASE_URL="$(INTEGRATION_DATABASE_URL)" GO="$(GO)" \
 		$(GO) run ./e2e/cmd/testintegration -root . -packages "$(INTEGRATION_GO_PACKAGES)" \
 			-shard "$(INTEGRATION_SHARD)" -shards "$(INTEGRATION_SHARDS)"
 
 test-integration-race: web-build compiler-install
-	@INTEGRATION_DATABASE_URL="$(INTEGRATION_DATABASE_URL)" COMPOSE="$(COMPOSE)" \
-		DOCKER="$(DOCKER)" GO="$(GO)" \
+	@INTEGRATION_DATABASE_URL="$(INTEGRATION_DATABASE_URL)" GO="$(GO)" \
 		$(GO) run ./e2e/cmd/testintegration -root . -packages "$(INTEGRATION_GO_PACKAGES)" -race \
 			-shard "$(INTEGRATION_SHARD)" -shards "$(INTEGRATION_SHARDS)"
 
 test-rustfs:
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(GO) test $(GO_TEST_FLAGS) -tags rustfs -run '^TestRustFS$$' -count=1 -timeout=6m ./internal/accelerator
+	$(GO) test $(GO_TEST_FLAGS) -tags rustfs -run '^TestRustFS$$' -count=1 -timeout=6m ./internal/accelerator
 
 test-e2e: web-build
 	@set -eu; \
@@ -277,7 +273,7 @@ test-schema-e2e: docker-build
 
 test-schema-e2e-prebuilt:
 	@$(call require-image,$(IMAGE),test-schema-e2e-prebuilt: image $(IMAGE) is not loaded; run 'make docker-build' first)
-	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
+	@IMAGE="$(IMAGE)" \
 		$(GO) run ./e2e/cmd/testschemae2e -root .
 
 test-runtime-e2e: docker-build
@@ -287,7 +283,7 @@ test-runtime-e2e-prebuilt:
 	@$(call require-image,$(IMAGE),test-runtime-e2e-prebuilt: image $(IMAGE) is not loaded; run 'make docker-build' first)
 	# Both packages own multi-container production topologies. Keep package tests
 	# serial so the bounded runtime load gate does not compete with x402 Compose.
-	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
+	@IMAGE="$(IMAGE)" \
 		$(GO) test -p=1 -count=1 -v -timeout=20m -tags=runtimee2e ./e2e/runtime ./e2e/x402local
 
 RUSTACK_IMAGE := ghcr.io/islishude/rustack:v0.0.2
@@ -295,13 +291,13 @@ RUSTACK_IMAGE := ghcr.io/islishude/rustack:v0.0.2
 .PHONY: test-rustack-x402 test-rustack-x402-prebuilt
 
 test-rustack-x402: docker-build
-	@$(DOCKER) pull $(RUSTACK_IMAGE)
+	@"$(DOCKER)" pull $(RUSTACK_IMAGE)
 	@$(MAKE) --no-print-directory test-rustack-x402-prebuilt
 
 test-rustack-x402-prebuilt:
 	@$(call require-image,$(IMAGE),test-rustack-x402-prebuilt: run 'make docker-build' first)
 	@$(call require-image,$(RUSTACK_IMAGE),test-rustack-x402-prebuilt: run '$(DOCKER) pull $(RUSTACK_IMAGE)' first)
-	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" $(GO) test -count=1 -v -timeout=20m -tags=runtimee2e,rustacke2e -run '^TestRustackDualAnvil$$' ./e2e/x402local
+	@IMAGE="$(IMAGE)" $(GO) test -count=1 -v -timeout=20m -tags=runtimee2e,rustacke2e -run '^TestRustackDualAnvil$$' ./e2e/x402local
 
 test-preview-metadata: pnpm-install preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-metadata-prebuilt
@@ -311,10 +307,10 @@ preview-e2e-check: preview-cert-check
 	for image in "$(IMAGE)" "$$gateway_image" node:current-slim etherview-preview-genesis-verify:local; do \
 		$(call require-image,$$image,Preview image $$image is not loaded; run 'make docker-build preview-images' first); \
 	done
-	@DOCKER="$(DOCKER)" $(NODE) preview/scripts/genesis-image.mjs check
+	@$(NODE) preview/scripts/genesis-image.mjs check
 
 test-preview-metadata-prebuilt: preview-e2e-check
-	@PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
+	@PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" IMAGE="$(IMAGE)" \
 		$(GO) test -count=1 -v -tags=previewmetadatae2e -run '^(TestPreviewLocalNFTMetadata|TestPreviewBalanceHistory)$$' ./e2e/previewmetadata
 
 .PHONY: test-preview-x402 test-preview-x402-prebuilt
@@ -323,21 +319,21 @@ test-preview-x402: preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-x402-prebuilt
 
 test-preview-x402-prebuilt: preview-e2e-check
-	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
+	@IMAGE="$(IMAGE)" \
 		$(GO) test -count=1 -v -timeout=12m -tags=runtimee2e,previewx402e2e -run '^TestPreviewX402$$' ./e2e/x402local
 
 test-preview-consensus: preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-consensus-prebuilt
 
 test-preview-consensus-prebuilt: preview-e2e-check
-	@PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
+	@PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" IMAGE="$(IMAGE)" \
 		$(GO) test -count=1 -v -timeout=10m -tags=previewmetadatae2e -run '^TestPreviewConsensus$$' ./e2e/previewmetadata
 
 test-preview-consensus-full: preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-consensus-full-prebuilt
 
 test-preview-consensus-full-prebuilt: preview-e2e-check
-	@PREVIEW_CONSENSUS_FULL=1 PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" \
+	@PREVIEW_CONSENSUS_FULL=1 PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" IMAGE="$(IMAGE)" \
 		$(GO) test -count=1 -v -timeout=25m -tags=previewmetadatae2e -run '^TestPreviewConsensusFull$$' ./e2e/previewmetadata
 
 test-hardhat3-provider-compat: pnpm-install
@@ -349,14 +345,14 @@ test-hardhat3-e2e: docker-build hardhat3-client-image-build
 
 test-hardhat3-offline-compile:
 	@$(call require-image,$(HARDHAT3_IMAGE),test-hardhat3-offline-compile: Hardhat client $(HARDHAT3_IMAGE) is not loaded)
-	@$(DOCKER) run --rm --network none "$(HARDHAT3_IMAGE)" \
+	@"$(DOCKER)" run --rm --network none "$(HARDHAT3_IMAGE)" \
 		pnpm exec hardhat --build-profile production compile
 
 test-hardhat3-e2e-prebuilt: test-hardhat3-offline-compile
 	@case "$(VERIFICATION_PARALLEL)" in 1|2) ;; *) echo "VERIFICATION_PARALLEL must be 1 or 2"; exit 1;; esac
 	@$(call require-image,$(IMAGE),test-hardhat3-e2e-prebuilt: image $(IMAGE) is not loaded)
 	@$(call require-image,$(HARDHAT3_IMAGE),test-hardhat3-e2e-prebuilt: Hardhat client $(HARDHAT3_IMAGE) is not loaded)
-	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" NODE="$(NODE)" \
+	@IMAGE="$(IMAGE)" NODE="$(NODE)" \
 		ETHERVIEW_HARDHAT3_IMAGE="$(HARDHAT3_IMAGE)" \
 		$(GO) test -count=1 -v -timeout=30m -tags='runtimee2e verificatione2e' \
 		-parallel=$(VERIFICATION_PARALLEL) -run '^(TestHardhat3(ProductionE2E|VerificationCounts)|TestVerificationTopologyScheduling|TestBytecodeDBProductionE2E)$$' ./e2e/runtime
@@ -366,13 +362,13 @@ test-foundry-e2e: docker-build foundry-client-image-build
 
 test-foundry-offline-compile:
 	@$(call require-image,$(FOUNDRY_IMAGE),test-foundry-offline-compile: Foundry client $(FOUNDRY_IMAGE) is not loaded)
-	@$(DOCKER) run --rm --network none "$(FOUNDRY_IMAGE)" \
+	@"$(DOCKER)" run --rm --network none "$(FOUNDRY_IMAGE)" \
 		forge build --offline --force --silent
 
 test-foundry-e2e-prebuilt: test-foundry-offline-compile
 	@$(call require-image,$(IMAGE),test-foundry-e2e-prebuilt: image $(IMAGE) is not loaded)
 	@$(call require-image,$(FOUNDRY_IMAGE),test-foundry-e2e-prebuilt: Foundry client $(FOUNDRY_IMAGE) is not loaded)
-	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" NODE="$(NODE)" \
+	@IMAGE="$(IMAGE)" NODE="$(NODE)" \
 		ETHERVIEW_FOUNDRY_IMAGE="$(FOUNDRY_IMAGE)" \
 		$(GO) test -count=1 -v -tags='runtimee2e foundrye2e' \
 		-run '^TestFoundryProductionVerificationE2E$$' ./e2e/runtime
@@ -382,8 +378,8 @@ test-vyper-e2e: docker-build
 
 test-vyper-e2e-prebuilt:
 	@case "$(VERIFICATION_PARALLEL)" in 1|2) ;; *) echo "VERIFICATION_PARALLEL must be 1 or 2"; exit 1;; esac
-	@$(DOCKER) image inspect "$(IMAGE)" >/dev/null
-	@COMPOSE="$(COMPOSE)" DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" NODE="$(NODE)" \
+	@"$(DOCKER)" image inspect "$(IMAGE)" >/dev/null
+	@IMAGE="$(IMAGE)" NODE="$(NODE)" \
 		$(GO) test -count=1 -v -timeout=30m -tags='runtimee2e verificatione2e' \
 		-parallel=$(VERIFICATION_PARALLEL) -run '^TestVyperProductionE2E$$' ./e2e/runtime
 
@@ -408,8 +404,7 @@ benchmark:
 		-benchtime="$(BENCHTIME)" ./internal/chainbundle
 
 benchmark-integration: web-build
-	@INTEGRATION_DATABASE_URL="$(INTEGRATION_DATABASE_URL)" COMPOSE="$(COMPOSE)" \
-		DOCKER="$(DOCKER)" GO="$(GO)" \
+	@INTEGRATION_DATABASE_URL="$(INTEGRATION_DATABASE_URL)" GO="$(GO)" \
 		$(GO) run ./e2e/cmd/testintegration -root . -packages "./internal/integration" \
 		-benchmark '^BenchmarkCorePersistenceAndProjection$$' -benchtime "$(BENCHTIME)"
 
@@ -441,11 +436,11 @@ deployment-check: docker-check preview-network-check helm-check facilitator-depl
 
 docker-check:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-check: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" $(BUILDX) build --check .
+	"$(DOCKER)" buildx build --check .
 
 docker-image-check:
 	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "docker-image-check: docker is required"; exit 1; }
-	DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" deploy/check-image.sh
+	IMAGE="$(IMAGE)" deploy/check-image.sh
 
 helm-check:
 	@command -v "$(HELM)" >/dev/null 2>&1 || { echo "helm-check: helm is required"; exit 1; }
@@ -507,10 +502,10 @@ preview-env:
 	$(NODE) preview/scripts/env.mjs "$(PREVIEW_ENV_FILE)"
 
 preview-network-init: preview-env
-	DOCKER="$(DOCKER)" BUILDX="$(BUILDX)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs init
+	$(NODE) preview/scripts/network.mjs init
 
 preview-network-runtime: preview-env
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs check
+	$(NODE) preview/scripts/network.mjs check
 
 preview-x402-images: docker-build
 
@@ -520,43 +515,43 @@ preview-images: docker-build
 
 .PHONY: preview-genesis-verify-image
 preview-genesis-verify-image:
-	DOCKER="$(DOCKER)" $(BUILDX) build --pull --load -t etherview-preview-genesis-verify:local -f tools/genesis-verify/Dockerfile .
+	"$(DOCKER)" buildx build --pull --load -t etherview-preview-genesis-verify:local -f tools/genesis-verify/Dockerfile .
 
 preview-images-prebuilt:
 	@$(call require-image,$(IMAGE),preview-images-prebuilt: image $(IMAGE) is not loaded; run 'make docker-build' first)
 	@$(MAKE) --no-print-directory preview-env preview-genesis-verify-image
-	DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml pull bundler execution lighthouse validator object-storage archive-init ipfs preview-gateway reth nats
-	$(DOCKER) pull node:current-slim
-	DOCKER="$(DOCKER)" BUILDX="$(BUILDX)" $(NODE) preview/scripts/genesis-image.mjs
+	"$(DOCKER)" compose -f compose.yaml pull bundler execution lighthouse validator object-storage archive-init ipfs preview-gateway reth nats
+	"$(DOCKER)" pull node:current-slim
+	$(NODE) preview/scripts/genesis-image.mjs
 
 start-preview: preview-env preview-cert-ensure docker-build preview-images
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/compiler-cache.mjs init
-	DOCKER="$(DOCKER)" BUILDX="$(BUILDX)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs prepare
-	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" ETHERVIEW_IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml \
+	$(NODE) preview/scripts/compiler-cache.mjs init
+	$(NODE) preview/scripts/network.mjs prepare
+	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" ETHERVIEW_IMAGE="$(IMAGE)" "$(DOCKER)" compose -f compose.yaml \
 		up --no-build --wait --wait-timeout 180 --remove-orphans
-	DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml run --rm archive-init
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/ready.mjs
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/contracts/admin.mjs
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/verify.mjs
+	"$(DOCKER)" compose -f compose.yaml run --rm archive-init
+	$(NODE) preview/scripts/ready.mjs
+	$(NODE) preview/contracts/admin.mjs
+	$(NODE) preview/scripts/verify.mjs
 	@printf '\nPreview: https://app.etherview.localhost (HTTPS port %s)\n' "$${PREVIEW_HTTPS_PORT:-443}"
 
 stop-preview:
-	DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml --profile archive-init down --volumes --remove-orphans
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/network.mjs clean
+	"$(DOCKER)" compose -f compose.yaml --profile archive-init down --volumes --remove-orphans
+	$(NODE) preview/scripts/network.mjs clean
 
 recreate-preview: preview-env preview-cert-check preview-network-runtime docker-build preview-x402-images
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/compiler-cache.mjs init
-	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" ETHERVIEW_IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml \
+	$(NODE) preview/scripts/compiler-cache.mjs init
+	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" ETHERVIEW_IMAGE="$(IMAGE)" "$(DOCKER)" compose -f compose.yaml \
 		rm -fs $(PREVIEW_RUNTIME_SERVICES)
-	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" ETHERVIEW_IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml \
+	PREVIEW_GATEWAY_IMAGE="$(PREVIEW_GATEWAY_IMAGE)" ETHERVIEW_IMAGE="$(IMAGE)" "$(DOCKER)" compose -f compose.yaml \
 		up -d --no-build --wait --wait-timeout 180 --remove-orphans $(PREVIEW_RUNTIME_SERVICES)
-	DOCKER="$(DOCKER)" $(COMPOSE) -f compose.yaml run --rm archive-init
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/ready.mjs
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/contracts/admin.mjs
+	"$(DOCKER)" compose -f compose.yaml run --rm archive-init
+	$(NODE) preview/scripts/ready.mjs
+	$(NODE) preview/contracts/admin.mjs
 
 .PHONY: clean-preview-compiler-cache
 clean-preview-compiler-cache:
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/compiler-cache.mjs clean
+	$(NODE) preview/scripts/compiler-cache.mjs clean
 
 
 # Local x402 lifecycle
@@ -565,14 +560,14 @@ clean-preview-compiler-cache:
 
 start-x402-local: docker-build
 	@case "$(X402_LOCAL_TOPOLOGY)" in monolith|distributed) ;; *) echo "X402_LOCAL_TOPOLOGY must be monolith or distributed"; exit 1;; esac
-	@DOCKER="$(DOCKER)" $(COMPOSE) -f "$(X402_LOCAL_COMPOSE)" \
+	@"$(DOCKER)" compose -f "$(X402_LOCAL_COMPOSE)" \
 		--profile "$(X402_LOCAL_TOPOLOGY)" build x402-fixture
-	@ETHERVIEW_IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" $(COMPOSE) -f "$(X402_LOCAL_COMPOSE)" \
+	@ETHERVIEW_IMAGE="$(IMAGE)" "$(DOCKER)" compose -f "$(X402_LOCAL_COMPOSE)" \
 		--profile "$(X402_LOCAL_TOPOLOGY)" up -d --no-build --wait --wait-timeout 180 --remove-orphans
 	@echo "x402 local: explorer=http://localhost:$${X402_LOCAL_PORT:-18080} anvil=http://localhost:$${X402_LOCAL_ANVIL_PORT:-18545} topology=$(X402_LOCAL_TOPOLOGY)"
 
 stop-x402-local:
-	@DOCKER="$(DOCKER)" $(COMPOSE) -f "$(X402_LOCAL_COMPOSE)" \
+	@"$(DOCKER)" compose -f "$(X402_LOCAL_COMPOSE)" \
 		--profile monolith --profile distributed down --volumes --remove-orphans
 
 recreate-x402-local: stop-x402-local start-x402-local
@@ -599,17 +594,17 @@ preview-contracts-check: pnpm-install
 	$(NODE) preview/contracts/generate.mjs --check
 	$(NODE) preview/reth/generate.mjs --check
 	$(NODE) preview/verification/generate.mjs --check
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) --test preview/contracts/test.mjs preview/reth/test.mjs
+	$(NODE) --test preview/contracts/test.mjs preview/reth/test.mjs
 
 test-preview-contracts: pnpm-install preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-contracts-prebuilt
 
 test-preview-contracts-prebuilt: preview-e2e-check
-	IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(GO) test -count=1 -v -timeout=20m -tags=previewmetadatae2e -run '^TestPreviewContracts$$' ./e2e/previewmetadata
+	IMAGE="$(IMAGE)" $(GO) test -count=1 -v -timeout=20m -tags=previewmetadatae2e -run '^TestPreviewContracts$$' ./e2e/previewmetadata
 
 .PHONY: verify-preview-genesis preview-verification-check
 verify-preview-genesis: preview-env preview-genesis-verify-image
-	DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(NODE) preview/scripts/verify.mjs
+	$(NODE) preview/scripts/verify.mjs
 
 preview-verification-check: pnpm-install
 	$(GO) test ./tools/genesis-verify
@@ -629,13 +624,13 @@ test-preview-tools-e2e: pnpm-install preview-cert-check docker-build preview-ima
 	@$(MAKE) --no-print-directory test-preview-tools-e2e-prebuilt
 
 test-preview-tools-e2e-prebuilt: preview-e2e-check
-	IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(GO) test -count=1 -v -timeout=15m -tags=previewmetadatae2e -run '^TestPreviewTools$$' ./e2e/previewmetadata
+	IMAGE="$(IMAGE)" $(GO) test -count=1 -v -timeout=15m -tags=previewmetadatae2e -run '^TestPreviewTools$$' ./e2e/previewmetadata
 
 test-preview-tools-e2e-full: pnpm-install preview-cert-check docker-build preview-images
 	@$(MAKE) --no-print-directory test-preview-tools-e2e-full-prebuilt
 
 test-preview-tools-e2e-full-prebuilt: preview-e2e-check
-	PREVIEW_TOOLS_FULL=1 IMAGE="$(IMAGE)" DOCKER="$(DOCKER)" COMPOSE="$(COMPOSE)" $(GO) test -count=1 -v -timeout=80m -tags=previewmetadatae2e -run '^TestPreviewToolsFull$$' ./e2e/previewmetadata
+	PREVIEW_TOOLS_FULL=1 IMAGE="$(IMAGE)" $(GO) test -count=1 -v -timeout=80m -tags=previewmetadatae2e -run '^TestPreviewToolsFull$$' ./e2e/previewmetadata
 
 check: test-preview-tools
 

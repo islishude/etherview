@@ -192,15 +192,14 @@ correctness checks:
 For managed PostgreSQL timeout diagnosis, see
 [integration invocation](integration.md#runner-timeouts).
 
-All Compose-facing targets use `.github/scripts/compose.sh`, and image builds
-use `.github/scripts/buildx.sh`. They prefer Docker's Compose and Buildx
-plugins and fall back to the standalone `docker-compose` and `docker-buildx`
-binaries. Set `COMPOSE`, `BUILDX`, or `DOCKER` to override those entry points.
+Compose targets require `docker compose` and image builds require
+`docker buildx`. Set `DOCKER` to a single Docker CLI executable name or path
+(default `docker`). Make exports it to Go and Node.js. Check plugin availability
+with `docker compose version` and `docker buildx version`.
 
 Keep lifecycle, readiness polling, API/RPC assertions, SQL state capture,
 normalization, parity comparison, and diagnostic artifacts in Go. Repository
-shell at this boundary is intentionally limited to the small Compose/Buildx
-selectors and the production-image payload inspection script. Extend
+shell at this boundary is intentionally limited to the production-image payload inspection script. Extend
 `internal/testcompose`, the managed integration runner, or the build-tagged
 runtime suite instead of introducing a new shell smoke harness.
 Go-owned disposable Compose teardown includes all project resources so named
