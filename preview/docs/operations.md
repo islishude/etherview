@@ -41,9 +41,9 @@ and 64 development validator keystores in a network-disabled container. Preview
 passes the full allocation from `preview/genesis.json` and packages the output
 with an Engine JWT, the Lighthouse key layout and an empty bootnode list.
 Chain ID is 48815, the consensus preset is `minimal`, slots take three seconds,
-and Amsterdam/Gloas are active at genesis. Reth retains archive state; Lighthouse
-v8.3.2 runs both the Beacon node and validator client. These clients form an
-isolated local PoS network with no public bootnodes or external builders.
+and Amsterdam/Gloas are active at genesis. Reth retains archive state. The Beacon
+node and validator client use the same [Lighthouse image](../compose/compose.chain.yaml).
+The local PoS network has no public bootnodes or external builders.
 
 Reth supplies explicit empty post-code evidence when EIP-7702 clears a
 delegation. The explorer still rejects a clearing authorization when post code

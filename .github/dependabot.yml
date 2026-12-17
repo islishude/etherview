@@ -93,12 +93,13 @@ updates:
       time: "03:30"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Go, Node.js and Foundry use rolling release tags.
+    # Go and Node.js use rolling release tags.
     ignore:
-      - dependency-name: "ghcr.io/foundry-rs/foundry"
       - dependency-name: "golang"
       - dependency-name: "node"
     groups:
+      foundry-client:
+        patterns: ["foundry-rs/foundry"]
       container-images:
         patterns: ["*"]
 
@@ -120,14 +121,16 @@ updates:
       time: "04:00"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 10
-    # Rolling Foundry, coordinated Preview clients and locally built images.
+    # Locally built images.
     ignore:
-      - dependency-name: "ghcr.io/foundry-rs/foundry"
-      - dependency-name: "sigp/lighthouse"
       - dependency-name: "etherview"
       - dependency-name: "etherview-*"
     groups:
+      foundry-anvil:
+        patterns: ["foundry-rs/foundry"]
       preview-reth:
         patterns: ["ghcr.io/paradigmxyz/reth"]
+      preview-lighthouse:
+        patterns: ["sigp/lighthouse"]
       compose-images:
         patterns: ["*"]

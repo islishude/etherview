@@ -232,7 +232,7 @@ layouts. These checks do not close P70 capacity or external release gates.
 ## Runtime smoke verification fixture (development only)
 
 The runtime parity smoke target defaults `ETHERVIEW_RUNTIME_FIXTURE_IMAGE` to
-the current stable Foundry image and starts Anvil on the Prague hard fork as its deterministic
+the [pinned Foundry image](../../e2e/runtime/compose.yaml) and starts Anvil on the Prague hard fork as its deterministic
 chain fixture source. Its Go harness generates temporary EIP-7702 keys and raw
 transactions, funds them through `anvil_setBalance`, and does not require host
 `cast` or reusable private keys. Do not rely on hardcoded chain, block, or

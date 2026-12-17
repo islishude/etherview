@@ -70,7 +70,7 @@ services:
         protocol: tcp
 
   runtime-fixture:
-    image: ${ETHERVIEW_RUNTIME_FIXTURE_IMAGE:-ghcr.io/foundry-rs/foundry:latest}
+    image: ${ETHERVIEW_RUNTIME_FIXTURE_IMAGE:-ghcr.io/foundry-rs/foundry:v1.10.1}
     environment:
       ANVIL_ARGS: ${ANVIL_ARGS:-}
     read_only: true

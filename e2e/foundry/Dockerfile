@@ -1,4 +1,4 @@
-FROM ghcr.io/foundry-rs/foundry:latest
+FROM ghcr.io/foundry-rs/foundry:v1.10.1
 
 USER root
 RUN install -d -o foundry -g foundry /workspace

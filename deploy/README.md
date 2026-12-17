@@ -195,8 +195,8 @@ The pinned Anvil fixture currently emits `blobGasPrice` without
 only that orphan field and preserves complete blob-fee pairs; production
 receipt validation remains unchanged.
 
-For anvil configuration, override `ETHERVIEW_RUNTIME_FIXTURE_IMAGE` to pin or
-test an alternate Foundry image tag. Set
+Override `ETHERVIEW_RUNTIME_FIXTURE_IMAGE` to test Anvil with a different
+Foundry image. Set
 `RUNTIME_E2E_KEEP_ARTIFACTS=true` to retain successful diagnostics too.
 Successful Compose commands are captured without streaming. On failure the
 terminal reports the exact mode and phase, the artifact directory, and one

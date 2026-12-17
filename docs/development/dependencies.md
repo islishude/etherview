@@ -17,16 +17,24 @@ versions and prepares their application lock and reference fixtures. Historical
 compiler locks, Solidity fixtures and authenticated artifacts follow their
 compiler-specific procedures.
 
-Dependabot proposes Caddy, Rundler and Reth image updates from the Preview
+Dependabot proposes Caddy, Rundler, Reth and Lighthouse image updates from the Preview
 Compose manifests. The gateway and Reth payment fixture tests use the same
 images as Preview. Rundler PRs require the real PoS and v0.9 acceptance in
 [Preview contract tests](../../preview/docs/testing.md#preview-application-contracts-acceptance).
 Reth has a dedicated Dependabot group for both chains. Its PRs require Preview consensus
 and payment-chain acceptance, including the restart and identity checks in
 `make preview-contracts-check`.
+The dedicated `preview-lighthouse` group updates the Beacon node and validator
+client together. Verify block production, restart and finality with
+[`make test-preview-consensus-full`](../../preview/docs/testing.md#real-lighthouse-preview-acceptance).
 
-CI and Docker resolve Go, Foundry, Node.js and pnpm from rolling release
-channels. `make install-security-tools`, `make install-lint-tools`, and
+Dependabot tracks pinned Foundry releases separately for the Forge client
+Dockerfile (`foundry-client`) and the runtime and x402 Anvil services
+(`foundry-anvil`). Review both groups when upgrading Foundry.
+
+CI installs Foundry from the stable channel. CI and Docker resolve Go,
+Node.js and pnpm from rolling release channels.
+`make install-security-tools`, `make install-lint-tools`, and
 `make install-preview-tools` resolve govulncheck, gitleaks, golangci-lint and
 mkcert with Go's `@latest` at install time.
 
