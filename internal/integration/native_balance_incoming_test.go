@@ -266,6 +266,8 @@ func TestNativeBalanceIncomingExact(t *testing.T) {
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed' AND last_error='native_balance_exact_unavailable'`, 1, job.ID)
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'source'='bal'`, 1)
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts`, 0)
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations o JOIN effective_native_balances p USING(chain_id,block_number,block_hash)
+				 WHERE o.address=$1 AND o.rpc_exact AND o.indexed_generation=p.job_generation AND p.job_generation=1`, 1, a[:])
 				return
 			}
 			assertJobStatus(t, ctx, db, job.ID, "succeeded")
@@ -309,9 +311,10 @@ func withdrawalDiffBlock(t *testing.T) (*pgxpool.Pool, *enrich.PostgresJobQueue,
 func TestNativeBalancePartialDiffContradiction(t *testing.T) {
 	ctx := t.Context()
 	db, q, block := withdrawalDiffBlock(t)
-	// The transaction changed B, while A needs a withdrawal lookup.
-	b := testAddress(12)
-	raw := json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x1"}},"post":{"%s":{"balance":"0x7"}}}`, b, b))
+	// B contradicts a stored proof. A lacks a withdrawal answer, while
+	// the pre-only child has an independent, unchanged end balance.
+	b, child := testAddress(12), testAddress(13)
+	raw := json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x1"},"%s":{"balance":"0xb26e"}},"post":{"%s":{"balance":"0x7"}}}`, b, child, b))
 	publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: raw})
 	ref := state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}
 	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
@@ -321,13 +324,20 @@ func TestNativeBalancePartialDiffContradiction(t *testing.T) {
 	worker := balanceTestWorker(t, db, q, true)
 	job := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "partial")
 	processOne(t, ctx, worker)
-	execFixture(t, ctx, db, `UPDATE stage_state_inputs SET outcome='failed', attempts=4`)
+	execFixture(t, ctx, db, `UPDATE state_input_groups SET endpoint='exact';
+		UPDATE stage_state_inputs SET outcome='failed', attempts=4`)
+	execFixture(t, ctx, db, `UPDATE stage_state_inputs SET outcome='ready',result=decode(lpad('b26e',64,'0'),'hex')
+		WHERE convert_from(request,'utf8')::jsonb->>'Address'='0x'||encode($1::bytea,'hex')`, child[:])
 	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
 	processOne(t, ctx, worker)
 	assertJobStatus(t, ctx, db, job.ID, "failed")
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts
 		WHERE reason='rpc_exact' AND disputed_addresses=ARRAY[$1::bytea]`, 1, b[:])
+	got, err := cache.Read(ctx, ref, []common.Address{child, b})
+	if err != nil || len(got) != 1 || got[child] != "45678" {
+		t.Fatalf("independent evidence after quarantine %v, err=%v", got, err)
+	}
 }
 
 // Each rejected Diff is terminal until a different generation can restore
@@ -382,4 +392,84 @@ func TestNativeBalanceCorrectedWithdrawalDiff(t *testing.T) {
 	processOne(t, ctx, worker)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances p JOIN native_balance_observations o USING(chain_id,block_number,block_hash)
 		WHERE p.job_generation=4 AND p.details->>'state_diff_generation'='4' AND o.balance=3000000007 AND o.address=$1`, 1, a[:])
+}
+
+// A reverted SELFDESTRUCT can leave a pre-only account in one tracer's
+// output and no balance row in a replacement Diff at the same hash.
+func TestNativeBalanceOmittedPreOnly(t *testing.T) {
+	for _, final := range []int64{45678, 0} {
+		t.Run(fmt.Sprint(final), func(t *testing.T) {
+			ctx := t.Context()
+			db, q, block := withdrawalDiffBlock(t)
+			a, child := testAddress(11), testAddress(12)
+			publish := func(extra string) {
+				t.Helper()
+				raw := json.RawMessage(fmt.Sprintf(`{"pre":{"%s":{"balance":"0x1"}%s},"post":{"%s":{"balance":"0x7"}}}`, a, extra, a))
+				publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: raw})
+			}
+			publish(fmt.Sprintf(`,"%s":{"balance":"0xb26e"}`, child))
+			worker := balanceTestWorker(t, db, q, true)
+			job := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "initial")
+			processOne(t, ctx, worker)
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome=''`, 1)
+			enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "replacement")
+			publish("")
+			node := &protocolBalanceRPC{values: map[common.Hash]map[common.Address]hexutil.Big{
+				block.Block.Hash(): {child: hexutil.Big(*big.NewInt(final))},
+			}}
+			pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "exact", Client: newIntegrationRPCClient(t, "eth", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			startExactCollector(t, db, pool, "1")
+			waitExactInputs(t, db, 1)
+			processOne(t, ctx, worker)
+			if final == 0 {
+				assertJobStatus(t, ctx, db, job.ID, "failed")
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts WHERE reason='rpc_exact' AND disputed_addresses=ARRAY[$1::bytea]`, 1, child[:])
+				return
+			}
+			assertJobStatus(t, ctx, db, job.ID, "succeeded")
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'addresses'='1'`, 1)
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE address=$1 AND balance=45678 AND rpc_exact AND indexed_generation IS NULL`, 1, child[:])
+		})
+	}
+}
+
+func TestNativeBalanceReplacementProofBudget(t *testing.T) {
+	ctx := t.Context()
+	db, q, block := withdrawalDiffBlock(t)
+	publish := func(start, count uint64) {
+		t.Helper()
+		pre := make(map[common.Address]map[string]string)
+		for i := range count {
+			pre[testAddress(start+i)] = map[string]string{"balance": "0x1"}
+		}
+		raw, err := json.Marshal(map[string]any{"pre": pre, "post": map[string]any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishABIStateDiffService(t, ctx, db, mustBlockRef(t, block), &abiStateDiffService{db: db, raw: raw})
+	}
+	// The withdrawal plus 255 pre-only accounts use the entire budget.
+	publish(1000, 255)
+	worker := balanceTestWorker(t, db, q, true)
+	job := enqueueBalanceStage(t, q, "1", block, enrich.NativeBalanceStage, "initial")
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome=''`, 256)
+	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "replacement")
+	publish(2000, 1)
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome=''`, 256)
+	execFixture(t, ctx, db, `UPDATE state_input_groups SET endpoint='exact';
+		UPDATE stage_state_inputs SET outcome='failed', attempts=4;
+		UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance'`)
+	child := testAddress(1000)
+	execFixture(t, ctx, db, `UPDATE stage_state_inputs SET outcome='ready',result=decode(lpad('01',64,'0'),'hex')
+		WHERE convert_from(request,'utf8')::jsonb->>'Address'='0x'||encode($1::bytea,'hex')`, child[:])
+	processOne(t, ctx, worker)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE id=$1 AND status='failed' AND last_error='native_balance_protocol_unsupported' AND result->'details'->>'state_diff_generation'='2'`, 1, job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE address=$1 AND balance=1 AND rpc_exact AND indexed_generation IS NULL`, 1, child[:])
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
 }

@@ -13,7 +13,7 @@ import (
 
 const enrichAtomicPublishResult = `-- name: EnrichAtomicPublishResult :execrows
 UPDATE durable_jobs
-SET status = CASE WHEN $1::jsonb->>'state'='failed' THEN 'failed' ELSE 'succeeded' END,
+SET status = CASE WHEN $1::jsonb->>'state'='complete' THEN 'succeeded' ELSE 'failed' END,
     result = $1::jsonb,
     last_error = $1::jsonb->>'error',
     completed_generation = $2,
@@ -1919,25 +1919,11 @@ SELECT id
 FROM durable_jobs
 WHERE chain_id = $1::numeric
   AND kind = 'enrichment'
-  AND payload->>'block_hash' = $2
-  AND stage = $3
-  AND stage_version = $4
+  AND idempotency_key = $2
 `
 
-type EnrichLegacySelectDependentReplayTargetIDParams struct {
-	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Payload      []byte         `db:"payload" json:"payload"`
-	Stage        string         `db:"stage" json:"stage"`
-	StageVersion int32          `db:"stage_version" json:"stage_version"`
-}
-
-func (q *Queries) EnrichLegacySelectDependentReplayTargetID(ctx context.Context, arg EnrichLegacySelectDependentReplayTargetIDParams) (int64, error) {
-	row := q.db.QueryRow(ctx, enrichLegacySelectDependentReplayTargetID,
-		arg.ChainID,
-		arg.Payload,
-		arg.Stage,
-		arg.StageVersion,
-	)
+func (q *Queries) EnrichLegacySelectDependentReplayTargetID(ctx context.Context, chainID pgtype.Numeric, idempotencyKey string) (int64, error) {
+	row := q.db.QueryRow(ctx, enrichLegacySelectDependentReplayTargetID, chainID, idempotencyKey)
 	var id int64
 	err := row.Scan(&id)
 	return id, err

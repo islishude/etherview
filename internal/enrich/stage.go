@@ -479,8 +479,14 @@ func (worker *Worker) record(
 	if completed.err == nil {
 		if atomicPublication {
 			switch completed.result.publication {
-			case stagePublicationConflict:
-				worker.observe(worker.transition(lease.Job, completed.result, "failed", "failed", completed.result.Error, 0, startedAt))
+			case stagePublicationFailed:
+				code := "permanent_failure"
+				if completed.result.State == ResultUnavailable {
+					code = "capability_unavailable"
+				} else if completed.result.Error == balanceIntegrityConflict {
+					code = balanceIntegrityConflict
+				}
+				worker.observe(worker.transition(lease.Job, completed.result, "failed", string(completed.result.State), code, 0, startedAt))
 				return nil
 			case stagePublicationSucceeded:
 				worker.observe(worker.transition(
@@ -605,12 +611,16 @@ func isKnownDerivedStage(stage StageID) bool {
 	}
 }
 
-func (worker *Worker) finishError(ctx context.Context, lease Lease, state ResultState, cause error) error {
+func stageFailureResult(state ResultState, cause error) StageResult {
 	result := StageResult{State: state, Error: cause.Error()}
 	if rejected, ok := errors.AsType[balanceDiffFailure](cause); ok && rejected.generation > 0 {
 		result.Details = map[string]string{"state_diff_generation": strconv.FormatInt(rejected.generation, 10)}
 	}
-	if err := worker.queue.Finish(ctx, lease, result); err != nil {
+	return result
+}
+
+func (worker *Worker) finishError(ctx context.Context, lease Lease, state ResultState, cause error) error {
+	if err := worker.queue.Finish(ctx, lease, stageFailureResult(state, cause)); err != nil {
 		return fmt.Errorf("finish enrichment job: %w", err)
 	}
 	return nil

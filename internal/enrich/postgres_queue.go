@@ -196,6 +196,28 @@ func requestDependentStageReplayTx(ctx context.Context, tx pgx.Tx, source Job, d
 	return requestDependentStageReplayForKindTx(ctx, tx, source, dependent, "stage-completion")
 }
 
+// Resolve the immutable peer through the same unique key used by enqueue.
+// An absent peer (e.g. disabled State Diff) needs no publication lock.
+func lockPeerStageTx(ctx context.Context, tx pgx.Tx, job Job, peer StageID) (int64, error) {
+	job.Stage = peer
+	key, err := job.IdempotencyKey()
+	if err != nil {
+		return 0, err
+	}
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return 0, err
+	}
+	id, err := dbgen.New(tx).EnrichLegacySelectDependentReplayTargetID(ctx, chain, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("find peer stage %s: %w", peer, err)
+	}
+	return id, lockPublicationJobTx(ctx, tx, id)
+}
+
 func requestDependentStageReplayForKindTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -216,29 +238,8 @@ func requestDependentStageReplayForKindTx(
 	if err != nil {
 		return false, err
 	}
-	var targetID int64
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(source.ChainID); err != nil {
-			return err
-		}
-		if dependent.Version > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
-		queryRow, err := dbgen.New(tx).EnrichLegacySelectDependentReplayTargetID(ctx, dbgen.EnrichLegacySelectDependentReplayTargetIDParams{ChainID: queryValue0, Payload: []byte(source.BlockHash.String()), Stage: dependent.Name, StageVersion: int32(dependent.Version)})
-		if err != nil {
-			return err
-		}
-		targetID = queryRow
-		return nil
-	}()
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("find dependent stage %s for replay: %w", dependent, err)
-	}
-	if err := lockPublicationJobTx(ctx, tx, targetID); err != nil {
+	targetID, err := lockPeerStageTx(ctx, tx, source, dependent)
+	if err != nil || targetID == 0 {
 		return false, err
 	}
 	target, status, err := func() (Job, string, error) {
@@ -1044,7 +1045,7 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 		return err
 	}
 	if lease.Job.Stage == NativeBalanceStage {
-		if err := lockBalancePeer(ctx, tx, lease.Job, StateDiffStage); err != nil {
+		if _, err := lockPeerStageTx(ctx, tx, lease.Job, StateDiffStage); err != nil {
 			return err
 		}
 	}

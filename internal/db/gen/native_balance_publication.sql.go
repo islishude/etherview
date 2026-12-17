@@ -348,9 +348,7 @@ FROM effective_balance_state_diffs d
 WHERE d.chain_id=$1::numeric AND d.block_hash=$2
  AND d.block_number=$3::numeric
  AND EXISTS (
- SELECT 1 FROM durable_jobs j WHERE j.chain_id=$1::numeric
- AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
- AND j.payload->>'block_hash'='0x'||encode($2::bytea,'hex') AND j.status='failed'
+ SELECT 1 FROM durable_jobs j WHERE j.id=$4::bigint AND j.status='failed'
  AND (j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
       OR j.result->'details'->>'state_diff_generation' <> d.job_generation::text)
  AND NOT EXISTS (SELECT 1 FROM native_balance_publications p WHERE p.chain_id=j.chain_id
@@ -360,13 +358,25 @@ WHERE d.chain_id=$1::numeric AND d.block_hash=$2
 )
 `
 
+type NativeBalanceReadyReplaySourceParams struct {
+	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockHash    []byte         `db:"block_hash" json:"block_hash"`
+	BlockNumber  pgtype.Numeric `db:"block_number" json:"block_number"`
+	BalanceJobID int64          `db:"balance_job_id" json:"balance_job_id"`
+}
+
 type NativeBalanceReadyReplaySourceRow struct {
 	JobID         string `db:"job_id" json:"job_id"`
 	JobGeneration int64  `db:"job_generation" json:"job_generation"`
 }
 
-func (q *Queries) NativeBalanceReadyReplaySource(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, blockNumber pgtype.Numeric) (NativeBalanceReadyReplaySourceRow, error) {
-	row := q.db.QueryRow(ctx, nativeBalanceReadyReplaySource, chainID, blockHash, blockNumber)
+func (q *Queries) NativeBalanceReadyReplaySource(ctx context.Context, arg NativeBalanceReadyReplaySourceParams) (NativeBalanceReadyReplaySourceRow, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceReadyReplaySource,
+		arg.ChainID,
+		arg.BlockHash,
+		arg.BlockNumber,
+		arg.BalanceJobID,
+	)
 	var i NativeBalanceReadyReplaySourceRow
 	err := row.Scan(&i.JobID, &i.JobGeneration)
 	return i, err
@@ -412,12 +422,11 @@ func (q *Queries) NativeBalanceRetire(ctx context.Context, arg NativeBalanceReti
 
 const nativeBalanceWakeWaiters = `-- name: NativeBalanceWakeWaiters :exec
 UPDATE durable_jobs j SET available_at=clock_timestamp()
-WHERE j.chain_id=$1::numeric AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
- AND j.payload->>'block_hash'='0x'||encode($2::bytea,'hex') AND j.status='queued'
+WHERE j.id=$1 AND j.status='queued'
 `
 
-func (q *Queries) NativeBalanceWakeWaiters(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) error {
-	_, err := q.db.Exec(ctx, nativeBalanceWakeWaiters, chainID, blockHash)
+func (q *Queries) NativeBalanceWakeWaiters(ctx context.Context, jobID int64) error {
+	_, err := q.db.Exec(ctx, nativeBalanceWakeWaiters, jobID)
 	return err
 }
 
@@ -430,7 +439,9 @@ SELECT $1::numeric,$2::numeric,$3,
 FROM jsonb_to_recordset($6::jsonb) AS item(address text,balance text,exact boolean,member boolean)
 ORDER BY item.address
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE SET
-    indexed_generation=EXCLUDED.indexed_generation,canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
+    -- An exact-only write on failure cannot change a serving membership.
+    indexed_generation=CASE WHEN $4::bigint IS NULL THEN o.indexed_generation ELSE EXCLUDED.indexed_generation END,
+    canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
     acquisition_endpoint=CASE WHEN o.rpc_exact THEN o.acquisition_endpoint ELSE EXCLUDED.acquisition_endpoint END
 WHERE o.balance=EXCLUDED.balance
 `
@@ -439,7 +450,7 @@ type NativeBalanceWriteMembersParams struct {
 	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
 	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	Generation  int64          `db:"generation" json:"generation"`
+	Generation  *int64         `db:"generation" json:"generation"`
 	Endpoint    string         `db:"endpoint" json:"endpoint"`
 	Members     []byte         `db:"members" json:"members"`
 }

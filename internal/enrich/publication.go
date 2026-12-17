@@ -28,7 +28,7 @@ type stagePublicationOutcome uint8
 const (
 	stagePublicationNone stagePublicationOutcome = iota
 	stagePublicationSucceeded
-	stagePublicationConflict
+	stagePublicationFailed
 	stagePublicationSuperseded
 )
 
@@ -94,7 +94,7 @@ func (queue *PostgresJobQueue) publishSuccess(
 	// State Diff invalidation takes the same locks in this order. A refreshed
 	// BAL may replace a diff-backed pointer, so it also needs this fence.
 	if lease.Job.Stage == NativeBalanceStage {
-		if err := lockBalancePeer(ctx, tx, lease.Job, StateDiffStage); err != nil {
+		if _, err := lockPeerStageTx(ctx, tx, lease.Job, StateDiffStage); err != nil {
 			return StageResult{}, err
 		}
 	}
@@ -107,7 +107,7 @@ func (queue *PostgresJobQueue) publishSuccess(
 	// The first Diff job can appear after a balance publisher's peer lookup.
 	// Join the balance fence before taking any canonical or output row locks.
 	if lease.Job.Stage == StateDiffStage {
-		if err := lockBalancePeer(ctx, tx, lease.Job, NativeBalanceStage); err != nil {
+		if _, err := lockPeerStageTx(ctx, tx, lease.Job, NativeBalanceStage); err != nil {
 			return StageResult{}, err
 		}
 	}
@@ -121,15 +121,17 @@ func (queue *PostgresJobQueue) publishSuccess(
 	if err := result.validateForFinish(); err != nil {
 		return StageResult{}, err
 	}
-	conflict := lease.Job.Stage == NativeBalanceStage && result.State == ResultFailed && result.Error == balanceIntegrityConflict
-	if result.State != ResultComplete && !conflict {
+	// A failed balance set can commit independent exact observations or
+	// quarantine under this same lease, but never a journal or membership.
+	failed := result.State != ResultComplete
+	if failed && lease.Job.Stage != NativeBalanceStage {
 		return StageResult{}, ErrAtomicPublicationRequired
 	}
 	if err := persistPublishedStageResultTx(ctx, tx, lease.Job, result, identity); err != nil {
 		return StageResult{}, err
 	}
 	verified := lease.Job.Stage == NativeBalanceStage && result.Details["outcome"] == balanceOutcomeVerified
-	if !conflict && !verified {
+	if !failed && !verified {
 		if err := persistPublishedJournalTx(ctx, tx, lease.Job, identity); err != nil {
 			return StageResult{}, err
 		}
@@ -166,10 +168,15 @@ func (queue *PostgresJobQueue) publishSuccess(
 		if err := persistDurablePublicationTx(ctx, tx, lease.Job, result, identity, string(result.State)); err != nil {
 			return StageResult{}, err
 		}
+		if failed && result.Error != balanceIntegrityConflict {
+			if err := wakeBalanceAfterDiff(ctx, tx, lease.Job); err != nil {
+				return StageResult{}, err
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
-			if conflict {
+			if failed {
 				if !queue.confirmBalanceOutcome(ctx, identity, false, string(result.State), result.Error) {
-					return StageResult{}, fmt.Errorf("commit balance quarantine: %w", err)
+					return StageResult{}, fmt.Errorf("commit balance failure: %w", err)
 				}
 			} else if !queue.confirmPublishedSuccess(ctx, identity) {
 				return StageResult{}, fmt.Errorf("commit successful enrichment publication: %w", err)
@@ -178,8 +185,8 @@ func (queue *PostgresJobQueue) publishSuccess(
 		guard.finished = true
 		queue.observeBalanceCommit(lease.Job, result)
 		result.publication = stagePublicationSucceeded
-		if conflict {
-			result.publication = stagePublicationConflict
+		if failed {
+			result.publication = stagePublicationFailed
 		}
 		return result, nil
 	}

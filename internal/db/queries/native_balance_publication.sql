@@ -33,12 +33,14 @@ ORDER BY address FOR UPDATE;
 INSERT INTO native_balance_observations AS o(chain_id,block_number,block_hash,address,balance,indexed_generation,rpc_exact,canonical,acquisition_endpoint)
 SELECT sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),
        decode(item.address,'hex'),item.balance::numeric,
-       CASE WHEN item.member THEN sqlc.arg(generation)::bigint END,item.exact,true,
+       CASE WHEN item.member THEN sqlc.narg(generation)::bigint END,item.exact,true,
        CASE WHEN item.exact THEN sqlc.arg(endpoint)::text END
 FROM jsonb_to_recordset(sqlc.arg(members)::jsonb) AS item(address text,balance text,exact boolean,member boolean)
 ORDER BY item.address
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE SET
-    indexed_generation=EXCLUDED.indexed_generation,canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
+    -- An exact-only write on failure cannot change a serving membership.
+    indexed_generation=CASE WHEN sqlc.narg(generation)::bigint IS NULL THEN o.indexed_generation ELSE EXCLUDED.indexed_generation END,
+    canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
     acquisition_endpoint=CASE WHEN o.rpc_exact THEN o.acquisition_endpoint ELSE EXCLUDED.acquisition_endpoint END
 WHERE o.balance=EXCLUDED.balance;
 
@@ -96,8 +98,7 @@ AND state_diff_generation<sqlc.arg(next_generation);
 
 -- name: NativeBalanceWakeWaiters :exec
 UPDATE durable_jobs j SET available_at=clock_timestamp()
-WHERE j.chain_id=sqlc.arg(chain_id)::numeric AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
- AND j.payload->>'block_hash'='0x'||encode(sqlc.arg(block_hash)::bytea,'hex') AND j.status='queued';
+WHERE j.id=sqlc.arg(job_id) AND j.status='queued';
 
 -- name: NativeBalanceReadyReplaySource :one
 SELECT d.durable_job_id::text AS job_id, d.job_generation::bigint AS job_generation
@@ -105,9 +106,7 @@ FROM effective_balance_state_diffs d
 WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.block_hash=sqlc.arg(block_hash)
  AND d.block_number=sqlc.arg(block_number)::numeric
  AND EXISTS (
- SELECT 1 FROM durable_jobs j WHERE j.chain_id=sqlc.arg(chain_id)::numeric
- AND j.kind='enrichment' AND j.stage='native_balance' AND j.stage_version=2
- AND j.payload->>'block_hash'='0x'||encode(sqlc.arg(block_hash)::bytea,'hex') AND j.status='failed'
+ SELECT 1 FROM durable_jobs j WHERE j.id=sqlc.arg(balance_job_id)::bigint AND j.status='failed'
  AND (j.last_error IN ('native_balance_state_diff_unavailable','native_balance_state_diff_failed')
       OR j.result->'details'->>'state_diff_generation' <> d.job_generation::text)
  AND NOT EXISTS (SELECT 1 FROM native_balance_publications p WHERE p.chain_id=j.chain_id

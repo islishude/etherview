@@ -40,6 +40,9 @@ type Request struct {
 	Data    hexutil.Bytes   `json:",omitempty"`
 	From    *common.Address `json:",omitempty"`
 	Gas     hexutil.Uint64  `json:",omitempty"`
+	// Only a possible deletion can be absent from a replacement source
+	// without a membership conflict. Keep its original pre-balance locally.
+	PreBalance string `json:",omitempty"`
 }
 
 // WithinCallLimits checks the input and gas budgets for a stage eth_call.
@@ -154,6 +157,20 @@ func (s *Session) CallContext(ctx context.Context, result any, method string, ar
 	default:
 		return s.record(ErrInvalid)
 	}
+	return s.read(ctx, result, r)
+}
+
+// Balance reads the group's pinned hash. A retry reuses the original
+// pre-balance in the request key even if the current State Diff changed.
+func (s *Session) Balance(ctx context.Context, address common.Address, preBalance string) (string, error) {
+	var quantity hexutil.Big
+	if err := s.read(ctx, &quantity, Request{Kind: "balance", Address: address, PreBalance: preBalance}); err != nil {
+		return "", err
+	}
+	return quantity.ToInt().String(), nil
+}
+
+func (s *Session) read(ctx context.Context, result any, r Request) error {
 	key, err := json.Marshal(r)
 	if err != nil {
 		return s.record(err)

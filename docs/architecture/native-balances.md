@@ -173,12 +173,19 @@ missing required recipients or partial input. Do not infer changes from logs.
 
 `chaininput.Session` and Sync's `StateInputCollector` support `balance`
 requests in `state_input_groups` and `stage_state_inputs`. Deduplicate and bound
-the address set to 256 distinct recipients per candidate across withdrawals,
-issuance and ambiguous deletions. Exceeding the limit leaves a gap. Use one endpoint per group, `eth_getBalance` with
+the address set to 256 distinct recipients across withdrawals, issuance and
+ambiguous deletions. Count the union of submitted and newly required reads
+for the entire balance generation, including after source replacement.
+On overflow, drain existing requests without issuing more and leave a gap.
+Use one endpoint per group, `eth_getBalance` with
 `{blockHash, requireCanonical: true}` and an exact unsigned value (zero and
 missing are distinct). No height or latest fallback. Enrich submits missing
 inputs, releases its lease and holds no snapshot during RPC. Retain successful
-independent observations as `rpc_exact`. The history API cannot enqueue work.
+independent observations as `rpc_exact`. For a possible deletion with no
+other evidence of change, keep the original pre-balance in the temporary
+request. If a replacement Diff or BAL omits the account, an equal exact
+answer proves it unchanged. A different amount disputes the omission.
+The history API cannot enqueue work.
 Resume every submitted exact request for the current generation, including
 when an independent query populated an observation, a replacement State
 Diff includes the address or a same-hash refresh obtains BAL. Compare the
@@ -195,8 +202,11 @@ at first submission, or zero if no Diff was used. Other consumers retain their
 normal expiry behavior. Drain submitted balance requests even if a replacement
 source fails. Compare every known final amount, excluding intermediate values
 still awaiting exact reads. Incomplete sets cannot establish membership or
-coverage. A failed refresh preserves a valid publication unless independent
-evidence contradicts it.
+coverage. Commit successful, undisputed `rpc_exact` observations with
+the failed attempt under the same lease, even when another answer is
+missing or disputed. These observations can answer address-specific queries.
+They grant no membership and leave any prior membership intact. A failed
+refresh preserves a valid publication unless independent evidence contradicts it.
 
 ## PostgreSQL schema
 
@@ -325,7 +335,9 @@ success. All other stages retain the [normal publication rules](publication.md).
    No partial publication if any required address is unknown.
 2. Begin the existing publication protocol. Acquire required State Diff
    publication lock before the balance job lock, then canonical identity,
-   then observation rows in address order. Recheck after locking. If a
+   then observation rows in address order. Locate peer jobs by their unique
+   chain, kind and idempotency key. Use the locked balance job ID for wake-up
+   and failure checks. Recheck after locking. If a
    newly discovered dependency would invert the order, restart preparation.
    The first State Diff publisher takes the balance peer lock before any
    canonical lock, including when the balance worker began before the Diff

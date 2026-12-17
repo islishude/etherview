@@ -11,23 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func lockBalancePeer(ctx context.Context, tx pgx.Tx, job Job, peer StageID) error {
-	var chain pgtype.Numeric
-	if err := chain.Scan(job.ChainID); err != nil {
-		return err
-	}
-	id, err := dbgen.New(tx).EnrichLegacySelectDependentReplayTargetID(ctx, dbgen.EnrichLegacySelectDependentReplayTargetIDParams{
-		ChainID: chain, Payload: []byte(job.BlockHash.String()), Stage: peer.Name, StageVersion: int32(peer.Version),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return lockPublicationJobTx(ctx, tx, id)
-}
-
 // Called after the final lease CAS and immutable ledger insert, also for
 // failure, exhaustion and supersession. Never consume a successor's inputs.
 func finishBalancePublication(ctx context.Context, q *dbgen.Queries, job Job, result StageResult, id durablePublicationIdentity, state string) error {
@@ -70,7 +53,7 @@ func withdrawBalanceDependency(ctx context.Context, tx pgx.Tx, source Job) error
 	// Maintenance takes the balance fence before the canonical row, and
 	// late exact writers take the canonical row before the serving pointer.
 	// Never hold the pointer while waiting for the balance fence.
-	if err := lockBalancePeer(ctx, tx, source, NativeBalanceStage); err != nil {
+	if _, err := lockPeerStageTx(ctx, tx, source, NativeBalanceStage); err != nil {
 		return err
 	}
 	count, err := dbgen.New(tx).NativeBalanceInvalidateDiff(ctx, dbgen.NativeBalanceInvalidateDiffParams{ChainID: chain, BlockNumber: dbaccess.NumericFromUint64(source.BlockNumber), BlockHash: source.BlockHash[:], JobID: &id, NextGeneration: &next})
@@ -90,16 +73,26 @@ func wakeBalanceAfterDiff(ctx context.Context, tx pgx.Tx, job Job) error {
 		return err
 	}
 	q := dbgen.New(tx)
+	var balanceID int64
+	var err error
 	if job.Stage == StateDiffStage {
-		if err := lockBalancePeer(ctx, tx, job, NativeBalanceStage); err != nil {
+		balanceID, err = lockPeerStageTx(ctx, tx, job, NativeBalanceStage)
+		if err != nil || balanceID == 0 {
 			return err
 		}
 		// Preserve the generation and completed BAL acquisition of a waiting job.
-		if err := q.NativeBalanceWakeWaiters(ctx, chain, job.BlockHash[:]); err != nil {
+		if err := q.NativeBalanceWakeWaiters(ctx, balanceID); err != nil {
+			return err
+		}
+	} else {
+		balanceID, _, err = durableJobGeneration(job)
+		if err != nil {
 			return err
 		}
 	}
-	diff, err := q.NativeBalanceReadyReplaySource(ctx, chain, job.BlockHash[:], dbaccess.NumericFromUint64(job.BlockNumber))
+	diff, err := q.NativeBalanceReadyReplaySource(ctx, dbgen.NativeBalanceReadyReplaySourceParams{
+		ChainID: chain, BlockHash: job.BlockHash[:], BlockNumber: dbaccess.NumericFromUint64(job.BlockNumber), BalanceJobID: balanceID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

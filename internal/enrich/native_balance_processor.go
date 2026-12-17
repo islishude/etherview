@@ -222,6 +222,31 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		}
 	}
 	reason, disputed, retire := c.compare(serving, prior, authorized)
+	write := dbgen.NativeBalanceWriteMembersParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Endpoint: c.endpoint}
+	if (reason != "" || c.incomplete != nil) && len(c.exact) > 0 {
+		// Even when the set fails, undisputed RPC answers prove individual
+		// balances. Never grant membership, replace an immutable amount or
+		// promote a disputed answer outside a successful explicit repair.
+		proofs := make([]balanceMember, 0, len(c.exact))
+		for _, address := range disputed.addresses {
+			delete(c.exact, common.Address(address))
+		}
+		for _, address := range conflict.DisputedAddresses {
+			delete(c.exact, common.Address(address))
+		}
+		for _, row := range prior {
+			address := common.Address(row.Address)
+			if row.RpcExact || c.exact[address] != row.Balance {
+				delete(c.exact, address)
+			}
+		}
+		for address, value := range c.exact {
+			proofs = append(proofs, balanceMember{Address: hex.EncodeToString(address[:]), Balance: value, Exact: true})
+		}
+		if err := writeBalanceBatch(ctx, q, write, proofs); err != nil {
+			return StageResult{}, err
+		}
+	}
 	if reason != "" {
 		details["outcome"] = balanceOutcomeConflict
 		details["reason"] = reason
@@ -231,7 +256,11 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		return StageResult{State: ResultFailed, Error: balanceIntegrityConflict, Details: details, balanceDisputes: disputed}, nil
 	}
 	if c.incomplete != nil {
-		return StageResult{}, c.incomplete
+		state := ResultFailed
+		if failure, ok := errors.AsType[stageError](c.incomplete); ok && failure.kind == "unavailable" {
+			state = ResultUnavailable
+		}
+		return stageFailureResult(state, c.incomplete), nil
 	}
 	// A candidate that cannot restore the block can still contradict
 	// another exact baseline. Quarantine all new disputes before deciding
@@ -277,6 +306,7 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		details["retained_generation"] = strconv.FormatInt(serving.JobGeneration, 10)
 		membership = serving.JobGeneration
 	}
+	write.Generation = &membership
 	for batch := range slices.Chunk(addresses, 256) {
 		members := make([]balanceMember, 0, len(batch))
 		for _, raw := range batch {
@@ -288,19 +318,8 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 			value, member := c.observation(address)
 			members = append(members, balanceMember{hex.EncodeToString(raw), value, exact, member})
 		}
-		if len(members) == 0 {
-			continue
-		}
-		encoded, err := json.Marshal(members)
-		if err != nil {
+		if err := writeBalanceBatch(ctx, q, write, members); err != nil {
 			return StageResult{}, err
-		}
-		rows, err := q.NativeBalanceWriteMembers(ctx, dbgen.NativeBalanceWriteMembersParams{ChainID: chain, BlockNumber: number, BlockHash: hash, Generation: membership, Endpoint: c.endpoint, Members: encoded})
-		if err != nil {
-			return StageResult{}, err
-		}
-		if rows != int64(len(members)) {
-			return StageResult{}, ErrStagePublicationConflict
 		}
 	}
 	if quarantined {
@@ -309,6 +328,25 @@ func (c balanceCandidate) publish(ctx context.Context, q *dbgen.Queries, job Job
 		}
 	}
 	return StageResult{State: ResultComplete, Details: details}, nil
+}
+
+func writeBalanceBatch(ctx context.Context, q *dbgen.Queries, write dbgen.NativeBalanceWriteMembersParams, members []balanceMember) error {
+	if len(members) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	write.Members = encoded
+	rows, err := q.NativeBalanceWriteMembers(ctx, write)
+	if err != nil {
+		return err
+	}
+	if rows != int64(len(members)) {
+		return ErrStagePublicationConflict
+	}
+	return nil
 }
 
 // An exact answer confirming an unchanged pre-only account is an

@@ -28,7 +28,7 @@ WHERE id = sqlc.arg('id')
 
 -- name: EnrichAtomicPublishResult :execrows
 UPDATE durable_jobs
-SET status = CASE WHEN sqlc.arg('result')::jsonb->>'state'='failed' THEN 'failed' ELSE 'succeeded' END,
+SET status = CASE WHEN sqlc.arg('result')::jsonb->>'state'='complete' THEN 'succeeded' ELSE 'failed' END,
     result = sqlc.arg('result')::jsonb,
     last_error = sqlc.arg('result')::jsonb->>'error',
     completed_generation = sqlc.arg('completed_generation'),
@@ -826,9 +826,7 @@ SELECT id
 FROM durable_jobs
 WHERE chain_id = sqlc.arg('chain_id')::numeric
   AND kind = 'enrichment'
-  AND payload->>'block_hash' = sqlc.arg('payload')
-  AND stage = sqlc.arg('stage')
-  AND stage_version = sqlc.arg('stage_version');
+  AND idempotency_key = sqlc.arg('idempotency_key');
 
 -- name: EnrichLegacySelectExistingJob :one
 SELECT id, chain_id::text, stage, stage_version, attempts, max_attempts, payload, requested_generation

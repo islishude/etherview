@@ -101,7 +101,13 @@ func (p *PostgresNativeBalanceProcessor) fallbackBalances(ctx context.Context, j
 		return balanceCandidate{}, err
 	}
 	for address, deletion := range c.deletions {
-		if c.values[address] == deletion.before {
+		// Keep the pre-balance for comparison when a replacement omits
+		// this address and has no computed end balance of its own.
+		value, known := c.values[address]
+		if !known {
+			continue
+		}
+		if value == deletion.before {
 			delete(c.values, address)
 		} else {
 			delete(c.deletions, address)
@@ -184,7 +190,11 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 	if err != nil {
 		return balanceCandidate{}, err
 	}
-	requests := make(map[common.Address]int64, len(submitted))
+	type balanceRequest struct {
+		generation int64
+		before     string
+	}
+	requests := make(map[common.Address]balanceRequest, len(submitted))
 	for _, input := range submitted {
 		var request chaininput.Request
 		if json.Unmarshal(input.Request, &request) != nil {
@@ -194,7 +204,7 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 		case "code":
 			continue // System contract probes carry no balance evidence.
 		case "balance":
-			requests[request.Address] = input.DiffGeneration
+			requests[request.Address] = balanceRequest{input.DiffGeneration, request.PreBalance}
 		default:
 			return balanceCandidate{}, Permanent(chaininput.ErrInvalid)
 		}
@@ -218,9 +228,15 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 			// final balance. Only restore it after an exact answer.
 			delete(c.values, address)
 			if _, submitted := requests[address]; !submitted {
-				requests[address] = c.diffGeneration
+				requests[address] = balanceRequest{c.diffGeneration, c.deletions[address].before}
 			}
 		}
+	}
+	// A replacement Diff can introduce new recipients while the original
+	// requests are still pending. Reject the union before issuing more.
+	// Process drains the already submitted requests on terminal failure.
+	if len(requests) > maxBalanceProofs {
+		return balanceCandidate{}, Unavailable(balanceDiffFailure{errBalanceProtocol, c.diffGeneration})
 	}
 	if len(requests) == 0 {
 		return c, c.incomplete
@@ -229,14 +245,13 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 	if err != nil {
 		return balanceCandidate{}, err
 	}
-	selector := rpc.BlockNumberOrHashWithHash(job.BlockHash, true)
 	c.exact = make(map[common.Address]string, len(requests))
 	var pending pendingInputs
 	var missing bool
 	var failedDiff int64
 	for _, address := range slices.SortedFunc(maps.Keys(requests), common.Address.Cmp) {
-		var quantity hexutil.Big
-		err := session.CallContext(ctx, &quantity, "eth_getBalance", address, selector)
+		request := requests[address]
+		amount, err := session.Balance(ctx, address, request.before)
 		switch {
 		case pending.deferPending(err):
 			continue
@@ -244,16 +259,23 @@ func (p *PostgresNativeBalanceProcessor) balanceExactInputs(ctx context.Context,
 			// A corrected Diff can arrive before we resume. Bind failure to
 			// the newest Diff that actually submitted a missing request.
 			missing = true
-			failedDiff = max(failedDiff, requests[address])
+			failedDiff = max(failedDiff, request.generation)
 			continue
 		case errors.Is(err, chaininput.ErrInvalid):
 			return balanceCandidate{}, Permanent(err)
 		case err != nil:
 			return balanceCandidate{}, err
 		}
-		c.exact[address] = quantity.ToInt().String()
+		c.exact[address] = amount
 		if needed[address] {
-			c.values[address] = c.exact[address]
+			c.values[address] = amount
+		} else if _, changed := c.values[address]; !changed && request.before != "" {
+			// The replacement omitted this possible deletion. Compare the
+			// answer to the original pre without creating a changed member.
+			if c.deletions == nil {
+				c.deletions = make(map[common.Address]balanceDeletion)
+			}
+			c.deletions[address] = balanceDeletion{before: request.before}
 		}
 	}
 	if pending.err != nil {

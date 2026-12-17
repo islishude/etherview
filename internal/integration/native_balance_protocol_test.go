@@ -23,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/maintenance"
@@ -537,7 +538,17 @@ func TestNativeBalanceProtocolExactInputs(t *testing.T) {
 		assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1006 AND address=$1 AND balance::text=$2 AND rpc_exact`, 1, addr[:], want)
 	}
 	run(missing, "failed", 2)
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1007`, 0)
+	// B remains independently provable even though A prevents publication.
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_observations WHERE block_number=1007 AND address=$1 AND rpc_exact AND acquisition_endpoint='exact' AND indexed_generation IS NULL`, 1, b[:])
+	history := state.BalanceHistory{DB: db, ChainID: 1}
+	got, err := history.HistoricalBalance(ctx, publicquery.HistoricalBalanceRequest{BlockNumber: 1007, Address: b})
+	if err != nil || got.Balance != "9000000013" {
+		t.Fatalf("independent proof %v err=%v", got, err)
+	}
+	if _, err := history.HistoricalBalance(ctx, publicquery.HistoricalBalanceRequest{BlockNumber: 1007, Address: a}); err == nil {
+		t.Fatal("missing withdrawal inherited a stale balance")
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM browsing_coverage WHERE stage='native_balance' AND covered @> 1007::numeric`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE block_number=1007`, 0)
 	if got := node.requests.Load(); got != 6 {
 		t.Fatalf("exact requests %d, want 6", got)
@@ -919,5 +930,44 @@ func TestNativeBalanceTransactionPlan(t *testing.T) {
 		if strings.Contains(plan, "Seq Scan on transaction_state_changes") {
 			t.Fatal("full transaction partition scanned")
 		}
+	}
+}
+
+// A chain with State Diff disabled has no peer job. Its accumulated
+// terminal jobs must not be scanned once per balance publication.
+func TestNativeBalancePeerPlan(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	_, err = tx.Exec(ctx, `CREATE TEMP TABLE durable_jobs (LIKE durable_jobs INCLUDING ALL) ON COMMIT DROP;
+		INSERT INTO durable_jobs(chain_id,kind,stage,stage_version,idempotency_key,payload,status)
+		SELECT 1,'enrichment','native_balance',2,md5(i::text),
+			jsonb_build_object('block_number',i::text,'block_hash','0x'||lpad(to_hex(i),64,'0')),'succeeded'
+		FROM generate_series(1,10000) i;
+		ANALYZE durable_jobs`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := enrich.Job{ID: "lookup", ChainID: "1", BlockHash: testHash(1), Stage: enrich.StateDiffStage}
+	key, err := peer.IdempotencyKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+testpgx.Statement("EnrichLegacySelectDependentReplayTargetID"), "1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := strings.Join(lines, "\n")
+	t.Log(plan)
+	if strings.Contains(plan, "Seq Scan on durable_jobs") {
+		t.Fatal("peer lookup scanned terminal job history")
 	}
 }

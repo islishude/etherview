@@ -364,7 +364,7 @@ type Querier interface {
 	EnrichLegacyRequeueJob(ctx context.Context, arg EnrichLegacyRequeueJobParams) (int64, error)
 	EnrichLegacyRetryJob(ctx context.Context, arg EnrichLegacyRetryJobParams) (EnrichLegacyRetryJobRow, error)
 	EnrichLegacyRetryOutbox(ctx context.Context, lastError *string, retryMicroseconds int64, iD int64) (int64, error)
-	EnrichLegacySelectDependentReplayTargetID(ctx context.Context, arg EnrichLegacySelectDependentReplayTargetIDParams) (int64, error)
+	EnrichLegacySelectDependentReplayTargetID(ctx context.Context, chainID pgtype.Numeric, idempotencyKey string) (int64, error)
 	EnrichLegacySelectExistingJob(ctx context.Context, chainID pgtype.Numeric, kind string, idempotencyKey string) (EnrichLegacySelectExistingJobRow, error)
 	// Replay never changes the durable identity. A late exact read can already
 	// own the canonical mapping when its quarantine FK needs KEY SHARE here.
@@ -711,10 +711,10 @@ type Querier interface {
 	// original conflict identity and require the next repair to prove every dispute.
 	NativeBalanceQuarantine(ctx context.Context, arg NativeBalanceQuarantineParams) error
 	NativeBalanceRead(ctx context.Context, arg NativeBalanceReadParams) ([]NativeBalanceReadRow, error)
-	NativeBalanceReadyReplaySource(ctx context.Context, chainID pgtype.Numeric, blockHash []byte, blockNumber pgtype.Numeric) (NativeBalanceReadyReplaySourceRow, error)
+	NativeBalanceReadyReplaySource(ctx context.Context, arg NativeBalanceReadyReplaySourceParams) (NativeBalanceReadyReplaySourceRow, error)
 	NativeBalanceRestoreLateProof(ctx context.Context, jobID int64, generation int64) error
 	NativeBalanceRetire(ctx context.Context, arg NativeBalanceRetireParams) (int64, error)
-	NativeBalanceWakeWaiters(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) error
+	NativeBalanceWakeWaiters(ctx context.Context, jobID int64) error
 	NativeBalanceWriteMembers(ctx context.Context, arg NativeBalanceWriteMembersParams) (int64, error)
 	NativeTransferActivation(ctx context.Context, chainID pgtype.Numeric, indexStart pgtype.Numeric, snapshotNumber pgtype.Numeric) (string, error)
 	NativeTransferClear(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
