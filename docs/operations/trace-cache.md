@@ -26,7 +26,7 @@ To enable a local trace cache:
    set `RUSTFS_ACCESS_KEY` and `RUSTFS_SECRET_KEY` to your chosen credentials.
    Keep `ETHERVIEW_S3_ENDPOINT` unset until the bucket exists.
 2. Start only the object store through the repository wrapper:
-   `.github/scripts/compose.sh --project-directory . -f deploy/compose.yaml --env-file /absolute/path/to/compose.env --profile accelerators up -d --wait object-storage`.
+   `docker compose --project-directory . -f deploy/compose.yaml --env-file /absolute/path/to/compose.env --profile accelerators up -d --wait object-storage`.
 3. Provision `etherview-cache` with an S3 client on the Compose network, or
    temporarily publish the console using this local override:
 

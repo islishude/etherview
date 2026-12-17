@@ -1,10 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { runCompose } from "../../.github/scripts/compose.mjs";
 import { ensureGenesisImage, genesisRevision, generatorImage } from "./genesis-image.mjs";
 const root = path.resolve(import.meta.dirname, "../..");
 const inputs = [
@@ -87,19 +86,6 @@ export function validateNetwork(directory) {
       throw new Error(`Preview network integrity mismatch: ${file}`);
   return manifest;
 }
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    cwd: root,
-    encoding: "utf8",
-    stdio: "inherit",
-    ...options,
-  });
-  if (result.error || result.status !== 0)
-    throw new Error(
-      `${command} failed (${result.status}): ${result.error?.message ?? "see diagnostics"}`,
-    );
-  return result.stdout;
-}
 export function rejectLegacyOverrides(env = process.env) {
   if (env.ETHERVIEW_GENESIS_FILE || env.GETH_GENESIS_FILE)
     throw new Error(
@@ -174,10 +160,10 @@ export function prepareNetwork(directory, { checkOnly = false, env = process.env
   if (checkOnly) throw new Error("Preview network missing; run make start-preview first");
   const docker = env.DOCKER || "docker";
   const project = env.COMPOSE_PROJECT_NAME || "etherview-preview";
-  const volumes = run(
+  const volumes = execFileSync(
     docker,
     ["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${project}`],
-    { stdio: "pipe" },
+    { cwd: root, encoding: "utf8", stdio: "pipe" },
   ).trim();
   if (volumes)
     throw new Error(
@@ -192,51 +178,49 @@ export function prepareNetwork(directory, { checkOnly = false, env = process.env
     const artifacts = path.join(temporary, "artifacts");
     // JSON is valid YAML and preserves the allocation's quoted quantities and words.
     fs.writeFileSync(config, JSON.stringify(genesisConfig(genesisTime)), { mode: 0o600 });
-    run(docker, [
-      "run",
-      "--rm",
-      "--network=none",
-      "--user",
-      `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
-      "-v",
-      `${temporary}:/data`,
-      generatorImage,
-      "generate",
-      "--config",
-      "/data/genesis.yaml",
-      "--out",
-      "/data/artifacts",
-    ]);
+    const generator = spawnSync(
+      docker,
+      [
+        "run",
+        "--rm",
+        "--network=none",
+        "--user",
+        `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
+        "-v",
+        `${temporary}:/data`,
+        generatorImage,
+        "generate",
+        "--config",
+        "/data/genesis.yaml",
+        "--out",
+        "/data/artifacts",
+      ],
+      { cwd: root, stdio: "inherit" },
+    );
+    if (generator.error || generator.status !== 0)
+      throw new Error(
+        `Preview genesis generator failed (${generator.error?.code ?? generator.status})`,
+      );
     installGenesisArtifacts(artifacts, temporary);
     fs.rmSync(artifacts, { recursive: true });
     fs.unlinkSync(config);
     fs.writeFileSync(path.join(temporary, "jwt.hex"), crypto.randomBytes(32).toString("hex"), {
       mode: 0o600,
     });
-    run(
-      env.GO || "go",
-      [
-        "run",
-        "./preview/cmd/previewensmanifest",
-        "-genesis",
-        path.join(temporary, "metadata/genesis.json"),
-        "-output",
-        path.join(temporary, "metadata/ens.json"),
-      ],
-      { cwd: root },
-    );
-    run(
-      env.GO || "go",
-      [
-        "run",
-        "./preview/cmd/previewdefimanifest",
-        "-genesis",
-        path.join(temporary, "metadata/genesis.json"),
-        "-output",
-        path.join(temporary, "metadata/defi.json"),
-      ],
-      { cwd: root },
-    );
+    for (const name of ["ens", "defi"]) {
+      execFileSync(
+        env.GO || "go",
+        [
+          "run",
+          `./preview/cmd/preview${name}manifest`,
+          "-genesis",
+          path.join(temporary, "metadata/genesis.json"),
+          "-output",
+          path.join(temporary, `metadata/${name}.json`),
+        ],
+        { cwd: root, stdio: "inherit" },
+      );
+    }
     const manifest = { version: bundleVersion, fingerprint: fingerprint(), files: {} };
     for (const file of files(temporary))
       manifest.files[file] = digest(fs.readFileSync(path.join(temporary, file)));
@@ -251,14 +235,17 @@ export function prepareNetwork(directory, { checkOnly = false, env = process.env
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 }
-export function composeEnvironment(
-  compose = process.env.COMPOSE || path.join(root, ".github/scripts/compose.sh"),
-) {
+export function composeEnvironment(spawn = spawnSync) {
   // Let Compose resolve .env and interpolation, exactly as it does for mounts
   // and volume ownership. Capture its output without logging credentials.
-  const output = runCompose(["-f", "compose.yaml", "config", "--environment"], {}, compose);
+  const { error, status, stdout } = spawn(
+    process.env.DOCKER || "docker",
+    ["compose", "-f", "compose.yaml", "config", "--environment"],
+    { cwd: root, encoding: "utf8" },
+  );
+  if (error || status !== 0) throw new Error("Cannot resolve Preview Compose environment");
   const env = { ...process.env };
-  for (const line of output.split("\n")) {
+  for (const line of stdout.split("\n")) {
     const equals = line.indexOf("=");
     if (equals > 0) env[line.slice(0, equals)] = line.slice(equals + 1);
   }

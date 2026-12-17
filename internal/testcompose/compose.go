@@ -1,7 +1,5 @@
 // Package testcompose owns the small Docker Compose process boundary shared by
-// service-backed repository tests. It keeps lifecycle, diagnostics, and command
-// construction in Go while allowing the repository Compose selector to support
-// both the Docker plugin and the standalone binary.
+// service-backed repository tests.
 package testcompose
 
 import (
@@ -77,7 +75,6 @@ type Project struct {
 	Files            []string
 	Profiles         []string
 	Env              map[string]string
-	Compose          string
 	Executor         Executor
 }
 
@@ -87,7 +84,6 @@ func New(root, name string, files ...string) *Project {
 		ProjectDirectory: root,
 		Name:             name,
 		Files:            files,
-		Compose:          composeCommand(root),
 		Executor:         OSExecutor{Stdout: os.Stdout, Stderr: os.Stderr},
 	}
 }
@@ -109,10 +105,12 @@ func (p *Project) Run(ctx context.Context, arguments ...string) ([]byte, error) 
 	if p.Executor == nil {
 		return nil, fmt.Errorf("compose project %q has no executor", p.Name)
 	}
-	command, err := p.Command(arguments...)
-	if err != nil {
-		return nil, err
+	docker := os.Getenv("DOCKER")
+	if docker == "" {
+		docker = "docker"
 	}
+	command := p.command(docker, "compose")
+	command.Args = append(command.Args, arguments...)
 	output, err := p.Executor.Run(ctx, command)
 	if err != nil {
 		return output, fmt.Errorf("compose project %q: %w\n%s", p.Name, err, strings.TrimSpace(string(output)))
@@ -120,12 +118,7 @@ func (p *Project) Run(ctx context.Context, arguments ...string) ([]byte, error) 
 	return output, nil
 }
 
-func (p *Project) Command(arguments ...string) (Command, error) {
-	command := strings.Fields(strings.TrimSpace(p.Compose))
-	if len(command) == 0 {
-		return Command{}, fmt.Errorf("compose command is empty")
-	}
-	args := make([]string, 0, 4+len(p.Files)*2+len(p.Profiles)*2+len(arguments))
+func (p *Project) command(name string, args ...string) Command {
 	if p.ProjectDirectory != "" {
 		args = append(args, "--project-directory", p.ProjectDirectory)
 	}
@@ -141,18 +134,17 @@ func (p *Project) Command(arguments ...string) (Command, error) {
 	for _, profile := range p.Profiles {
 		args = append(args, "--profile", profile)
 	}
-	args = append(args, arguments...)
 
 	env := append([]string(nil), os.Environ()...)
 	for key, value := range p.Env {
 		env = append(env, key+"="+value)
 	}
 	return Command{
-		Name: command[0],
-		Args: append(command[1:], args...),
+		Name: name,
+		Args: args,
 		Dir:  p.Root,
 		Env:  env,
-	}, nil
+	}
 }
 
 func (p *Project) Up(ctx context.Context, services ...string) error {
@@ -192,29 +184,14 @@ func (p *Project) Port(ctx context.Context, service string, containerPort int) (
 	return "127.0.0.1:" + binding[index+1:], nil
 }
 
-func composeCommand(root string) string {
-	if value := strings.TrimSpace(os.Getenv("COMPOSE")); value != "" {
-		return value
-	}
-	return filepath.Join(root, ".github", "scripts", "compose.sh")
-}
-
 // PreviewCompilerCache uses the same host validation and restricted lifecycle
 // container as daily Preview. The caller owns stopping its project before clean.
 func (p *Project) PreviewCompilerCache(ctx context.Context, action string) error {
-	command, err := p.Command()
-	if err != nil {
-		return err
+	node := os.Getenv("NODE")
+	if node == "" {
+		node = "node"
 	}
-	command.Name = os.Getenv("NODE")
-	if command.Name == "" {
-		command.Name = "node"
-	}
-	// Command includes arguments belonging to COMPOSE itself (e.g. "compose"
-	// in "docker compose"); runCompose already supplies that command prefix.
-	composeArgs := command.Args[len(strings.Fields(p.Compose))-1:]
-	command.Args = append([]string{filepath.Join(p.Root, "preview/scripts/compiler-cache.mjs"), action}, composeArgs...)
-	command.Env = append(command.Env, "COMPOSE="+p.Compose)
+	command := p.command(node, filepath.Join(p.Root, "preview/scripts/compiler-cache.mjs"), action)
 	output, err := p.Executor.Run(ctx, command)
 	if err != nil {
 		return fmt.Errorf("preview compiler cache %s: %w\n%s", action, err, strings.TrimSpace(string(output)))

@@ -1,14 +1,16 @@
+import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-import { runCompose } from "../../.github/scripts/compose.mjs";
-
-export function verifyPreview(compose = runCompose) {
+export function verifyPreview(spawn = spawnSync) {
+  const docker = process.env.DOCKER || "docker";
+  const cwd = new URL("../../", import.meta.url);
+  const project = ["compose", "-f", "compose.yaml"];
   // Credential stays in memory and stdin, never command arguments, env, or files.
-  const admin = (args) =>
-    JSON.parse(
-      compose([
-        "-f",
-        "compose.yaml",
+  const admin = (args) => {
+    const { error, status, stdout } = spawn(
+      docker,
+      [
+        ...project,
         "exec",
         "-T",
         "api",
@@ -17,8 +19,12 @@ export function verifyPreview(compose = runCompose) {
         "api-key",
         ...args,
         "--config=/etc/etherview/config.yaml",
-      ]),
+      ],
+      { cwd, encoding: "utf8" },
     );
+    if (error || status !== 0) throw new Error("Preview API key administration failed");
+    return JSON.parse(stdout);
+  };
   const key = admin([
     "create",
     "--name",
@@ -29,11 +35,17 @@ export function verifyPreview(compose = runCompose) {
     "api:read",
   ]);
   try {
-    compose(["-f", "compose.yaml", "run", "--rm", "--no-deps", "-T", "genesis-verify"], {
-      input: key.token,
-      stdio: ["pipe", "inherit", "inherit"],
-      timeout: 30 * 60 * 1000,
-    });
+    const { error, status } = spawn(
+      docker,
+      [...project, "run", "--rm", "--no-deps", "-T", "genesis-verify"],
+      {
+        cwd,
+        input: key.token,
+        stdio: ["pipe", "inherit", "inherit"],
+        timeout: 30 * 60 * 1000,
+      },
+    );
+    if (error || status !== 0) throw new Error("Genesis verification failed");
   } finally {
     admin(["revoke", key.prefix]);
   }

@@ -1117,8 +1117,8 @@ func commandOutput(ctx context.Context, directory, name string, args ...string) 
 }
 
 func dockerCommand() string {
-	value := strings.TrimSpace(os.Getenv("DOCKER"))
-	if value == "" || strings.ContainsAny(value, " \t") {
+	value := os.Getenv("DOCKER")
+	if value == "" {
 		return "docker"
 	}
 	return value

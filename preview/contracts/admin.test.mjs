@@ -32,15 +32,18 @@ test("SIWE precedes promotion and helper session is revoked even if promotion fa
       assert.deepEqual(headers, { Cookie: "etherview_session=temporary", "X-CSRF-Token": "csrf" });
       return {};
     };
-    const compose = (args) => {
+    const spawn = (_docker, args) => {
       calls.push("promote");
       assert.deepEqual(args.slice(-4), ["--address", adminAddress, "--role", "admin"]);
       assert.ok(args.includes("set-role"));
-      if (fail) throw new Error("promotion failed");
-      return JSON.stringify({ user: { address: adminAddress, role: "admin" } });
+      if (fail) return { status: 1 };
+      return {
+        status: 0,
+        stdout: JSON.stringify({ user: { address: adminAddress, role: "admin" } }),
+      };
     };
-    if (fail) await assert.rejects(initializeAdmin(request, compose), /promotion failed/);
-    else await initializeAdmin(request, compose);
+    if (fail) await assert.rejects(initializeAdmin(request, spawn), /promotion failed/);
+    else await initializeAdmin(request, spawn);
     assert.deepEqual(calls, ["/auth/challenge", "/auth/verify", "promote", "/auth/logout"]);
   }
 });

@@ -11,17 +11,17 @@ export function ensureGenesisImage(env = process.env, { checkOnly = false } = {}
   if (available.status === 0) return;
   if (checkOnly) throw new Error("Preview ethgen image is missing. Run make preview-images first");
 
-  const buildx = env.BUILDX || path.resolve(import.meta.dirname, "../../.github/scripts/buildx.sh");
   const result = spawnSync(
-    buildx,
+    docker,
     [
+      "buildx",
       "build",
       "--load",
       "-t",
       generatorImage,
       `https://github.com/islishude/eth-genesis-generator.git#${genesisRevision}`,
     ],
-    { env: { ...process.env, ...env, DOCKER: docker }, stdio: "inherit" },
+    { env: { ...process.env, ...env }, stdio: "inherit" },
   );
   if (result.error || result.status !== 0)
     throw new Error(`Preview ethgen image build failed: ${result.error?.message ?? result.status}`);

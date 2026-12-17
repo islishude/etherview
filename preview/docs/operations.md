@@ -418,7 +418,7 @@ After changing only the Caddy configuration, recreate just the gateway to apply
 it without restarting the chain or replacing data volumes:
 
 ```sh
-.github/scripts/compose.sh --env-file .local/preview.env -f compose.yaml up -d --no-deps --force-recreate preview-gateway
+docker compose --env-file .local/preview.env -f compose.yaml up -d --no-deps --force-recreate preview-gateway
 ```
 
 Use the configured `PREVIEW_ENV_FILE` instead if overridden. Recreate Preview
@@ -593,7 +593,7 @@ Prepare the public branding directory as described in the
 [shared build guide](../../docs/operations/deployment.md#web-branding-at-build-time), then build Preview with:
 
 ```sh
-ETHERVIEW_WEB_BRANDING_DIR=branding/acme .github/scripts/compose.sh \
+ETHERVIEW_WEB_BRANDING_DIR=branding/acme docker compose \
   --env-file .local/preview.env build api
 ```
 

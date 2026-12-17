@@ -585,12 +585,12 @@ test("CWIA submits its own compilation even when derived exact source already ex
   );
   let submissions = 0,
     revocations = 0;
-  e.compose = (args) => {
+  e.apiKeyAdmin = (args) => {
     if (args.includes("revoke")) {
       revocations++;
-      return "{}";
+      return {};
     }
-    return JSON.stringify({ prefix: "test-prefix", token: "private-test-token" });
+    return { prefix: "test-prefix", token: "private-test-token" };
   };
   t.mock.method(globalThis, "fetch", async (_url, options) => {
     if (options.method === "POST") {
@@ -737,17 +737,17 @@ test("ambiguous shared funding retains its writer lock across independent runs",
 
 test("temporary API key creation and revocation use the selected isolated Compose project", (t) => {
   const { run } = fixture(t);
-  const wrapper = path.join(run.dir, "compose-arguments");
+  const docker = path.join(run.dir, "docker arguments");
   fs.writeFileSync(
-    wrapper,
+    docker,
     "#!/usr/bin/env node\nconsole.log(JSON.stringify({args:process.argv.slice(2)}));\n",
     { mode: 0o700 },
   );
-  const previous = process.env.COMPOSE;
-  process.env.COMPOSE = wrapper;
+  const previous = process.env.DOCKER;
+  process.env.DOCKER = docker;
   t.after(() => {
-    if (previous === undefined) delete process.env.COMPOSE;
-    else process.env.COMPOSE = previous;
+    if (previous === undefined) delete process.env.DOCKER;
+    else process.env.DOCKER = previous;
   });
   const engine = new Engine(
     run,
@@ -760,6 +760,7 @@ test("temporary API key creation and revocation use the selected isolated Compos
   ]) {
     const result = engine.apiKeyAdmin(operation);
     assert.deepEqual(result.args, [
+      "compose",
       "-f",
       "compose.yaml",
       "-f",

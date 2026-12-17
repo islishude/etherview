@@ -1,17 +1,17 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import https from "node:https";
 import { pathToFileURL } from "node:url";
 
 import { mnemonicToAccount } from "viem/accounts";
 
-import { runCompose } from "../../.github/scripts/compose.mjs";
-
+const options = { cwd: new URL("../../", import.meta.url), encoding: "utf8" };
 export const adminAddress = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
 const origin = "https://app.etherview.localhost";
 // Public Preview fixture, never an operator-supplied production wallet.
 const account = mnemonicToAccount("test test test test test test test test test test test junk");
 
-export async function initializeAdmin(request, compose = runCompose) {
+export async function initializeAdmin(request, spawn = spawnSync) {
   const { data: challenge } = await request("/auth/challenge", { address: adminAddress });
   if (
     !challenge.message.startsWith(
@@ -28,8 +28,10 @@ export async function initializeAdmin(request, compose = runCompose) {
   try {
     if (!session.authenticated || session.user?.address !== adminAddress || !cookie)
       throw new Error("Unexpected Preview login session");
-    const result = JSON.parse(
-      compose([
+    const { error, status, stdout } = spawn(
+      process.env.DOCKER || "docker",
+      [
+        "compose",
         "-f",
         "compose.yaml",
         "exec",
@@ -44,8 +46,11 @@ export async function initializeAdmin(request, compose = runCompose) {
         adminAddress,
         "--role",
         "admin",
-      ]),
+      ],
+      options,
     );
+    if (error || status !== 0) throw new Error("Preview administrator promotion failed");
+    const result = JSON.parse(stdout);
     if (result.user?.role !== "admin" || result.user?.address !== adminAddress)
       throw new Error("Preview administrator promotion failed");
   } finally {
@@ -58,8 +63,14 @@ export async function initializeAdmin(request, compose = runCompose) {
   }
 }
 
-export function previewRequest(compose = runCompose) {
-  const binding = compose(["-f", "compose.yaml", "port", "preview-gateway", "443"]).trim();
+export function previewRequest() {
+  const { error, status, stdout } = spawnSync(
+    process.env.DOCKER || "docker",
+    ["compose", "-f", "compose.yaml", "port", "preview-gateway", "443"],
+    options,
+  );
+  if (error || status !== 0) throw new Error("Cannot resolve Preview gateway port");
+  const binding = stdout.trim();
   if (!/^127\.0\.0\.1:\d+$/.test(binding)) throw new Error("Expected loopback Preview gateway");
   const port = Number(binding.split(":")[1]);
   const ca = fs.readFileSync(new URL("../../.local/preview-tls/rootCA.pem", import.meta.url));

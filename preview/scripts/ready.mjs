@@ -1,4 +1,5 @@
-import { runCompose } from "../../.github/scripts/compose.mjs";
+import { spawnSync } from "node:child_process";
+
 const execution = composeEndpoint("execution", 8545),
   beacon = composeEndpoint("lighthouse", 5052);
 const deadline = Date.now() + 180_000;
@@ -47,8 +48,13 @@ while (Date.now() < deadline) {
 throw new Error(`Preview did not produce successive real PoS blocks: ${last}`);
 
 function composeEndpoint(service, port) {
-  const output = runCompose(["-f", "compose.yaml", "port", service, String(port)]);
-  return `http://${output.trim().replace(/^0\.0\.0\.0:/, "127.0.0.1:")}`;
+  const { error, status, stdout } = spawnSync(
+    process.env.DOCKER || "docker",
+    ["compose", "-f", "compose.yaml", "port", service, String(port)],
+    { cwd: new URL("../../", import.meta.url), encoding: "utf8" },
+  );
+  if (error || status !== 0) throw new Error(`Cannot resolve Preview port for ${service}`);
+  return `http://${stdout.trim().replace(/^0\.0\.0\.0:/, "127.0.0.1:")}`;
 }
 
 async function executionRPC(method, params) {

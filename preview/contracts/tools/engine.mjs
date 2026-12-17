@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -12,7 +12,6 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount, mnemonicToAccount } from "viem/accounts";
 
-import { runCompose } from "../../../.github/scripts/compose.mjs";
 import { connect, contracts, stringify } from "../client.mjs";
 import { digest, root } from "./artifacts.mjs";
 import { checkDeFi } from "./defi.mjs";
@@ -124,9 +123,19 @@ export function receiptView(r) {
   };
 }
 export class Engine {
+  get composeArgs() {
+    const files = (this.options["compose-files"] ?? "compose.yaml").split(",");
+    return [
+      "compose",
+      ...files.flatMap((f) => ["-f", f]),
+      ...(this.options.project ? ["-p", this.options.project] : []),
+    ];
+  }
   apiKeyAdmin(args) {
-    return JSON.parse(
-      this.compose([
+    const { error, status, stdout } = spawnSync(
+      process.env.DOCKER || "docker",
+      [
+        ...this.composeArgs,
         "exec",
         "-T",
         "api",
@@ -135,8 +144,11 @@ export class Engine {
         "api-key",
         ...args,
         "--config=/etc/etherview/config.yaml",
-      ]),
+      ],
+      { cwd: root, encoding: "utf8", timeout: 30000 },
     );
+    if (error || status !== 0) throw new Error("Preview API key administration failed");
+    return JSON.parse(stdout);
   }
 
   constructor(run, options, artifacts) {
@@ -427,17 +439,6 @@ export class Engine {
     else s.checks.push(value);
     this.run.save();
   }
-  compose(args, input) {
-    const files = (this.options["compose-files"] ?? "compose.yaml").split(",");
-    return runCompose(
-      [
-        ...files.flatMap((f) => ["-f", f]),
-        ...(this.options.project ? ["-p", this.options.project] : []),
-        ...args,
-      ],
-      { timeout: 30000, input },
-    );
-  }
   async verify(s, ids, bindings = []) {
     if (this.options["no-verify"]) {
       s.verification = "manual";
@@ -445,23 +446,11 @@ export class Engine {
     }
     const targets = ids.filter((id) => this.artifacts[s.deployments[id]?.artifact]?.input);
     if (!targets.length && !bindings.length) return;
-    const admin = (args) =>
-      JSON.parse(
-        this.compose([
-          "exec",
-          "-T",
-          "api",
-          "/etherview",
-          "admin",
-          "api-key",
-          ...args,
-          "--config=/etc/etherview/config.yaml",
-        ]),
-      );
-    for (const prefix of this.run.state.verificationKeys ?? []) admin(["revoke", prefix]);
+    for (const prefix of this.run.state.verificationKeys ?? [])
+      this.apiKeyAdmin(["revoke", prefix]);
     this.run.state.verificationKeys = [];
     this.run.save();
-    const key = admin([
+    const key = this.apiKeyAdmin([
       "create",
       "--name",
       "preview-tool-" + this.run.state.id,
@@ -474,7 +463,7 @@ export class Engine {
     this.run.save();
     const onSignal = () => {
       try {
-        admin(["revoke", key.prefix]);
+        this.apiKeyAdmin(["revoke", key.prefix]);
         this.run.state.verificationKeys = [];
         this.run.save();
       } finally {
@@ -649,7 +638,7 @@ export class Engine {
     } finally {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
-      admin(["revoke", key.prefix]);
+      this.apiKeyAdmin(["revoke", key.prefix]);
       this.run.state.verificationKeys = [];
       this.run.save();
     }

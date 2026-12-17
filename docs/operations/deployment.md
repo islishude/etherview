@@ -85,9 +85,9 @@ receives the compiled Go binary with hashed embedded assets, not the branding
 configuration or source directory. Do not put secrets in these public inputs.
 
 ```sh
-.github/scripts/buildx.sh build --pull --load --target production --tag etherview:acme \
+docker buildx build --pull --load --target production --tag etherview:acme \
   --build-arg ETHERVIEW_WEB_BRANDING_DIR=branding/acme .
-ETHERVIEW_WEB_BRANDING_DIR=branding/acme .github/scripts/compose.sh \
+ETHERVIEW_WEB_BRANDING_DIR=branding/acme docker compose \
   --project-directory . -f deploy/compose.yaml --env-file .env.deploy --profile monolith build etherview
 ```
 

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,24 +6,13 @@ import { pathToFileURL } from "node:url";
 const root = path.resolve(import.meta.dirname, "../..");
 const helperImage = "node:current-slim";
 
-function docker(args, options = {}) {
-  const command = process.env.DOCKER || "docker";
-  const result = spawnSync("/bin/sh", ["-c", `exec ${command} "$@"`, "preview-cache", ...args], {
-    encoding: "utf8",
-    timeout: 30_000,
-    ...options,
-  });
-  if (result.error || result.status !== 0)
-    throw new Error(
-      `Compiler cache Docker command failed: ${result.error?.message || result.stderr || result.status}`,
-    );
-  return result.stdout;
-}
+const docker = process.env.DOCKER || "docker";
 
 function assertCacheStopped(source) {
-  const ids = docker(["ps", "-q"]).trim().split(/\s+/).filter(Boolean);
+  const options = { encoding: "utf8", timeout: 30_000, stdio: "pipe" };
+  const ids = execFileSync(docker, ["ps", "-q"], options).trim().split(/\s+/).filter(Boolean);
   if (!ids.length) return;
-  const containers = JSON.parse(docker(["inspect", ...ids]));
+  const containers = JSON.parse(execFileSync(docker, ["inspect", ...ids], options));
   if (
     containers.some((container) =>
       container.Mounts.some(
@@ -34,10 +23,15 @@ function assertCacheStopped(source) {
     throw new Error("Stop every container mounting the compiler cache before cleaning it");
 }
 
-async function managePreviewCache(action, composeArgs = ["-f", "compose.yaml"]) {
-  const { runCompose } = await import("../../.github/scripts/compose.mjs");
+function managePreviewCache(action, composeArgs = ["-f", "compose.yaml"]) {
   if (!["init", "clean"].includes(action)) throw new Error("Expected init or clean");
-  const config = JSON.parse(runCompose([...composeArgs, "config", "--format", "json"]));
+  const { error, status, stdout } = spawnSync(
+    docker,
+    ["compose", ...composeArgs, "config", "--format", "json"],
+    { cwd: root, encoding: "utf8" },
+  );
+  if (error || status !== 0) throw new Error("Cannot resolve Preview compiler cache mount");
+  const config = JSON.parse(stdout);
   const mount = config.services.verification.volumes.find(
     (volume) => volume.target === "/var/lib/etherview/compilers",
   );
@@ -59,7 +53,8 @@ async function managePreviewCache(action, composeArgs = ["-f", "compose.yaml"]) 
   if (!info.isDirectory() || info.isSymbolicLink())
     throw new Error("Invalid compiler cache directory");
   const runHelper = (helperAction) =>
-    docker(
+    execFileSync(
+      docker,
       [
         "run",
         "--rm",
@@ -181,7 +176,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       if (process.argv.length !== 4) throw new Error("Expected init, clean or verify");
       manageCache(process.argv[3]);
     } else {
-      await managePreviewCache(
+      managePreviewCache(
         process.argv[2],
         process.argv.length > 3 ? process.argv.slice(3) : undefined,
       );

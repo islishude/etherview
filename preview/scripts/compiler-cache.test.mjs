@@ -102,22 +102,34 @@ for (const failure of ["", "init", "verify"]) {
   test(`host orchestration runs isolated unprivileged verification and propagates ${failure || "no"} failure`, (t) => {
     const { parent, root } = fixture(t);
     const docker = path.join(parent, "docker.mjs");
-    const compose = path.join(parent, "compose.mjs");
     const log = path.join(parent, "calls.jsonl");
-    fs.writeFileSync(
-      compose,
-      `console.log(${JSON.stringify(JSON.stringify({ services: { verification: { volumes: [{ type: "bind", source: root, target: "/var/lib/etherview/compilers" }] } } }))});`,
-    );
+    const config = {
+      services: {
+        verification: {
+          volumes: [{ type: "bind", source: root, target: "/var/lib/etherview/compilers" }],
+        },
+      },
+    };
     fs.writeFileSync(
       docker,
-      `import fs from 'node:fs'; const args=process.argv.slice(2); fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+'\\n'); if(args.at(-1)===${JSON.stringify(failure)}) process.exit(1);`,
+      `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === "compose") {
+  console.log(${JSON.stringify(JSON.stringify(config))});
+} else {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+'\\n');
+  if (args.at(-1) === ${JSON.stringify(failure)}) process.exit(1);
+}
+`,
+      { mode: 0o700 },
     );
     const result = spawnSync(
       process.execPath,
       [path.join(import.meta.dirname, "compiler-cache.mjs"), "init"],
       {
         encoding: "utf8",
-        env: { ...process.env, DOCKER: `node '${docker}'`, COMPOSE: `node '${compose}'` },
+        env: { ...process.env, DOCKER: docker },
       },
     );
     assert.equal(result.status, failure ? 1 : 0, result.stderr);

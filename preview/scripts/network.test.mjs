@@ -153,13 +153,12 @@ test("individual genesis overrides are rejected even when both are supplied", ()
 
 test("Compose-resolved environment controls custom bundles and rejects legacy overrides", (t) => {
   const { directory } = fixture(t);
-  const compose = path.join(directory, "compose");
-  fs.writeFileSync(
-    compose,
-    `#!/bin/sh\nprintf '%s\\n' 'PREVIEW_NETWORK_DIR=/custom/network' 'COMPOSE_PROJECT_NAME=custom-project' 'GETH_GENESIS_FILE=/old/genesis.json'\n`,
-    { mode: 0o700 },
-  );
-  const env = composeEnvironment(compose);
+  const env = composeEnvironment(() => ({
+    status: 0,
+    stdout: `PREVIEW_NETWORK_DIR=/custom/network
+COMPOSE_PROJECT_NAME=custom-project
+GETH_GENESIS_FILE=/old/genesis.json`,
+  }));
   assert.equal(env.PREVIEW_NETWORK_DIR, "/custom/network");
   assert.equal(env.COMPOSE_PROJECT_NAME, "custom-project");
   assert.throws(() => prepareNetwork(directory, { env }), /complete network bundle/);
@@ -172,22 +171,22 @@ test("only explicit init can prepare a missing custom bundle, and stale bundles 
   fs.writeFileSync(manifestPath, legacyManifest);
   const toolDir = fs.mkdtempSync(path.join(os.tmpdir(), "etherview-preview-init-"));
   t.after(() => fs.rmSync(toolDir, { recursive: true, force: true }));
-  const compose = path.join(toolDir, "compose");
   const docker = path.join(toolDir, "docker");
   fs.writeFileSync(
-    compose,
-    '#!/bin/sh\nprintf "%s\\n" "PREVIEW_NETWORK_DIR=$BUNDLE_PATH" "COMPOSE_PROJECT_NAME=preview-minimal"\n',
-    { mode: 0o700 },
-  );
-  fs.writeFileSync(
     docker,
-    '#!/bin/sh\n[ "$*" = "volume ls -q --filter label=com.docker.compose.project=preview-minimal" ] || exit 1\necho old-volume\n',
+    `#!/bin/sh
+case "$*" in
+  "compose -f compose.yaml config --environment") echo "PREVIEW_NETWORK_DIR=$BUNDLE_PATH"; echo COMPOSE_PROJECT_NAME=preview-minimal ;;
+  "volume ls -q --filter label=com.docker.compose.project=preview-minimal") echo old-volume ;;
+  *) exit 1 ;;
+esac
+`,
     { mode: 0o700 },
   );
   const run = (mode, bundlePath) =>
     spawnSync(process.execPath, [path.join(import.meta.dirname, "network.mjs"), mode], {
       encoding: "utf8",
-      env: { ...process.env, COMPOSE: compose, DOCKER: docker, BUNDLE_PATH: bundlePath },
+      env: { ...process.env, DOCKER: docker, BUNDLE_PATH: bundlePath },
     });
   for (const mode of ["prepare", "check", "init"]) {
     const result = run(mode, directory);
@@ -215,7 +214,10 @@ test("old volumes reject initialization and generator failure leaves no publishe
   fs.writeFileSync(
     docker,
     `#!/bin/sh
-if [ "$1" = run ]; then
+if [ "$1" = image ]; then exit 1; fi
+if [ "$1" = buildx ]; then
+  [ "$2 $3" = "build --load" ] || exit 43
+elif [ "$1" = run ]; then
   [ "$3" = --network=none ] || exit 43
   shift 8
   [ "$*" = "generate --config /data/genesis.yaml --out /data/artifacts" ] || exit 43
