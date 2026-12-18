@@ -110,9 +110,11 @@ receipt gas exceeds the header's maximum execution/state dimension. Integration
 regressions cover receipt-based fees, immediate transaction and System Address
 log decoding after Core ingestion, rejection of failed receipts, mismatched
 receipt identities and divergent log content, canonical detach/reattach and
-scope-bound cursors. `TestAmsterdamReceiptLogReadBudget` measures receipt
-rows returned for filtered batches, checks one query per inclusion and
-exercises byte-limited pagination in both directions. Browser tests
+scope-bound cursors. `TestAmsterdamReceiptLogReadBudget` counts detail rows
+returned by PostgreSQL, checks one detail query per inclusion and verifies
+that raising the requested limit preserves the complete prefix in both
+directions. The published directory fixture checks that stored ABI arguments
+and candidates count toward the same byte budget. Browser tests
 cover exact slot values, optional header fields, bilingual EIP-7708 protocol
 attribution, the wei unit and default Topic filtering when following the
 System Address link from a transaction.

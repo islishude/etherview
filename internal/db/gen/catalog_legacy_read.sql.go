@@ -938,82 +938,6 @@ func (q *Queries) CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNf
 	return items, nil
 }
 
-const catalogProtocolReceiptLogs = `-- name: CatalogProtocolReceiptLogs :many
-WITH matched AS (
-    SELECT entry.value->>'logIndex' AS log_index, entry.value AS raw
-    FROM receipts AS r
-    CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
-    ) AS entry(value)
-    WHERE r.chain_id = $3::numeric
-      AND r.block_number = $4::numeric
-      AND r.block_hash = $5::bytea
-      AND r.tx_hash = $6::bytea
-      AND r.tx_index = $7::bigint
-      AND r.raw->>'status' = '0x1'
-      AND COALESCE(r.raw->>'root', '0x') = '0x'
-      AND lower(r.raw->>'transactionHash') = '0x' || encode(r.tx_hash, 'hex')
-      AND lower(r.raw->>'blockHash') = '0x' || encode(r.block_hash, 'hex')
-      AND r.raw->>'transactionIndex' = '0x' || to_hex(r.tx_index)
-      AND r.raw->>'blockNumber' = $8::text
-      AND entry.value->>'logIndex' = ANY($1::text[])
-)
-SELECT log_index::text AS log_index,
-       CASE WHEN sum(octet_length(raw::text)) OVER (
-           ORDER BY array_position($1::text[], log_index)
-       ) <= $2::bigint THEN raw END::jsonb AS raw
-FROM matched
-LIMIT cardinality($1::text[]) + 1
-`
-
-type CatalogProtocolReceiptLogsParams struct {
-	LogIndices    []string       `db:"log_indices" json:"log_indices"`
-	ByteBudget    int64          `db:"byte_budget" json:"byte_budget"`
-	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
-	TxHash        []byte         `db:"tx_hash" json:"tx_hash"`
-	TxIndex       int64          `db:"tx_index" json:"tx_index"`
-	BlockQuantity string         `db:"block_quantity" json:"block_quantity"`
-}
-
-type CatalogProtocolReceiptLogsRow struct {
-	LogIndex string `db:"log_index" json:"log_index"`
-	Raw      []byte `db:"raw" json:"raw"`
-}
-
-// A nonempty pre-Byzantium root would replace status in the receipt trie.
-// Match only requested block-wide indices. Bound the bodies sent to the
-// reader in page order, which is reversed on address pages.
-func (q *Queries) CatalogProtocolReceiptLogs(ctx context.Context, arg CatalogProtocolReceiptLogsParams) ([]CatalogProtocolReceiptLogsRow, error) {
-	rows, err := q.db.Query(ctx, catalogProtocolReceiptLogs,
-		arg.LogIndices,
-		arg.ByteBudget,
-		arg.ChainID,
-		arg.BlockNumber,
-		arg.BlockHash,
-		arg.TxHash,
-		arg.TxIndex,
-		arg.BlockQuantity,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []CatalogProtocolReceiptLogsRow{}
-	for rows.Next() {
-		var i CatalogProtocolReceiptLogsRow
-		if err := rows.Scan(&i.LogIndex, &i.Raw); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const catalogStatsReadSnapshot = `-- name: CatalogStatsReadSnapshot :one
 WITH completed AS (
  SELECT canonical.number, canonical.block_hash,
@@ -1842,50 +1766,157 @@ func (q *Queries) CatalogTransactionLogABICandidates(ctx context.Context, arg Ca
 	return items, nil
 }
 
+const catalogTransactionLogIndices = `-- name: CatalogTransactionLogIndices :many
+SELECT log_index
+FROM logs
+WHERE chain_id = $1::numeric
+  AND block_number = $2::numeric
+  AND block_hash = $3::bytea
+  AND tx_hash = $4::bytea
+ORDER BY log_index
+LIMIT $6 OFFSET $5
+`
+
+type CatalogTransactionLogIndicesParams struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	TxHash      []byte         `db:"tx_hash" json:"tx_hash"`
+	Offset      int32          `db:"offset" json:"offset"`
+	Limit       int32          `db:"limit" json:"limit"`
+}
+
+// Include the lookahead identity without fetching any log body.
+func (q *Queries) CatalogTransactionLogIndices(ctx context.Context, arg CatalogTransactionLogIndicesParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, catalogTransactionLogIndices,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.TxHash,
+		arg.Offset,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var log_index int64
+		if err := rows.Scan(&log_index); err != nil {
+			return nil, err
+		}
+		items = append(items, log_index)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const catalogTransactionLogs = `-- name: CatalogTransactionLogs :many
-SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
-       decoding.source, decoding.confidence, decoding.arguments,
-       decoding.candidates, decoding.warning,
-       decoding.target_address, decoding.target_code_hash,
-       decoding.source_address, decoding.source_code_hash,
-       attribution.trace_path, attribution.execution_address,
-       (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam
-FROM logs AS log
-JOIN blocks b ON b.chain_id=log.chain_id AND b.number=log.block_number AND b.hash=log.block_hash
-LEFT JOIN abi_decodings AS decoding
-  ON decoding.chain_id = log.chain_id
- AND decoding.block_hash = log.block_hash
- AND decoding.transaction_hash = log.tx_hash
- AND decoding.object_kind = 'log'
- AND decoding.object_index = log.log_index::text
- AND decoding.canonical
-LEFT JOIN trace_log_attributions AS attribution
-  ON attribution.chain_id = log.chain_id
- AND attribution.block_number = log.block_number
- AND attribution.block_hash = log.block_hash
- AND attribution.transaction_hash = log.tx_hash
- AND attribution.log_index = log.log_index
- AND attribution.canonical
- AND EXISTS (
-     SELECT 1
-     FROM published_block_stage_results AS published
-     WHERE published.chain_id = attribution.chain_id
-       AND published.block_hash = attribution.block_hash
-       AND published.stage = 'trace'
-       AND published.stage_version = 4
-       AND published.state = 'complete'
- )
-WHERE log.chain_id = $1::numeric AND log.block_hash = $2 AND log.tx_hash = $3
-ORDER BY log.log_index
-LIMIT $5 OFFSET $4
+WITH details AS MATERIALIZED (
+    SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
+           decoding.source, decoding.confidence, decoding.arguments,
+           decoding.candidates, decoding.warning,
+           decoding.target_address, decoding.target_code_hash,
+           decoding.source_address, decoding.source_code_hash,
+           attribution.trace_path, attribution.execution_address,
+           (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam
+    FROM logs AS log
+    JOIN blocks b ON b.chain_id=log.chain_id AND b.number=log.block_number AND b.hash=log.block_hash
+    LEFT JOIN abi_decodings AS decoding
+      ON decoding.chain_id = log.chain_id
+     AND decoding.block_number = log.block_number
+     AND decoding.block_hash = log.block_hash
+     AND decoding.transaction_hash = log.tx_hash
+     AND decoding.object_kind = 'log'
+     AND decoding.object_index = log.log_index::text
+     AND decoding.canonical
+     AND (NOT $3::boolean OR EXISTS (
+         SELECT 1 FROM published_block_stage_results p
+         WHERE p.chain_id=log.chain_id AND p.block_number=log.block_number
+           AND p.block_hash=log.block_hash AND p.stage='abi'
+           AND p.stage_version=5 AND p.state='complete'
+     ))
+    LEFT JOIN trace_log_attributions AS attribution
+      ON attribution.chain_id = log.chain_id
+     AND attribution.block_number = log.block_number
+     AND attribution.block_hash = log.block_hash
+     AND attribution.transaction_hash = log.tx_hash
+     AND attribution.log_index = log.log_index
+     AND attribution.canonical
+     AND EXISTS (
+         SELECT 1
+         FROM published_block_stage_results AS published
+         WHERE published.chain_id = attribution.chain_id
+           AND published.block_hash = attribution.block_hash
+           AND published.stage = 'trace'
+           AND published.stage_version = 4
+           AND published.state = 'complete'
+     )
+    WHERE log.chain_id = $4::numeric
+      AND log.block_number = $5::numeric
+      AND log.block_hash = $6::bytea
+      AND log.tx_hash = $7::bytea
+      AND log.log_index = ANY($2::bigint[])
+), protocol AS (
+    SELECT '0x' || to_hex(log_index) AS wire_index
+    FROM details
+    WHERE amsterdam AND emitter = $8::bytea
+), matched AS MATERIALIZED (
+    -- A nonempty pre-Byzantium root replaces status in the receipt trie.
+    -- Missing and duplicate matches both leave the log without evidence.
+    SELECT entry.value->>'logIndex' AS wire_index, any_value(entry.value)::jsonb AS receipt_log
+    FROM receipts AS r
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
+    ) AS entry(value)
+    WHERE r.chain_id = $4::numeric
+      AND r.block_number = $5::numeric
+      AND r.block_hash = $6::bytea
+      AND r.tx_hash = $7::bytea
+      AND r.tx_index = $9::bigint
+      AND r.raw->>'status' = '0x1'
+      AND COALESCE(r.raw->>'root', '0x') = '0x'
+      AND lower(r.raw->>'transactionHash') = '0x' || encode(r.tx_hash, 'hex')
+      AND lower(r.raw->>'blockHash') = '0x' || encode(r.block_hash, 'hex')
+      AND r.raw->>'transactionIndex' = '0x' || to_hex(r.tx_index)
+      AND r.raw->>'blockNumber' = $10::text
+      AND EXISTS (SELECT 1 FROM protocol)
+      AND entry.value->>'logIndex' IN (SELECT wire_index FROM protocol)
+    GROUP BY entry.value->>'logIndex'
+    HAVING count(*) = 1
+), costed AS (
+    SELECT d.log_index, d.raw, d.emitter, d.status, d.signature, d.source, d.confidence, d.arguments, d.candidates, d.warning, d.target_address, d.target_code_hash, d.source_address, d.source_code_hash, d.trace_path, d.execution_address, d.amsterdam, m.receipt_log,
+           sum(octet_length(d.raw::text)::bigint
+               + coalesce(octet_length(d.arguments::text), 0)
+               + coalesce(octet_length(d.candidates::text), 0)
+               + coalesce(octet_length(m.receipt_log::text), 0))
+           OVER (ORDER BY array_position($2::bigint[], d.log_index)) AS page_bytes
+    FROM details d
+    LEFT JOIN matched m ON m.wire_index = '0x' || to_hex(d.log_index)
+)
+SELECT log_index, raw, emitter, status, signature, source, confidence, arguments,
+       candidates, warning, target_address, target_code_hash, source_address,
+       source_code_hash, trace_path, execution_address, amsterdam, receipt_log,
+       page_bytes::bigint AS page_bytes
+FROM costed
+WHERE page_bytes <= $1::bigint
+ORDER BY array_position($2::bigint[], log_index)
 `
 
 type CatalogTransactionLogsParams struct {
-	ChainID   pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockHash []byte         `db:"block_hash" json:"block_hash"`
-	TxHash    []byte         `db:"tx_hash" json:"tx_hash"`
-	Offset    int32          `db:"offset" json:"offset"`
-	Limit     int32          `db:"limit" json:"limit"`
+	ByteBudget          int64          `db:"byte_budget" json:"byte_budget"`
+	LogIndices          []int64        `db:"log_indices" json:"log_indices"`
+	RequirePublishedAbi bool           `db:"require_published_abi" json:"require_published_abi"`
+	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber         pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash           []byte         `db:"block_hash" json:"block_hash"`
+	TxHash              []byte         `db:"tx_hash" json:"tx_hash"`
+	SystemAddress       []byte         `db:"system_address" json:"system_address"`
+	TxIndex             int64          `db:"tx_index" json:"tx_index"`
+	BlockQuantity       string         `db:"block_quantity" json:"block_quantity"`
 }
 
 type CatalogTransactionLogsRow struct {
@@ -1906,15 +1937,23 @@ type CatalogTransactionLogsRow struct {
 	TracePath        *string `db:"trace_path" json:"trace_path"`
 	ExecutionAddress []byte  `db:"execution_address" json:"execution_address"`
 	Amsterdam        bool    `db:"amsterdam" json:"amsterdam"`
+	ReceiptLog       []byte  `db:"receipt_log" json:"receipt_log"`
+	PageBytes        int64   `db:"page_bytes" json:"page_bytes"`
 }
 
+// Both views supply the ordered, filtered indices of one inclusion.
 func (q *Queries) CatalogTransactionLogs(ctx context.Context, arg CatalogTransactionLogsParams) ([]CatalogTransactionLogsRow, error) {
 	rows, err := q.db.Query(ctx, catalogTransactionLogs,
+		arg.ByteBudget,
+		arg.LogIndices,
+		arg.RequirePublishedAbi,
 		arg.ChainID,
+		arg.BlockNumber,
 		arg.BlockHash,
 		arg.TxHash,
-		arg.Offset,
-		arg.Limit,
+		arg.SystemAddress,
+		arg.TxIndex,
+		arg.BlockQuantity,
 	)
 	if err != nil {
 		return nil, err
@@ -1941,6 +1980,8 @@ func (q *Queries) CatalogTransactionLogs(ctx context.Context, arg CatalogTransac
 			&i.TracePath,
 			&i.ExecutionAddress,
 			&i.Amsterdam,
+			&i.ReceiptLog,
+			&i.PageBytes,
 		); err != nil {
 			return nil, err
 		}

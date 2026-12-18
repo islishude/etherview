@@ -19,24 +19,26 @@ receipt log after checking its block and transaction identity. The exact block
 header must indicate Amsterdam. The system emitter, Transfer topic, indexed
 addresses and nonzero amount identify the protocol event.
 
-Within the page snapshot, the reader groups requested System Address log
-indices by transaction inclusion after filtering and removing the pagination
-lookahead. PostgreSQL checks the receipt's top-level transaction hash, index,
-block hash and number against that inclusion. It scans the receipt array once
-and returns only matching block-wide log indices. The reader verifies the
-emitter, ordered topics and data against each embedded log. Missing or
-conflicting evidence, failed receipts, pre-Byzantium
-roots and malformed protocol logs fail decoding. Contract events with the
+Both views first select ordered identities in the page snapshot and remove
+the lookahead before requesting details. Each transaction inclusion has one
+detail query. For Amsterdam system logs, PostgreSQL checks the receipt's
+top-level transaction hash, index, block hash and number against the inclusion
+and matches embedded logs by block-wide index. The reader verifies the
+emitter, ordered topics and data. Missing or duplicate matches, conflicting
+evidence, failed receipts, pre-Byzantium roots and malformed protocol logs
+fail decoding. Contract events with the
 same signature retain ordinary ABI handling. Protocol logs are excluded
 from token indexing, contract ABI decoding and trace attribution. They require
 only Core ingestion, independently of Native Balance Index V2 and BAL body
 availability.
 
-Both log views charge the page byte budget for raw logs, stored decoding
-arguments and candidates, and all prefetched receipt log bodies. PostgreSQL
-withholds bodies beyond the remaining budget in page order, including
-descending address queries. A short page resumes after the last returned
-log. If the first log and its evidence cannot fit, Core reports unavailable.
+PostgreSQL sums each log's raw JSON, stored ABI arguments and candidates,
+and matching receipt log together in request order. It returns only the
+longest prefix that fits the remaining page budget. The address reader
+carries that budget across inclusions in descending order. The limit covers
+JSON bodies sent to the reader, excluding identity rows, wire framing and
+database work to inspect the receipt. A short page resumes after the last
+returned log. If the first complete log cannot fit, Core reports unavailable.
 
 The shared Web address identity labels `0xfffffffffffffffffffffffffffffffffffffffe` as
 System Address in both locales while retaining the address, navigation and copying.

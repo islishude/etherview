@@ -218,6 +218,22 @@ func TestAddressLogsPublishedDirectoryAndReplay(t *testing.T) {
 		parent = b.Block.Hash()
 	}
 	reader, _ := catalog.NewPostgres(db, catalog.Options{})
+	// Omitting either stored ABI field would let this oversized detail fit.
+	var firstBytes int
+	if err := db.QueryRow(ctx, `SELECT octet_length(l.raw::text) + octet_length(d.arguments::text) + octet_length(d.candidates::text)
+		FROM logs l JOIN abi_decodings d ON d.block_hash=l.block_hash AND d.transaction_hash=l.tx_hash
+		WHERE l.block_number=0 AND l.log_index=0 AND d.object_kind='log' AND d.object_index='0'`).Scan(&firstBytes); err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := catalog.NewPostgres(db, catalog.Options{MaxTraceDataBytes: firstBytes - 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bounded.TransactionLogs(ctx, catalog.TransactionResourceRequest{
+		ChainID: "1", TransactionHash: blocks[0].Block.Transactions()[0].Hash().Hex(),
+	}); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Errorf("oversized ABI log error = %v", err)
+	}
 	request := catalog.AddressLogRequest{ChainID: "1", Address: address.Hex(), Name: "ch", Limit: 1}
 	first, err := reader.AddressLogEvents(ctx, request)
 	if err != nil || len(first.Items) != 1 || first.NextCursor == "" {

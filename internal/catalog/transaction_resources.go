@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -149,38 +151,28 @@ func (catalog *Postgres) TransactionLogs(
 	if resolution.limit >= math.MaxInt32 || resolution.offset > math.MaxInt32 {
 		return TransactionLogPage{}, errors.New("list transaction logs: invalid stored query value")
 	}
-	rows, err := dbgen.New(tx).CatalogTransactionLogs(ctx, dbgen.CatalogTransactionLogsParams{
-		ChainID: resolution.chainID, BlockHash: resolution.blockHash, TxHash: resolution.txHash,
+	indices, err := dbgen.New(tx).CatalogTransactionLogIndices(ctx, dbgen.CatalogTransactionLogIndicesParams{
+		ChainID: resolution.chainID, BlockNumber: logNumeric(resolution.identity.BlockNumber),
+		BlockHash: resolution.blockHash, TxHash: resolution.txHash,
 		Limit: int32(resolution.limit + 1), Offset: int32(resolution.offset),
 	})
 	if err != nil {
-		return TransactionLogPage{}, fmt.Errorf("list transaction logs: %w", err)
+		return TransactionLogPage{}, fmt.Errorf("list transaction log indices: %w", err)
 	}
-
-	more := len(rows) > resolution.limit
+	more := len(indices) > resolution.limit
 	if more {
-		rows = rows[:resolution.limit]
+		indices = indices[:resolution.limit]
 	}
-	projector := logProjector{remaining: catalog.options.MaxTraceDataBytes}
-	for _, row := range rows {
-		if row.Amsterdam && bytes.Equal(row.Emitter, params.SystemAddress[:]) {
-			projector.indices = append(projector.indices, hexutil.EncodeUint64(uint64(row.LogIndex)))
-		}
+	projector := logProjector{remaining: int64(catalog.options.MaxTraceDataBytes)}
+	items, err := projector.read(ctx, tx, resolution.identity, indices)
+	if err != nil {
+		return TransactionLogPage{}, err
 	}
-	items := make([]TransactionLog, 0, len(rows))
-	for _, row := range rows {
-		item, err := projector.project(ctx, tx, resolution.identity, row)
-		if errors.Is(err, errLogPageFull) {
-			if len(items) == 0 {
-				return TransactionLogPage{}, StageUnavailableError{Stage: StageCore, State: StageUnavailable}
-			}
-			more = true
-			break
+	if len(items) < len(indices) {
+		if len(items) == 0 {
+			return TransactionLogPage{}, StageUnavailableError{Stage: StageCore, State: StageUnavailable}
 		}
-		if err != nil {
-			return TransactionLogPage{}, err
-		}
-		items = append(items, item)
+		more = true
 	}
 	page := TransactionLogPage{Identity: resolution.identity, Items: items}
 	if more {
@@ -394,53 +386,70 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 	})
 }
 
-var errLogPageFull = errors.New("log page byte budget exhausted")
-
-// Both log pages group logs by inclusion within a single database snapshot.
+// Each read covers one transaction inclusion in the page snapshot.
 type logProjector struct {
-	remaining       int
-	indices         []string
-	abiBudget       *logReadBudget
-	receiptIdentity TransactionResourceIdentity
-	receiptLogs     map[uint64][]byte
+	remaining           int64
+	abiBudget           *logReadBudget
+	requirePublishedABI bool
 }
 
-func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, row dbgen.CatalogTransactionLogsRow) (TransactionLog, error) {
-	p.remaining -= len(row.Raw) + len(row.Arguments) + len(row.Candidates)
-	if p.remaining < 0 {
-		return TransactionLog{}, errLogPageFull
+func (p *logProjector) read(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, indices []int64) ([]TransactionLog, error) {
+	if len(indices) == 0 || p.remaining == 0 {
+		return []TransactionLog{}, nil
 	}
 	txHash, err := decodeFixedHex(identity.TransactionHash, 32)
 	if err != nil {
-		return TransactionLog{}, ErrCorruptData
+		return nil, ErrCorruptData
 	}
 	blockHash, err := decodeFixedHex(identity.BlockHash, 32)
 	if err != nil {
-		return TransactionLog{}, ErrCorruptData
+		return nil, ErrCorruptData
 	}
 	txIndex, err := strconv.ParseUint(identity.TransactionIndex, 10, 63)
 	if err != nil {
-		return TransactionLog{}, ErrCorruptData
-	}
-	if row.LogIndex < 0 {
-		return TransactionLog{}, ErrCorruptData
+		return nil, ErrCorruptData
 	}
 	blockNumber, parseErr := strconv.ParseUint(identity.BlockNumber, 10, 64)
 	if parseErr != nil {
-		return TransactionLog{}, ErrCorruptData
+		return nil, ErrCorruptData
 	}
-	decoded, decodeErr := chainbundle.DecodeLog(
-		row.Raw, common.BytesToHash(txHash), common.BytesToHash(blockHash),
-		blockNumber, txIndex, uint64(row.LogIndex),
-	)
-	if decodeErr != nil || !bytes.Equal(row.Emitter, decoded.Address[:]) {
-		return TransactionLog{}, ErrCorruptData
+	rows, err := dbgen.New(tx).CatalogTransactionLogs(ctx, dbgen.CatalogTransactionLogsParams{
+		ChainID: logNumeric(identity.ChainID), BlockNumber: dbaccess.NumericFromUint64(blockNumber),
+		BlockHash: blockHash, TxHash: txHash, TxIndex: int64(txIndex),
+		BlockQuantity: hexutil.EncodeUint64(blockNumber), SystemAddress: params.SystemAddress[:],
+		LogIndices: indices, ByteBudget: p.remaining, RequirePublishedAbi: p.requirePublishedABI,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read transaction log details: %w", err)
 	}
-	if row.Amsterdam && decoded.Address == params.SystemAddress {
-		if err := p.verifyProtocolLog(ctx, tx, identity, decoded); err != nil {
-			return TransactionLog{}, err
+	items := make([]TransactionLog, 0, len(rows))
+	for i, row := range rows {
+		if i >= len(indices) || row.LogIndex != indices[i] || row.LogIndex < 0 {
+			return nil, ErrCorruptData
 		}
+		decoded, err := chainbundle.DecodeLog(row.Raw, common.BytesToHash(txHash), common.BytesToHash(blockHash), blockNumber, txIndex, uint64(row.LogIndex))
+		if err != nil || !bytes.Equal(row.Emitter, decoded.Address[:]) {
+			return nil, ErrCorruptData
+		}
+		if row.Amsterdam && decoded.Address == params.SystemAddress {
+			original, err := chainbundle.DecodeLog(row.ReceiptLog, decoded.TxHash, decoded.BlockHash, blockNumber, txIndex, uint64(row.LogIndex))
+			if err != nil || original.Address != decoded.Address || !slices.Equal(original.Topics, decoded.Topics) || !bytes.Equal(original.Data, decoded.Data) {
+				return nil, ErrCorruptData
+			}
+		}
+		item, err := p.project(ctx, tx, identity.ChainID, decoded, row)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
 	}
+	if len(rows) != 0 {
+		p.remaining -= rows[len(rows)-1].PageBytes
+	}
+	return items, nil
+}
+
+func (p *logProjector) project(ctx context.Context, tx pgx.Tx, chainID string, decoded *types.Log, row dbgen.CatalogTransactionLogsRow) (TransactionLog, error) {
 	topics := make([]string, len(decoded.Topics))
 	for index := range decoded.Topics {
 		topics[index] = decoded.Topics[index].Hex()
@@ -468,7 +477,7 @@ func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity Transact
 		}
 	}
 	decoding, decodeErr := resolveTransactionLogDecodingBudget(
-		ctx, tx, identity.ChainID, blockNumber, blockHash,
+		ctx, tx, chainID, decoded.BlockNumber, decoded.BlockHash[:],
 		decodeAddress, decoded.Topics, decoded.Data, row, p.abiBudget,
 	)
 	if decodeErr != nil {

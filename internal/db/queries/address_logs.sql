@@ -122,44 +122,6 @@ SELECT s.block_number::text AS block_number,s.block_hash,
 FROM selected s
 ORDER BY s.block_number DESC,s.tx_index DESC,s.log_index DESC;
 
--- name: AddressLogDetail :one
-SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
-       decoding.source, decoding.confidence, decoding.arguments,
-       decoding.candidates, decoding.warning,
-       decoding.target_address, decoding.target_code_hash,
-       decoding.source_address, decoding.source_code_hash,
-       attribution.trace_path, attribution.execution_address,
-       (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam
-FROM logs AS log
-JOIN blocks b ON b.chain_id=log.chain_id AND b.number=log.block_number AND b.hash=log.block_hash
-LEFT JOIN abi_decodings AS decoding
-  ON decoding.chain_id = log.chain_id
- AND decoding.block_number = log.block_number
- AND decoding.block_hash = log.block_hash
- AND decoding.transaction_hash = log.tx_hash
- AND decoding.object_kind = 'log'
- AND decoding.object_index = log.log_index::text
- AND decoding.canonical
- AND EXISTS (SELECT 1 FROM published_block_stage_results p WHERE p.chain_id=log.chain_id AND p.block_number=log.block_number AND p.block_hash=log.block_hash AND p.stage='abi' AND p.stage_version=5 AND p.state='complete')
-LEFT JOIN trace_log_attributions AS attribution
-  ON attribution.chain_id = log.chain_id
- AND attribution.block_number = log.block_number
- AND attribution.block_hash = log.block_hash
- AND attribution.transaction_hash = log.tx_hash
- AND attribution.log_index = log.log_index
- AND attribution.canonical
- AND EXISTS (
-     SELECT 1
-     FROM published_block_stage_results AS published
-     WHERE published.chain_id = attribution.chain_id
-       AND published.block_hash = attribution.block_hash
-       AND published.stage = 'trace'
-       AND published.stage_version = 4
-       AND published.state = 'complete'
- )
-WHERE log.chain_id = sqlc.arg('chain_id')::numeric AND log.block_hash = sqlc.arg('block_hash') AND log.tx_hash = sqlc.arg('tx_hash')
-AND log.block_number=sqlc.arg(block_number)::numeric AND log.log_index=sqlc.arg(log_index)::bigint;
-
 -- name: AddressLogEvents :many
 SELECT d.signature_id,s.digest,s.definition,COALESCE(s.name,'')::text AS name,s.signature,lower(left(d.name,128))::text AS sort_name
 FROM address_event_directory d JOIN event_signatures s ON s.id=d.signature_id

@@ -19,7 +19,6 @@ type Querier interface {
 	AccountInputRead(ctx context.Context, arg AccountInputReadParams) ([]byte, error)
 	AccountInputSubmit(ctx context.Context, arg AccountInputSubmitParams) (int64, error)
 	ActiveDeFiRun(ctx context.Context, sourceID string) (DefiRun, error)
-	AddressLogDetail(ctx context.Context, arg AddressLogDetailParams) (AddressLogDetailRow, error)
 	AddressLogEventDefinition(ctx context.Context, eventID []byte, chainID pgtype.Numeric, address []byte) ([]byte, error)
 	AddressLogEvents(ctx context.Context, arg AddressLogEventsParams) ([]AddressLogEventsRow, error)
 	// Materialize the ordered identity page before reading bodies. Correlated scalar
@@ -139,10 +138,6 @@ type Querier interface {
 	CatalogHolderTokenSnapshot(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, blockNumber pgtype.Numeric) (CatalogHolderTokenSnapshotRow, error)
 	CatalogLatestStage(ctx context.Context, arg CatalogLatestStageParams) (pgtype.Text, error)
 	CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNftBalanceCandidatesParams) ([]CatalogNftBalanceCandidatesRow, error)
-	// A nonempty pre-Byzantium root would replace status in the receipt trie.
-	// Match only requested block-wide indices. Bound the bodies sent to the
-	// reader in page order, which is reversed on address pages.
-	CatalogProtocolReceiptLogs(ctx context.Context, arg CatalogProtocolReceiptLogsParams) ([]CatalogProtocolReceiptLogsRow, error)
 	CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype.Numeric, chainID pgtype.Numeric, toBlock pgtype.Numeric) (CatalogStatsReadSnapshotRow, error)
 	CatalogTokenContract(ctx context.Context, chainID pgtype.Numeric, address []byte, maxObservedBlockNumber pgtype.Numeric) (CatalogTokenContractRow, error)
 	CatalogTokenContracts(ctx context.Context, arg CatalogTokenContractsParams) ([]CatalogTokenContractsRow, error)
@@ -156,6 +151,9 @@ type Querier interface {
 	CatalogTransactionFailureRoot(ctx context.Context, arg CatalogTransactionFailureRootParams) (CatalogTransactionFailureRootRow, error)
 	CatalogTransactionInternalTransactions(ctx context.Context, arg CatalogTransactionInternalTransactionsParams) ([]CatalogTransactionInternalTransactionsRow, error)
 	CatalogTransactionLogABICandidates(ctx context.Context, arg CatalogTransactionLogABICandidatesParams) ([]CatalogTransactionLogABICandidatesRow, error)
+	// Include the lookahead identity without fetching any log body.
+	CatalogTransactionLogIndices(ctx context.Context, arg CatalogTransactionLogIndicesParams) ([]int64, error)
+	// Both views supply the ordered, filtered indices of one inclusion.
 	CatalogTransactionLogs(ctx context.Context, arg CatalogTransactionLogsParams) ([]CatalogTransactionLogsRow, error)
 	CatalogTransactionResourceIdentity(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (CatalogTransactionResourceIdentityRow, error)
 	CatalogTransactionStageState(ctx context.Context, arg CatalogTransactionStageStateParams) (CatalogTransactionStageStateRow, error)

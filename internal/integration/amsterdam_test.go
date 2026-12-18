@@ -166,6 +166,11 @@ func TestAmsterdamProtocolLogsMatchReceipt(t *testing.T) {
 			assertCorrupt(t)
 		})
 	}
+	t.Run("duplicate log index", func(t *testing.T) {
+		execFixture(t, ctx, db, `UPDATE receipts SET raw=jsonb_set($1::jsonb,'{logs}',($1::jsonb->'logs') || ($1::jsonb->'logs'->0))
+			WHERE tx_index=1`, block.RawReceipts[1])
+		assertCorrupt(t)
+	})
 	execFixture(t, ctx, db, `UPDATE receipts SET raw=$1::jsonb WHERE tx_index=1`, block.RawReceipts[1])
 	for _, tc := range []struct{ name, path, replacement string }{
 		{"amount from another log", "{data}", common.HexToHash("0x1").Hex()},
@@ -181,17 +186,17 @@ func TestAmsterdamProtocolLogsMatchReceipt(t *testing.T) {
 	}
 }
 
-type receiptLogReads struct {
+type logDetailReads struct {
 	reading       bool
 	queries, rows int64
 }
 
-func (r *receiptLogReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.reading = strings.HasPrefix(data.SQL, "-- name: CatalogProtocolReceiptLogs ")
+func (r *logDetailReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.reading = strings.HasPrefix(data.SQL, "-- name: CatalogTransactionLogs ")
 	return ctx
 }
 
-func (r *receiptLogReads) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (r *logDetailReads) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if r.reading {
 		r.queries++
 		r.rows += data.CommandTag.RowsAffected()
@@ -222,7 +227,7 @@ func TestAmsterdamReceiptLogReadBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitCanonical(t, ctx, repository, block)
-	var reads receiptLogReads
+	var reads logDetailReads
 	config := db.Config().ConnConfig
 	config.Tracer = &reads
 	pool := testpgx.Pool(t, config, 1)
@@ -234,19 +239,40 @@ func TestAmsterdamReceiptLogReadBudget(t *testing.T) {
 	address := catalog.AddressLogRequest{ChainID: "1", Address: params.SystemAddress.Hex(), Topics: [4]string{2: recipient.Hex()}}
 	page, err := reader.AddressLogs(ctx, address)
 	if err != nil || len(page.Items) != 2 || page.NextCursor != "" || reads.queries != 2 || reads.rows != 2 {
-		t.Errorf("filtered logs=%d receipt queries=%d rows=%d err=%v", len(page.Items), reads.queries, reads.rows, err)
+		t.Errorf("filtered logs=%d detail queries=%d rows=%d err=%v", len(page.Items), reads.queries, reads.rows, err)
 	}
-	reads = receiptLogReads{}
+	reads = logDetailReads{}
 	tx := catalog.TransactionResourceRequest{ChainID: "1", TransactionHash: block.Block.Transactions()[0].Hash().Hex(), Limit: 2}
 	logs, err := reader.TransactionLogs(ctx, tx)
 	if err != nil || len(logs.Items) != 2 || logs.NextCursor == "" || reads.queries != 1 || reads.rows != 2 {
-		t.Errorf("transaction logs=%d receipt queries=%d rows=%d err=%v", len(logs.Items), reads.queries, reads.rows, err)
+		t.Errorf("transaction logs=%d detail queries=%d rows=%d err=%v", len(logs.Items), reads.queries, reads.rows, err)
 	}
 
-	// One log and its receipt copy fit. Either copy alone fits twice.
 	var size int
 	if err := db.QueryRow(ctx, `SELECT octet_length(raw::text) FROM logs WHERE log_index=800`).Scan(&size); err != nil {
 		t.Fatal(err)
+	}
+	// Count the rows PostgreSQL actually sends, including the cost of a
+	// receipt copy. A larger limit must not crowd out a smaller prefix.
+	for _, tc := range []struct{ limit, pairs int }{
+		{2, 2}, {3, 2}, {25, 1}, {25, 5},
+	} {
+		bounded, err := catalog.NewPostgres(pool, catalog.Options{MaxTraceDataBytes: 2 * tc.pairs * size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads = logDetailReads{}
+		request := tx
+		request.Limit = tc.limit
+		forward, err := bounded.TransactionLogs(ctx, request)
+		if err != nil || len(forward.Items) != tc.pairs || forward.NextCursor == "" || reads.rows != int64(tc.pairs) {
+			t.Errorf("transaction limit=%d pairs=%d logs=%d detail rows=%d err=%v", tc.limit, tc.pairs, len(forward.Items), reads.rows, err)
+		}
+		reads = logDetailReads{}
+		backward, err := bounded.AddressLogs(ctx, catalog.AddressLogRequest{ChainID: "1", Address: address.Address, Limit: tc.limit})
+		if err != nil || len(backward.Items) != tc.pairs || backward.NextCursor == "" || reads.rows != int64(tc.pairs) {
+			t.Errorf("address limit=%d pairs=%d logs=%d detail rows=%d err=%v", tc.limit, tc.pairs, len(backward.Items), reads.rows, err)
+		}
 	}
 	reader, err = catalog.NewPostgres(pool, catalog.Options{MaxTraceDataBytes: 2 * size})
 	if err != nil {
