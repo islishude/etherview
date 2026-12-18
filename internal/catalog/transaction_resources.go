@@ -388,9 +388,8 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 
 // Each read covers one transaction inclusion in the page snapshot.
 type logProjector struct {
-	remaining           int64
-	abiBudget           *logReadBudget
-	requirePublishedABI bool
+	remaining int64
+	abiBudget *logReadBudget
 }
 
 func (p *logProjector) read(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, indices []int64) ([]TransactionLog, error) {
@@ -417,7 +416,7 @@ func (p *logProjector) read(ctx context.Context, tx pgx.Tx, identity Transaction
 		ChainID: logNumeric(identity.ChainID), BlockNumber: dbaccess.NumericFromUint64(blockNumber),
 		BlockHash: blockHash, TxHash: txHash, TxIndex: int64(txIndex),
 		BlockQuantity: hexutil.EncodeUint64(blockNumber), SystemAddress: params.SystemAddress[:],
-		LogIndices: indices, ByteBudget: p.remaining, RequirePublishedAbi: p.requirePublishedABI,
+		LogIndices: indices, ByteBudget: p.remaining,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read transaction log details: %w", err)

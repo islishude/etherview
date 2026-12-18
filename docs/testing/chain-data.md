@@ -196,6 +196,9 @@ overloaded and anonymous signatures, verifies ordered projection-index reads,
 and checks that directory reads do not scan raw logs or historical decodings.
 Partition fixtures cover both derived tables and generated topics; same-hash
 reattachment must keep names withdrawn until replay publishes a new generation.
+The fixture also verifies that reattached transaction and address logs remain
+readable on a raw-only budget, that read-time decoding still works and that
+republishing restores the byte cost of stored ABI fields.
 Record index footprint and indexed insert time separately from production capacity.
 Run generation, Go/frontend lint, documentation/plan, browser, schema and
 production all/split runtime gates before closing the milestones.

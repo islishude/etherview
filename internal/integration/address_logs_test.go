@@ -222,16 +222,15 @@ func TestAddressLogsPublishedDirectoryAndReplay(t *testing.T) {
 	var firstBytes int
 	if err := db.QueryRow(ctx, `SELECT octet_length(l.raw::text) + octet_length(d.arguments::text) + octet_length(d.candidates::text)
 		FROM logs l JOIN abi_decodings d ON d.block_hash=l.block_hash AND d.transaction_hash=l.tx_hash
-		WHERE l.block_number=0 AND l.log_index=0 AND d.object_kind='log' AND d.object_index='0'`).Scan(&firstBytes); err != nil {
+		WHERE l.block_number=1 AND l.log_index=0 AND d.object_kind='log' AND d.object_index='0'`).Scan(&firstBytes); err != nil {
 		t.Fatal(err)
 	}
 	bounded, err := catalog.NewPostgres(db, catalog.Options{MaxTraceDataBytes: firstBytes - 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bounded.TransactionLogs(ctx, catalog.TransactionResourceRequest{
-		ChainID: "1", TransactionHash: blocks[0].Block.Transactions()[0].Hash().Hex(),
-	}); !errors.Is(err, catalog.ErrUnavailable) {
+	txRequest := catalog.TransactionResourceRequest{ChainID: "1", TransactionHash: blocks[1].Block.Transactions()[0].Hash().Hex(), Limit: 1}
+	if _, err := bounded.TransactionLogs(ctx, txRequest); !errors.Is(err, catalog.ErrUnavailable) {
 		t.Errorf("oversized ABI log error = %v", err)
 	}
 	request := catalog.AddressLogRequest{ChainID: "1", Address: address.Hex(), Name: "ch", Limit: 1}
@@ -347,6 +346,25 @@ func TestAddressLogsPublishedDirectoryAndReplay(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 254, address.Bytes())
 	applyDerivedReorg(t, ctx, repository, blocks[0], []chainbundle.Bundle{replacement}, []chainbundle.Bundle{blocks[1], later}, "event directory reattach")
 	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 254, address.Bytes())
+	// Core has restored the old decoding's canonical flag, but its ABI
+	// publication is no longer current. Only raw bytes count until replay.
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM abi_decodings
+		WHERE block_hash=$1 AND object_kind='log' AND object_index='0' AND canonical`, 1, blocks[1].Block.Hash().Bytes())
+	txLogs, err := bounded.TransactionLogs(ctx, txRequest)
+	if err != nil || len(txLogs.Items) != 1 || txLogs.Identity.BlockHash != blocks[1].Block.Hash().Hex() ||
+		txLogs.Items[0].Decoding.Signature != "Changed(uint256)" {
+		t.Errorf("reattached transaction log fallback: %+v, err=%v", txLogs, err)
+	}
+	reattached := catalog.AddressLogRequest{ChainID: "1", Address: address.Hex(), FromBlock: "1", ToBlock: "1", Limit: 1}
+	addressLogs, err := bounded.AddressLogs(ctx, reattached)
+	if err != nil || len(addressLogs.Items) != 1 || addressLogs.Items[0].Log.Data != common.BytesToHash(abiUintWord(7)).Hex() {
+		t.Errorf("reattached raw address log: %+v, err=%v", addressLogs, err)
+	}
+	// Address reads have a separate budget for loading ABI candidates.
+	addressLogs, err = reader.AddressLogs(ctx, reattached)
+	if err != nil || len(addressLogs.Items) != 1 || addressLogs.Items[0].Log.Decoding.Signature != "Changed(uint256)" {
+		t.Errorf("reattached address log fallback: %+v, err=%v", addressLogs, err)
+	}
 	ref := mustBlockRef(t, blocks[1])
 	reattachedWord, _ := enrich.ParseWord(ref.Hash.Hex())
 	for _, stage := range []enrich.StageID{enrich.ProxyStage, enrich.ABIStage} {
@@ -357,5 +375,8 @@ func TestAddressLogsPublishedDirectoryAndReplay(t *testing.T) {
 	}
 	publishABIProxyStage(t, ctx, db, ref, map[string]proxyContractState{address.Hex(): {code: runtime}})
 	publishABIStage(t, ctx, db, processor, ref)
+	if _, err := bounded.TransactionLogs(ctx, txRequest); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Errorf("republished ABI log error = %v", err)
+	}
 	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 508, address.Bytes())
 }

@@ -1833,12 +1833,12 @@ WITH details AS MATERIALIZED (
      AND decoding.object_kind = 'log'
      AND decoding.object_index = log.log_index::text
      AND decoding.canonical
-     AND (NOT $3::boolean OR EXISTS (
+     AND EXISTS (
          SELECT 1 FROM published_block_stage_results p
          WHERE p.chain_id=log.chain_id AND p.block_number=log.block_number
            AND p.block_hash=log.block_hash AND p.stage='abi'
            AND p.stage_version=5 AND p.state='complete'
-     ))
+     )
     LEFT JOIN trace_log_attributions AS attribution
       ON attribution.chain_id = log.chain_id
      AND attribution.block_number = log.block_number
@@ -1855,15 +1855,15 @@ WITH details AS MATERIALIZED (
            AND published.stage_version = 4
            AND published.state = 'complete'
      )
-    WHERE log.chain_id = $4::numeric
-      AND log.block_number = $5::numeric
-      AND log.block_hash = $6::bytea
-      AND log.tx_hash = $7::bytea
+    WHERE log.chain_id = $3::numeric
+      AND log.block_number = $4::numeric
+      AND log.block_hash = $5::bytea
+      AND log.tx_hash = $6::bytea
       AND log.log_index = ANY($2::bigint[])
 ), protocol AS (
     SELECT '0x' || to_hex(log_index) AS wire_index
     FROM details
-    WHERE amsterdam AND emitter = $8::bytea
+    WHERE amsterdam AND emitter = $7::bytea
 ), matched AS MATERIALIZED (
     -- A nonempty pre-Byzantium root replaces status in the receipt trie.
     -- Missing and duplicate matches both leave the log without evidence.
@@ -1872,17 +1872,17 @@ WITH details AS MATERIALIZED (
     CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
     ) AS entry(value)
-    WHERE r.chain_id = $4::numeric
-      AND r.block_number = $5::numeric
-      AND r.block_hash = $6::bytea
-      AND r.tx_hash = $7::bytea
-      AND r.tx_index = $9::bigint
+    WHERE r.chain_id = $3::numeric
+      AND r.block_number = $4::numeric
+      AND r.block_hash = $5::bytea
+      AND r.tx_hash = $6::bytea
+      AND r.tx_index = $8::bigint
       AND r.raw->>'status' = '0x1'
       AND COALESCE(r.raw->>'root', '0x') = '0x'
       AND lower(r.raw->>'transactionHash') = '0x' || encode(r.tx_hash, 'hex')
       AND lower(r.raw->>'blockHash') = '0x' || encode(r.block_hash, 'hex')
       AND r.raw->>'transactionIndex' = '0x' || to_hex(r.tx_index)
-      AND r.raw->>'blockNumber' = $10::text
+      AND r.raw->>'blockNumber' = $9::text
       AND EXISTS (SELECT 1 FROM protocol)
       AND entry.value->>'logIndex' IN (SELECT wire_index FROM protocol)
     GROUP BY entry.value->>'logIndex'
@@ -1907,16 +1907,15 @@ ORDER BY array_position($2::bigint[], log_index)
 `
 
 type CatalogTransactionLogsParams struct {
-	ByteBudget          int64          `db:"byte_budget" json:"byte_budget"`
-	LogIndices          []int64        `db:"log_indices" json:"log_indices"`
-	RequirePublishedAbi bool           `db:"require_published_abi" json:"require_published_abi"`
-	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber         pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash           []byte         `db:"block_hash" json:"block_hash"`
-	TxHash              []byte         `db:"tx_hash" json:"tx_hash"`
-	SystemAddress       []byte         `db:"system_address" json:"system_address"`
-	TxIndex             int64          `db:"tx_index" json:"tx_index"`
-	BlockQuantity       string         `db:"block_quantity" json:"block_quantity"`
+	ByteBudget    int64          `db:"byte_budget" json:"byte_budget"`
+	LogIndices    []int64        `db:"log_indices" json:"log_indices"`
+	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
+	TxHash        []byte         `db:"tx_hash" json:"tx_hash"`
+	SystemAddress []byte         `db:"system_address" json:"system_address"`
+	TxIndex       int64          `db:"tx_index" json:"tx_index"`
+	BlockQuantity string         `db:"block_quantity" json:"block_quantity"`
 }
 
 type CatalogTransactionLogsRow struct {
@@ -1946,7 +1945,6 @@ func (q *Queries) CatalogTransactionLogs(ctx context.Context, arg CatalogTransac
 	rows, err := q.db.Query(ctx, catalogTransactionLogs,
 		arg.ByteBudget,
 		arg.LogIndices,
-		arg.RequirePublishedAbi,
 		arg.ChainID,
 		arg.BlockNumber,
 		arg.BlockHash,

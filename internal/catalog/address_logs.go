@@ -236,9 +236,8 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 		rows = rows[:limit]
 	}
 	projector := logProjector{
-		remaining:           int64(catalog.options.MaxTraceDataBytes),
-		abiBudget:           &logReadBudget{bytes: catalog.options.MaxTraceDataBytes, candidates: 256},
-		requirePublishedABI: true,
+		remaining: int64(catalog.options.MaxTraceDataBytes),
+		abiBudget: &logReadBudget{bytes: catalog.options.MaxTraceDataBytes, candidates: 256},
 	}
 	// The filtered identity page is ordered by block, transaction and log.
 	for len(rows) > 0 {

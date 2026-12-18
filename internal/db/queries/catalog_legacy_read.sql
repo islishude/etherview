@@ -737,12 +737,12 @@ WITH details AS MATERIALIZED (
      AND decoding.object_kind = 'log'
      AND decoding.object_index = log.log_index::text
      AND decoding.canonical
-     AND (NOT sqlc.arg(require_published_abi)::boolean OR EXISTS (
+     AND EXISTS (
          SELECT 1 FROM published_block_stage_results p
          WHERE p.chain_id=log.chain_id AND p.block_number=log.block_number
            AND p.block_hash=log.block_hash AND p.stage='abi'
            AND p.stage_version=5 AND p.state='complete'
-     ))
+     )
     LEFT JOIN trace_log_attributions AS attribution
       ON attribution.chain_id = log.chain_id
      AND attribution.block_number = log.block_number
