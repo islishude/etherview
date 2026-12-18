@@ -708,21 +708,33 @@ LIMIT sqlc.arg('limit');
 
 -- name: CatalogProtocolReceiptLogs :many
 -- A nonempty pre-Byzantium root would replace status in the receipt trie.
--- Return only system logs from the exact transaction inclusion.
-SELECT COALESCE(entry.value->>'logIndex', '')::text AS log_index,
-       entry.value::jsonb AS raw
-FROM receipts AS r
-CROSS JOIN LATERAL jsonb_array_elements(
-    CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
-) AS entry(value)
-WHERE r.chain_id = sqlc.arg(chain_id)::numeric
-  AND r.block_number = sqlc.arg(block_number)::numeric
-  AND r.block_hash = sqlc.arg(block_hash)::bytea
-  AND r.tx_hash = sqlc.arg(tx_hash)::bytea
-  AND r.tx_index = sqlc.arg(tx_index)::bigint
-  AND r.raw->>'status' = '0x1'
-  AND COALESCE(r.raw->>'root', '0x') = '0x'
-  AND lower(entry.value->>'address') = '0x' || encode(sqlc.arg(emitter)::bytea, 'hex');
+-- Match only requested block-wide indices. Bound the bodies sent to the
+-- reader in page order, which is reversed on address pages.
+WITH matched AS (
+    SELECT entry.value->>'logIndex' AS log_index, entry.value AS raw
+    FROM receipts AS r
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
+    ) AS entry(value)
+    WHERE r.chain_id = sqlc.arg(chain_id)::numeric
+      AND r.block_number = sqlc.arg(block_number)::numeric
+      AND r.block_hash = sqlc.arg(block_hash)::bytea
+      AND r.tx_hash = sqlc.arg(tx_hash)::bytea
+      AND r.tx_index = sqlc.arg(tx_index)::bigint
+      AND r.raw->>'status' = '0x1'
+      AND COALESCE(r.raw->>'root', '0x') = '0x'
+      AND lower(r.raw->>'transactionHash') = '0x' || encode(r.tx_hash, 'hex')
+      AND lower(r.raw->>'blockHash') = '0x' || encode(r.block_hash, 'hex')
+      AND r.raw->>'transactionIndex' = '0x' || to_hex(r.tx_index)
+      AND r.raw->>'blockNumber' = sqlc.arg(block_quantity)::text
+      AND entry.value->>'logIndex' = ANY(sqlc.arg(log_indices)::text[])
+)
+SELECT log_index::text AS log_index,
+       CASE WHEN sum(octet_length(raw::text)) OVER (
+           ORDER BY array_position(sqlc.arg(log_indices)::text[], log_index)
+       ) <= sqlc.arg(byte_budget)::bigint THEN raw END::jsonb AS raw
+FROM matched
+LIMIT cardinality(sqlc.arg(log_indices)::text[]) + 1;
 
 -- name: CatalogTransactionLogs :many
 SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,

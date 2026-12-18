@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/nativetransfer"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/testpgx"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestAmsterdamReceiptLogsPaginationAndReorg(t *testing.T) {
@@ -142,6 +145,28 @@ func TestAmsterdamProtocolLogsMatchReceipt(t *testing.T) {
 	if page, err := reader.AddressLogs(ctx, address); err != nil || len(page.Items) != 2 || page.Items[0].Log.LogIndex != "2" {
 		t.Fatalf("address logs = %+v, err = %v", page, err)
 	}
+	assertCorrupt := func(t *testing.T) {
+		t.Helper()
+		if _, err := reader.TransactionLogs(ctx, transaction); !errors.Is(err, catalog.ErrCorruptData) {
+			t.Errorf("transaction logs error = %v", err)
+		}
+		if _, err := reader.AddressLogs(ctx, address); !errors.Is(err, catalog.ErrCorruptData) {
+			t.Errorf("address logs error = %v", err)
+		}
+	}
+	for _, tc := range []struct{ field, replacement string }{
+		{"transactionHash", testHash(48).Hex()},
+		{"transactionIndex", "0x0"},
+		{"blockHash", testHash(49).Hex()},
+		{"blockNumber", "0x1"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			execFixture(t, ctx, db, `UPDATE receipts SET raw=jsonb_set($1::jsonb,ARRAY[$2::text],to_jsonb($3::text))
+				WHERE tx_index=1`, block.RawReceipts[1], tc.field, tc.replacement)
+			assertCorrupt(t)
+		})
+	}
+	execFixture(t, ctx, db, `UPDATE receipts SET raw=$1::jsonb WHERE tx_index=1`, block.RawReceipts[1])
 	for _, tc := range []struct{ name, path, replacement string }{
 		{"amount from another log", "{data}", common.HexToHash("0x1").Hex()},
 		{"recipient", "{topics,2}", common.HexToHash("0x3").Hex()},
@@ -151,13 +176,112 @@ func TestAmsterdamProtocolLogsMatchReceipt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			execFixture(t, ctx, db, `UPDATE logs SET raw=jsonb_set($1::jsonb,$2::text::text[],to_jsonb($3::text))
 				WHERE log_index=2`, block.RawLogs[1][1], tc.path, tc.replacement)
-			if _, err := reader.TransactionLogs(ctx, transaction); !errors.Is(err, catalog.ErrCorruptData) {
-				t.Errorf("transaction logs error = %v", err)
-			}
-			if _, err := reader.AddressLogs(ctx, address); !errors.Is(err, catalog.ErrCorruptData) {
-				t.Errorf("address logs error = %v", err)
-			}
+			assertCorrupt(t)
 		})
+	}
+}
+
+type receiptLogReads struct {
+	reading       bool
+	queries, rows int64
+}
+
+func (r *receiptLogReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.reading = strings.HasPrefix(data.SQL, "-- name: CatalogProtocolReceiptLogs ")
+	return ctx
+}
+
+func (r *receiptLogReads) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if r.reading {
+		r.queries++
+		r.rows += data.CommandTag.RowsAffected()
+	}
+}
+
+func TestAmsterdamReceiptLogReadBudget(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repository, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]*types.Log, 500)
+	for i := range entries {
+		entries[i] = &types.Log{
+			Address: params.SystemAddress,
+			Topics:  []common.Hash{nativetransfer.Topic, common.HexToHash("0x1"), common.HexToHash("0x2")},
+			Data:    common.LeftPadBytes([]byte{1}, 32),
+		}
+	}
+	recipient := common.HexToHash("0x3")
+	entries[300].Topics[2] = recipient
+	block, err := newIntegrationBundle(integrationBundleOptions{
+		Amsterdam: true, Transactions: []integrationTransactionOptions{{Logs: entries}, {Logs: entries}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repository, block)
+	var reads receiptLogReads
+	config := db.Config().ConnConfig
+	config.Tracer = &reads
+	pool := testpgx.Pool(t, config, 1)
+	defer pool.Close()
+	reader, err := catalog.NewPostgres(pool, catalog.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := catalog.AddressLogRequest{ChainID: "1", Address: params.SystemAddress.Hex(), Topics: [4]string{2: recipient.Hex()}}
+	page, err := reader.AddressLogs(ctx, address)
+	if err != nil || len(page.Items) != 2 || page.NextCursor != "" || reads.queries != 2 || reads.rows != 2 {
+		t.Errorf("filtered logs=%d receipt queries=%d rows=%d err=%v", len(page.Items), reads.queries, reads.rows, err)
+	}
+	reads = receiptLogReads{}
+	tx := catalog.TransactionResourceRequest{ChainID: "1", TransactionHash: block.Block.Transactions()[0].Hash().Hex(), Limit: 2}
+	logs, err := reader.TransactionLogs(ctx, tx)
+	if err != nil || len(logs.Items) != 2 || logs.NextCursor == "" || reads.queries != 1 || reads.rows != 2 {
+		t.Errorf("transaction logs=%d receipt queries=%d rows=%d err=%v", len(logs.Items), reads.queries, reads.rows, err)
+	}
+
+	// One log and its receipt copy fit. Either copy alone fits twice.
+	var size int
+	if err := db.QueryRow(ctx, `SELECT octet_length(raw::text) FROM logs WHERE log_index=800`).Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	reader, err = catalog.NewPostgres(pool, catalog.Options{MaxTraceDataBytes: 2 * size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"800", "300"} {
+		page, err := reader.AddressLogs(ctx, address)
+		if err != nil || len(page.Items) != 1 || page.Items[0].Log.LogIndex != want || (page.NextCursor != "") != (i == 0) {
+			t.Fatalf("address page %d items=%d cursor=%q err=%v", i, len(page.Items), page.NextCursor, err)
+		}
+		address.Cursor = page.NextCursor
+	}
+	// Within one inclusion the receipt is stored in the opposite order
+	// from the address page. The last block log must get the budget first.
+	reverse := catalog.AddressLogRequest{ChainID: "1", Address: params.SystemAddress.Hex(), Limit: 2}
+	for _, want := range []string{"999", "998"} {
+		page, err := reader.AddressLogs(ctx, reverse)
+		if err != nil || len(page.Items) != 1 || page.Items[0].Log.LogIndex != want || page.NextCursor == "" {
+			t.Fatalf("reverse page starting at %s items=%d cursor=%q err=%v", want, len(page.Items), page.NextCursor, err)
+		}
+		reverse.Cursor = page.NextCursor
+	}
+	for _, want := range []string{"0", "1"} {
+		logs, err := reader.TransactionLogs(ctx, tx)
+		if err != nil || len(logs.Items) != 1 || logs.Items[0].LogIndex != want || logs.NextCursor == "" {
+			t.Fatalf("transaction page starting at %s items=%d cursor=%q err=%v", want, len(logs.Items), logs.NextCursor, err)
+		}
+		tx.Cursor = logs.NextCursor
+	}
+	reader, err = catalog.NewPostgres(pool, catalog.Options{MaxTraceDataBytes: 2*size - 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.AddressLogs(ctx, address); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Errorf("oversized first log error = %v", err)
 	}
 }
 

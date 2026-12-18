@@ -939,29 +939,42 @@ func (q *Queries) CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNf
 }
 
 const catalogProtocolReceiptLogs = `-- name: CatalogProtocolReceiptLogs :many
-SELECT COALESCE(entry.value->>'logIndex', '')::text AS log_index,
-       entry.value::jsonb AS raw
-FROM receipts AS r
-CROSS JOIN LATERAL jsonb_array_elements(
-    CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
-) AS entry(value)
-WHERE r.chain_id = $1::numeric
-  AND r.block_number = $2::numeric
-  AND r.block_hash = $3::bytea
-  AND r.tx_hash = $4::bytea
-  AND r.tx_index = $5::bigint
-  AND r.raw->>'status' = '0x1'
-  AND COALESCE(r.raw->>'root', '0x') = '0x'
-  AND lower(entry.value->>'address') = '0x' || encode($6::bytea, 'hex')
+WITH matched AS (
+    SELECT entry.value->>'logIndex' AS log_index, entry.value AS raw
+    FROM receipts AS r
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
+    ) AS entry(value)
+    WHERE r.chain_id = $3::numeric
+      AND r.block_number = $4::numeric
+      AND r.block_hash = $5::bytea
+      AND r.tx_hash = $6::bytea
+      AND r.tx_index = $7::bigint
+      AND r.raw->>'status' = '0x1'
+      AND COALESCE(r.raw->>'root', '0x') = '0x'
+      AND lower(r.raw->>'transactionHash') = '0x' || encode(r.tx_hash, 'hex')
+      AND lower(r.raw->>'blockHash') = '0x' || encode(r.block_hash, 'hex')
+      AND r.raw->>'transactionIndex' = '0x' || to_hex(r.tx_index)
+      AND r.raw->>'blockNumber' = $8::text
+      AND entry.value->>'logIndex' = ANY($1::text[])
+)
+SELECT log_index::text AS log_index,
+       CASE WHEN sum(octet_length(raw::text)) OVER (
+           ORDER BY array_position($1::text[], log_index)
+       ) <= $2::bigint THEN raw END::jsonb AS raw
+FROM matched
+LIMIT cardinality($1::text[]) + 1
 `
 
 type CatalogProtocolReceiptLogsParams struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	TxHash      []byte         `db:"tx_hash" json:"tx_hash"`
-	TxIndex     int64          `db:"tx_index" json:"tx_index"`
-	Emitter     []byte         `db:"emitter" json:"emitter"`
+	LogIndices    []string       `db:"log_indices" json:"log_indices"`
+	ByteBudget    int64          `db:"byte_budget" json:"byte_budget"`
+	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
+	TxHash        []byte         `db:"tx_hash" json:"tx_hash"`
+	TxIndex       int64          `db:"tx_index" json:"tx_index"`
+	BlockQuantity string         `db:"block_quantity" json:"block_quantity"`
 }
 
 type CatalogProtocolReceiptLogsRow struct {
@@ -970,15 +983,18 @@ type CatalogProtocolReceiptLogsRow struct {
 }
 
 // A nonempty pre-Byzantium root would replace status in the receipt trie.
-// Return only system logs from the exact transaction inclusion.
+// Match only requested block-wide indices. Bound the bodies sent to the
+// reader in page order, which is reversed on address pages.
 func (q *Queries) CatalogProtocolReceiptLogs(ctx context.Context, arg CatalogProtocolReceiptLogsParams) ([]CatalogProtocolReceiptLogsRow, error) {
 	rows, err := q.db.Query(ctx, catalogProtocolReceiptLogs,
+		arg.LogIndices,
+		arg.ByteBudget,
 		arg.ChainID,
 		arg.BlockNumber,
 		arg.BlockHash,
 		arg.TxHash,
 		arg.TxIndex,
-		arg.Emitter,
+		arg.BlockQuantity,
 	)
 	if err != nil {
 		return nil, err

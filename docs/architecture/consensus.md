@@ -17,16 +17,26 @@ EIP-7778/EIP-8037 gas accounting and EIP-7708 protocol logs.
 Transaction and address log reads decode EIP-7708 directly from the stored
 receipt log after checking its block and transaction identity. The exact block
 header must indicate Amsterdam. The system emitter, Transfer topic, indexed
-addresses and nonzero amount identify the protocol event. Each log page loads
-system logs from the matching successful receipt once per transaction
-inclusion in the same database snapshot. The reader matches the block-wide
-log index and verifies the emitter, ordered topics and data against the
-receipt. Missing or conflicting evidence, failed receipts, pre-Byzantium
+addresses and nonzero amount identify the protocol event.
+
+Within the page snapshot, the reader groups requested System Address log
+indices by transaction inclusion after filtering and removing the pagination
+lookahead. PostgreSQL checks the receipt's top-level transaction hash, index,
+block hash and number against that inclusion. It scans the receipt array once
+and returns only matching block-wide log indices. The reader verifies the
+emitter, ordered topics and data against each embedded log. Missing or
+conflicting evidence, failed receipts, pre-Byzantium
 roots and malformed protocol logs fail decoding. Contract events with the
 same signature retain ordinary ABI handling. Protocol logs are excluded
 from token indexing, contract ABI decoding and trace attribution. They require
 only Core ingestion, independently of Native Balance Index V2 and BAL body
 availability.
+
+Both log views charge the page byte budget for raw logs, stored decoding
+arguments and candidates, and all prefetched receipt log bodies. PostgreSQL
+withholds bodies beyond the remaining budget in page order, including
+descending address queries. A short page resumes after the last returned
+log. If the first log and its evidence cannot fit, Core reports unavailable.
 
 The shared Web address identity labels `0xfffffffffffffffffffffffffffffffffffffffe` as
 System Address in both locales while retaining the address, navigation and copying.

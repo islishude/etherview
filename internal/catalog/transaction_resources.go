@@ -15,6 +15,7 @@ import (
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -140,32 +141,58 @@ func (catalog *Postgres) TransactionLogs(
 	ctx context.Context,
 	request TransactionResourceRequest,
 ) (TransactionLogPage, error) {
-	page, err := readTransactionResourcePage(ctx, catalog, request,
-		"logs", StageCore, "list transaction logs", readTransactionLogs)
-	return TransactionLogPage(page), err
-}
-
-func readTransactionLogs(
-	ctx context.Context, tx pgx.Tx, resolution transactionResourceResolution, limit, offset int32,
-) ([]TransactionLog, error) {
+	tx, resolution, err := catalog.beginTransactionResource(ctx, request, "logs", StageCore)
+	if err != nil {
+		return TransactionLogPage{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	if resolution.limit >= math.MaxInt32 || resolution.offset > math.MaxInt32 {
+		return TransactionLogPage{}, errors.New("list transaction logs: invalid stored query value")
+	}
 	rows, err := dbgen.New(tx).CatalogTransactionLogs(ctx, dbgen.CatalogTransactionLogsParams{
 		ChainID: resolution.chainID, BlockHash: resolution.blockHash, TxHash: resolution.txHash,
-		Limit: limit, Offset: offset,
+		Limit: int32(resolution.limit + 1), Offset: int32(resolution.offset),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list transaction logs: %w", err)
+		return TransactionLogPage{}, fmt.Errorf("list transaction logs: %w", err)
 	}
 
+	more := len(rows) > resolution.limit
+	if more {
+		rows = rows[:resolution.limit]
+	}
+	projector := logProjector{remaining: catalog.options.MaxTraceDataBytes}
+	for _, row := range rows {
+		if row.Amsterdam && bytes.Equal(row.Emitter, params.SystemAddress[:]) {
+			projector.indices = append(projector.indices, hexutil.EncodeUint64(uint64(row.LogIndex)))
+		}
+	}
 	items := make([]TransactionLog, 0, len(rows))
-	var projector logProjector
 	for _, row := range rows {
 		item, err := projector.project(ctx, tx, resolution.identity, row)
+		if errors.Is(err, errLogPageFull) {
+			if len(items) == 0 {
+				return TransactionLogPage{}, StageUnavailableError{Stage: StageCore, State: StageUnavailable}
+			}
+			more = true
+			break
+		}
 		if err != nil {
-			return nil, err
+			return TransactionLogPage{}, err
 		}
 		items = append(items, item)
 	}
-	return items, nil
+	page := TransactionLogPage{Identity: resolution.identity, Items: items}
+	if more {
+		page.NextCursor, err = resolution.nextCursor("logs", resolution.offset+len(items))
+		if err != nil {
+			return TransactionLogPage{}, err
+		}
+	}
+	if err := commitRead(ctx, tx); err != nil {
+		return TransactionLogPage{}, err
+	}
+	return page, nil
 }
 
 func (catalog *Postgres) TransactionStateChanges(
@@ -367,14 +394,22 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 	})
 }
 
+var errLogPageFull = errors.New("log page byte budget exhausted")
+
 // Both log pages group logs by inclusion within a single database snapshot.
 type logProjector struct {
-	budget          *logReadBudget
+	remaining       int
+	indices         []string
+	abiBudget       *logReadBudget
 	receiptIdentity TransactionResourceIdentity
 	receiptLogs     map[uint64][]byte
 }
 
 func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, row dbgen.CatalogTransactionLogsRow) (TransactionLog, error) {
+	p.remaining -= len(row.Raw) + len(row.Arguments) + len(row.Candidates)
+	if p.remaining < 0 {
+		return TransactionLog{}, errLogPageFull
+	}
 	txHash, err := decodeFixedHex(identity.TransactionHash, 32)
 	if err != nil {
 		return TransactionLog{}, ErrCorruptData
@@ -434,7 +469,7 @@ func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity Transact
 	}
 	decoding, decodeErr := resolveTransactionLogDecodingBudget(
 		ctx, tx, identity.ChainID, blockNumber, blockHash,
-		decodeAddress, decoded.Topics, decoded.Data, row, p.budget,
+		decodeAddress, decoded.Topics, decoded.Data, row, p.abiBudget,
 	)
 	if decodeErr != nil {
 		return TransactionLog{}, fmt.Errorf("decode transaction log ABI: %w", decodeErr)

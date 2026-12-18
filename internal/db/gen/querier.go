@@ -140,7 +140,8 @@ type Querier interface {
 	CatalogLatestStage(ctx context.Context, arg CatalogLatestStageParams) (pgtype.Text, error)
 	CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNftBalanceCandidatesParams) ([]CatalogNftBalanceCandidatesRow, error)
 	// A nonempty pre-Byzantium root would replace status in the receipt trie.
-	// Return only system logs from the exact transaction inclusion.
+	// Match only requested block-wide indices. Bound the bodies sent to the
+	// reader in page order, which is reversed on address pages.
 	CatalogProtocolReceiptLogs(ctx context.Context, arg CatalogProtocolReceiptLogsParams) ([]CatalogProtocolReceiptLogsRow, error)
 	CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype.Numeric, chainID pgtype.Numeric, toBlock pgtype.Numeric) (CatalogStatsReadSnapshotRow, error)
 	CatalogTokenContract(ctx context.Context, chainID pgtype.Numeric, address []byte, maxObservedBlockNumber pgtype.Numeric) (CatalogTokenContractRow, error)

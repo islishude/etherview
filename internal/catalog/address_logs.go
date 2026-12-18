@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/islishude/etherview/internal/abicontract"
 	"github.com/islishude/etherview/internal/browsing"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -226,8 +229,8 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 		}
 	}
 	from, to := request.bounds(snapshot.BlockNumber)
-	params := dbgen.AddressLogsAllParams{ChainID: logNumeric(request.ChainID), Address: address, SnapshotNumber: logNumeric(to), FromBlock: logNumeric(from), BeforeNumber: logNumeric(cursor.BeforeNumber), BeforeTx: cursor.BeforeTx, BeforeLog: cursor.BeforeLog, PageLimit: int32(limit + 1)}
-	rows, err := addressLogRows(ctx, q, params, request)
+	selection := dbgen.AddressLogsAllParams{ChainID: logNumeric(request.ChainID), Address: address, SnapshotNumber: logNumeric(to), FromBlock: logNumeric(from), BeforeNumber: logNumeric(cursor.BeforeNumber), BeforeTx: cursor.BeforeTx, BeforeLog: cursor.BeforeLog, PageLimit: int32(limit + 1)}
+	rows, err := addressLogRows(ctx, q, selection, request)
 	if err != nil {
 		return page, fmt.Errorf("read address logs: %w", err)
 	}
@@ -235,23 +238,38 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 	if more {
 		rows = rows[:limit]
 	}
-	bytes := 0
-	projector := logProjector{budget: &logReadBudget{bytes: catalog.options.MaxTraceDataBytes, candidates: 256}}
-	for _, row := range rows {
-		detail, err := q.AddressLogDetail(ctx, dbgen.AddressLogDetailParams{ChainID: params.ChainID, BlockHash: row.BlockHash, TxHash: row.TxHash, BlockNumber: logNumeric(row.BlockNumber), LogIndex: row.LogIndex})
+	projector := logProjector{
+		remaining: catalog.options.MaxTraceDataBytes,
+		abiBudget: &logReadBudget{bytes: catalog.options.MaxTraceDataBytes, candidates: 256},
+	}
+	for i, row := range rows {
+		if projector.remaining == 0 {
+			more = true
+			break
+		}
+		detail, err := q.AddressLogDetail(ctx, dbgen.AddressLogDetailParams{ChainID: selection.ChainID, BlockHash: row.BlockHash, TxHash: row.TxHash, BlockNumber: logNumeric(row.BlockNumber), LogIndex: row.LogIndex})
 		if err != nil {
 			return page, fmt.Errorf("read address log detail: %w", err)
 		}
-		bytes += len(detail.Raw) + len(detail.Arguments) + len(detail.Candidates)
-		if bytes > catalog.options.MaxTraceDataBytes {
+		identity := TransactionResourceIdentity{ChainID: request.ChainID, BlockNumber: row.BlockNumber, BlockHash: "0x" + hex.EncodeToString(row.BlockHash), TransactionHash: "0x" + hex.EncodeToString(row.TxHash), TransactionIndex: strconv.FormatInt(row.TxIndex, 10)}
+		if detail.Amsterdam && bytes.Equal(detail.Emitter, params.SystemAddress[:]) && projector.receiptIdentity != identity {
+			// The filtered identity page is ordered by block, transaction and log.
+			projector.indices = projector.indices[:0]
+			for _, next := range rows[i:] {
+				if next.BlockNumber != row.BlockNumber || next.TxIndex != row.TxIndex {
+					break
+				}
+				projector.indices = append(projector.indices, hexutil.EncodeUint64(uint64(next.LogIndex)))
+			}
+		}
+		item, err := projector.project(ctx, tx, identity, dbgen.CatalogTransactionLogsRow(detail))
+		if errors.Is(err, errLogPageFull) {
 			if len(page.Items) == 0 {
 				return page, StageUnavailableError{Stage: StageCore, State: StageUnavailable}
 			}
 			more = true
 			break
 		}
-		identity := TransactionResourceIdentity{ChainID: request.ChainID, BlockNumber: row.BlockNumber, BlockHash: "0x" + hex.EncodeToString(row.BlockHash), TransactionHash: "0x" + hex.EncodeToString(row.TxHash), TransactionIndex: strconv.FormatInt(row.TxIndex, 10)}
-		item, err := projector.project(ctx, tx, identity, dbgen.CatalogTransactionLogsRow(detail))
 		if err != nil {
 			return page, err
 		}
