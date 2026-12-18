@@ -35,7 +35,7 @@ listener. See name resolution in [Preview Caddy gateway](#preview-caddy-gateway)
 The gateway uses loopback port 443 (`PREVIEW_HTTPS_PORT` overrides it). After
 building the application and pulling the official Caddy image,
 it prepares `.local/preview-network/` with the pinned
-[eth-genesis-generator](https://github.com/islishude/eth-genesis-generator/commit/7b71884f6faa152688e441572fa79925004d2662).
+[eth-genesis-generator v0.0.4](https://github.com/islishude/eth-genesis-generator/commit/21fc29f7acf06ca26ebad88a9566cc942087c6d5).
 `ethgen` produces the paired execution Genesis, Beacon configuration and state,
 and 64 development validator keystores in a network-disabled container. Preview
 passes the full allocation from `preview/genesis.json` and packages the output
@@ -55,8 +55,9 @@ rebuild rules below; startup performs no automatic reset or backfill.
 
 The primary service is `execution`, with persistent `execution-data` and wallet
 RPC at `https://execution.etherview.localhost`. Reth replaces the former primary
-Geth process; its database format cannot reuse `geth-data`. Bundles created
-before the generator and `minimal` preset migration fail fingerprint verification.
+Geth process; its database format cannot reuse `geth-data`. The network fingerprint
+includes the generator revision and consensus preset. Upgrading the generator
+requires a new bundle and fresh volumes.
 `make recreate-preview` requires a compatible bundle and preserves the current
 volumes.
 

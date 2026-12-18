@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const genesisRevision = "7b71884f6faa152688e441572fa79925004d2662";
+export const genesisRevision = "21fc29f7acf06ca26ebad88a9566cc942087c6d5"; // v0.0.4
 export const generatorImage = `etherview-preview-ethgen:${genesisRevision}`;
 
 export function ensureGenesisImage(env = process.env, { checkOnly = false } = {}) {
