@@ -184,39 +184,6 @@ func (executor *Executor) validate(request Request, operation Operation) error {
 	return nil
 }
 
-func replayStage(name string) (stagecontract.ID, bool) {
-	switch name {
-	case "requests":
-		return stagecontract.Requests, true
-	case "consensus":
-		return stagecontract.Consensus, true
-	case "blob":
-		return stagecontract.Blob, true
-	case "native_transfer":
-		return stagecontract.NativeTransfer, true
-	case "native_balance":
-		return stagecontract.NativeBalance, true
-	case "proxy":
-		return stagecontract.Proxy, true
-	case "abi":
-		return stagecontract.ABI, true
-	case "token":
-		return stagecontract.Token, true
-	case "holder":
-		return stagecontract.Holder, true
-	case "stats":
-		return stagecontract.Stats, true
-	case "trace":
-		return stagecontract.Trace, true
-	case "state_diff":
-		return stagecontract.StateDiff, true
-	case "userop":
-		return stagecontract.UserOperation, true
-	default:
-		return stagecontract.ID{}, false
-	}
-}
-
 func forBlockRange(ctx context.Context, from, to uint64, visit func(uint64) error) error {
 	for number := from; ; number++ {
 		if err := ctx.Err(); err != nil {

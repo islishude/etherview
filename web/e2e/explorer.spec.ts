@@ -3515,18 +3515,3 @@ async function fulfillAPIEnvelope(route: import("@playwright/test").Route, data:
     }),
   });
 }
-
-test("native transfer tabs preserve exact amounts and bilingual protocol scope", async ({
-  page,
-}) => {
-  await page.goto(`/tx/${decodedTransactionHash}?tab=native-transfers`);
-  await expect(page.getByRole("heading", { name: "Native transfers", exact: true })).toBeVisible();
-  await expect(page.getByText("9,007,199,254,740,993", { exact: true })).toBeVisible();
-  await expect(page.getByText("Indexed blocks 2–2", { exact: true })).toBeVisible();
-  await page.goto(`/address/${address}?tab=native-transfers`);
-  await expect(page.getByRole("heading", { name: "Native transfers", exact: true })).toBeVisible();
-  await expect(page.getByText("9,007,199,254,740,993", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "切换到中文" }).click();
-  await expect(page.getByRole("heading", { name: "原生币转账", exact: true })).toBeVisible();
-  await expect(page.getByText("已索引区块 2–2", { exact: true })).toBeVisible();
-});

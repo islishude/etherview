@@ -306,7 +306,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			Config:                cfg, Reader: publicReader, TransactionReader: transactionReader, AddressActivities: reader,
 			AddressEnrichment: catalogReader, AddressNames: addressNames,
 			DelegationBindings: delegationBindings, DelegationHistory: catalogReader,
-			Genesis: reader, Catalog: catalogReader, DeFi: defiReader, UserOperations: reader, NativeTransfers: writerReader, Web: webHandler,
+			Genesis: reader, Catalog: catalogReader, DeFi: defiReader, UserOperations: reader, Web: webHandler,
 			WebRoutePattern: webHandler.RoutePattern,
 			Analytics:       analyticsReader,
 			ProxyReader:     proxyReader,

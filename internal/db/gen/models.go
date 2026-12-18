@@ -2178,50 +2178,6 @@ type NativeBalanceRetirement struct {
 	Balance           pgtype.Numeric `db:"balance" json:"balance"`
 }
 
-type NativeTransfer struct {
-	ChainID          pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
-	TransactionHash  []byte         `db:"transaction_hash" json:"transaction_hash"`
-	TransactionIndex int64          `db:"transaction_index" json:"transaction_index"`
-	LogIndex         int64          `db:"log_index" json:"log_index"`
-	FromAddress      []byte         `db:"from_address" json:"from_address"`
-	ToAddress        []byte         `db:"to_address" json:"to_address"`
-	Amount           pgtype.Numeric `db:"amount" json:"amount"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
-}
-
-type NativeTransferCoverage struct {
-	ChainID pgtype.Numeric                                  `db:"chain_id" json:"chain_id"`
-	Covered pgtype.Multirange[pgtype.Range[pgtype.Numeric]] `db:"covered" json:"covered"`
-}
-
-type NativeTransfersDefault struct {
-	ChainID          pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
-	TransactionHash  []byte         `db:"transaction_hash" json:"transaction_hash"`
-	TransactionIndex int64          `db:"transaction_index" json:"transaction_index"`
-	LogIndex         int64          `db:"log_index" json:"log_index"`
-	FromAddress      []byte         `db:"from_address" json:"from_address"`
-	ToAddress        []byte         `db:"to_address" json:"to_address"`
-	Amount           pgtype.Numeric `db:"amount" json:"amount"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
-}
-
-type NativeTransfersP01000000 struct {
-	ChainID          pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
-	TransactionHash  []byte         `db:"transaction_hash" json:"transaction_hash"`
-	TransactionIndex int64          `db:"transaction_index" json:"transaction_index"`
-	LogIndex         int64          `db:"log_index" json:"log_index"`
-	FromAddress      []byte         `db:"from_address" json:"from_address"`
-	ToAddress        []byte         `db:"to_address" json:"to_address"`
-	Amount           pgtype.Numeric `db:"amount" json:"amount"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
-}
-
 type NftMetadataSourceObservation struct {
 	ChainID      pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	TokenAddress []byte             `db:"token_address" json:"token_address"`

@@ -77,8 +77,9 @@ stream. Fixture coverage remains distinct from complete live history.
 `make test-preview-metadata` also sends a real EIP-7708 ETH transfer on the
 pinned Reth Amsterdam Preview chain, authenticates its BAL against the header,
 compares indexed native balances to exact EIP-1898 reads in all/split roles,
-and checks exact transaction/address API amounts above JavaScript's safe
-integer range. This Lighthouse smoke test switches its running project to
+and checks transaction Logs for the correct protocol attribution, participants
+and exact Wei amount above JavaScript's safe integer range. This Lighthouse
+smoke test switches its running project to
 `serve --roles=all` and checks newly mined transfers again.
 
 The [historical ETH balance fixture](../../preview/docs/testing.md#historical-eth-balances)
@@ -106,9 +107,17 @@ transaction list alone cannot certify an empty balance set.
 
 The chainbundle test retains a real Geth contract-creation block whose charged
 receipt gas exceeds the header's maximum execution/state dimension. Integration
-regressions cover receipt-based fees, native-transfer publication fences, replay,
-canonical detach/reattach and scope-bound cursors. Browser tests cover exact
-slot values, optional header fields and bilingual native-transfer tabs.
+regressions cover receipt-based fees, immediate transaction and System Address
+log decoding after Core ingestion, rejection of failed receipts, mismatched
+receipt identities and divergent log content, canonical detach/reattach and
+scope-bound cursors. `TestAmsterdamReceiptLogReadBudget` counts detail rows
+returned by PostgreSQL, checks one detail query per inclusion and verifies
+that raising the requested limit preserves the complete prefix in both
+directions. The published directory fixture checks that stored ABI arguments
+and candidates count toward the same byte budget. Browser tests
+cover exact slot values, optional header fields, bilingual EIP-7708 protocol
+attribution, the wei unit and default Topic filtering when following the
+System Address link from a transaction.
 
 ## Consensus and blob archive acceptance
 
@@ -187,6 +196,9 @@ overloaded and anonymous signatures, verifies ordered projection-index reads,
 and checks that directory reads do not scan raw logs or historical decodings.
 Partition fixtures cover both derived tables and generated topics; same-hash
 reattachment must keep names withdrawn until replay publishes a new generation.
+The fixture also verifies that reattached transaction and address logs remain
+readable on a raw-only budget, that read-time decoding still works and that
+republishing restores the byte cost of stored ABI fields.
 Record index footprint and indexed insert time separately from production capacity.
 Run generation, Go/frontend lint, documentation/plan, browser, schema and
 production all/split runtime gates before closing the milestones.

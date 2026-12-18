@@ -783,11 +783,10 @@ describe("core value and address pages", () => {
     expect(
       within(addressTabs)
         .getAllByRole("link")
-        .slice(0, 7)
+        .slice(0, 6)
         .map((link) => link.textContent),
     ).toEqual([
       "Transactions",
-      "Native transfers",
       "Internal Transactions",
       "Withdrawals",
       "ERC-20 Transfers",

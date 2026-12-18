@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { I18nextProvider } from "react-i18next";
 import { expect, it, vi } from "vitest";
@@ -41,7 +41,11 @@ it.each([
   );
   expect(screen.getByRole("button", { name: label })).toBeVisible();
   expect(screen.getByText(amount)).toBeVisible();
-  await userEvent.setup().click(screen.getByText(details));
+  const user = userEvent.setup();
+  const value = screen.getByRole("row", { name: /value \(wei\)/ });
+  await user.click(within(value).getByRole("button"));
+  expect(await navigator.clipboard.readText()).toBe(amount);
+  await user.click(screen.getByText(details));
   expect(screen.getByRole("heading", { name: source })).toBeVisible();
   expect(screen.getByText(log.data)).toBeVisible();
   await i18n.changeLanguage("en");

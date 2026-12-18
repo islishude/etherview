@@ -706,55 +706,108 @@ ORDER BY priority, created_at DESC, request_digest ASC NULLS FIRST,
          job_id ASC NULLS FIRST, source_address, source_code_hash
 LIMIT sqlc.arg('limit');
 
--- name: CatalogTransactionLogs :many
-SELECT log.log_index, log.raw, decoding.status, decoding.signature,
-       decoding.source, decoding.confidence, decoding.arguments,
-       decoding.candidates, decoding.warning,
-       decoding.target_address, decoding.target_code_hash,
-       decoding.source_address, decoding.source_code_hash,
-       attribution.trace_path, attribution.execution_address,
-       (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam,
-       (native_stage.block_hash IS NOT NULL)::boolean AS native_published,
-       native.from_address AS native_from, native.to_address AS native_to,
-       COALESCE(native.amount::text, '')::text AS native_amount
-FROM logs AS log
-JOIN blocks b ON b.chain_id=log.chain_id AND b.number=log.block_number AND b.hash=log.block_hash
-LEFT JOIN published_block_stage_results native_stage
-  ON native_stage.chain_id=log.chain_id AND native_stage.block_number=log.block_number
- AND native_stage.block_hash=log.block_hash AND native_stage.stage='native_transfer'
- AND native_stage.stage_version=1 AND native_stage.state='complete'
- AND EXISTS (SELECT 1 FROM canonical_blocks c WHERE c.chain_id=log.chain_id
-             AND c.number=log.block_number AND c.block_hash=log.block_hash)
-LEFT JOIN native_transfers native
-  ON native.chain_id=log.chain_id AND native.block_number=log.block_number
- AND native.block_hash=log.block_hash AND native.transaction_hash=log.tx_hash
- AND native.log_index=log.log_index AND native.canonical
-LEFT JOIN abi_decodings AS decoding
-  ON decoding.chain_id = log.chain_id
- AND decoding.block_hash = log.block_hash
- AND decoding.transaction_hash = log.tx_hash
- AND decoding.object_kind = 'log'
- AND decoding.object_index = log.log_index::text
- AND decoding.canonical
-LEFT JOIN trace_log_attributions AS attribution
-  ON attribution.chain_id = log.chain_id
- AND attribution.block_number = log.block_number
- AND attribution.block_hash = log.block_hash
- AND attribution.transaction_hash = log.tx_hash
- AND attribution.log_index = log.log_index
- AND attribution.canonical
- AND EXISTS (
-     SELECT 1
-     FROM published_block_stage_results AS published
-     WHERE published.chain_id = attribution.chain_id
-       AND published.block_hash = attribution.block_hash
-       AND published.stage = 'trace'
-       AND published.stage_version = 4
-       AND published.state = 'complete'
- )
-WHERE log.chain_id = sqlc.arg('chain_id')::numeric AND log.block_hash = sqlc.arg('block_hash') AND log.tx_hash = sqlc.arg('tx_hash')
-ORDER BY log.log_index
+-- name: CatalogTransactionLogIndices :many
+-- Include the lookahead identity without fetching any log body.
+SELECT log_index
+FROM logs
+WHERE chain_id = sqlc.arg(chain_id)::numeric
+  AND block_number = sqlc.arg(block_number)::numeric
+  AND block_hash = sqlc.arg(block_hash)::bytea
+  AND tx_hash = sqlc.arg(tx_hash)::bytea
+ORDER BY log_index
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
+
+-- name: CatalogTransactionLogs :many
+-- Both views supply the ordered, filtered indices of one inclusion.
+WITH details AS MATERIALIZED (
+    SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
+           decoding.source, decoding.confidence, decoding.arguments,
+           decoding.candidates, decoding.warning,
+           decoding.target_address, decoding.target_code_hash,
+           decoding.source_address, decoding.source_code_hash,
+           attribution.trace_path, attribution.execution_address,
+           (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam
+    FROM logs AS log
+    JOIN blocks b ON b.chain_id=log.chain_id AND b.number=log.block_number AND b.hash=log.block_hash
+    LEFT JOIN abi_decodings AS decoding
+      ON decoding.chain_id = log.chain_id
+     AND decoding.block_number = log.block_number
+     AND decoding.block_hash = log.block_hash
+     AND decoding.transaction_hash = log.tx_hash
+     AND decoding.object_kind = 'log'
+     AND decoding.object_index = log.log_index::text
+     AND decoding.canonical
+     AND EXISTS (
+         SELECT 1 FROM published_block_stage_results p
+         WHERE p.chain_id=log.chain_id AND p.block_number=log.block_number
+           AND p.block_hash=log.block_hash AND p.stage='abi'
+           AND p.stage_version=5 AND p.state='complete'
+     )
+    LEFT JOIN trace_log_attributions AS attribution
+      ON attribution.chain_id = log.chain_id
+     AND attribution.block_number = log.block_number
+     AND attribution.block_hash = log.block_hash
+     AND attribution.transaction_hash = log.tx_hash
+     AND attribution.log_index = log.log_index
+     AND attribution.canonical
+     AND EXISTS (
+         SELECT 1
+         FROM published_block_stage_results AS published
+         WHERE published.chain_id = attribution.chain_id
+           AND published.block_hash = attribution.block_hash
+           AND published.stage = 'trace'
+           AND published.stage_version = 4
+           AND published.state = 'complete'
+     )
+    WHERE log.chain_id = sqlc.arg(chain_id)::numeric
+      AND log.block_number = sqlc.arg(block_number)::numeric
+      AND log.block_hash = sqlc.arg(block_hash)::bytea
+      AND log.tx_hash = sqlc.arg(tx_hash)::bytea
+      AND log.log_index = ANY(sqlc.arg(log_indices)::bigint[])
+), protocol AS (
+    SELECT '0x' || to_hex(log_index) AS wire_index
+    FROM details
+    WHERE amsterdam AND emitter = sqlc.arg(system_address)::bytea
+), matched AS MATERIALIZED (
+    -- A nonempty pre-Byzantium root replaces status in the receipt trie.
+    -- Missing and duplicate matches both leave the log without evidence.
+    SELECT entry.value->>'logIndex' AS wire_index, any_value(entry.value)::jsonb AS receipt_log
+    FROM receipts AS r
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
+    ) AS entry(value)
+    WHERE r.chain_id = sqlc.arg(chain_id)::numeric
+      AND r.block_number = sqlc.arg(block_number)::numeric
+      AND r.block_hash = sqlc.arg(block_hash)::bytea
+      AND r.tx_hash = sqlc.arg(tx_hash)::bytea
+      AND r.tx_index = sqlc.arg(tx_index)::bigint
+      AND r.raw->>'status' = '0x1'
+      AND COALESCE(r.raw->>'root', '0x') = '0x'
+      AND lower(r.raw->>'transactionHash') = '0x' || encode(r.tx_hash, 'hex')
+      AND lower(r.raw->>'blockHash') = '0x' || encode(r.block_hash, 'hex')
+      AND r.raw->>'transactionIndex' = '0x' || to_hex(r.tx_index)
+      AND r.raw->>'blockNumber' = sqlc.arg(block_quantity)::text
+      AND EXISTS (SELECT 1 FROM protocol)
+      AND entry.value->>'logIndex' IN (SELECT wire_index FROM protocol)
+    GROUP BY entry.value->>'logIndex'
+    HAVING count(*) = 1
+), costed AS (
+    SELECT d.*, m.receipt_log,
+           sum(octet_length(d.raw::text)::bigint
+               + coalesce(octet_length(d.arguments::text), 0)
+               + coalesce(octet_length(d.candidates::text), 0)
+               + coalesce(octet_length(m.receipt_log::text), 0))
+           OVER (ORDER BY array_position(sqlc.arg(log_indices)::bigint[], d.log_index)) AS page_bytes
+    FROM details d
+    LEFT JOIN matched m ON m.wire_index = '0x' || to_hex(d.log_index)
+)
+SELECT log_index, raw, emitter, status, signature, source, confidence, arguments,
+       candidates, warning, target_address, target_code_hash, source_address,
+       source_code_hash, trace_path, execution_address, amsterdam, receipt_log,
+       page_bytes::bigint AS page_bytes
+FROM costed
+WHERE page_bytes <= sqlc.arg(byte_budget)::bigint
+ORDER BY array_position(sqlc.arg(log_indices)::bigint[], log_index);
 
 -- name: CatalogTransactionResourceIdentity :one
 SELECT

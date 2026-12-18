@@ -2446,27 +2446,6 @@ export type UserOperationResponse = {
     meta: Meta;
 };
 
-export type NativeTransfer = {
-    block_number: Quantity;
-    block_hash: Hash;
-    transaction_hash: Hash;
-    transaction_index: Quantity;
-    log_index: Quantity;
-    from: Address;
-    to: Address;
-    amount: Quantity;
-    timestamp: string;
-};
-
-export type NativeTransferListResponse = {
-    data: Array<NativeTransfer>;
-    meta: Meta;
-    /**
-     * False when the indexed snapshot or transaction predates Amsterdam. True responses require complete protocol-log coverage in the requested range.
-     */
-    applicable: boolean;
-};
-
 export type UserOperationListResponse = {
     data: Array<UserOperationSummary>;
     meta: Meta;
@@ -4210,66 +4189,6 @@ export type GetTransactionTraceResponses = {
 };
 
 export type GetTransactionTraceResponse = GetTransactionTraceResponses[keyof GetTransactionTraceResponses];
-
-export type ListTransactionNativeTransfersData = {
-    body?: never;
-    path: {
-        hash: Hash;
-    };
-    query?: {
-        cursor?: OpaqueCursor;
-        limit?: number;
-    };
-    url: '/transactions/{hash}/native-transfers';
-};
-
-export type ListTransactionNativeTransfersErrors = {
-    /**
-     * Machine-readable error.
-     */
-    default: ErrorResponse;
-};
-
-export type ListTransactionNativeTransfersError = ListTransactionNativeTransfersErrors[keyof ListTransactionNativeTransfersErrors];
-
-export type ListTransactionNativeTransfersResponses = {
-    /**
-     * Canonical EIP-7708 ETH transfers, newest first. Protocol-log coverage only; pre-Amsterdam history is not applicable.
-     */
-    200: NativeTransferListResponse;
-};
-
-export type ListTransactionNativeTransfersResponse = ListTransactionNativeTransfersResponses[keyof ListTransactionNativeTransfersResponses];
-
-export type ListAddressNativeTransfersData = {
-    body?: never;
-    path: {
-        address: Address;
-    };
-    query?: {
-        cursor?: OpaqueCursor;
-        limit?: number;
-    };
-    url: '/addresses/{address}/native-transfers';
-};
-
-export type ListAddressNativeTransfersErrors = {
-    /**
-     * Machine-readable error.
-     */
-    default: ErrorResponse;
-};
-
-export type ListAddressNativeTransfersError = ListAddressNativeTransfersErrors[keyof ListAddressNativeTransfersErrors];
-
-export type ListAddressNativeTransfersResponses = {
-    /**
-     * Canonical EIP-7708 ETH transfers, newest first. Protocol-log coverage only; pre-Amsterdam history is not applicable.
-     */
-    200: NativeTransferListResponse;
-};
-
-export type ListAddressNativeTransfersResponse = ListAddressNativeTransfersResponses[keyof ListAddressNativeTransfersResponses];
 
 export type ListTransactionUserOperationsData = {
     body?: never;

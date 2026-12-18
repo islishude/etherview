@@ -68,7 +68,7 @@ func TestEnrichRoleRequiresRPC(t *testing.T) {
 
 func TestEnrichmentDispatcherAlwaysSchedulesABIStage(t *testing.T) {
 	t.Parallel()
-	if got, want := enrichmentDispatchStages(config.FeatureConfig{}), []enrich.StageID{enrich.ProxyStage, enrich.ABIStage, enrich.TokenStage, enrich.HolderStage, enrich.StatsStage, enrich.NativeTransferStage, enrich.NativeBalanceStage}; !slices.Equal(got, want) {
+	if got, want := enrichmentDispatchStages(config.FeatureConfig{}), []enrich.StageID{enrich.ProxyStage, enrich.ABIStage, enrich.TokenStage, enrich.HolderStage, enrich.StatsStage, enrich.NativeBalanceStage}; !slices.Equal(got, want) {
 		t.Fatalf("core enrichment stages=%v want=%v", got, want)
 	}
 	got := enrichmentDispatchStages(config.FeatureConfig{Trace: true, StateDiff: true, UserOperations: true})

@@ -324,7 +324,7 @@ func (r *PostgresReader) prepareUserOperationCursor(
 		return userOperationCursor{}, publicquery.ErrInvalidCursor
 	}
 	chain := r.chainNumeric
-	valid, err := dbgen.New(tx).NativeTransferValidateSnapshot(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), snapshotHash[:])
+	valid, err := dbgen.New(tx).StateIsCanonical(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), snapshotHash[:])
 	if err != nil {
 		return userOperationCursor{}, err
 	}

@@ -13,6 +13,7 @@ import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 import { QueryNotice } from "@/components/QueryNotice";
 import { formatInteger, formatRelativeTimestamp, shorten } from "@/components/format";
 import { CursorPagination } from "./pages";
+import { isSystemAddress } from "@/ens/AddressIdentity";
 import { TransactionLogCard } from "@/components/TransactionLogCard";
 import { AddressLogFilters } from "./AddressLogFilters";
 import {
@@ -52,7 +53,8 @@ function AddressLogsContent({
   const locale = i18n.resolvedLanguage ?? "en";
   const search = useSearch({ from: "/address/$address" });
   const navigate = useNavigate();
-  const [draft, setDraft] = useState(initialDraft ?? logDraft(search));
+  const defaultMode = isSystemAddress(address) ? "topic" : "name";
+  const [draft, setDraft] = useState(() => initialDraft ?? logDraft(search, defaultMode));
   const mode = draft.mode;
   const [from, setFrom] = useState(search.from_block ?? "");
   const [to, setTo] = useState(search.to_block ?? "");
@@ -186,7 +188,7 @@ function AddressLogsContent({
                 variant="outline"
                 type="button"
                 onClick={() => {
-                  setDraft(logDraft({}));
+                  setDraft(logDraft({}, defaultMode));
                   setFrom("");
                   setTo("");
                   setError("");

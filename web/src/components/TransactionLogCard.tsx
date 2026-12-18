@@ -48,6 +48,7 @@ export function TransactionLogCard({
     setTopicModes((current) => ({ ...current, [String(index)]: mode }));
   };
 
+  const title = log.decoding.protocol === "eip7708" ? t("detail.protocolETHTransfer") : signature;
   const [expanded, setExpanded] = useState(false);
   return (
     <article className={`transaction-log${compact ? " transaction-log-compact" : ""}`}>
@@ -62,15 +63,13 @@ export function TransactionLogCard({
               onClick={() => setExpanded(!expanded)}
             >
               <UIIcon icon={ChevronRight} size={16} />
-              <strong>{signature}</strong>
+              <strong>{title}</strong>
               <Badge variant="status" className="event-status">
                 {t(logDecodingKey(log.decoding.status))}
               </Badge>
             </Button>
           ) : (
-            <strong>
-              {log.decoding.protocol === "eip7708" ? t("detail.protocolETHTransfer") : signature}
-            </strong>
+            <strong>{title}</strong>
           )}
           {!compact && !decoded && (
             <small className="transaction-log-status">
@@ -97,7 +96,7 @@ export function TransactionLogCard({
           </div>
 
           {log.decoding.arguments.length > 0 && (
-            <TransactionLogArgumentsTable arguments={log.decoding.arguments} />
+            <TransactionLogArgumentsTable decoding={log.decoding} />
           )}
 
           {log.decoding.warning && (
@@ -127,13 +126,16 @@ export function TransactionLogCard({
   );
 }
 
-function TransactionLogArgumentsTable({
-  arguments: values,
-}: {
-  arguments: TransactionLog["decoding"]["arguments"];
-}) {
+function TransactionLogArgumentsTable({ decoding }: { decoding: TransactionLog["decoding"] }) {
   const { t } = useTranslation();
-  const rows = values.flatMap((argument, index) => flattenLogArgument(argument, index));
+  const rows = decoding.arguments.flatMap((argument, index) =>
+    flattenLogArgument(
+      decoding.protocol === "eip7708" && argument.name === "value"
+        ? { ...argument, name: "value (wei)" }
+        : argument,
+      index,
+    ),
+  );
 
   return (
     <div className="transaction-log-arguments-scroll" tabIndex={0}>

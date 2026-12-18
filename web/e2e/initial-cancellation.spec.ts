@@ -36,16 +36,16 @@ for (const language of ["en", "zh"] as const) {
       const address = `0x${"1".repeat(40)}`;
       let reads = 0;
       const release = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/addresses/${address}/native-transfers?*`, async (route) => {
+      await page.route(`**/api/v1/addresses/${address}/internal-transactions?*`, async (route) => {
         reads++;
         if (reads === 1) await release.promise;
         await route.continue().catch(() => {});
       });
       try {
-        await page.goto(`/address/${address}?tab=native-transfers`);
+        await page.goto(`/address/${address}?tab=internal-transactions`);
         await expect.poll(() => reads).toBe(1);
         const panel = page.getByRole("region", {
-          name: language === "en" ? "Native transfers" : "原生币转账",
+          name: language === "en" ? "Internal Transactions" : "内部交易",
           exact: true,
         });
         await expect(panel.locator(".query-loading-spinner")).toBeVisible();

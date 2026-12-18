@@ -324,7 +324,7 @@ func enrichmentDispatchStages(features config.FeatureConfig) []stagecontract.ID 
 		stages = append(stages, stagecontract.Trace)
 	}
 	stages = append(stages, stagecontract.Proxy, stagecontract.ABI, stagecontract.Token,
-		stagecontract.Holder, stagecontract.Stats, stagecontract.NativeTransfer, stagecontract.NativeBalance)
+		stagecontract.Holder, stagecontract.Stats, stagecontract.NativeBalance)
 	if features.UserOperations {
 		stages = append(stages, stagecontract.UserOperation)
 	}

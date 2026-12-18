@@ -137,7 +137,6 @@ const transactionRoute = createRoute({
         "blob",
         "authorizations",
         "user-operations",
-        "native-transfers",
         "internal-transactions",
         "token-transfers",
         "logs",
@@ -175,7 +174,14 @@ const addressRoute = createRoute({
   } => {
     const tab = typeof search.tab === "string" ? search.tab : "transactions";
     if (tab === "logs") {
-      const log_mode = search.log_mode === "topic" ? "topic" : "name";
+      const log_mode =
+        search.log_mode === "topic"
+          ? "topic"
+          : search.log_mode === "name" ||
+              search.event_id !== undefined ||
+              typeof search.event_signature === "string"
+            ? "name"
+            : undefined;
       return {
         tab,
         log_mode,
@@ -215,7 +221,6 @@ const addressRoute = createRoute({
       };
     }
     return [
-      "native-transfers",
       "internal-transactions",
       "withdrawals",
       "erc20-transfers",

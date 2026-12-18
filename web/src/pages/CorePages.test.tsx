@@ -1244,52 +1244,6 @@ describe("transaction navigation and calldata", () => {
   });
 });
 
-it.each([true, false])(
-  "shows independent native transfer coverage (applicable=%s)",
-  async (applicable) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = requestURL(input);
-        if (url.pathname === "/api/v1/config") return configResponse();
-        if (url.pathname === `/api/v1/addresses/${address}/native-transfers`) {
-          return Response.json({
-            applicable,
-            data: applicable
-              ? [
-                  {
-                    block_number: "12",
-                    block_hash: canonicalHash,
-                    transaction_hash: transactionHash,
-                    transaction_index: "0",
-                    log_index: "0",
-                    from: address,
-                    to: `0x${"55".repeat(20)}`,
-                    amount: "9007199254740993",
-                    timestamp: "2026-01-01T00:00:00Z",
-                  },
-                ]
-              : [],
-            meta: { request_id: "native", chain_id: "1", coverage_start: "12", coverage_end: "12" },
-          });
-        }
-        if (url.pathname === `/api/v1/addresses/${address}`)
-          return envelope({ address, balance: "0", nonce: "0", type: "eoa" });
-        return envelope([]);
-      }),
-    );
-    renderExplorer(`/address/${address}?tab=native-transfers`);
-    expect(await screen.findByRole("heading", { name: "Native transfers" })).toBeVisible();
-    if (applicable)
-      expect(await screen.findByText("9,007,199,254,740,993", { exact: true })).toBeVisible();
-    else expect(await screen.findByText("Not applicable before Amsterdam.")).toBeVisible();
-    await act(async () => {
-      await i18n.changeLanguage("zh");
-    });
-    expect(screen.getByRole("heading", { name: "原生币转账" })).toBeVisible();
-  },
-);
-
 function block(number: string, hash: string, canonical = true) {
   return {
     hash,

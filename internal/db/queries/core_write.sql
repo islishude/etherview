@@ -246,8 +246,6 @@ WITH input AS (
  UPDATE native_balance_observations AS target SET canonical=sqlc.arg(canonical) FROM input WHERE target.chain_id=sqlc.arg(chain_id)::numeric AND target.block_hash=input.hash
 ), invalidate_bal_acquisitions AS (
  DELETE FROM bal_acquisitions AS target USING input WHERE target.chain_id=sqlc.arg(chain_id)::numeric AND target.block_hash=input.hash AND NOT sqlc.arg(canonical)::boolean
-), update_native_transfers AS (
- UPDATE native_transfers AS target SET canonical=sqlc.arg(canonical) FROM input WHERE target.chain_id=sqlc.arg(chain_id)::numeric AND target.block_hash=input.hash
 ), update_user_operations AS (
     UPDATE erc4337_user_operations AS target SET canonical = sqlc.arg('canonical')
     FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash

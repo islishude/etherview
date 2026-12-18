@@ -7,7 +7,6 @@ for (const tab of [
   "internal-transactions",
   "erc20-transfers",
   "nft-transfers",
-  "native-transfers",
   "assets",
   "assets-nfts",
   "user-operations",

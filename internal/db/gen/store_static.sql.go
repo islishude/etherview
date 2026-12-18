@@ -158,8 +158,6 @@ WITH removed_request_items AS (
  DELETE FROM bal_acquisitions WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3::bytea
 ), delete_native_balance_publications AS (
  DELETE FROM native_balance_publications WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3::bytea
-), delete_native_transfers AS (
- DELETE FROM native_transfers WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3::bytea
 ), delete_user_operations AS (
     DELETE FROM erc4337_user_operations WHERE chain_id = $1::numeric AND block_number = $2::numeric AND block_hash = $3::bytea
 ), delete_user_operation_coverage AS (

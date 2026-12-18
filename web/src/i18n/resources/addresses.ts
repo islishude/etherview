@@ -10,7 +10,7 @@ export const addressesResources = {
       invalidValue: "Enter a valid value for each field within the ABI size limits.",
       definitionUnavailable:
         "This historical event definition is unavailable. Filters have been retained.",
-      subtitle: "Explore contract activity by event, topic and block range.",
+      subtitle: "Filter logs by event, topic and block range.",
       fromBlock: "From block",
       toBlock: "To block",
       snapshot: "Snapshot height",
@@ -126,7 +126,7 @@ export const addressesResources = {
       rawValue: "原始值",
       invalidValue: "请按字段类型填写有效值，并遵守 ABI 大小限制。",
       definitionUnavailable: "此历史事件定义暂不可用，已保留筛选条件。",
-      subtitle: "按事件、Topic 与区块区间浏览合约活动。",
+      subtitle: "按事件、Topic 和区块区间筛选日志。",
       fromBlock: "起始区块",
       toBlock: "结束区块",
       snapshot: "快照高度",

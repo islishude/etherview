@@ -845,8 +845,6 @@ func boundedJobStage(value string) string {
 		return "requests"
 	case "native_balance", "native_balance@2":
 		return "native_balance"
-	case "native_transfer", "native_transfer@1":
-		return "native_transfer"
 	case "userop", "userop@1":
 		return "userop"
 	case "nft-metadata", "verification":

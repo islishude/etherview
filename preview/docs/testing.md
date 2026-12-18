@@ -57,7 +57,7 @@ bind-owner mapping.
 
 `make test-preview-metadata` now uses the real PoS Preview network and locally
 signed transactions. It preserves the offline Kubo, two-version NFT metadata,
-restart, Amsterdam header and exact native-transfer acceptance in split and
+restart, Amsterdam header and exact EIP-7708 log decoding in split and
 all-role layouts. Every test owns its generated network bundle, Compose project,
 volumes and ephemeral loopback ports; it never overwrites the daily Preview.
 
