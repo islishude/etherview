@@ -272,7 +272,7 @@ func (repository *PostgresRepository) CompleteDerived(
 	identity DerivedTraceIdentity,
 	prepared PreparedDerivedMatch,
 ) (string, error) {
-	if repository == nil || repository.db == nil || !validUUID(identity.CompilationID) ||
+	if !validUUID(identity.CompilationID) ||
 		identity.BlockNumber == 0 || len(identity.BlockHash) != 32 ||
 		len(identity.Transaction) != 32 || identity.TracePath == "" || len(identity.TracePath) > 2048 ||
 		!prepared.valid() {

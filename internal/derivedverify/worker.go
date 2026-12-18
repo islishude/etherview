@@ -388,9 +388,6 @@ func (worker *Worker) listTraces(ctx context.Context, lease scanLease) ([]traceC
 		if err := queryValue3.Scan(lease.CursorBlockNumber); err != nil {
 			return nil, err
 		}
-		if worker.options.MaxTraces < -2147483648 || worker.options.MaxTraces > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(worker.db).DerivedVerifyListHistoricalTraces(ctx, dbgen.DerivedVerifyListHistoricalTracesParams{CompilationID: queryValue0, ChainID: queryValue1, FromAddress: lease.CreatorAddress, CodeHash: lease.CreatorCodeHash, MinBlockNumber: queryValue2, MaxBlockNumber: validTo, CursorBlockNumber: queryValue3, CursorTransactionHash: lease.CursorTransactionHash, CursorTracePath: lease.CursorTracePath, Limit: int32(worker.options.MaxTraces)})
 	}()
 	if err != nil {

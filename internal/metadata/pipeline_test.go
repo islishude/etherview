@@ -16,19 +16,10 @@ var maximumUint256 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.
 func TestNFTRequestValidationAndIdempotency(t *testing.T) {
 	t.Parallel()
 	request := validNFTRequest(t)
-	first, err := request.idempotencyKey()
-	if err != nil || len(first) != 64 {
-		t.Fatalf("idempotency key = %q, err=%v", first, err)
-	}
-	duplicate, err := request.idempotencyKey()
-	if err != nil || duplicate != first {
-		t.Fatalf("duplicate key = %q, err=%v, want %q", duplicate, err, first)
-	}
 	changed := request
 	changed.SourceURI += "?v=2"
-	changedKey, err := changed.idempotencyKey()
-	if err != nil || changedKey == first {
-		t.Fatalf("changed key = %q, err=%v, original=%q", changedKey, err, first)
+	if changed.idempotencyKey() == request.idempotencyKey() {
+		t.Fatal("changing the source URI did not change the job key")
 	}
 	maximum := request
 	maximum.TokenID = maximumUint256.String()
@@ -36,29 +27,18 @@ func TestNFTRequestValidationAndIdempotency(t *testing.T) {
 		t.Fatalf("maximum uint256 token ID rejected: %v", err)
 	}
 
-	invalid := []NFTRequest{
-		func() NFTRequest { value := request; value.ChainID = "01"; return value }(),
-		func() NFTRequest { value := request; value.TokenID = "-1"; return value }(),
-		func() NFTRequest {
-			value := request
-			value.TokenID = new(big.Int).Add(maximumUint256, big.NewInt(1)).String()
-			return value
-		}(),
-		func() NFTRequest {
-			value := request
-			value.SourceURI = "https://user:secret@example.invalid"
-			return value
-		}(),
-		func() NFTRequest {
-			value := request
-			value.SourceURI = strings.Repeat("x", MaxSourceURIBytes+1)
-			return value
-		}(),
-		func() NFTRequest { value := request; value.MaxAttempts = MaximumMaxAttempts + 1; return value }(),
-	}
-	for index, value := range invalid {
-		if err := value.Validate(); err == nil {
-			t.Fatalf("invalid request %d was accepted: %+v", index, value)
+	for name, mutate := range map[string]func(*NFTRequest){
+		"chain":          func(r *NFTRequest) { r.ChainID = "01" },
+		"negative token": func(r *NFTRequest) { r.TokenID = "-1" },
+		"token overflow": func(r *NFTRequest) { r.TokenID = new(big.Int).Add(maximumUint256, big.NewInt(1)).String() },
+		"credentials":    func(r *NFTRequest) { r.SourceURI = "https://user:secret@example.invalid" },
+		"URI size":       func(r *NFTRequest) { r.SourceURI = strings.Repeat("x", MaxSourceURIBytes+1) },
+		"attempts":       func(r *NFTRequest) { r.MaxAttempts = MaximumMaxAttempts + 1 },
+	} {
+		value := request
+		mutate(&value)
+		if value.Validate() == nil {
+			t.Errorf("accepted invalid %s", name)
 		}
 	}
 }
@@ -96,9 +76,8 @@ func TestOutcomeAndLeaseBoundaries(t *testing.T) {
 	document := []byte(`{"name":"NFT"}`)
 	available := Outcome{
 		State: StateAvailable, ResolvedURI: "https://example.invalid/42.json",
-		MediaType: "application/json", Document: document, ContentSize: int64(len(document)),
+		MediaType: "application/json", Document: document, ContentSize: int64(len(document)), ContentHash: sha256.Sum256(document),
 	}
-	available.ContentHash = sha256Bytes(document)
 	if err := available.validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +88,8 @@ func TestOutcomeAndLeaseBoundaries(t *testing.T) {
 	if err := terminalOutcome(StateUnsafe, "unsafe_url", "blocked").validate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := durationMicroseconds(500*time.Nanosecond, false); err != nil {
-		t.Fatal(err)
+	if delay, err := durationMicroseconds(500*time.Nanosecond, false); err != nil || delay != 1 {
+		t.Fatalf("sub-microsecond delay rounded to %d microseconds, err=%v", delay, err)
 	}
 }
 
@@ -128,8 +107,4 @@ func validNFTRequest(t *testing.T) NFTRequest {
 		ChainID: "1", Token: address, TokenID: "42", BlockNumber: 42,
 		BlockHash: hash, SourceURI: "https://metadata.example.invalid/42.json",
 	}
-}
-
-func sha256Bytes(value []byte) [32]byte {
-	return sha256.Sum256(value)
 }

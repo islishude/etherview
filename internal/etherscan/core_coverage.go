@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 
@@ -39,59 +40,27 @@ func (b *PostgresBackend) requireCanonicalCoreRange(
 	if err != nil {
 		return "", err
 	}
-	var endArgument *string
+	var upper pgtype.Numeric
 	if end != nil {
-		endNumber, parseErr := storedUint256(*end, "core range end")
-		if parseErr != nil {
-			return "", parseErr
+		endNumber, err := storedUint256(*end, "core range end")
+		if err != nil {
+			return "", err
 		}
 		if endNumber.Cmp(startNumber) < 0 {
 			return "", errors.New("canonical core range end precedes its start")
 		}
-		endArgument = new(*end)
+		upper = pgtype.Numeric{Int: endNumber, Valid: true}
 	}
 
-	var tip string
-	var configuredStart, coveredStart, coveredEnd pgtype.Text
-	err = func() error {
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(start); err != nil {
-			return err
-		}
-		var queryValue2 pgtype.Numeric
-		if endArgument != nil {
-			if err := queryValue2.Scan(*endArgument); err != nil {
-				return err
-			}
-		}
-		queryRow, err := dbgen.New(queryer).EtherscanCanonicalCoreRange(ctx, dbaccess.NumericFromUint64(b.chainID), queryValue1, queryValue2)
-		if err != nil {
-			return err
-		}
-		tip = queryRow.RequestedNumber
-		resultValue1, err := dbaccess.NumericText(queryRow.ConfiguredStart)
-		if err != nil {
-			return err
-		}
-		configuredStart = resultValue1
-		resultValue3, err := dbaccess.NumericText(queryRow.RangeStart)
-		if err != nil {
-			return err
-		}
-		coveredStart = resultValue3
-		resultValue5, err := dbaccess.NumericText(queryRow.RangeEnd)
-		if err != nil {
-			return err
-		}
-		coveredEnd = resultValue5
-		return nil
-	}()
+	lower := pgtype.Numeric{Int: startNumber, Valid: true}
+	row, err := dbgen.New(queryer).EtherscanCanonicalCoreRange(ctx, dbaccess.NumericFromUint64(b.chainID), lower, upper)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrCoreUnavailable
 	}
 	if err != nil {
 		return "", fmt.Errorf("check canonical core range: %w", err)
 	}
+	tip := row.RequestedNumber
 	tipNumber, err := storedUint256(tip, "canonical tip")
 	if err != nil {
 		return "", err
@@ -100,27 +69,21 @@ func (b *PostgresBackend) requireCanonicalCoreRange(
 		return tip, ErrNotFound
 	}
 	requestedEnd := tipNumber
-	if end != nil {
-		requestedEnd, err = storedUint256(*end, "core range end")
-		if err != nil {
-			return "", err
-		}
-		if requestedEnd.Cmp(tipNumber) > 0 {
-			requestedEnd = tipNumber
-		}
+	if upper.Valid && upper.Int.Cmp(tipNumber) < 0 {
+		requestedEnd = upper.Int
 	}
-	if !configuredStart.Valid || !coveredStart.Valid || !coveredEnd.Valid {
+	if !row.ConfiguredStart.Valid || !row.RangeStart.Valid || !row.RangeEnd.Valid {
 		return "", ErrCoreUnavailable
 	}
-	configured, err := storedUint256(configuredStart.String, "configured index start")
+	configured, err := storedCoverageHeight(row.ConfiguredStart, "configured index start")
 	if err != nil {
 		return "", err
 	}
-	rangeStart, err := storedUint256(coveredStart.String, "core coverage start")
+	rangeStart, err := storedCoverageHeight(row.RangeStart, "core coverage start")
 	if err != nil {
 		return "", err
 	}
-	rangeEnd, err := storedUint256(coveredEnd.String, "core coverage end")
+	rangeEnd, err := storedCoverageHeight(row.RangeEnd, "core coverage end")
 	if err != nil {
 		return "", err
 	}
@@ -132,4 +95,12 @@ func (b *PostgresBackend) requireCanonicalCoreRange(
 		return "", ErrCoreUnavailable
 	}
 	return tip, nil
+}
+
+func storedCoverageHeight(value pgtype.Numeric, name string) (*big.Int, error) {
+	text, err := dbaccess.NumericText(value)
+	if err != nil {
+		return nil, fmt.Errorf("check canonical core range: %w", err)
+	}
+	return storedUint256(text.String, name)
 }

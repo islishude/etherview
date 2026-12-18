@@ -91,10 +91,7 @@ func (request NFTRequest) resourceKey() string {
 	return strings.ToLower(request.Token.Hex()) + ":" + request.TokenID
 }
 
-func (request NFTRequest) idempotencyKey() (string, error) {
-	if err := request.Validate(); err != nil {
-		return "", err
-	}
+func (request NFTRequest) idempotencyKey() string {
 	digest := sha256.Sum256([]byte(strings.Join([]string{
 		request.ChainID,
 		request.resourceKey(),
@@ -102,7 +99,7 @@ func (request NFTRequest) idempotencyKey() (string, error) {
 		strings.ToLower(request.BlockHash.Hex()),
 		request.SourceURI,
 	}, "\x00")))
-	return hex.EncodeToString(digest[:]), nil
+	return hex.EncodeToString(digest[:])
 }
 
 type EnqueueResult struct {

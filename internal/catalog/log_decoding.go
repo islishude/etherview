@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 
@@ -133,71 +132,43 @@ func loadLogABICandidatesForCodeHash(
 		ChainID: chainID, Address: address, BlockNumber: blockNumber,
 		BlockHash: common.BytesToHash(blockHash),
 	}
-	if codeHash != nil {
-		identity.CodeHash = *codeHash
-	}
 	var expectedCodeHash []byte
 	if codeHash != nil {
+		identity.CodeHash = *codeHash
 		expectedCodeHash = codeHash[:]
 	}
-	rows, err := func() ([]dbgen.CatalogTransactionLogABICandidatesRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return nil, err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(fmt.Sprint(blockNumber)); err != nil {
-			return nil, err
-		}
-		if maxReadTimeLogABICandidates+1 < -2147483648 || maxReadTimeLogABICandidates+1 > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).CatalogTransactionLogABICandidates(ctx, dbgen.CatalogTransactionLogABICandidatesParams{ChainID: queryValue0, Address: address[:], MaxBlockNumber: queryValue1, Limit: int32(maxReadTimeLogABICandidates + 1), CodeHash: expectedCodeHash})
-	}()
+	var chain pgtype.Numeric
+	if err := chain.Scan(chainID); err != nil {
+		return identity, nil, fmt.Errorf("load log ABI candidates: %w", err)
+	}
+	rows, err := dbgen.New(tx).CatalogTransactionLogABICandidates(ctx, dbgen.CatalogTransactionLogABICandidatesParams{
+		ChainID: chain, Address: address[:], MaxBlockNumber: dbaccess.NumericFromUint64(blockNumber),
+		Limit: maxReadTimeLogABICandidates + 1, CodeHash: expectedCodeHash,
+	})
 	if err != nil {
 		return identity, nil, fmt.Errorf("load log ABI candidates: %w", err)
 	}
 
 	var candidates []logABICandidate
-	for _, storedRow := range rows {
-		var candidate logABICandidate
-		var source, sourceKind string
-		var sourceAddress, sourceCodeHash, selectorScope, targetCodeHash []byte
-		var validFrom string
-		if err := func() error {
-			targetCodeHash = storedRow.TargetCodeHash
-			candidate.abi = storedRow.Abi
-			source = storedRow.RegistrySource
-			sourceKind = storedRow.SourceKind
-			sourceAddress = storedRow.SourceAddress
-			sourceCodeHash = storedRow.SourceCodeHash
-			selectorScope = storedRow.SelectorScope
-			validFrom = storedRow.ValidFromBlock
-			if value, err := dbaccess.NumericText(storedRow.ValidToBlock); err != nil {
-				return err
-			} else {
-				candidate.validTo = value
-			}
-			return nil
-		}(); err != nil {
+	for _, row := range rows {
+		if len(row.TargetCodeHash) != common.HashLength || len(row.SourceAddress) != common.AddressLength ||
+			len(row.SourceCodeHash) != common.HashLength || len(row.SelectorScope) != common.HashLength {
+			return identity, nil, ErrCorruptData
+		}
+		validFrom, err := strconv.ParseUint(row.ValidFromBlock, 10, 64)
+		if err != nil {
+			return identity, nil, ErrCorruptData
+		}
+		validTo, err := dbaccess.NumericText(row.ValidToBlock)
+		if err != nil {
 			return identity, nil, fmt.Errorf("scan log ABI candidate: %w", err)
 		}
-		if len(targetCodeHash) != common.HashLength || len(sourceAddress) != common.AddressLength ||
-			len(sourceCodeHash) != common.HashLength || len(selectorScope) != common.HashLength {
-			return identity, nil, ErrCorruptData
-		}
-		parsedValidFrom, parseErr := strconv.ParseUint(validFrom, 10, 64)
-		if parseErr != nil {
-			return identity, nil, ErrCorruptData
-		}
-		identity.CodeHash = common.BytesToHash(targetCodeHash)
-		candidate.source = abicontract.Source(source)
-		candidate.sourceKind = sourceKind
-		candidate.address = common.BytesToAddress(sourceAddress)
-		candidate.codeHash = common.BytesToHash(sourceCodeHash)
-		candidate.selectorScope = common.BytesToHash(selectorScope)
-		candidate.validFrom = parsedValidFrom
-		candidates = append(candidates, candidate)
+		identity.CodeHash = common.BytesToHash(row.TargetCodeHash)
+		candidates = append(candidates, logABICandidate{
+			abi: row.Abi, source: abicontract.Source(row.RegistrySource), sourceKind: row.SourceKind,
+			address: common.BytesToAddress(row.SourceAddress), codeHash: common.BytesToHash(row.SourceCodeHash),
+			selectorScope: common.BytesToHash(row.SelectorScope), validFrom: validFrom, validTo: validTo,
+		})
 	}
 
 	return identity, candidates, nil

@@ -103,7 +103,7 @@ func (dispatcher *UsageDispatcher) Serve(
 		writeError = writeUsageError
 	}
 	amount, priced := dispatcher.Price(usage.Operation)
-	if dispatcher == nil || !priced || request == nil || handler == nil ||
+	if !priced || request == nil || handler == nil ||
 		usage.UserID == "" || !auth.ValidAPIKeyPrefix(usage.APIKeyPrefix) ||
 		usage.Chargeable == nil ||
 		(request.Method != http.MethodGet && request.Method != http.MethodPost) {
@@ -189,7 +189,7 @@ func (dispatcher *UsageDispatcher) Serve(
 }
 
 func (dispatcher *UsageDispatcher) observe(operation, result string) {
-	if dispatcher != nil && dispatcher.observer != nil {
+	if dispatcher.observer != nil {
 		dispatcher.observer.ObserveBillingUsage(operation, result)
 	}
 }
@@ -210,9 +210,6 @@ func (dispatcher *UsageDispatcher) releaseDetached(
 }
 
 func (dispatcher *UsageDispatcher) log(code string, err error) {
-	if dispatcher == nil || dispatcher.logger == nil || err == nil {
-		return
-	}
 	dispatcher.logger.Error("prepaid API billing failure", "error_code", code, "error_type", fmt.Sprintf("%T", err))
 }
 

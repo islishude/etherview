@@ -348,8 +348,7 @@ func (b *PostgresBackend) submitSourceVerification(ctx context.Context, values u
 	if b.verification == nil {
 		return "", ErrVerificationUnavailable
 	}
-	maximum := b.maxVerificationInputBytes
-	form, addressBytes, address, err := parseEtherscanVerificationForm(values, maximum)
+	form, addressBytes, address, err := parseEtherscanVerificationForm(values, b.maxVerificationInputBytes)
 	if err != nil {
 		return "", err
 	}
@@ -447,9 +446,6 @@ func (b *PostgresBackend) resolveVerificationTarget(ctx context.Context, _ []byt
 // use this same resolver so neither boundary can accept a client-selected code
 // hash, block hash, runtime bytecode, or creation input.
 func (b *PostgresBackend) ResolveVerificationTarget(ctx context.Context, rawAddress string) (verify.VerificationTarget, error) {
-	if b == nil || b.db == nil || b.chainID == 0 {
-		return verify.VerificationTarget{}, ErrVerificationTargetUnavailable
-	}
 	address, addressBytes, err := parseAddressParameter(rawAddress, "address")
 	if err != nil {
 		return verify.VerificationTarget{}, ErrVerificationTargetUnavailable
@@ -458,9 +454,6 @@ func (b *PostgresBackend) ResolveVerificationTarget(ctx context.Context, rawAddr
 }
 
 func parseEtherscanVerificationForm(values url.Values, maximum int) (etherscanVerificationForm, []byte, string, error) {
-	if maximum <= 0 {
-		maximum = defaultVerificationInputBytes
-	}
 	if err := validateVerificationFormKeys(values); err != nil {
 		return etherscanVerificationForm{}, nil, "", err
 	}

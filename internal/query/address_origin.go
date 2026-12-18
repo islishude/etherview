@@ -8,7 +8,6 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
@@ -53,34 +52,18 @@ func (r *PostgresReader) AddressOrigin(
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
-	var canonical bool
-	if err := func() error {
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(fmt.Sprint(referenceNumber)); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).QueryAddressOriginReference(ctx, r.chainNumeric, queryValue1, referenceHash.Bytes())
-		if err != nil {
-			return err
-		}
-		canonical = queryRow
-		return nil
-	}(); err != nil {
+	queries := dbgen.New(tx)
+	reference := dbaccess.NumericFromUint64(referenceNumber)
+	canonical, err := queries.QueryAddressOriginReference(ctx, r.chainNumeric, reference, referenceHash.Bytes())
+	if err != nil {
 		return gen.AddressOrigin{}, fmt.Errorf("validate address origin reference: %w", err)
 	}
 	if !canonical {
 		return gen.AddressOrigin{}, fmt.Errorf("%w: address state reference is no longer canonical", publicquery.ErrNotReady)
 	}
 
-	var genesis bool
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes())
-		if err != nil {
-			return err
-		}
-		genesis = queryRow
-		return nil
-	}(); err != nil {
+	genesis, err := queries.QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes())
+	if err != nil {
 		return gen.AddressOrigin{}, fmt.Errorf("check genesis address origin: %w", err)
 	}
 	if genesis {
@@ -95,21 +78,17 @@ func (r *PostgresReader) AddressOrigin(
 	var candidateBlock string
 	var sourceBytes, transactionHashBytes, blockHashBytes []byte
 	var originKind string
-	var withdrawalIndex pgtype.Text
-	chain := r.chainNumeric
-	queries := dbgen.New(r.db).WithTx(tx)
+	var withdrawalIndex *string
 	if accountType == gen.AddressSummaryTypeContract {
-		row, queryErr := queries.QueryFirstContractOrigin(ctx, chain, dbaccess.NumericFromUint64(referenceNumber), address.Bytes())
+		row, queryErr := queries.QueryFirstContractOrigin(ctx, r.chainNumeric, reference, address.Bytes())
 		err = queryErr
 		candidateBlock, sourceBytes, transactionHashBytes = row.BlockNumber, row.SourceAddress, row.TransactionHash
 		originKind = string(gen.ContractCreation)
 	} else {
-		row, queryErr := queries.QueryFirstFundingOrigin(ctx, chain, dbaccess.NumericFromUint64(referenceNumber), address.Bytes())
+		row, queryErr := queries.QueryFirstFundingOrigin(ctx, r.chainNumeric, reference, address.Bytes())
 		err = queryErr
 		candidateBlock, sourceBytes, transactionHashBytes, originKind, blockHashBytes = row.BlockNumber, row.SourceAddress, row.TransactionHash, row.OriginKind, row.BlockHash
-		if row.WithdrawalIndex != nil {
-			withdrawalIndex = pgtype.Text{String: *row.WithdrawalIndex, Valid: true}
-		}
+		withdrawalIndex = row.WithdrawalIndex
 	}
 
 	notFound := errors.Is(err, pgx.ErrNoRows)
@@ -118,31 +97,19 @@ func (r *PostgresReader) AddressOrigin(
 	}
 	if !notFound {
 		coverageEnd, err = decimal.ParseUint64(candidateBlock)
-		if err != nil ||
-			coverageEnd > referenceNumber {
+		if err != nil || coverageEnd > referenceNumber {
 			return gen.AddressOrigin{}, errors.New("stored address origin block is malformed")
 		}
 	}
 
-	var complete bool
-	if err := func() error {
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(fmt.Sprint(coverageEnd)); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).QueryAddressOriginCoverage(ctx, queryValue1, r.chainNumeric)
-		if err != nil {
-			return err
-		}
-		if queryRow == nil {
-			return errors.New("invalid stored query value")
-		}
-		complete = *queryRow
-		return nil
-	}(); err != nil {
+	complete, err := queries.QueryAddressOriginCoverage(ctx, dbaccess.NumericFromUint64(coverageEnd), r.chainNumeric)
+	if err != nil {
 		return gen.AddressOrigin{}, fmt.Errorf("check address origin coverage: %w", err)
 	}
-	if !complete {
+	if complete == nil {
+		return gen.AddressOrigin{}, errors.New("check address origin coverage: invalid stored query value")
+	}
+	if !*complete {
 		if err := tx.Commit(ctx); err != nil {
 			return gen.AddressOrigin{}, fmt.Errorf("commit unavailable address origin snapshot: %w", err)
 		}
@@ -172,11 +139,11 @@ func (r *PostgresReader) AddressOrigin(
 		blockHash := common.BytesToHash(blockHashBytes).Hex()
 		result.Kind = gen.AddressOriginKind(originKind)
 		result.BlockHash = &blockHash
-		if withdrawalIndex.Valid {
-			if _, parseErr := decimal.ParseUint64(withdrawalIndex.String); parseErr != nil {
+		if withdrawalIndex != nil {
+			if _, parseErr := decimal.ParseUint64(*withdrawalIndex); parseErr != nil {
 				return gen.AddressOrigin{}, errors.New("stored withdrawal origin index is malformed")
 			}
-			quantity := gen.Quantity(withdrawalIndex.String)
+			quantity := gen.Quantity(*withdrawalIndex)
 			result.WithdrawalIndex = &quantity
 		}
 	default:

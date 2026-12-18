@@ -33,17 +33,21 @@ type TokenDetectionRequest struct {
 	Evidence TokenLogEvidence
 }
 
-func (request TokenDetectionRequest) validate() error {
-	if err := request.Job.Validate(); err != nil {
+func validateTokenJob(job Job) error {
+	if err := job.Validate(); err != nil {
 		return err
 	}
-	if request.Job.Stage != TokenStage {
+	if job.Stage != TokenStage {
 		return errors.New("token detection requires the token stage")
 	}
-	if request.Address == (common.Address{}) {
+	return nil
+}
+
+func validateTokenEvidence(address common.Address, evidence TokenLogEvidence) error {
+	if address == (common.Address{}) {
 		return errors.New("token detection address is zero")
 	}
-	if request.Evidence.empty() {
+	if evidence.empty() {
 		return errors.New("token detection requires exact log-layout evidence")
 	}
 	return nil
@@ -137,61 +141,44 @@ func NewPoolTokenDetector(pool *ethrpc.Pool, limits TokenProbeLimits) (*PoolToke
 		return nil, errors.New("pool token detector requires an RPC pool")
 	}
 	limits.defaults()
-	if limits.MaxCodeBytes <= 0 || limits.MaxReturnBytes < 32 || limits.MaxStringBytes <= 0 ||
-		limits.MaxStringBytes > limits.MaxReturnBytes {
+	if limits.MaxReturnBytes < 32 || limits.MaxStringBytes > limits.MaxReturnBytes {
 		return nil, errors.New("pool token detector limits are invalid")
 	}
 	return &PoolTokenDetector{pool: pool, limits: limits}, nil
 }
 
 func (detector *PoolTokenDetector) Detect(ctx context.Context, request TokenDetectionRequest) (TokenDetection, error) {
-	if err := request.validate(); err != nil {
-		return TokenDetection{}, Permanent(err)
-	}
 	results, err := detector.DetectBlock(ctx, request.Job, map[common.Address]TokenLogEvidence{
 		request.Address: request.Evidence,
 	})
 	if err != nil {
 		return TokenDetection{}, err
 	}
-	result, ok := results[request.Address]
-	if !ok {
-		return TokenDetection{}, Permanent(errors.New("pool token detector omitted requested address"))
-	}
-	return result, nil
+	return results[request.Address], nil
 }
 
 func (detector *PoolTokenDetector) DetectBlock(ctx context.Context, job Job, evidence map[common.Address]TokenLogEvidence) (map[common.Address]TokenDetection, error) {
-	if detector == nil || (detector.pool == nil && detector.db == nil) {
-		return nil, errors.New("pool token detector is not configured")
-	}
-	if err := job.Validate(); err != nil {
+	if err := validateTokenJob(job); err != nil {
 		return nil, Permanent(err)
-	}
-	if job.Stage != TokenStage {
-		return nil, Permanent(errors.New("pool token detector requires the token stage"))
 	}
 	addresses := sortedTokenAddresses(evidence)
 	if len(addresses) == 0 {
 		return map[common.Address]TokenDetection{}, nil
 	}
 	for _, address := range addresses {
-		if address == (common.Address{}) || evidence[address].empty() {
-			return nil, Permanent(errors.New("pool token detector received invalid block evidence"))
+		if err := validateTokenEvidence(address, evidence[address]); err != nil {
+			return nil, Permanent(err)
 		}
 	}
 	endpoint, err := openStageState(ctx, detector.db, detector.pool, job)
 	if err != nil {
 		return nil, err
 	}
-	blockDetector, err := NewRPCTokenDetector(endpoint, detector.limits)
-	if err != nil {
-		return nil, err
-	}
+	blockDetector := RPCTokenDetector{caller: endpoint, limits: detector.limits}
 	results := make(map[common.Address]TokenDetection, len(addresses))
 	var pending pendingInputs
 	for _, address := range addresses {
-		result, detectErr := blockDetector.Detect(ctx, TokenDetectionRequest{
+		result, detectErr := blockDetector.detectValidated(ctx, TokenDetectionRequest{
 			Job: job, Address: address, Evidence: evidence[address],
 		})
 		if pending.deferPending(detectErr) {
@@ -236,8 +223,7 @@ func NewRPCTokenDetector(caller rpcCaller, limits TokenProbeLimits) (*RPCTokenDe
 		return nil, errors.New("RPC token detector requires a caller")
 	}
 	limits.defaults()
-	if limits.MaxCodeBytes <= 0 || limits.MaxReturnBytes < 32 || limits.MaxStringBytes <= 0 ||
-		limits.MaxStringBytes > limits.MaxReturnBytes {
+	if limits.MaxReturnBytes < 32 || limits.MaxStringBytes > limits.MaxReturnBytes {
 		return nil, errors.New("RPC token detector limits are invalid")
 	}
 	return &RPCTokenDetector{caller: caller, limits: limits}, nil
@@ -255,12 +241,16 @@ type tokenProbeResults struct {
 }
 
 func (detector *RPCTokenDetector) Detect(ctx context.Context, request TokenDetectionRequest) (TokenDetection, error) {
-	if detector == nil || detector.caller == nil {
-		return TokenDetection{}, errors.New("RPC token detector is not configured")
-	}
-	if err := request.validate(); err != nil {
+	if err := validateTokenJob(request.Job); err != nil {
 		return TokenDetection{}, Permanent(err)
 	}
+	if err := validateTokenEvidence(request.Address, request.Evidence); err != nil {
+		return TokenDetection{}, Permanent(err)
+	}
+	return detector.detectValidated(ctx, request)
+}
+
+func (detector *RPCTokenDetector) detectValidated(ctx context.Context, request TokenDetectionRequest) (TokenDetection, error) {
 	blockReference := rpc.BlockNumberOrHashWithHash(request.Job.BlockHash, true)
 	var encodedCode hexutil.Bytes
 	if err := detector.caller.CallContext(

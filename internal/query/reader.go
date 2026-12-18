@@ -70,7 +70,6 @@ type PostgresReader struct {
 	namePolicy          common.Hash
 	userOperationDigest []byte
 	userOperationStart  uint64
-	userOperations      bool
 }
 
 var _ publicquery.Reader = (*PostgresReader)(nil)
@@ -110,9 +109,8 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 	}
 	if options.UserOperationRegistry != nil && len(options.UserOperationRegistry.Entries()) > 0 {
 		digest := options.UserOperationRegistry.Digest()
-		reader.userOperationDigest = append([]byte(nil), digest[:]...)
+		reader.userOperationDigest = digest[:]
 		reader.userOperationStart = options.UserOperationRegistry.StartBlock(options.StartBlock)
-		reader.userOperations = true
 	} else {
 		reader.completeness.UserOperations = gen.StageStateUnavailable
 	}
@@ -135,62 +133,18 @@ func (r *PostgresReader) status(
 		CoverageEnd:   r.startBlock,
 		Completeness:  r.currentCompleteness(),
 	}
-	var configuredStart, contiguousEnd, checkpointHeight, highestEnd pgtype.Text
-	var contiguousHash, checkpointHash, highestHash []byte
-	var safeHeight, finalizedHeight pgtype.Text
-	var traceState, diffState *string
-	if err := func() error {
-		queryRow, err := dbgen.New(queryer).QueryStatusState(ctx, r.chainNumeric)
-		if err != nil {
-			return err
-		}
-		resultValue0, err := dbaccess.NumericText(queryRow.ConfiguredStart)
-		if err != nil {
-			return err
-		}
-		configuredStart = resultValue0
-		resultValue2, err := dbaccess.NumericText(queryRow.ContiguousRangeEnd)
-		if err != nil {
-			return err
-		}
-		contiguousEnd = resultValue2
-		contiguousHash = queryRow.ContiguousBlockHash
-		resultValue5, err := dbaccess.NumericText(queryRow.CheckpointNumber)
-		if err != nil {
-			return err
-		}
-		checkpointHeight = resultValue5
-		checkpointHash = queryRow.CheckpointHash
-		resultValue8, err := dbaccess.NumericText(queryRow.HighestRangeEnd)
-		if err != nil {
-			return err
-		}
-		highestEnd = resultValue8
-		highestHash = queryRow.HighestBlockHash
-		resultValue11, err := dbaccess.NumericText(queryRow.SafeNumber)
-		if err != nil {
-			return err
-		}
-		safeHeight = resultValue11
-		resultValue13, err := dbaccess.NumericText(queryRow.FinalizedNumber)
-		if err != nil {
-			return err
-		}
-		finalizedHeight = resultValue13
-		snapshot.NativeBalance = gen.NativeBalanceCoverage{
-			GenesisComplete: queryRow.GenesisComplete, CoverageComplete: queryRow.CoverageComplete,
-			IndexedThrough:      optionalQuantity(queryRow.IndexedThrough),
-			HighestIndexedBlock: optionalQuantity(queryRow.HighestIndexedBlock),
-			FirstGap:            optionalQuantity(queryRow.FirstGap), GapRanges: queryRow.GapRanges,
-		}
-		traceState, diffState = queryRow.TraceState, queryRow.StateDiffState
-		return nil
-	}(); err != nil {
+	row, err := dbgen.New(queryer).QueryStatusState(ctx, r.chainNumeric)
+	if err != nil {
 		return publicquery.StatusSnapshot{}, fmt.Errorf("query index status: %w", err)
 	}
-	configured := configuredStart.Valid
+	snapshot.NativeBalance = gen.NativeBalanceCoverage{
+		GenesisComplete: row.GenesisComplete, CoverageComplete: row.CoverageComplete,
+		IndexedThrough: optionalQuantity(row.IndexedThrough), HighestIndexedBlock: optionalQuantity(row.HighestIndexedBlock),
+		FirstGap: optionalQuantity(row.FirstGap), GapRanges: row.GapRanges,
+	}
+	configured := row.ConfiguredStart.Valid
 	if configured {
-		persistedStart, err := parseDecimalUint64(configuredStart.String)
+		persistedStart, err := storedHeight(row.ConfiguredStart)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, fmt.Errorf("decode configured index start: %w", err)
 		}
@@ -199,18 +153,18 @@ func (r *PostgresReader) status(
 		}
 		snapshot.CoverageStart = persistedStart
 	}
-	if contiguousEnd.Valid != checkpointHeight.Valid {
+	if row.ContiguousRangeEnd.Valid != row.CheckpointNumber.Valid {
 		return publicquery.StatusSnapshot{}, errors.New("core coverage and checkpoint presence differ")
 	}
-	if contiguousEnd.Valid {
-		if len(contiguousHash) != 32 || len(checkpointHash) != 32 || !bytes.Equal(contiguousHash, checkpointHash) {
+	if row.ContiguousRangeEnd.Valid {
+		if len(row.ContiguousBlockHash) != 32 || len(row.CheckpointHash) != 32 || !bytes.Equal(row.ContiguousBlockHash, row.CheckpointHash) {
 			return publicquery.StatusSnapshot{}, errors.New("core coverage and checkpoint identities differ")
 		}
-		indexed, err := parseDecimalUint64(contiguousEnd.String)
+		indexed, err := storedHeight(row.ContiguousRangeEnd)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, fmt.Errorf("decode contiguous coverage end: %w", err)
 		}
-		checkpoint, err := parseDecimalUint64(checkpointHeight.String)
+		checkpoint, err := storedHeight(row.CheckpointNumber)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, fmt.Errorf("decode core checkpoint: %w", err)
 		}
@@ -219,24 +173,31 @@ func (r *PostgresReader) status(
 		}
 		snapshot.IndexedBlock = indexed
 	}
-	if highestEnd.Valid {
-		if !configured || len(highestHash) != 32 {
+	if row.HighestRangeEnd.Valid {
+		if !configured || len(row.HighestBlockHash) != 32 {
 			return publicquery.StatusSnapshot{}, errors.New("highest coverage identity is internally inconsistent")
 		}
-		highest, err := parseDecimalUint64(highestEnd.String)
+		highest, err := storedHeight(row.HighestRangeEnd)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, fmt.Errorf("decode highest covered block: %w", err)
 		}
-		if contiguousEnd.Valid && snapshot.IndexedBlock > highest {
+		if row.ContiguousRangeEnd.Valid && snapshot.IndexedBlock > highest {
 			return publicquery.StatusSnapshot{}, errors.New("contiguous coverage exceeds highest covered block")
 		}
 		snapshot.HighestCoveredBlock = highest
 		snapshot.HighestCoveredKnown = true
 		snapshot.CoverageEnd = highest
-	} else if contiguousEnd.Valid {
+	} else if row.ContiguousRangeEnd.Valid {
 		return publicquery.StatusSnapshot{}, errors.New("contiguous coverage exists without highest coverage")
 	}
-	var err error
+	safeHeight, err := dbaccess.NumericText(row.SafeNumber)
+	if err != nil {
+		return publicquery.StatusSnapshot{}, fmt.Errorf("decode safe height: %w", err)
+	}
+	finalizedHeight, err := dbaccess.NumericText(row.FinalizedNumber)
+	if err != nil {
+		return publicquery.StatusSnapshot{}, fmt.Errorf("decode finalized height: %w", err)
+	}
 	snapshot.SafeBlock, snapshot.FinalizedBlock, err = finalityNumbers(safeHeight, finalizedHeight)
 	if err != nil {
 		return publicquery.StatusSnapshot{}, err
@@ -253,49 +214,38 @@ func (r *PostgresReader) status(
 		}
 	}
 	if snapshot.Completeness.Trace == gen.StageStatePending {
-		snapshot.Completeness.Trace, err = currentStageCompleteness(contiguousEnd.Valid, traceState)
+		snapshot.Completeness.Trace, err = currentStageCompleteness(row.ContiguousRangeEnd.Valid, row.TraceState)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, err
 		}
 	}
 	// A durable result survives disabling new work or losing an endpoint.
-	if diffState != nil || snapshot.Completeness.StateDiff != nil && *snapshot.Completeness.StateDiff == gen.StageStatePending {
-		state, err := currentStageCompleteness(contiguousEnd.Valid, diffState)
+	if row.StateDiffState != nil || snapshot.Completeness.StateDiff != nil && *snapshot.Completeness.StateDiff == gen.StageStatePending {
+		state, err := currentStageCompleteness(row.ContiguousRangeEnd.Valid, row.StateDiffState)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, err
 		}
 		snapshot.Completeness.StateDiff = &state
 	}
-	if snapshot.Completeness.UserOperations == gen.StageStatePending && r.userOperations {
-		var coveredNumber string
-		var coveredHash []byte
-		err = func() error {
-			queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
-			queryRow, err := dbgen.New(queryer).ERC4337CurrentSnapshot(ctx, queryValue0, r.chainNumeric, r.userOperationDigest)
-			if err != nil {
-				return err
-			}
-			coveredNumber = queryRow.SnapshotNumber
-			coveredHash = queryRow.SnapshotHash
-			return nil
-		}()
+	if snapshot.Completeness.UserOperations == gen.StageStatePending && r.userOperationDigest != nil {
+		coverage, err := dbgen.New(queryer).ERC4337CurrentSnapshot(ctx, dbaccess.NumericFromUint64(r.userOperationStart), r.chainNumeric, r.userOperationDigest)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			// No continuous configured-digest range is published yet.
 		case err != nil:
 			return publicquery.StatusSnapshot{}, fmt.Errorf("read UserOperation status coverage: %w", err)
 		default:
-			covered, parseErr := parseDecimalUint64(coveredNumber)
-			if parseErr != nil || len(coveredHash) != common.HashLength {
+			covered, parseErr := parseDecimalUint64(coverage.SnapshotNumber)
+			if parseErr != nil || len(coverage.SnapshotHash) != common.HashLength {
 				return publicquery.StatusSnapshot{}, errors.New("stored UserOperation status coverage is invalid")
 			}
-			if contiguousEnd.Valid && covered >= snapshot.IndexedBlock {
+			if row.ContiguousRangeEnd.Valid && covered >= snapshot.IndexedBlock {
 				snapshot.Completeness.UserOperations = gen.StageStateComplete
 			}
 		}
 	}
 
-	indexedKnown := contiguousEnd.Valid
+	indexedKnown := row.ContiguousRangeEnd.Valid
 	latestKnown := false
 	runtimeConsistent := true
 	if runtimeStatus != nil {
@@ -544,19 +494,12 @@ func (r *PostgresReader) search(
 	if err != nil {
 		return nil, "", err
 	}
-	var generation, minGeneration int64
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).GetCurrentSearchGeneration(ctx, r.chainNumeric)
-		if err != nil {
-			return err
-		}
-		generation = queryRow.Generation
-		minGeneration = queryRow.MinGeneration
-		return nil
-	}(); err != nil {
+	catalog, err := dbgen.New(tx).GetCurrentSearchGeneration(ctx, r.chainNumeric)
+	if err != nil {
 		return nil, "", fmt.Errorf("read search catalog generation: %w", err)
 	}
-	if generation < 0 || minGeneration < 0 || minGeneration > generation {
+	generation, minGeneration := catalog.Generation, catalog.MinGeneration
+	if minGeneration < 0 || minGeneration > generation {
 		return nil, "", errors.New("search catalog generation is invalid")
 	}
 	userOperations := userOperationSearchSnapshot{}
@@ -662,12 +605,7 @@ func (r *PostgresReader) search(
 	next, err := publicquery.EncodeCursor(searchCursor{
 		ChainID: r.chainID, SnapshotNumber: snapshot.SnapshotNumber, SnapshotHash: snapshot.SnapshotHash,
 		Generation: generation, Query: strings.ToLower(value),
-		UserOperationDigest: func() string {
-			if r.userOperations {
-				return hex.EncodeToString(r.userOperationDigest)
-			}
-			return ""
-		}(),
+		UserOperationDigest:       hex.EncodeToString(r.userOperationDigest),
 		UserOperationSnapshot:     userOperations.available,
 		UserOperationSnapshotEnd:  userOperations.end,
 		UserOperationSnapshotHash: userOperations.hash,
@@ -684,7 +622,7 @@ func (r *PostgresReader) currentSearchUserOperationSnapshot(
 	ctx context.Context,
 	tx pgx.Tx,
 ) (userOperationSearchSnapshot, error) {
-	if !r.userOperations {
+	if r.userOperationDigest == nil {
 		return userOperationSearchSnapshot{}, nil
 	}
 	snapshot, err := r.currentUserOperationSnapshot(ctx, tx)
@@ -728,6 +666,14 @@ func currentStageCompleteness(indexed bool, state *string) (gen.StageState, erro
 	default:
 		return "", fmt.Errorf("published stage state %q is invalid", *state)
 	}
+}
+
+func storedHeight(value pgtype.Numeric) (uint64, error) {
+	text, err := dbaccess.NumericText(value)
+	if err != nil {
+		return 0, err
+	}
+	return parseDecimalUint64(text.String)
 }
 
 func parseDecimalUint64(value string) (uint64, error) {

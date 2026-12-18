@@ -269,7 +269,7 @@ func NewPostgresRepository(db dbaccess.Database, options RepositoryOptions) (*Po
 	return &PostgresRepository{db: db, artifacts: artifacts, options: options, random: rand.Reader}, nil
 }
 
-func verificationRequestDigest(payload []byte, _ ...bool) [sha256.Size]byte {
+func verificationRequestDigest(payload []byte) [sha256.Size]byte {
 	hasher := sha256.New()
 	_, _ = hasher.Write([]byte("etherview:verification-request:v1"))
 	_, _ = hasher.Write(payload)

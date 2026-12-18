@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -37,11 +38,12 @@ type PostgresOptions struct {
 }
 
 type Postgres struct {
-	db      dbaccess.Database
-	chainID uint64
-	chain   string
-	enabled bool
-	now     func() time.Time
+	db           dbaccess.Database
+	chainID      uint64
+	chainNumeric pgtype.Numeric
+	chain        string
+	enabled      bool
+	now          func() time.Time
 }
 
 var _ Store = (*Postgres)(nil)
@@ -58,7 +60,7 @@ func NewPostgres(db dbaccess.Database, options PostgresOptions) (*Postgres, erro
 		options.Now = time.Now
 	}
 	return &Postgres{
-		db: db, chainID: options.ChainID, chain: strconv.FormatUint(options.ChainID, 10),
+		db: db, chainID: options.ChainID, chainNumeric: dbaccess.NumericFromUint64(options.ChainID), chain: strconv.FormatUint(options.ChainID, 10),
 		enabled: options.Enabled, now: options.Now,
 	}, nil
 }
@@ -80,22 +82,14 @@ func (repository *Postgres) StoreSnapshot(ctx context.Context, snapshot Snapshot
 		return SnapshotInfo{}, err
 	}
 
-	var snapshotID int64
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		if len(snapshot.Transactions) < -2147483648 || len(snapshot.Transactions) > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
-		queryRow, err := dbgen.New(tx).MempoolWriteStoreSnapshotStatement1(ctx, dbgen.MempoolWriteStoreSnapshotStatement1Params{ChainID: queryValue0, EndpointName: snapshot.Endpoint, ObservedAt: pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}, ExpiresAt: pgtype.Timestamptz{Time: snapshot.ExpiresAt, Valid: true}, TransactionCount: int32(len(snapshot.Transactions))})
-		if err != nil {
-			return err
-		}
-		snapshotID = queryRow
-		return nil
-	}()
+	queries := dbgen.New(tx)
+	chain := repository.chainNumeric
+	observed := pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}
+	expires := pgtype.Timestamptz{Time: snapshot.ExpiresAt, Valid: true}
+	count := int32(len(snapshot.Transactions))
+	snapshotID, err := queries.MempoolWriteStoreSnapshotStatement1(ctx, dbgen.MempoolWriteStoreSnapshotStatement1Params{
+		ChainID: chain, EndpointName: snapshot.Endpoint, ObservedAt: observed, ExpiresAt: expires, TransactionCount: count,
+	})
 	if err != nil {
 		return SnapshotInfo{}, fmt.Errorf("insert mempool snapshot: %w", err)
 	}
@@ -105,136 +99,67 @@ func (repository *Postgres) StoreSnapshot(ctx context.Context, snapshot Snapshot
 		if err != nil {
 			return SnapshotInfo{}, fmt.Errorf("mempool transaction %d: %w", index, err)
 		}
-		result, err := func() (int64, error) {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(repository.chain); err != nil {
-				return 0, err
-			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(transaction.Nonce); err != nil {
-				return 0, err
-			}
-			var queryValue2 pgtype.Numeric
-			if err := queryValue2.Scan(transaction.Value); err != nil {
-				return 0, err
-			}
-			var queryValue3 pgtype.Numeric
-			if err := queryValue3.Scan(transaction.Gas); err != nil {
-				return 0, err
-			}
-			var queryValue4 pgtype.Numeric
-			if nullableString(transaction.GasPrice) != nil {
-				if err := queryValue4.Scan(*nullableString(transaction.GasPrice)); err != nil {
-					return 0, err
+		params := dbgen.MempoolWriteStoreSnapshotStatement2Params{
+			ChainID: chain, TxHash: values.hash, FromAddress: values.from, ToAddress: values.to,
+			Input: values.input, Raw: transaction.Raw, FirstSeenAt: observed, LastSeenAt: observed,
+			ExpiresAt: expires, LastEndpointName: snapshot.Endpoint,
+		}
+		for _, field := range []struct {
+			value  *string
+			target *pgtype.Numeric
+		}{
+			{&transaction.Nonce, &params.Nonce}, {&transaction.Value, &params.Value}, {&transaction.Gas, &params.Gas},
+			{transaction.GasPrice, &params.GasPrice}, {transaction.MaxFeePerGas, &params.MaxFeePerGas},
+			{transaction.MaxPriorityFeePerGas, &params.MaxPriorityFeePerGas}, {transaction.Type, &params.TxType},
+		} {
+			if field.value != nil {
+				if err := field.target.Scan(*field.value); err != nil {
+					return SnapshotInfo{}, fmt.Errorf("upsert mempool transaction %d: %w", index, err)
 				}
 			}
-			var queryValue5 pgtype.Numeric
-			if nullableString(transaction.MaxFeePerGas) != nil {
-				if err := queryValue5.Scan(*nullableString(transaction.MaxFeePerGas)); err != nil {
-					return 0, err
-				}
-			}
-			var queryValue6 pgtype.Numeric
-			if nullableString(transaction.MaxPriorityFeePerGas) != nil {
-				if err := queryValue6.Scan(*nullableString(transaction.MaxPriorityFeePerGas)); err != nil {
-					return 0, err
-				}
-			}
-			var queryValue7 pgtype.Numeric
-			if nullableString(transaction.Type) != nil {
-				if err := queryValue7.Scan(*nullableString(transaction.Type)); err != nil {
-					return 0, err
-				}
-			}
-			return dbgen.New(tx).MempoolWriteStoreSnapshotStatement2(ctx, dbgen.MempoolWriteStoreSnapshotStatement2Params{ChainID: queryValue0, TxHash: values.hash, FromAddress: values.from, ToAddress: values.to, Nonce: queryValue1, Value: queryValue2, Gas: queryValue3, GasPrice: queryValue4, MaxFeePerGas: queryValue5, MaxPriorityFeePerGas: queryValue6, TxType: queryValue7, Input: values.input, Raw: []byte(string(transaction.Raw)), FirstSeenAt: pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}, LastSeenAt: pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}, ExpiresAt: pgtype.Timestamptz{Time: snapshot.ExpiresAt, Valid: true}, LastEndpointName: snapshot.Endpoint})
-		}()
+		}
+		rows, err := queries.MempoolWriteStoreSnapshotStatement2(ctx, params)
 		if err != nil {
 			return SnapshotInfo{}, fmt.Errorf("upsert mempool transaction %d: %w", index, err)
 		}
-		rows := result
 		if rows != 1 {
 			return SnapshotInfo{}, fmt.Errorf("mempool transaction %d conflicts with an existing hash identity", index)
 		}
-		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(repository.chain); err != nil {
-				return err
-			}
-			return dbgen.New(tx).MempoolWriteStoreSnapshotStatement3(ctx, queryValue0, snapshotID, values.hash)
-		}(); err != nil {
+		if err := queries.MempoolWriteStoreSnapshotStatement3(ctx, chain, snapshotID, values.hash); err != nil {
 			return SnapshotInfo{}, fmt.Errorf("insert mempool snapshot membership %d: %w", index, err)
 		}
 	}
 
 	if replacementEvidence {
-		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(repository.chain); err != nil {
-				return err
-			}
-			return dbgen.New(tx).MempoolWriteStoreSnapshotStatement4(ctx, queryValue0, snapshotID, previousSnapshotID)
-		}(); err != nil {
+		if err := queries.MempoolWriteStoreSnapshotStatement4(ctx, chain, snapshotID, previousSnapshotID); err != nil {
 			return SnapshotInfo{}, fmt.Errorf("insert mempool replacement observations: %w", err)
 		}
-		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(repository.chain); err != nil {
-				return err
-			}
-			return dbgen.New(tx).MempoolWriteStoreSnapshotStatement5(ctx, pgtype.Timestamptz{Time: snapshot.ExpiresAt, Valid: true}, queryValue0, snapshotID)
-		}(); err != nil {
+		if err := queries.MempoolWriteStoreSnapshotStatement5(ctx, expires, chain, snapshotID); err != nil {
 			return SnapshotInfo{}, fmt.Errorf("extend replaced mempool transaction retention: %w", err)
 		}
 	}
 
-	statusResult, err := func() (int64, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return 0, err
-		}
-		if len(snapshot.Transactions) < -2147483648 || len(snapshot.Transactions) > 2147483647 {
-			return 0, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).MempoolWriteStoreSnapshotStatement6(ctx, dbgen.MempoolWriteStoreSnapshotStatement6Params{ChainID: queryValue0, EndpointName: new(snapshot.Endpoint), LatestSnapshotID: new(snapshotID), TransactionCount: new(int32(len(snapshot.Transactions))), LastAttemptAt: pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}})
-	}()
+	statusResult, err := queries.MempoolWriteStoreSnapshotStatement6(ctx, dbgen.MempoolWriteStoreSnapshotStatement6Params{
+		ChainID: chain, EndpointName: &snapshot.Endpoint, LatestSnapshotID: &snapshotID,
+		TransactionCount: &count, LastAttemptAt: observed,
+	})
 	if err != nil {
 		return SnapshotInfo{}, fmt.Errorf("update complete mempool status: %w", err)
 	}
-	if replacementEvidence {
-		rows := statusResult
-		if rows != 1 {
-			return SnapshotInfo{}, fmt.Errorf("%w: replacement snapshot did not become current", ErrCorruptData)
-		}
+	if replacementEvidence && statusResult != 1 {
+		return SnapshotInfo{}, fmt.Errorf("%w: replacement snapshot did not become current", ErrCorruptData)
 	}
-	markerResult, markerErr := func() (int64, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return 0, err
-		}
-		return dbgen.New(tx).MempoolWriteStoreSnapshotStatement7(ctx, new(snapshotID), queryValue0)
-	}()
+	markerResult, markerErr := queries.MempoolWriteStoreSnapshotStatement7(ctx, &snapshotID, chain)
 	if markerErr != nil {
 		return SnapshotInfo{}, fmt.Errorf("record mempool snapshot write continuity: %w", markerErr)
 	}
-	if rows := markerResult; rows != 1 {
+	if markerResult != 1 {
 		return SnapshotInfo{}, fmt.Errorf("%w: mempool snapshot write continuity was not recorded", ErrCorruptData)
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		return dbgen.New(tx).MempoolWriteStoreSnapshotStatement8(ctx, queryValue0, pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}, snapshotID)
-	}(); err != nil {
+	if err := queries.MempoolWriteStoreSnapshotStatement8(ctx, chain, observed, snapshotID); err != nil {
 		return SnapshotInfo{}, fmt.Errorf("expire mempool snapshots: %w", err)
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		return dbgen.New(tx).MempoolWriteStoreSnapshotStatement9(ctx, queryValue0, pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true})
-	}(); err != nil {
+	if err := queries.MempoolWriteStoreSnapshotStatement9(ctx, chain, observed); err != nil {
 		return SnapshotInfo{}, fmt.Errorf("expire mempool transactions: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -251,98 +176,41 @@ func (repository *Postgres) replacementPredecessor(
 	tx pgx.Tx,
 	snapshot Snapshot,
 ) (int64, bool, error) {
-	var state string
-	var endpoint pgtype.Text
-	var snapshotID pgtype.Int8
-	var lastSnapshotWriteID pgtype.Int8
-	var lastAttempt time.Time
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).MempoolReplacementPredecessorStatus(ctx, queryValue0)
-		if err != nil {
-			return err
-		}
-		state = queryRow.State
-		var resultValue1 pgtype.Text
-		if queryRow.EndpointName != nil {
-			resultValue1 = pgtype.Text{String: *queryRow.EndpointName, Valid: true}
-		}
-		endpoint = resultValue1
-		var resultValue3 pgtype.Int8
-		if queryRow.LatestSnapshotID != nil {
-			resultValue3 = pgtype.Int8{Int64: *queryRow.LatestSnapshotID, Valid: true}
-		}
-		snapshotID = resultValue3
-		var resultValue5 pgtype.Int8
-		if queryRow.LastSnapshotWriteID != nil {
-			resultValue5 = pgtype.Int8{Int64: *queryRow.LastSnapshotWriteID, Valid: true}
-		}
-		lastSnapshotWriteID = resultValue5
-		if !queryRow.LastAttemptAt.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.LastAttemptAt.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		lastAttempt = queryRow.LastAttemptAt.Time
-		return nil
-	}()
+	queries := dbgen.New(tx)
+	status, err := queries.MempoolReplacementPredecessorStatus(ctx, repository.chainNumeric)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("query replacement predecessor status: %w", err)
 	}
-	if state != string(StateComplete) || !endpoint.Valid || !snapshotID.Valid ||
-		!lastSnapshotWriteID.Valid || lastSnapshotWriteID.Int64 != snapshotID.Int64 ||
-		!snapshot.ObservedAt.After(lastAttempt) || endpoint.String != snapshot.Endpoint {
+	if !finiteTime(status.LastAttemptAt) {
+		return 0, false, errors.New("query replacement predecessor status: invalid stored query value")
+	}
+	id := status.LatestSnapshotID
+	if status.State != string(StateComplete) || status.EndpointName == nil || *status.EndpointName != snapshot.Endpoint ||
+		id == nil || status.LastSnapshotWriteID == nil || *status.LastSnapshotWriteID != *id ||
+		!snapshot.ObservedAt.After(status.LastAttemptAt.Time) {
 		return 0, false, nil
 	}
 
-	var previousEndpoint string
-	var previousObservedAt, previousExpiresAt time.Time
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).MempoolReplacementPredecessorSnapshot(ctx, queryValue0, snapshotID.Int64)
-		if err != nil {
-			return err
-		}
-		previousEndpoint = queryRow.EndpointName
-		if !queryRow.ObservedAt.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.ObservedAt.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		previousObservedAt = queryRow.ObservedAt.Time
-		if !queryRow.ExpiresAt.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.ExpiresAt.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		previousExpiresAt = queryRow.ExpiresAt.Time
-		return nil
-	}()
+	previous, err := queries.MempoolReplacementPredecessorSnapshot(ctx, repository.chainNumeric, *id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, fmt.Errorf("%w: replacement predecessor snapshot is missing", ErrCorruptData)
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("query replacement predecessor snapshot: %w", err)
 	}
-	if previousEndpoint != endpoint.String || !previousObservedAt.Equal(lastAttempt) {
+	if !finiteTime(previous.ObservedAt) || !finiteTime(previous.ExpiresAt) {
+		return 0, false, errors.New("query replacement predecessor snapshot: invalid stored query value")
+	}
+	if previous.EndpointName != *status.EndpointName || !previous.ObservedAt.Time.Equal(status.LastAttemptAt.Time) {
 		return 0, false, fmt.Errorf("%w: replacement predecessor status differs from its snapshot", ErrCorruptData)
 	}
-	if !previousExpiresAt.After(snapshot.ObservedAt) {
+	if !previous.ExpiresAt.Time.After(snapshot.ObservedAt) {
 		return 0, false, nil
 	}
-	return snapshotID.Int64, true, nil
+	return *id, true, nil
 }
 
 func (repository *Postgres) StoreFailure(ctx context.Context, failure Failure) error {
@@ -368,13 +236,11 @@ func (repository *Postgres) StoreFailure(ctx context.Context, failure Failure) e
 	if failure.Endpoint != "" {
 		endpoint = new(failure.Endpoint)
 	}
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		return dbgen.New(tx).MempoolWriteStoreFailureStatement1(ctx, dbgen.MempoolWriteStoreFailureStatement1Params{ChainID: queryValue0, State: string(failure.State), EndpointName: endpoint, LastAttemptAt: pgtype.Timestamptz{Time: failure.ObservedAt, Valid: true}, ErrorCode: new(failure.Code), ErrorMessage: new(failure.Message)})
-	}()
+	err = dbgen.New(tx).MempoolWriteStoreFailureStatement1(ctx, dbgen.MempoolWriteStoreFailureStatement1Params{
+		ChainID: repository.chainNumeric, State: string(failure.State), EndpointName: endpoint,
+		LastAttemptAt: pgtype.Timestamptz{Time: failure.ObservedAt, Valid: true},
+		ErrorCode:     &failure.Code, ErrorMessage: &failure.Message,
+	})
 	if err != nil {
 		return fmt.Errorf("update failed mempool status: %w", err)
 	}
@@ -539,11 +405,8 @@ func (repository *Postgres) lookupPending(
 	snapshot SnapshotInfo,
 	hash []byte,
 ) (Transaction, error) {
-	var chain pgtype.Numeric
-	if err := chain.Scan(repository.chain); err != nil {
-		return Transaction{}, err
-	}
-	row, err := dbgen.New(repository.db).WithTx(tx).MempoolLookupPending(ctx, dbgen.MempoolLookupPendingParams{ChainID: chain, SnapshotID: snapshot.ID, TxHash: hash, ObservedAt: pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}, ExpiresAt: pgtype.Timestamptz{Time: repository.now().UTC(), Valid: true}})
+	chain := repository.chainNumeric
+	row, err := dbgen.New(tx).MempoolLookupPending(ctx, dbgen.MempoolLookupPendingParams{ChainID: chain, SnapshotID: snapshot.ID, TxHash: hash, ObservedAt: pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}, ExpiresAt: pgtype.Timestamptz{Time: repository.now().UTC(), Valid: true}})
 	if err != nil {
 		return Transaction{}, err
 	}
@@ -551,11 +414,8 @@ func (repository *Postgres) lookupPending(
 }
 
 func (repository *Postgres) lookupReplaced(ctx context.Context, tx pgx.Tx, hash []byte) (Detail, error) {
-	var chain pgtype.Numeric
-	if err := chain.Scan(repository.chain); err != nil {
-		return Detail{}, err
-	}
-	row, err := dbgen.New(repository.db).WithTx(tx).MempoolLookupReplaced(ctx, pgtype.Timestamptz{Time: repository.now().UTC(), Valid: true}, chain, hash)
+	chain := repository.chainNumeric
+	row, err := dbgen.New(tx).MempoolLookupReplaced(ctx, pgtype.Timestamptz{Time: repository.now().UTC(), Valid: true}, chain, hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Detail{}, pgx.ErrNoRows
 	}
@@ -589,102 +449,61 @@ type statusRecord struct {
 }
 
 func (repository *Postgres) readStatus(ctx context.Context, tx pgx.Tx) (statusRecord, error) {
-	var state string
-	var snapshotID pgtype.Int8
-	var errorCode pgtype.Text
-	var lastAttempt time.Time
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).MempoolReadStatus(ctx, queryValue0)
-		if err != nil {
-			return err
-		}
-		state = queryRow.State
-		var resultValue1 pgtype.Int8
-		if queryRow.LatestSnapshotID != nil {
-			resultValue1 = pgtype.Int8{Int64: *queryRow.LatestSnapshotID, Valid: true}
-		}
-		snapshotID = resultValue1
-		var resultValue3 pgtype.Text
-		if queryRow.ErrorCode != nil {
-			resultValue3 = pgtype.Text{String: *queryRow.ErrorCode, Valid: true}
-		}
-		errorCode = resultValue3
-		if !queryRow.LastAttemptAt.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.LastAttemptAt.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		lastAttempt = queryRow.LastAttemptAt.Time
-		return nil
-	}()
+	row, err := dbgen.New(tx).MempoolReadStatus(ctx, repository.chainNumeric)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return statusRecord{state: StatePending, errorCode: "not_observed"}, nil
 	}
 	if err != nil {
 		return statusRecord{}, fmt.Errorf("query mempool capability status: %w", err)
 	}
-	parsed := State(state)
-	if parsed != StatePending && parsed != StateComplete && parsed != StateUnavailable && parsed != StateFailed {
-		return statusRecord{}, fmt.Errorf("%w: invalid mempool state %q", ErrCorruptData, state)
+	if !finiteTime(row.LastAttemptAt) {
+		return statusRecord{}, errors.New("query mempool capability status: invalid stored query value")
 	}
-	if parsed == StateComplete && !snapshotID.Valid {
-		return statusRecord{}, fmt.Errorf("%w: complete mempool status has no snapshot", ErrCorruptData)
+	status := statusRecord{state: State(row.State), lastAttemptAt: row.LastAttemptAt.Time.UTC()}
+	switch status.state {
+	case StatePending:
+	case StateComplete:
+		if row.LatestSnapshotID == nil {
+			return statusRecord{}, fmt.Errorf("%w: complete mempool status has no snapshot", ErrCorruptData)
+		}
+	case StateUnavailable, StateFailed:
+		if row.ErrorCode == nil {
+			return statusRecord{}, fmt.Errorf("%w: failed mempool status has no error code", ErrCorruptData)
+		}
+	default:
+		return statusRecord{}, fmt.Errorf("%w: invalid mempool state %q", ErrCorruptData, row.State)
 	}
-	if (parsed == StateUnavailable || parsed == StateFailed) && !errorCode.Valid {
-		return statusRecord{}, fmt.Errorf("%w: failed mempool status has no error code", ErrCorruptData)
+	if row.LatestSnapshotID != nil {
+		status.snapshotID = *row.LatestSnapshotID
 	}
-	return statusRecord{
-		state: parsed, snapshotID: snapshotID.Int64, errorCode: errorCode.String,
-		lastAttemptAt: lastAttempt.UTC(),
-	}, nil
+	if row.ErrorCode != nil {
+		status.errorCode = *row.ErrorCode
+	}
+	return status, nil
+}
+
+func finiteTime(value pgtype.Timestamptz) bool {
+	return value.Valid && value.InfinityModifier == pgtype.Finite
 }
 
 func (repository *Postgres) readSnapshot(ctx context.Context, tx pgx.Tx, snapshotID int64) (SnapshotInfo, error) {
-	var snapshot SnapshotInfo
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(repository.chain); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).MempoolReadSnapshot(ctx, queryValue0, snapshotID)
-		if err != nil {
-			return err
-		}
-		snapshot.ID = queryRow.ID
-		snapshot.Endpoint = queryRow.EndpointName
-		if !queryRow.ObservedAt.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.ObservedAt.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		snapshot.ObservedAt = queryRow.ObservedAt.Time
-		if !queryRow.ExpiresAt.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.ExpiresAt.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		snapshot.ExpiresAt = queryRow.ExpiresAt.Time
-		snapshot.TransactionCount = int(queryRow.TransactionCount)
-		return nil
-	}()
+	row, err := dbgen.New(tx).MempoolReadSnapshot(ctx, repository.chainNumeric, snapshotID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SnapshotInfo{}, pgx.ErrNoRows
 		}
 		return SnapshotInfo{}, fmt.Errorf("query mempool snapshot: %w", err)
 	}
+	if !finiteTime(row.ObservedAt) || !finiteTime(row.ExpiresAt) {
+		return SnapshotInfo{}, errors.New("query mempool snapshot: invalid stored query value")
+	}
+	snapshot := SnapshotInfo{
+		ID: row.ID, Endpoint: row.EndpointName, TransactionCount: int(row.TransactionCount),
+		ObservedAt: row.ObservedAt.Time.UTC(), ExpiresAt: row.ExpiresAt.Time.UTC(),
+	}
 	if snapshot.ID <= 0 || snapshot.Endpoint == "" || snapshot.TransactionCount < 0 || !snapshot.ExpiresAt.After(snapshot.ObservedAt) {
 		return SnapshotInfo{}, fmt.Errorf("%w: invalid mempool snapshot metadata", ErrCorruptData)
 	}
-	snapshot.ObservedAt = snapshot.ObservedAt.UTC()
-	snapshot.ExpiresAt = snapshot.ExpiresAt.UTC()
 	if !snapshot.ExpiresAt.After(repository.now().UTC()) {
 		return SnapshotInfo{}, errSnapshotExpired
 	}
@@ -692,11 +511,8 @@ func (repository *Postgres) readSnapshot(ctx context.Context, tx pgx.Tx, snapsho
 }
 
 func (repository *Postgres) pendingRows(ctx context.Context, tx pgx.Tx, snapshot SnapshotInfo, cursor *pendingCursor, limit int) ([]dbgen.MempoolListPendingFirstRow, error) {
-	var chain pgtype.Numeric
-	if err := chain.Scan(repository.chain); err != nil {
-		return nil, err
-	}
-	queries := dbgen.New(repository.db).WithTx(tx)
+	chain := repository.chainNumeric
+	queries := dbgen.New(tx)
 	observed := pgtype.Timestamptz{Time: snapshot.ObservedAt, Valid: true}
 	now := pgtype.Timestamptz{Time: repository.now().UTC(), Valid: true}
 	if cursor == nil {
@@ -848,6 +664,9 @@ func validateSnapshotForStorage(snapshot Snapshot) error {
 	if snapshot.Endpoint == "" || len(snapshot.Endpoint) > 128 || snapshot.ObservedAt.IsZero() || !snapshot.ExpiresAt.After(snapshot.ObservedAt) {
 		return errors.New("mempool snapshot metadata is invalid")
 	}
+	if len(snapshot.Transactions) > math.MaxInt32 {
+		return errors.New("mempool transaction count exceeds storage limit")
+	}
 	seen := make(map[string]struct{}, len(snapshot.Transactions))
 	seenSlots := make(map[string]struct{}, len(snapshot.Transactions))
 	for index, transaction := range snapshot.Transactions {
@@ -944,13 +763,6 @@ func fixedAddress(value []byte) (string, error) {
 		return "", fmt.Errorf("%w: pending address has %d bytes", ErrCorruptData, len(value))
 	}
 	return common.BytesToAddress(value).Hex(), nil
-}
-
-func nullableString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	return new(*value)
 }
 
 func equalOptionalString(left, right *string) bool {

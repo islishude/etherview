@@ -390,9 +390,6 @@ func (processor *PostgresProxyProcessor) loadTraceCandidates(ctx context.Context
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if TraceStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(processor.db).EnrichInlineLoadTraceCandidatesStatement1(ctx, dbgen.EnrichInlineLoadTraceCandidatesStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: TraceStage.Name, StageVersion: int32(TraceStage.Version)})
 	}()
 	if err != nil {
@@ -452,9 +449,6 @@ func (processor *PostgresProxyProcessor) loadStateDiffCandidates(
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if StateDiffStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(processor.db).EnrichInlineLoadStateDiffCandidatesStatement1(ctx, dbgen.EnrichInlineLoadStateDiffCandidatesStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], StorageKey: EIP1967ImplementationSlot[:], StorageKey2: EIP1967BeaconSlot[:], StorageKey3: EIP1967AdminSlot[:], Stage: StateDiffStage.Name, StageVersion: int32(StateDiffStage.Version)})
 	}()
 	if err != nil {
@@ -686,9 +680,6 @@ func (processor *PostgresProxyProcessor) authenticateCloneCreation(
 			return err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if TraceStage.Version > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
 		queryRow, err := dbgen.New(processor.db).EnrichInlineAuthenticateCloneCreationStatement1(ctx, dbgen.EnrichInlineAuthenticateCloneCreationStatement1Params{ChainID: queryValue0, CreatedAddress: address[:], MaxBlockNumber: queryValue1, Stage: TraceStage.Name, StageVersion: int32(TraceStage.Version)})
 		if err != nil {
 			return err

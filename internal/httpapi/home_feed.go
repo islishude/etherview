@@ -97,9 +97,6 @@ func NewHomeFeed(
 func (*HomeFeed) Name() string { return "home-snapshot-feed" }
 
 func (feed *HomeFeed) Run(ctx context.Context) error {
-	if feed == nil || feed.reader == nil || feed.events == nil {
-		return errors.New("home snapshot feed is not fully configured")
-	}
 	defer feed.closeSubscribers()
 	backoff := feed.initialBackoff
 	for {
@@ -205,9 +202,6 @@ func (feed *HomeFeed) publication(state HomeSnapshotState) (HomePublication, err
 }
 
 func (feed *HomeFeed) Subscribe(ctx context.Context) (<-chan HomePublication, error) {
-	if feed == nil || ctx == nil {
-		return nil, ErrHomeSnapshotUnavailable
-	}
 	feed.mu.Lock()
 	if feed.current == nil {
 		feed.mu.Unlock()

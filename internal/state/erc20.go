@@ -41,9 +41,6 @@ func (reconciler *TokenReconciler) ERC20Balances(
 	ownerAddressText string,
 	candidates []catalog.ERC20BalanceCandidate,
 ) ([]catalog.ERC20BalanceObservation, error) {
-	if reconciler == nil || reconciler.db == nil || (reconciler.pool == nil && reconciler.inputs == nil) || reconciler.canonical == nil {
-		return nil, erc20RPCUnavailable()
-	}
 	if len(candidates) == 0 {
 		return []catalog.ERC20BalanceObservation{}, nil
 	}

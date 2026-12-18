@@ -205,9 +205,6 @@ func parseRemoteGenesisDigest(value string) (*[sha256.Size]byte, error) {
 }
 
 func (source *remoteSource) fetch(ctx context.Context) (remoteDocument, error) {
-	if source == nil || source.endpoint == nil || source.http == nil {
-		return remoteDocument{}, remoteFailure(remoteFailureFailed, "genesis_remote_source_invalid")
-	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, source.endpoint.String(), nil)
 	if err != nil {
 		return remoteDocument{}, remoteFailure(remoteFailureFailed, "genesis_remote_request_invalid")

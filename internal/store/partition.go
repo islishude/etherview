@@ -195,9 +195,6 @@ func EnsureBlockPartitions(ctx context.Context, db dbaccess.Database, start, end
 // requested half-open interval and remembers committed ranges for hot-path
 // bundle writes.
 func (r *PostgresRepository) EnsureBlockPartitions(ctx context.Context, start, end uint64) error {
-	if r == nil || r.db == nil {
-		return errors.New("ensure partitions: nil repository")
-	}
 	span, err := validatePartitionRequest(start, end, DefaultPartitionSpan)
 	if err != nil {
 		return err

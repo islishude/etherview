@@ -110,12 +110,6 @@ func NewPostgresBackend(db dbaccess.Database, options PostgresOptions) (*Postgre
 }
 
 func (b *PostgresBackend) Execute(ctx context.Context, request Request) (any, error) {
-	if b == nil || b.db == nil || b.chainID == 0 {
-		return nil, errors.New("etherscan backend is not initialized")
-	}
-	if request.Values == nil {
-		request.Values = make(url.Values)
-	}
 	switch request.Module + "." + request.Action {
 	case "blob.getblob":
 		return b.blobContent(ctx, request.Values)

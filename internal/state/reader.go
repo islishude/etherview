@@ -65,32 +65,22 @@ func (s PostgresCanonicalSource) Tip(ctx context.Context) (CanonicalRef, error) 
 	if s.DB == nil || s.ChainID == "" {
 		return CanonicalRef{}, errors.New("canonical state source is not configured")
 	}
-	var number string
-	var hashBytes []byte
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(s.ChainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(s.DB).StateCanonicalTip(ctx, queryValue0)
-		if err != nil {
-			return err
-		}
-		number = queryRow.CanonicalNumber
-		hashBytes = queryRow.BlockHash
-		return nil
-	}()
+	var chain pgtype.Numeric
+	if err := chain.Scan(s.ChainID); err != nil {
+		return CanonicalRef{}, fmt.Errorf("query canonical state tip: %w", err)
+	}
+	tip, err := dbgen.New(s.DB).StateCanonicalTip(ctx, chain)
 	if err == pgx.ErrNoRows {
 		return CanonicalRef{}, publicquery.ErrNotReady
 	}
 	if err != nil {
 		return CanonicalRef{}, fmt.Errorf("query canonical state tip: %w", err)
 	}
-	height, err := decimal.ParseUint64(number)
+	height, err := decimal.ParseUint64(tip.CanonicalNumber)
 	if err != nil {
-		return CanonicalRef{}, fmt.Errorf("decode canonical state height %q", number)
+		return CanonicalRef{}, fmt.Errorf("decode canonical state height %q", tip.CanonicalNumber)
 	}
-	hash, err := bytesHash(hashBytes)
+	hash, err := bytesHash(tip.BlockHash)
 	if err != nil {
 		return CanonicalRef{}, err
 	}
@@ -98,24 +88,11 @@ func (s PostgresCanonicalSource) Tip(ctx context.Context) (CanonicalRef, error) 
 }
 
 func (s PostgresCanonicalSource) IsCanonical(ctx context.Context, reference CanonicalRef) (bool, error) {
-	var canonical bool
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(s.ChainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(fmt.Sprint(reference.Number)); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(s.DB).StateIsCanonical(ctx, queryValue0, queryValue1, reference.Hash.Bytes())
-		if err != nil {
-			return err
-		}
-		canonical = queryRow
-		return nil
-	}()
-	return canonical, err
+	var chain pgtype.Numeric
+	if err := chain.Scan(s.ChainID); err != nil {
+		return false, err
+	}
+	return dbgen.New(s.DB).StateIsCanonical(ctx, chain, dbaccess.NumericFromUint64(reference.Number), reference.Hash.Bytes())
 }
 
 type Reader struct {

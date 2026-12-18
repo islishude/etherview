@@ -85,7 +85,7 @@ type NFTMetadataReader interface {
 // metadata source URI, resolved document URI, raw JSON, or image bytes.
 type PostgresMetadataReader struct {
 	db                  dbaccess.Database
-	chainID             string
+	chainID             pgtype.Numeric
 	linkResolver        *Client
 	allowedImageOrigins map[string]struct{}
 }
@@ -105,7 +105,11 @@ func NewPostgresMetadataReader(db dbaccess.Database, chainID, ipfsGateway string
 	if err != nil {
 		return nil, err
 	}
-	return &PostgresMetadataReader{db: db, chainID: chainID, linkResolver: resolver, allowedImageOrigins: origins}, nil
+	var chain pgtype.Numeric
+	if err := chain.Scan(chainID); err != nil {
+		return nil, err
+	}
+	return &PostgresMetadataReader{db: db, chainID: chain, linkResolver: resolver, allowedImageOrigins: origins}, nil
 }
 
 func (reader *PostgresMetadataReader) NFTMetadata(
@@ -126,63 +130,21 @@ func (reader *PostgresMetadataReader) NFTMetadata(
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
-	var (
-		state              State
-		blockNumber        string
-		blockHash          []byte
-		document           []byte
-		contentBlockNumber pgtype.Text
-		contentBlockHash   []byte
-	)
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(reader.chainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(tokenID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).MetadataSelectCanonicalNFTMetadata(ctx, queryValue0, address.Bytes(), queryValue1)
-		if err != nil {
-			return err
-		}
-		state = State(queryRow.State)
-		blockNumber = queryRow.LatestSignalBlockNumber
-		blockHash = queryRow.BlockHash
-		document = queryRow.Document
-		resultValue4, err := dbaccess.NumericText(queryRow.BlockNumber)
-		if err != nil {
-			return err
-		}
-		contentBlockNumber = resultValue4
-		contentBlockHash = queryRow.BlockHash_2
-		return nil
-	}()
+	var token pgtype.Numeric
+	if err := token.Scan(tokenID); err != nil {
+		return NFTMetadata{}, err
+	}
+	queries := dbgen.New(tx)
+	row, err := queries.MetadataSelectCanonicalNFTMetadata(ctx, reader.chainID, address.Bytes(), token)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var exists bool
-		if queryErr := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(reader.chainID); err != nil {
-				return err
-			}
-			var queryValue1 pgtype.Numeric
-			if err := queryValue1.Scan(tokenID); err != nil {
-				return err
-			}
-			queryRow, err := dbgen.New(tx).MetadataAnyNFTMetadata(ctx, queryValue0, address.Bytes(), queryValue1)
-			if err != nil {
-				return err
-			}
-			if queryRow == nil {
-				return errors.New("invalid stored query value")
-			}
-			exists = *queryRow
-			return nil
-		}(); queryErr != nil {
+		exists, queryErr := queries.MetadataAnyNFTMetadata(ctx, reader.chainID, address.Bytes(), token)
+		if queryErr != nil {
 			return NFTMetadata{}, fmt.Errorf("check historical NFT metadata display state: %w", queryErr)
 		}
-		if exists {
+		if exists == nil {
+			return NFTMetadata{}, errors.New("invalid stored query value")
+		}
+		if *exists {
 			return NFTMetadata{}, ErrNFTMetadataNoncanonical
 		}
 		return NFTMetadata{}, ErrNFTMetadataNotFound
@@ -191,7 +153,14 @@ func (reader *PostgresMetadataReader) NFTMetadata(
 		return NFTMetadata{}, fmt.Errorf("select canonical NFT metadata display state: %w", err)
 	}
 
-	height, err := decimal.ParseUint64(blockNumber)
+	contentBlockNumber, err := dbaccess.NumericText(row.BlockNumber)
+	if err != nil {
+		return NFTMetadata{}, fmt.Errorf("select canonical NFT metadata display state: %w", err)
+	}
+	state := State(row.State)
+	blockHash, contentBlockHash := row.BlockHash, row.BlockHash_2
+	document := row.Document
+	height, err := decimal.ParseUint64(row.LatestSignalBlockNumber)
 	if err != nil {
 		return NFTMetadata{}, errors.New("select canonical NFT metadata display: invalid block number")
 	}

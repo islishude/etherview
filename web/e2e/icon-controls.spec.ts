@@ -35,7 +35,7 @@ test("chart coverage icons preserve complete and pending colors in both themes",
 });
 
 for (const language of ["en", "zh"] as const) {
-  test(`source search keeps keyboard commands and a Lucide close control in ${language}`, async ({
+  test(`source search keeps keyboard commands and an accessible close control in ${language}`, async ({
     page,
   }) => {
     await configureAppearance(page, { width: 390, language, theme: "dark" });
@@ -60,7 +60,7 @@ for (const language of ["en", "zh"] as const) {
     await page.keyboard.press("Shift+Enter");
     const close = page.locator(".cm-search button[name=close]");
     await expect(close).toHaveAccessibleName(language === "en" ? "Close" : "关闭");
-    await expect(close.locator("svg.lucide-x")).toBeVisible();
+    await expect(close.locator("svg")).toBeVisible();
     await close.click();
     await expect(search).toHaveCount(0);
     await expect(editor).toBeFocused();
@@ -75,7 +75,7 @@ for (const language of ["en", "zh"] as const) {
     const line = page.locator(".cm-goto-line input[name=line]");
     await expect(line).toBeFocused();
     const closeLine = page.locator(".cm-goto-line .cm-dialog-close");
-    await expect(closeLine.locator("svg.lucide-x")).toBeVisible();
+    await expect(closeLine.locator("svg")).toBeVisible();
     await expect(closeLine).toHaveText("");
     await expect(closeLine).toHaveAccessibleName(language === "en" ? "Close" : "关闭");
     await line.fill("1");
@@ -141,7 +141,9 @@ for (const width of [390, 1440]) {
         name: language === "en" ? "Copy" : "复制",
         exact: true,
       });
-      const qr = header.locator(".address-qr-button");
+      const qr = header.getByRole("button", {
+        name: language === "en" ? "Show QR code" : "显示二维码",
+      });
       const expectAlignment = async () => {
         const copyBox = await header.locator(".copyable-copy-button").boundingBox();
         const qrBox = await qr.boundingBox();
@@ -176,11 +178,11 @@ for (const width of [390, 1440]) {
         name: language === "en" ? "Copied" : "已复制",
         exact: true,
       });
-      await expect(success.locator("svg.lucide-check")).toBeVisible();
+      await expect(success.locator("svg")).toBeVisible();
       const after = await success.boundingBox();
       expect(after).toEqual(before);
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(address);
-      await expect(qr.locator("svg.lucide-qr-code")).toBeVisible();
+      await expect(qr.locator("svg")).toBeVisible();
       const qrBox = await qr.boundingBox();
       expect(Math.abs(after!.y + after!.height / 2 - qrBox!.y - qrBox!.height / 2)).toBeLessThan(2);
       await page.screenshot({ path: testInfo.outputPath("copy-success.png") });
@@ -207,7 +209,7 @@ for (const width of [390, 1440]) {
       expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
       await page.screenshot({ path: testInfo.outputPath("address-qr.png") });
       const close = dialog.locator(".dialog-close");
-      await expect(close.locator("svg.lucide-x")).toBeVisible();
+      await expect(close.locator("svg")).toBeVisible();
       await expect(close).toHaveAccessibleName(language === "en" ? "Close" : "关闭");
       await close.focus();
       await page.keyboard.press("Shift+Tab");

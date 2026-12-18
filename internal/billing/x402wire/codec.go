@@ -33,9 +33,6 @@ func NewCodec(maxHeaderBytes int) (*Codec, error) {
 
 // DecodePaymentSignature requires exactly one PAYMENT-SIGNATURE field value.
 func (c *Codec) DecodePaymentSignature(header http.Header) (Payment, error) {
-	if c == nil {
-		return Payment{}, boundaryError(PhaseHeader, FailureInvalid, CodeHeaderMalformed)
-	}
 	decoded, err := c.decodeSingleHeader(
 		header,
 		PaymentSignatureHeader,
@@ -52,9 +49,6 @@ func (c *Codec) decodeSingleHeader(
 	name string,
 	phase Phase,
 ) ([]byte, error) {
-	if c == nil {
-		return nil, boundaryError(phase, FailureInvalid, CodeHeaderMalformed)
-	}
 	values := header.Values(name)
 	switch len(values) {
 	case 0:
@@ -339,7 +333,7 @@ func (c *Codec) DecodePaymentResponse(header http.Header) (x402.SettleResponse, 
 
 // EncodePaymentRequired creates a strict padded-base64 PAYMENT-REQUIRED value.
 func (c *Codec) EncodePaymentRequired(required x402.PaymentRequired) (string, error) {
-	if c == nil || required.X402Version != X402Version || required.Resource == nil ||
+	if required.X402Version != X402Version || required.Resource == nil ||
 		(len(required.Accepts) < 1 || len(required.Accepts) > 2) || len(required.Extensions) != 0 ||
 		!boundedText(required.Error, 0, 128) {
 		return "", boundaryError(PhaseRequirement, FailureInvalid, CodeRequirementInvalid)
@@ -373,8 +367,7 @@ func (c *Codec) EncodePaymentRequired(required x402.PaymentRequired) (string, er
 
 // EncodePaymentResponse creates a strict padded-base64 PAYMENT-RESPONSE value.
 func (c *Codec) EncodePaymentResponse(response x402.SettleResponse) (string, error) {
-	if c == nil ||
-		len(response.Extensions) != 0 || len(response.Extra) != 0 {
+	if len(response.Extensions) != 0 || len(response.Extra) != 0 {
 		return "", boundaryError(PhaseSettle, FailureInvalid, CodeFacilitatorResponseInvalid)
 	}
 	payer, ok := canonicalAddress(response.Payer)

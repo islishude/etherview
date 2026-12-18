@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/catalog"
+	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
 )
 
@@ -119,11 +121,14 @@ func TestAddressDelegationHistoryExistenceUsesCanonicalAppliedRowsAtReference(t 
 		})
 	}
 
+	if _, err := reader.HasAddressDelegationHistory(ctx, cleared.Hex(), 2, common.BytesToHash([]byte{22})); !errors.Is(err, publicquery.ErrNotReady) {
+		t.Fatalf("orphan reference error = %v, want not ready", err)
+	}
 	if _, err := db.Exec(ctx, `DELETE FROM canonical_blocks WHERE chain_id = 1 AND number = 2`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reader.HasAddressDelegationHistory(ctx, cleared.Hex(), 2, referenceHash); err == nil {
-		t.Fatal("detached reference unexpectedly returned a delegation history result")
+	if _, err := reader.HasAddressDelegationHistory(ctx, cleared.Hex(), 2, referenceHash); !errors.Is(err, publicquery.ErrNotReady) {
+		t.Fatalf("detached reference error = %v, want not ready", err)
 	}
 }
 

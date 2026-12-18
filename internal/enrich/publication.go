@@ -308,12 +308,9 @@ func persistPublishedJournalTx(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatInt(int64(derivedJournalSequence), 10)); err != nil {
-			return err
-		}
+		sequence := dbaccess.NumericFromUint64(derivedJournalSequence)
 		queryValue2 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(tx).EnrichLegacyUpsertPublishedDerivedJournal(ctx, dbgen.EnrichLegacyUpsertPublishedDerivedJournalParams{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: job.Stage.String(), Sequence: queryValue1, Payload: []byte(string(journal)), Number: queryValue2, DurableJobID: new(identity.jobID), JobGeneration: new(identity.generation)})
+		queryRow, err := dbgen.New(tx).EnrichLegacyUpsertPublishedDerivedJournal(ctx, dbgen.EnrichLegacyUpsertPublishedDerivedJournalParams{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: job.Stage.String(), Sequence: sequence, Payload: journal, Number: queryValue2, DurableJobID: new(identity.jobID), JobGeneration: new(identity.generation)})
 		if err != nil {
 			return err
 		}

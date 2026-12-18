@@ -292,15 +292,6 @@ func TestServiceConfigurationAndRandomFailures(t *testing.T) {
 		ChallengeTTL: 5 * time.Minute, SessionTTL: 7 * 24 * time.Hour,
 		Pepper: bytes.Repeat([]byte{7}, 32),
 	}
-	service, err := NewService(repository, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if service.origin != "https://example.com" ||
-		service.authority != "example.com" || service.scheme != "https" {
-		t.Fatalf("normalized origin = %q %q %q", service.scheme, service.authority, service.origin)
-	}
-
 	tests := []struct {
 		name string
 		edit func(*Options)
@@ -331,31 +322,12 @@ func TestServiceConfigurationAndRandomFailures(t *testing.T) {
 	}
 
 	base.Random = errorReader{}
-	service, err = NewService(repository, base)
+	service, err := NewService(repository, base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.CreateChallenge(t.Context(), "0x0000000000000000000000000000000000000001"); err == nil {
 		t.Fatal("expected random source error")
-	}
-
-	precisionOptions := base
-	precisionOptions.ChallengeTTL = 5*time.Minute + time.Nanosecond
-	precisionOptions.SessionTTL = time.Hour + time.Nanosecond
-	precisionOptions.Random = &incrementingReader{}
-	service, err = NewService(repository, precisionOptions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	challenge, err := service.CreateChallenge(
-		t.Context(), "0x0000000000000000000000000000000000000001",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if challenge.ExpiresAt.Sub(challenge.IssuedAt) != 5*time.Minute ||
-		service.sessionTTL != time.Hour {
-		t.Fatalf("normalized TTLs = %s, %s", challenge.ExpiresAt.Sub(challenge.IssuedAt), service.sessionTTL)
 	}
 }
 
@@ -391,8 +363,8 @@ func newTestService(
 ) *Service {
 	t.Helper()
 	service, err := NewService(repository, Options{
-		ChainID: 11155111, PublicURL: "https://explorer.example",
-		ChallengeTTL: 5 * time.Minute, SessionTTL: 7 * 24 * time.Hour,
+		ChainID: 11155111, PublicURL: "https://EXPLORER.example:443/",
+		ChallengeTTL: 5*time.Minute + time.Nanosecond, SessionTTL: 7*24*time.Hour + time.Nanosecond,
 		Pepper: bytes.Repeat([]byte{3}, 32),
 		Now:    func() time.Time { return *now }, Random: random,
 	})

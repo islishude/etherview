@@ -70,9 +70,6 @@ func NewPostgresPriceService(db dbaccess.Database, chainID uint64, fetcher JSONF
 }
 
 func (s *PriceService) NativePrice(ctx context.Context) (NativePrice, error) {
-	if s == nil {
-		return NativePrice{}, errors.New("price adapter is nil")
-	}
 	now := s.now().UTC()
 	if cached, exists, err := s.repository.fresh(ctx, "price", defaultProviderKey, priceObservationKey, now); err != nil {
 		return NativePrice{}, err

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -249,9 +250,6 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if StateDiffStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(processor.db).EnrichLegacyTraceExecutionResolutions(ctx, dbgen.EnrichLegacyTraceExecutionResolutionsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: StateDiffStage.Name, StageVersion: int32(StateDiffStage.Version)})
 	}()
 	if err != nil {
@@ -672,7 +670,7 @@ func persistTraceFrame(ctx context.Context, tx pgx.Tx, job Job, transaction trac
 		if transaction.index > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}
-		if len(frame.TraceAddress) < -2147483648 || len(frame.TraceAddress) > 2147483647 {
+		if len(frame.TraceAddress) > math.MaxInt32 {
 			return errors.New("invalid stored query value")
 		}
 		var queryValue4 pgtype.Numeric

@@ -107,9 +107,6 @@ func (reconciler *TokenReconciler) Balances(
 	ownerAddressText string,
 	candidates []catalog.NFTBalanceCandidate,
 ) ([]catalog.NFTBalanceObservation, error) {
-	if reconciler == nil || reconciler.db == nil || (reconciler.pool == nil && reconciler.inputs == nil) || reconciler.canonical == nil {
-		return nil, nftRPCUnavailable()
-	}
 	if len(candidates) > maxBalanceCandidates {
 		return nil, errors.New("too many NFT balance candidates")
 	}

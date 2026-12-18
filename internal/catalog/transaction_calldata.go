@@ -193,10 +193,7 @@ func loadVerifiedAddressSelectorSelection(
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(blockNumber)
-		if maxVerifiedAddressSelectorCandidates+1 < -2147483648 || maxVerifiedAddressSelectorCandidates+1 > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).CatalogTransactionVerifiedAddressSelectors(ctx, dbgen.CatalogTransactionVerifiedAddressSelectorsParams{ChainID: queryValue0, Address: address[:], MaxValidFromBlock: queryValue1, Selector: input[:4], Limit: int32(maxVerifiedAddressSelectorCandidates + 1)})
+		return dbgen.New(tx).CatalogTransactionVerifiedAddressSelectors(ctx, dbgen.CatalogTransactionVerifiedAddressSelectorsParams{ChainID: queryValue0, Address: address[:], MaxValidFromBlock: queryValue1, Selector: input[:4], Limit: maxVerifiedAddressSelectorCandidates + 1})
 	}()
 	if err != nil {
 		return verifiedAddressSelectorSelection{}, fmt.Errorf("query verified address function selectors: %w", err)

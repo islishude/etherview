@@ -67,8 +67,7 @@ func NewPostgres(db dbaccess.Database, options Options) (*Postgres, error) {
 		return nil, errors.New("catalog requires a PostgreSQL database")
 	}
 	options.defaults()
-	if options.DefaultPageSize > options.MaxPageSize || options.MaxPageSize >= int(^uint(0)>>1) ||
-		options.MaxChartPoints <= 0 || options.MaxTraceFrames <= 0 || options.MaxTraceDataBytes <= 0 || options.MaxTextBytes <= 0 {
+	if options.DefaultPageSize > options.MaxPageSize || options.MaxPageSize >= int(^uint(0)>>1) {
 		return nil, errors.New("catalog limits are invalid")
 	}
 	logger := options.Logger
@@ -97,9 +96,6 @@ func validateChainID(chainID string) error {
 }
 
 func (catalog *Postgres) pageLimit(requested int) (int, error) {
-	if catalog == nil {
-		return 0, errors.New("catalog is nil")
-	}
 	if requested == 0 {
 		return catalog.options.DefaultPageSize, nil
 	}
@@ -188,9 +184,6 @@ func requireStage(ctx context.Context, tx pgx.Tx, snapshot Snapshot, stage Stage
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(snapshot.BlockNumber); err != nil {
 			return err
-		}
-		if stage.Version() < -2147483648 || stage.Version() > 2147483647 {
-			return errors.New("invalid stored query value")
 		}
 		queryRow, err := dbgen.New(tx).CatalogLatestStage(ctx, dbgen.CatalogLatestStageParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: hash, Stage: string(stage), StageVersion: int32(stage.Version())})
 		if err != nil {

@@ -145,6 +145,15 @@ const payment: billing.BillingPayment = {
 function list<T>(data: T[], next_cursor?: string) {
   return { data, meta: { request_id: "test", chain_id: "1", next_cursor } };
 }
+function walletBalance() {
+  return screen.getByText("Available in wallet").closest('[role="status"]');
+}
+
+function currentStep() {
+  const steps = screen.getByRole("list", { name: "Top-up progress" });
+  return within(steps).getByRole("listitem", { current: "step" });
+}
+
 function setup() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -226,17 +235,15 @@ describe("personal billing workspace", () => {
     );
     const { user } = setup();
     await ready();
-    await waitFor(() =>
-      expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent("123.456789"),
-    );
+    await waitFor(() => expect(walletBalance()).toHaveTextContent("123.456789"));
     await user.type(screen.getByRole("textbox", { name: "Top-up amount (whole tokens)" }), "1");
     await user.selectOptions(screen.getByLabelText("Network", { exact: true }), "eip155:2");
     expect(await screen.findByRole("alert")).toHaveTextContent("Unable to switch to Test Network");
     expect(screen.getByLabelText("Network", { exact: true })).toHaveValue("eip155:2");
     expect(document.querySelector("#billing-payment-token")).toHaveValue("other");
     expect(screen.getByRole("textbox", { name: "Top-up amount (whole tokens)" })).toHaveValue("");
-    expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent("Unavailable");
-    expect(document.querySelector(".billing-wallet-balance")).not.toHaveTextContent("123.456789");
+    expect(walletBalance()).toHaveTextContent("Unavailable");
+    expect(walletBalance()).not.toHaveTextContent("123.456789");
     expect(state.readContract).toHaveBeenCalledTimes(1);
     expect(billing.createBillingTopupIntent).not.toHaveBeenCalled();
     await user.selectOptions(screen.getByRole("combobox", { name: "Asset" }), "other-token");
@@ -405,9 +412,7 @@ describe("personal billing workspace", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Refresh balance" })).toBeEnabled(),
     );
-    expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent(
-      "Available in wallet 0",
-    );
+    expect(walletBalance()).toHaveTextContent("Available in wallet 0");
     await user.type(screen.getByRole("textbox", { name: "Top-up amount (whole tokens)" }), "1");
     expect(screen.getByText("Insufficient balance. Missing 1 tokens.")).toBeVisible();
     expect(state.readContract).toHaveBeenCalledTimes(1);
@@ -441,9 +446,7 @@ describe("personal billing workspace", () => {
     await act(async () => {
       finish(encodeAbiParameters([{ type: "uint256" }], [123456789n]));
     });
-    await waitFor(() =>
-      expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent("123.456789"),
-    );
+    await waitFor(() => expect(walletBalance()).toHaveTextContent("123.456789"));
     await act(async () => {
       await client.invalidateQueries();
       window.dispatchEvent(new Event("focus"));
@@ -470,7 +473,7 @@ describe("personal billing workspace", () => {
     expect(network).toHaveAccessibleDescription(
       /Your wallet is not ready to sign payment on this network/,
     );
-    expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent("Unavailable");
+    expect(walletBalance()).toHaveTextContent("Unavailable");
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(network).toHaveAccessibleDescription(
@@ -511,10 +514,10 @@ describe("personal billing workspace", () => {
     await act(async () => {
       finish(123456789n);
     });
-    expect(document.querySelector(".billing-wallet-balance")).toBeNull();
+    expect(screen.queryByText("Available in wallet")).not.toBeInTheDocument();
     state.connected = true;
     rerender();
-    expect(document.querySelector(".billing-wallet-balance")).not.toHaveTextContent("123.456789");
+    expect(walletBalance()).not.toHaveTextContent("123.456789");
   });
 
   it("offers wallet connection without signing or creating a payment", async () => {
@@ -544,10 +547,7 @@ describe("personal billing workspace", () => {
     expect(screen.queryByRole("heading", { name: "Query prices" })).not.toBeInTheDocument();
     await user.type(screen.getByRole("textbox"), "1");
     expect(billing.createBillingTopupIntent).not.toHaveBeenCalled();
-    expect(document.querySelector(".billing-step[aria-current=step]")).toHaveTextContent(
-      "Enter amount",
-    );
-    expect(document.querySelectorAll(".billing-step.success")).toHaveLength(0);
+    expect(currentStep()).toHaveTextContent("Enter amount");
     await user.click(screen.getByRole("tab", { name: "Query prices" }));
     expect(screen.getByRole("heading", { name: "Query prices" })).toBeVisible();
     expect(screen.getByText("etherview.account.balance")).toBeVisible();
@@ -556,9 +556,7 @@ describe("personal billing workspace", () => {
     expect(screen.getByRole("tab", { name: "Payment" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Top up & authorize" })).toBeVisible();
     expect(screen.getByRole("textbox")).toBeEnabled();
-    expect(document.querySelector(".billing-step[aria-current=step]")).toHaveTextContent(
-      "Enter amount",
-    );
+    expect(currentStep()).toHaveTextContent("Enter amount");
   });
 
   it("blocks a balance decrease after display before creating an intent", async () => {
@@ -590,9 +588,7 @@ describe("personal billing workspace", () => {
     await user.type(screen.getByRole("textbox"), "1");
     state.readContract.mockRejectedValue(new Error("private RPC URL"));
     await user.click(screen.getByRole("button", { name: "Top up & authorize" }));
-    await waitFor(() =>
-      expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent("Unavailable"),
-    );
+    await waitFor(() => expect(walletBalance()).toHaveTextContent("Unavailable"));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Unable to check wallet balance. Refresh to retry."),
@@ -609,7 +605,7 @@ describe("personal billing workspace", () => {
     await user.click(screen.getByRole("button", { name: "Refresh balance" }));
     await waitFor(() => expect(state.readContract).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent("Unavailable");
+    expect(walletBalance()).toHaveTextContent("Unavailable");
     state.readContract.mockResolvedValue(encodeAbiParameters([{ type: "uint256" }], [1000000n]));
     await user.click(screen.getByRole("button", { name: "Refresh balance" }));
     await waitFor(() =>
@@ -633,7 +629,7 @@ describe("personal billing workspace", () => {
     await act(async () => {
       resolve(encodeAbiParameters([{ type: "uint256" }], [123456789n]));
     });
-    expect(document.querySelector(".billing-wallet-balance")).not.toHaveTextContent("123.456789");
+    expect(walletBalance()).not.toHaveTextContent("123.456789");
     expect(screen.getByRole("button", { name: "Top up & authorize" })).toBeDisabled();
   });
 
@@ -651,8 +647,7 @@ describe("personal billing workspace", () => {
     await waitFor(() => expect(payBillingTopup).toHaveBeenCalledOnce());
     expect(billing.createBillingTopupIntent).toHaveBeenCalledOnce();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    expect(document.querySelector(".billing-steps")).not.toBeInTheDocument();
-    expect(document.querySelector(".billing-topup-status")).toHaveTextContent("Preparing top-up…");
+    expect(screen.getByText("Preparing top-up…")).toBeVisible();
     state.readContract.mockResolvedValue(encodeAbiParameters([{ type: "uint256" }], [987654321n]));
     await act(async () => {
       resolve({ intent: { ...intent, state: "credited" }, account });
@@ -660,9 +655,7 @@ describe("personal billing workspace", () => {
     expect(await screen.findByRole("heading", { name: "Top-up successful" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Continue topping up" }));
     expect(screen.getByRole("textbox")).toHaveFocus();
-    await waitFor(() =>
-      expect(document.querySelector(".billing-wallet-balance")).toHaveTextContent("987.654321"),
-    );
+    await waitFor(() => expect(walletBalance()).toHaveTextContent("987.654321"));
   });
 
   it("polls after signed submission and preserves a terminal result against late request failure", async () => {
@@ -683,19 +676,13 @@ describe("personal billing workspace", () => {
     await ready();
     await user.type(screen.getByRole("textbox"), "1");
     await user.click(screen.getByRole("button", { name: "Top up & authorize" }));
-    await waitFor(() =>
-      expect(document.querySelector("[aria-current=step]")).toHaveTextContent(
-        "Waiting for your signature",
-      ),
-    );
+    await waitFor(() => expect(currentStep()).toHaveTextContent("Waiting for your signature"));
     expect(billing.getBillingTopupIntent).not.toHaveBeenCalled();
     await act(async () => {
       vi.mocked(payBillingTopup).mock.calls[0]![0].onProgress?.({ stage: "submitting" });
     });
     await waitFor(() =>
-      expect(document.querySelector("[aria-current=step]")).toHaveTextContent(
-        "Waiting for transaction confirmation",
-      ),
+      expect(currentStep()).toHaveTextContent("Waiting for transaction confirmation"),
     );
     expect(screen.getByText(shorten(transactionHash))).toBeVisible();
     expect(screen.getByText(shorten(transactionHash)).closest("a")).toHaveAttribute(
@@ -731,9 +718,7 @@ describe("personal billing workspace", () => {
     vi.mocked(billing.getBillingTopupIntent).mockResolvedValue(pending);
     setup();
     await waitFor(() =>
-      expect(document.querySelector("[aria-current=step]")).toHaveTextContent(
-        "Waiting for transaction confirmation",
-      ),
+      expect(currentStep()).toHaveTextContent("Waiting for transaction confirmation"),
     );
     expect(screen.getByText(shorten(transactionHash))).toBeVisible();
     expect(screen.getByText(shorten(transactionHash)).closest("a")).toHaveAttribute(
@@ -825,9 +810,7 @@ describe("personal billing workspace", () => {
     await ready();
     await openHistory(user);
     expect((await screen.findAllByText("0.000123", { exact: true }))[0]).toBeVisible();
-    expect(document.querySelector(".billing-record-amount")?.textContent).toBe(
-      "0.000123Token amount",
-    );
+    expect(screen.getByText("Token amount")).toBeVisible();
   });
 
   it("preserves the draft and exact balances while lazily switching histories and independent cursors", async () => {
@@ -966,7 +949,6 @@ describe("personal billing workspace", () => {
     expect(billing.createBillingTopupIntent).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Top up & authorize" }));
     expect(await screen.findByText("0.000123 was credited.")).toBeVisible();
-    expect(document.querySelector(".billing-steps")).not.toBeInTheDocument();
     expect(billing.createBillingTopupIntent).toHaveBeenCalledExactlyOnceWith(
       "1250000",
       "test-csrf",
@@ -987,8 +969,7 @@ describe("personal billing workspace", () => {
     await user.type(screen.getByRole("textbox"), "1.25");
     expect(billing.createBillingTopupIntent).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Top up & authorize" }));
-    expect(await screen.findByText("Payment was not submitted.")).toBeVisible();
-    expect(document.querySelector(".billing-topup-status.failure")).toBeVisible();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Payment was not submitted.");
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("private SDK detail");
     expect(payBillingTopup).toHaveBeenCalledOnce();
@@ -1004,10 +985,12 @@ describe("personal billing workspace", () => {
     vi.mocked(billing.getBillingTopupIntent).mockResolvedValue(pendingIntent);
     const { user, client } = setup();
     expect(await screen.findByText(shorten(transactionHash))).toBeVisible();
-    expect(document.querySelector(".billing-topup-status.pending")).toBeVisible();
+    expect(currentStep()).toHaveTextContent(
+      "Waiting for the facilitator to submit the transaction",
+    );
     expect(screen.queryByRole("button", { name: "Continue topping up" })).not.toBeInTheDocument();
     await openHistory(user);
-    expect(document.querySelector(".billing-topup-status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Top-up progress" })).not.toBeInTheDocument();
     vi.mocked(billing.getBillingTopupIntent).mockResolvedValue({
       ...pendingIntent,
       state: "credited",

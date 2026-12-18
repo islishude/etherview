@@ -28,7 +28,6 @@ it("stacks distinct messages, deduplicates observers and removes timers/hosts on
   expect(screen.getAllByRole("alert")).toHaveLength(1);
   expect(screen.getByRole("status")).toHaveTextContent("Saved");
   expect(document.querySelectorAll(".message-stack")).toHaveLength(1);
-  expect(document.querySelectorAll(".message")).toHaveLength(2);
   act(() => vi.advanceTimersByTime(2999));
   expect(screen.getByRole("alert")).toBeInTheDocument();
   act(() => vi.advanceTimersByTime(1));
@@ -50,7 +49,7 @@ it("pauses on hover and focus, closes without submitting and returns keyboard fo
   const trigger = screen.getByRole("button", { name: "Trigger" });
   trigger.focus();
   expect(trigger).toHaveFocus();
-  const item = document.querySelector(".message")!;
+  const item = screen.getByRole("status");
   fireEvent.mouseEnter(item);
   act(() => vi.advanceTimersByTime(5000));
   expect(screen.getByRole("status")).toBeInTheDocument();
@@ -62,7 +61,7 @@ it("pauses on hover and focus, closes without submitting and returns keyboard fo
   fireEvent.click(close);
   expect(trigger).toHaveFocus();
   expect(submit).not.toHaveBeenCalled();
-  expect(document.querySelector(".message-stack")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 it("keeps modal feedback in the dialog's accessible top layer and clears it with its owner", async () => {
@@ -83,7 +82,7 @@ it("cleans up a paused shell message when its modal host closes", async () => {
   document.body.appendChild(dialog);
   const view = await renderMessage(<Message type="error">Login failed</Message>);
   expect(dialog).toContainElement(screen.getByRole("alert"));
-  fireEvent.mouseEnter(dialog.querySelector(".message")!);
+  fireEvent.mouseEnter(screen.getByRole("alert"));
   await act(async () => {
     dialog.remove();
   });

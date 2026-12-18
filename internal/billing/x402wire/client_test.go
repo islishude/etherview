@@ -246,7 +246,17 @@ func TestClientRawInterfaceRejectsAuthorizationMismatchBeforeNetwork(t *testing.
 	sdkPayment := testSDKPayment(requirement)
 	sdkPayment.Payload["authorization"].(map[string]any)["value"] = "125001"
 	payload := paymentJSON(t, sdkPayment)
-	client := &Client{}
+	resolver := &staticResolver{}
+	client, err := NewClient(ClientOptions{
+		BaseURL:          "https://facilitator.example",
+		AllowedCIDRs:     []string{"203.0.113.0/24"},
+		Timeout:          time.Second,
+		MaxResponseBytes: 1024,
+		Resolver:         resolver,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, test := range []struct {
 		name string
@@ -268,7 +278,6 @@ func TestClientRawInterfaceRejectsAuthorizationMismatchBeforeNetwork(t *testing.
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			err := test.call()
 			var boundary *BoundaryError
 			if !errors.As(err, &boundary) ||
@@ -278,6 +287,9 @@ func TestClientRawInterfaceRejectsAuthorizationMismatchBeforeNetwork(t *testing.
 				t.Fatalf("error = %#v", err)
 			}
 		})
+	}
+	if resolver.calls.Load() != 0 {
+		t.Fatal("mismatched payment reached DNS resolution")
 	}
 }
 

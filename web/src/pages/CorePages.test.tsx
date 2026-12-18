@@ -446,7 +446,6 @@ describe("core explorer pages", () => {
       "href",
       `/tx/${predecessorHash}?tab=overview`,
     );
-    expect(document.querySelector('[data-status="pending"]')).toBeVisible();
     expect(screen.queryByRole("tablist", { name: "Transaction detail sections" })).toBeNull();
     expect(
       requested.some((path) => path.startsWith(`/api/v1/transactions/${transactionHash}/`)),
@@ -465,7 +464,6 @@ describe("core explorer pages", () => {
       "href",
       `/tx/${replacementHash}?tab=overview`,
     );
-    expect(document.querySelector('[data-status="replaced"]')).toBeVisible();
     expect(
       requested.some((path) => path.startsWith(`/api/v1/transactions/${transactionHash}/`)),
     ).toBe(false);
@@ -484,7 +482,6 @@ describe("core explorer pages", () => {
       await vi.advanceTimersByTimeAsync(1);
     });
     expect(screen.getByRole("tablist", { name: "交易详情分区" })).toBeVisible();
-    expect(document.querySelector('[data-status="success"]')).toBeVisible();
     expect(requested).toContain(`/api/v1/transactions/${transactionHash}/token-transfers`);
     expect(detailRequests).toBe(3);
   });

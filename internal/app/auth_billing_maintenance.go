@@ -61,10 +61,9 @@ func newAuthBillingHousekeeper(
 	options.FailureCode = strings.TrimSpace(options.FailureCode)
 	if options.ServiceName == "" || len(options.ServiceName) > 128 ||
 		options.FailureCode == "" || len(options.FailureCode) > 128 ||
-		options.Interval <= 0 || options.RetryInterval <= 0 ||
+		options.Interval <= 0 ||
 		options.RetryInterval > options.Interval ||
-		options.Batch < 1 || options.Batch > maximumAuthBillingMaintenanceBatch ||
-		options.Now == nil {
+		options.Batch < 1 || options.Batch > maximumAuthBillingMaintenanceBatch {
 		return nil, errors.New("auth/billing housekeeper options are invalid")
 	}
 	if logger == nil {
@@ -76,16 +75,10 @@ func newAuthBillingHousekeeper(
 }
 
 func (housekeeper *authBillingHousekeeper) Name() string {
-	if housekeeper == nil || housekeeper.options.ServiceName == "" {
-		return "auth-billing-housekeeper"
-	}
 	return housekeeper.options.ServiceName
 }
 
 func (housekeeper *authBillingHousekeeper) Run(ctx context.Context) error {
-	if housekeeper == nil || housekeeper.sweep == nil {
-		return errors.New("run nil auth/billing housekeeper")
-	}
 	delay := time.Duration(0)
 	retry := housekeeper.options.RetryInterval
 	for {

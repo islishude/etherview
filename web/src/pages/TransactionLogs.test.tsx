@@ -44,6 +44,5 @@ it.each([
   await userEvent.setup().click(screen.getByText(details));
   expect(screen.getByRole("heading", { name: source })).toBeVisible();
   expect(screen.getByText(log.data)).toBeVisible();
-  expect(document.querySelector(".transaction-log-provenance-card")).toBeNull();
   await i18n.changeLanguage("en");
 });

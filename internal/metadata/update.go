@@ -104,12 +104,6 @@ func (observation NFTUpdateObservation) validate() error {
 		if observation.ErrorCode != "" {
 			return errors.New("accepted NFT metadata update contains an error code")
 		}
-		if err := validateDecimal(observation.FromTokenID, "update from token ID"); err != nil {
-			return err
-		}
-		if err := validateDecimal(observation.ToTokenID, "update to token ID"); err != nil {
-			return err
-		}
 		from, fromOK := decimal.ParseUint256(observation.FromTokenID)
 		to, toOK := decimal.ParseUint256(observation.ToTokenID)
 		if !fromOK || !toOK || from.Cmp(to) > 0 {
@@ -144,7 +138,6 @@ type UpdateDiscovererOptions struct {
 type UpdateDiscoverer struct {
 	repository NFTUpdateRepository
 	options    UpdateDiscovererOptions
-	logger     *slog.Logger
 }
 
 func NewUpdateDiscoverer(repository NFTUpdateRepository, options UpdateDiscovererOptions) (*UpdateDiscoverer, error) {
@@ -157,7 +150,7 @@ func NewUpdateDiscoverer(repository NFTUpdateRepository, options UpdateDiscovere
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	return &UpdateDiscoverer{repository: repository, options: options, logger: options.Logger}, nil
+	return &UpdateDiscoverer{repository: repository, options: options}, nil
 }
 
 func (*UpdateDiscoverer) Name() string { return "metadata-update-discovery" }
@@ -271,10 +264,7 @@ func (discoverer *UpdateDiscoverer) logUpdate(
 	result, code string,
 	startedAt time.Time,
 ) {
-	if discoverer == nil || discoverer.logger == nil {
-		return
-	}
-	discoverer.logger.LogAttrs(ctx, slog.LevelInfo, "metadata update observation transitioned",
+	discoverer.options.Logger.LogAttrs(ctx, slog.LevelInfo, "metadata update observation transitioned",
 		slog.String("event", "metadata_update_observation_transitioned"),
 		slog.String("component", discoverer.Name()),
 		slog.Group("nft",

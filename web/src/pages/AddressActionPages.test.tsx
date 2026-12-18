@@ -167,12 +167,11 @@ it("requires retry after a failed watch read and explicitly confirms add and rem
   const remove = await screen.findByRole("button", { name: "Remove watch" });
   expect(remove).toHaveAttribute("aria-pressed", "true");
   expect(await screen.findByRole("status")).toHaveTextContent("Address watched.");
-  expect(document.querySelector(".address-watch-feedback")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
   await userEvent.click(remove);
   const add = await screen.findByRole("button", { name: "Watch address" });
   expect(add).toHaveAttribute("aria-pressed", "false");
   expect(await screen.findByRole("status")).toHaveTextContent("Address removed from watchlist.");
-  expect(document.querySelector(".address-watch-feedback")).toBeNull();
   expect(mutations).toEqual(["POST", "DELETE"]);
 });
 
@@ -212,7 +211,7 @@ it("cancels a pending watch on account change and never displays the old result"
   await act(async () => {
     finish();
   });
-  expect(screen.queryByText("Address added to your watchlist.")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
   await waitFor(() => expect(screen.getByRole("button", { name: "Watch address" })).toBeEnabled());
 });
 
@@ -342,7 +341,6 @@ it.each([false, true])(
     expect(trigger).toBeEnabled();
     expect(trigger).toHaveAttribute("aria-busy", "false");
     expect(trigger).toHaveAttribute("aria-pressed", String(!initiallyWatching));
-    expect(document.querySelector(".address-watch-feedback")).toBeNull();
   },
 );
 
@@ -389,10 +387,10 @@ it("preserves the confirmed watch state on failure and allows an explicit retry"
   await userEvent.click(trigger);
   await screen.findByRole("alert");
   expect(trigger).toHaveAttribute("aria-pressed", "false");
-  expect(screen.queryByText("Address added to your watchlist.")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
   await userEvent.click(trigger);
   await screen.findByRole("button", { name: "Remove watch" });
-  expect(document.querySelector(".address-watch-feedback")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(trigger).toHaveAttribute("aria-pressed", "true");
   expect(writes).toBe(2);
 });

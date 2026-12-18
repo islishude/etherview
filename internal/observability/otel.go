@@ -165,7 +165,7 @@ func (sampler *independentRatioSampler) ShouldSample(parameters sdktrace.Samplin
 		Decision:   sdktrace.Drop,
 		Tracestate: trace.SpanContextFromContext(parameters.ParentContext).TraceState(),
 	}
-	if sampler == nil || sampler.ratio <= 0 || (sampler.random == nil && sampler.ratio < 1) {
+	if sampler.ratio <= 0 {
 		return result
 	}
 	if sampler.ratio >= 1 {
@@ -189,9 +189,6 @@ func (sampler *independentRatioSampler) ShouldSample(parameters sdktrace.Samplin
 }
 
 func (sampler *independentRatioSampler) Description() string {
-	if sampler == nil {
-		return "IndependentRatioBased{0}"
-	}
 	return fmt.Sprintf("IndependentRatioBased{%g}", sampler.ratio)
 }
 
@@ -200,9 +197,6 @@ func (*Telemetry) Name() string { return "opentelemetry-traces" }
 // Run blocks until shutdown, then flushes the provider. Export failure is
 // logged as a stable degraded signal and never replaces the process result.
 func (telemetry *Telemetry) Run(ctx context.Context) error {
-	if telemetry == nil || telemetry.provider == nil {
-		return errors.New("run nil OpenTelemetry provider")
-	}
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), telemetry.exportTimeout)
 	defer cancel()
@@ -214,9 +208,6 @@ func (telemetry *Telemetry) Run(ctx context.Context) error {
 // after Run and lets startup wiring close a provider if component assembly
 // fails after the exporter was constructed but before the supervisor starts.
 func (telemetry *Telemetry) Shutdown(ctx context.Context) {
-	if telemetry == nil || telemetry.provider == nil {
-		return
-	}
 	// The assembly cleanup and supervisor may race at the handoff boundary.
 	// Only the first owner starts SDK shutdown; later calls return immediately
 	// instead of extending the supervisor's bounded drain while it is in flight.

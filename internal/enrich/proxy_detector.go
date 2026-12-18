@@ -706,18 +706,12 @@ func (detectionContext *ProxyDetectionContext) CacheKey() ProxyDetectionCacheKey
 }
 
 func (detectionContext *ProxyDetectionContext) Counters() ProxyRPCCounters {
-	if detectionContext == nil || detectionContext.memo == nil {
-		return ProxyRPCCounters{}
-	}
 	detectionContext.memo.mu.Lock()
 	defer detectionContext.memo.mu.Unlock()
 	return detectionContext.memo.counts
 }
 
 func (detectionContext *ProxyDetectionContext) GetCode(ctx context.Context, address common.Address) ([]byte, error) {
-	if detectionContext == nil || detectionContext.caller == nil {
-		return nil, errors.New("proxy detection context is not configured")
-	}
 	identity := detectionContext.CacheKey()
 	identity.Address = address
 	key := proxyCodeCacheKey{identity: identity, address: address}
@@ -757,9 +751,6 @@ func (detectionContext *ProxyDetectionContext) GetStorageAt(
 	address common.Address,
 	slot common.Hash,
 ) (common.Hash, error) {
-	if detectionContext == nil || detectionContext.caller == nil {
-		return common.Hash{}, errors.New("proxy detection context is not configured")
-	}
 	identity := detectionContext.CacheKey()
 	identity.Address = address
 	key := proxyStorageCacheKey{identity: identity, address: address, slot: slot}
@@ -795,9 +786,6 @@ func (detectionContext *ProxyDetectionContext) Call(
 	ctx context.Context,
 	input ProxyCallInput,
 ) (ProxyCallResult, error) {
-	if detectionContext == nil || detectionContext.caller == nil {
-		return ProxyCallResult{}, errors.New("proxy detection context is not configured")
-	}
 	if input.To == (common.Address{}) {
 		return ProxyCallResult{}, Permanent(errors.New("proxy detection call target is zero"))
 	}

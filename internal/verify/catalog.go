@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -420,7 +421,7 @@ func (catalog *CompilerCatalog) persistUsing(ctx context.Context, database dbacc
 	defer dbaccess.Rollback(ctx, tx)
 	var generationID int64
 	err = func() error {
-		if len(entries) < -2147483648 || len(entries) > 2147483647 {
+		if len(entries) > math.MaxInt32 {
 			return errors.New("invalid stored query value")
 		}
 		queryRow, err := dbgen.New(tx).VerifyInlinePersistStatement1(ctx, dbgen.VerifyInlinePersistStatement1Params{Language: string(language), SourceUrl: source, CatalogDigest: digest[:], EntryCount: int32(len(entries))})

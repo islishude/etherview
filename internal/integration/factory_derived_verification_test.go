@@ -503,6 +503,10 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		!json.Valid(resolved.Source.Sources) {
 		t.Fatalf("resolve historical factory: found=%t result=%+v error=%v", found, resolved, err)
 	}
+	_, found, err = resolver.ResolveAtBlock(ctx, "1", factoryAddress, 2, factoryBlock.Block.Hash().Bytes())
+	if err != nil || found {
+		t.Fatalf("historical lookup accepted a hash from another height: found=%t error=%v", found, err)
+	}
 	_, found, err = resolver.ResolveAtBlock(
 		ctx, "1", factoryAddress, 3, replacementBlock.Block.Hash().Bytes(),
 	)

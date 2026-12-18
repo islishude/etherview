@@ -511,40 +511,30 @@ func persistTokenEvent(ctx context.Context, tx pgx.Tx, job Job, transactionHash,
 	} else if event.Spender != nil {
 		to = event.Spender[:]
 	}
-	var tokenID *string
-	var amount *string
+	var chain, tokenID, amount pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return fmt.Errorf("persist token event: %w", err)
+	}
 	if event.TokenID != "" {
-		tokenID = new(event.TokenID)
+		if err := tokenID.Scan(event.TokenID); err != nil {
+			return fmt.Errorf("persist token event: %w", err)
+		}
 	}
 	if event.Amount != "" {
-		amount = new(event.Amount)
+		if err := amount.Scan(event.Amount); err != nil {
+			return fmt.Errorf("persist token event: %w", err)
+		}
 	}
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if event.LogIndex > 9223372036854775807 {
-			return errors.New("invalid stored query value")
-		}
-		if event.SubIndex > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
-		var queryValue4 pgtype.Numeric
-		if tokenID != nil {
-			if err := queryValue4.Scan(*tokenID); err != nil {
-				return err
-			}
-		}
-		var queryValue5 pgtype.Numeric
-		if amount != nil {
-			if err := queryValue5.Scan(*amount); err != nil {
-				return err
-			}
-		}
-		return dbgen.New(tx).EnrichLegacyInsertTokenEvent(ctx, dbgen.EnrichLegacyInsertTokenEventParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], LogIndex: int64(event.LogIndex), SubIndex: int32(event.SubIndex), TransactionHash: transactionHash, TokenAddress: event.Contract[:], Standard: string(event.Standard), EventKind: string(event.Kind), Operator: operator, FromAddress: from, ToAddress: to, TokenID: queryValue4, Amount: queryValue5, Confidence: string(event.Confidence), Raw: []byte(string(raw))})
-	}()
+	queries := dbgen.New(tx)
+	height := dbaccess.NumericFromUint64(job.BlockNumber)
+	err := queries.EnrichLegacyInsertTokenEvent(ctx, dbgen.EnrichLegacyInsertTokenEventParams{
+		ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:],
+		LogIndex: int64(event.LogIndex), SubIndex: int32(event.SubIndex),
+		TransactionHash: transactionHash, TokenAddress: event.Contract[:],
+		Standard: string(event.Standard), EventKind: string(event.Kind),
+		Operator: operator, FromAddress: from, ToAddress: to, TokenID: tokenID, Amount: amount,
+		Confidence: string(event.Confidence), Raw: raw,
+	})
 	if err != nil {
 		return fmt.Errorf("persist token event: %w", err)
 	}
@@ -571,31 +561,12 @@ func persistTokenEvent(ctx context.Context, tx pgx.Tx, job Job, transactionHash,
 		if delta.Sign() == 0 {
 			continue
 		}
-		err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(job.ChainID); err != nil {
-				return err
-			}
-			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-			if event.LogIndex > 9223372036854775807 {
-				return errors.New("invalid stored query value")
-			}
-			if event.SubIndex > 2147483647 {
-				return errors.New("invalid stored query value")
-			}
-			var queryValue4 pgtype.Numeric
-			if tokenID != nil {
-				if err := queryValue4.Scan(*tokenID); err != nil {
-					return err
-				}
-			}
-			var queryValue5 pgtype.Numeric
-			if err := queryValue5.Scan(delta.String()); err != nil {
-				return err
-			}
-			return dbgen.New(tx).EnrichLegacyInsertTokenDelta(ctx, dbgen.EnrichLegacyInsertTokenDeltaParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], LogIndex: int64(event.LogIndex), SubIndex: int32(event.SubIndex), TokenAddress: event.Contract[:], OwnerAddress: owner[:], TokenID: queryValue4, Delta: queryValue5})
-		}()
-		if err != nil {
+		if err := queries.EnrichLegacyInsertTokenDelta(ctx, dbgen.EnrichLegacyInsertTokenDeltaParams{
+			ChainID: chain, BlockNumber: height, BlockHash: job.BlockHash[:],
+			LogIndex: int64(event.LogIndex), SubIndex: int32(event.SubIndex),
+			TokenAddress: event.Contract[:], OwnerAddress: owner[:], TokenID: tokenID,
+			Delta: pgtype.Numeric{Int: delta, Valid: true},
+		}); err != nil {
 			return fmt.Errorf("persist token balance delta: %w", err)
 		}
 	}
@@ -979,12 +950,9 @@ func commitStageResult(ctx context.Context, tx pgx.Tx, job Job, result StageResu
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return 0, err
 		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(strconv.FormatInt(int64(derivedJournalSequence), 10)); err != nil {
-			return 0, err
-		}
+		sequence := dbaccess.NumericFromUint64(derivedJournalSequence)
 		queryValue2 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichLegacyUpsertDerivedJournal(ctx, dbgen.EnrichLegacyUpsertDerivedJournalParams{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: job.Stage.String(), Sequence: queryValue1, Payload: []byte(string(journal)), Number: queryValue2})
+		return dbgen.New(tx).EnrichLegacyUpsertDerivedJournal(ctx, dbgen.EnrichLegacyUpsertDerivedJournalParams{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: job.Stage.String(), Sequence: sequence, Payload: journal, Number: queryValue2})
 	}()
 	if err != nil {
 		return StageResult{}, fmt.Errorf("persist block stage journal: %w", err)

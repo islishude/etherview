@@ -60,37 +60,13 @@ func (authentication SessionAuthentication) ValidateCSRF(token string) error {
 // UserAuthAdapter adapts the concrete service without exposing its secret
 // session material to the Handler.
 type UserAuthAdapter struct {
-	Service *userauth.Service
-}
-
-func (adapter UserAuthAdapter) CreateChallenge(
-	ctx context.Context,
-	address string,
-) (userauth.Challenge, error) {
-	if adapter.Service == nil {
-		return userauth.Challenge{}, errors.New("user authentication service is nil")
-	}
-	return adapter.Service.CreateChallenge(ctx, address)
-}
-
-func (adapter UserAuthAdapter) VerifyChallenge(
-	ctx context.Context,
-	challengeID string,
-	signature string,
-) (userauth.LoginResult, error) {
-	if adapter.Service == nil {
-		return userauth.LoginResult{}, errors.New("user authentication service is nil")
-	}
-	return adapter.Service.VerifyChallenge(ctx, challengeID, signature)
+	*userauth.Service
 }
 
 func (adapter UserAuthAdapter) Authenticate(
 	ctx context.Context,
 	token string,
 ) (SessionAuthentication, error) {
-	if adapter.Service == nil {
-		return SessionAuthentication{}, errors.New("user authentication service is nil")
-	}
 	authentication, err := adapter.Service.Authenticate(ctx, token)
 	if err != nil {
 		return SessionAuthentication{}, err
@@ -99,13 +75,6 @@ func (adapter UserAuthAdapter) Authenticate(
 		Session: authentication.Session, CSRFToken: authentication.CSRFToken,
 		validate: authentication.ValidateCSRF,
 	}, nil
-}
-
-func (adapter UserAuthAdapter) Logout(ctx context.Context, token string) (bool, error) {
-	if adapter.Service == nil {
-		return false, errors.New("user authentication service is nil")
-	}
-	return adapter.Service.Logout(ctx, token)
 }
 
 func (h *Handler) createAuthChallenge(w http.ResponseWriter, r *http.Request) {

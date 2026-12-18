@@ -33,9 +33,6 @@ func NewMediaProxy(fetcher Fetcher) (*MediaProxy, error) {
 }
 
 func (proxy *MediaProxy) Fetch(ctx context.Context, sourceURI string) (ProxiedMedia, error) {
-	if proxy == nil || proxy.fetcher == nil {
-		return ProxiedMedia{}, errors.New("fetch media using nil safe proxy")
-	}
 	result, err := proxy.fetcher.Fetch(ctx, sourceURI, KindImage)
 	if err != nil {
 		return ProxiedMedia{}, err

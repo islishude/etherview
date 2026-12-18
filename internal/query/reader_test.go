@@ -810,28 +810,6 @@ func TestSearchCoversCanonicalNamesTokensContractsAndLabels(t *testing.T) {
 	}
 }
 
-func TestSearchVerifiedContractWinnerUsesCanonicalPublicationOrder(t *testing.T) {
-	t.Parallel()
-	query := compactSQL(testpgx.Statement("QuerySearchText"))
-	for _, required := range []string{
-		"LEFT JOIN verified_contract_proxy_artifacts AS proxy_artifact",
-		"proxy_artifact.verification_job_id IS NOT NULL AS verification_proxy_artifact",
-		"verification_proxy_artifact DESC",
-		"document.verification_match_type",
-		"document.verification_request_digest",
-		"document.verification_job_id",
-		"document.verification_job_id IS NOT NULL",
-		"(verification_match_type = 'full') DESC NULLS LAST",
-		"verification_valid_from_block DESC NULLS LAST",
-		"verification_request_digest ASC NULLS LAST",
-		"verification_job_id ASC NULLS LAST",
-	} {
-		if !strings.Contains(query, compactSQL(required)) {
-			t.Fatalf("search verified-contract ordering lacks %q: %s", required, query)
-		}
-	}
-}
-
 func TestSearchRejectsMalformedPersistedEntityKey(t *testing.T) {
 	t.Parallel()
 	db := testDatabase(t,

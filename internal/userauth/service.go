@@ -64,20 +64,14 @@ func NewService(repository AuthenticationRepository, options Options) (*Service,
 	if err != nil {
 		return nil, err
 	}
-	if options.ChallengeTTL <= 0 || options.ChallengeTTL > time.Hour {
+	if options.ChallengeTTL < time.Millisecond || options.ChallengeTTL > time.Hour {
 		return nil, errors.New("user authentication challenge TTL must be between 1ms and 1h")
 	}
 	challengeTTL := options.ChallengeTTL.Truncate(time.Millisecond)
-	if challengeTTL == 0 {
-		return nil, errors.New("user authentication challenge TTL must be between 1ms and 1h")
-	}
-	if options.SessionTTL <= 0 || options.SessionTTL > 365*24*time.Hour {
+	if options.SessionTTL < time.Microsecond || options.SessionTTL > 365*24*time.Hour {
 		return nil, errors.New("user authentication session TTL must be between 1us and 365d")
 	}
 	sessionTTL := options.SessionTTL.Truncate(time.Microsecond)
-	if sessionTTL == 0 {
-		return nil, errors.New("user authentication session TTL must be between 1us and 365d")
-	}
 	if len(options.Pepper) < 32 {
 		return nil, errors.New("user authentication pepper must contain at least 32 bytes")
 	}
@@ -108,9 +102,6 @@ func NewService(repository AuthenticationRepository, options Options) (*Service,
 }
 
 func (service *Service) CreateChallenge(ctx context.Context, address string) (Challenge, error) {
-	if service == nil || service.repository == nil {
-		return Challenge{}, errors.New("user authentication service is not configured")
-	}
 	canonicalAddress, err := normalizeAddress(address)
 	if err != nil {
 		return Challenge{}, err
@@ -167,9 +158,6 @@ func (service *Service) VerifyChallenge(
 	challengeID string,
 	signature string,
 ) (LoginResult, error) {
-	if service == nil || service.repository == nil {
-		return LoginResult{}, errors.New("user authentication service is not configured")
-	}
 	normalizedID, err := normalizeUUID(challengeID)
 	if err != nil {
 		return LoginResult{}, ErrChallengeInvalid
@@ -247,9 +235,6 @@ func (service *Service) VerifyChallenge(
 }
 
 func (service *Service) Authenticate(ctx context.Context, token string) (Authentication, error) {
-	if service == nil || service.repository == nil {
-		return Authentication{}, errors.New("user authentication service is not configured")
-	}
 	tokenValue, err := decodeOpaqueValue(token)
 	if err != nil {
 		return Authentication{}, ErrSessionInvalid
@@ -281,9 +266,6 @@ func (service *Service) Authenticate(ctx context.Context, token string) (Authent
 }
 
 func (service *Service) Logout(ctx context.Context, token string) (bool, error) {
-	if service == nil || service.repository == nil {
-		return false, errors.New("user authentication service is not configured")
-	}
 	tokenValue, err := decodeOpaqueValue(token)
 	if err != nil {
 		return false, ErrSessionInvalid

@@ -159,9 +159,6 @@ func (importer *Importer) prepareDocument(document []byte, digest [sha256.Size]b
 func (*Importer) Name() string { return "genesis-state-importer" }
 
 func (importer *Importer) Run(ctx context.Context) error {
-	if importer == nil || importer.db == nil {
-		return errors.New("run nil genesis importer")
-	}
 	if importer.remote != nil {
 		return importer.runRemote(ctx)
 	}

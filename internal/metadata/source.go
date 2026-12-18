@@ -114,7 +114,6 @@ type SourceDiscoverer struct {
 	repository NFTSourceRepository
 	pool       *ethrpc.Pool
 	options    SourceDiscovererOptions
-	logger     *slog.Logger
 }
 
 func NewSourceDiscoverer(repository NFTSourceRepository, pool *ethrpc.Pool, options SourceDiscovererOptions) (*SourceDiscoverer, error) {
@@ -133,7 +132,7 @@ func NewSourceDiscoverer(repository NFTSourceRepository, pool *ethrpc.Pool, opti
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	return &SourceDiscoverer{repository: repository, pool: pool, options: options, logger: options.Logger}, nil
+	return &SourceDiscoverer{repository: repository, pool: pool, options: options}, nil
 }
 
 func (*SourceDiscoverer) Name() string { return "metadata-source-discovery" }
@@ -262,10 +261,7 @@ func (discoverer *SourceDiscoverer) logSource(
 	startedAt time.Time,
 	level slog.Level,
 ) {
-	if discoverer == nil || discoverer.logger == nil {
-		return
-	}
-	discoverer.logger.LogAttrs(ctx, level, "metadata source discovery transitioned",
+	discoverer.options.Logger.LogAttrs(ctx, level, "metadata source discovery transitioned",
 		slog.String("event", "metadata_source_transitioned"),
 		slog.String("component", discoverer.Name()),
 		slog.Group("nft", slog.String("contract", strings.ToLower(candidate.Token.Hex())), slog.String("id", candidate.TokenID), slog.String("standard", string(candidate.Standard))),

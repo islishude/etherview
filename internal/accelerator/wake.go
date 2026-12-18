@@ -88,12 +88,6 @@ func (*NATSWake) Name() string { return "optional-nats-wake" }
 // Subscribe returns a coalescing wake channel. Each subscriber receives an
 // independent notification, including when several consumers share a process.
 func (wake *NATSWake) Subscribe(topic WakeTopic) (<-chan struct{}, error) {
-	if wake == nil {
-		return nil, errors.New("subscribe using nil NATS wake")
-	}
-	if _, ok := wakeTopics[topic]; !ok {
-		return nil, fmt.Errorf("unsupported NATS wake topic %q", topic)
-	}
 	channel := make(chan struct{}, 1)
 	if err := wake.SubscribeInto(topic, channel); err != nil {
 		return nil, err
@@ -104,9 +98,6 @@ func (wake *NATSWake) Subscribe(topic WakeTopic) (<-chan struct{}, error) {
 // SubscribeInto registers a caller-owned coalescing channel. It is useful
 // when a durable poller already has an in-process wake channel.
 func (wake *NATSWake) SubscribeInto(topic WakeTopic, channel chan struct{}) error {
-	if wake == nil {
-		return errors.New("subscribe using nil NATS wake")
-	}
 	if channel == nil {
 		return errors.New("NATS wake subscriber channel is nil")
 	}
@@ -122,9 +113,6 @@ func (wake *NATSWake) SubscribeInto(topic WakeTopic, channel chan struct{}) erro
 // Signal never blocks a correctness path. A full outbound buffer means only
 // that the next durable poll, rather than NATS, performs the wake-up.
 func (wake *NATSWake) Signal(topic WakeTopic) {
-	if wake == nil {
-		return
-	}
 	if _, ok := wakeTopics[topic]; !ok {
 		return
 	}
@@ -150,9 +138,6 @@ func (wake *NATSWake) dispatch(topic WakeTopic) {
 // supervisor cancels it. Ordinary NATS outages therefore never withdraw
 // process readiness.
 func (wake *NATSWake) Run(ctx context.Context) error {
-	if wake == nil {
-		return errors.New("run nil NATS wake")
-	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -220,7 +205,7 @@ func (wake *NATSWake) runConnected(ctx context.Context, connection *nats.Conn) e
 }
 
 func (wake *NATSWake) logFailure(ctx context.Context, message string, err error) {
-	if wake.logger != nil && err != nil {
+	if err != nil {
 		code, operation := "nats_session_failed", "session"
 		switch {
 		case strings.Contains(message, "connect"):

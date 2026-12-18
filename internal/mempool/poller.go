@@ -255,7 +255,6 @@ func buildSnapshot(rawContent json.RawMessage, endpoint string, options PollerOp
 		return Snapshot{}, fmt.Errorf("txpool snapshot has %d transactions, limit is %d", len(transactions), options.MaxTransactions)
 	}
 	parsed := make([]Transaction, 0, len(transactions))
-	seen := make(map[string]struct{}, len(transactions))
 	for index, rawTransaction := range transactions {
 		if len(rawTransaction) == 0 || rawTransaction[0] != '{' {
 			return Snapshot{}, fmt.Errorf("txpool transaction %d is hash-only", index)
@@ -264,11 +263,6 @@ func buildSnapshot(rawContent json.RawMessage, endpoint string, options PollerOp
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("txpool transaction %d: %w", index, err)
 		}
-		key := strings.ToLower(transaction.Hash)
-		if _, duplicate := seen[key]; duplicate {
-			return Snapshot{}, fmt.Errorf("txpool transaction %d duplicates hash %s", index, key)
-		}
-		seen[key] = struct{}{}
 		parsed = append(parsed, transaction)
 	}
 	snapshot := Snapshot{

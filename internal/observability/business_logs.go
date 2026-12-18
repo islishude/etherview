@@ -28,7 +28,7 @@ type BusinessObserver struct {
 }
 
 func (observer *BusinessObserver) RecordRPC(observation ethrpc.Observation) {
-	if observer != nil && observer.registry != nil {
+	if observer.registry != nil {
 		for range max(observation.SuccessCount, 0) {
 			observer.registry.RecordRPC(string(observation.Purpose), "success")
 		}
@@ -36,11 +36,7 @@ func (observer *BusinessObserver) RecordRPC(observation ethrpc.Observation) {
 			observer.registry.RecordRPC(string(observation.Purpose), "error")
 		}
 	}
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
-	}
-	logger.Debug("RPC request completed",
+	observer.logger.Debug("RPC request completed",
 		"event", "rpc_request_completed", "component", "rpc-client",
 		"rpc", slog.GroupValue(
 			slog.String("endpoint", boundedMetadataText(observation.Endpoint, 128)),
@@ -55,15 +51,11 @@ func (observer *BusinessObserver) RecordRPC(observation ethrpc.Observation) {
 }
 
 func (observer *BusinessObserver) RecordRPCEndpointState(state ethrpc.EndpointState) {
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
-	}
 	if state.State == "degraded" {
 		if state.ConsecutiveFailures > 6 {
 			return
 		}
-		logger.Warn("RPC endpoint entered cooldown",
+		observer.logger.Warn("RPC endpoint entered cooldown",
 			"event", "rpc_endpoint_degraded", "component", "rpc-client",
 			"rpc", slog.GroupValue(
 				slog.String("endpoint", boundedMetadataText(state.Endpoint, 128)),
@@ -73,21 +65,17 @@ func (observer *BusinessObserver) RecordRPCEndpointState(state ethrpc.EndpointSt
 		)
 		return
 	}
-	logger.Info("RPC endpoint recovered",
+	observer.logger.Info("RPC endpoint recovered",
 		"event", "rpc_endpoint_recovered", "component", "rpc-client",
 		"rpc", slog.GroupValue(slog.String("endpoint", boundedMetadataText(state.Endpoint, 128))),
 	)
 }
 
 func (observer *BusinessObserver) RecordENS(observation ensresolver.MetricObservation) {
-	if observer != nil && observer.registry != nil {
+	if observer.registry != nil {
 		observer.registry.RecordENS(observation.Direction, observation.Outcome)
 	}
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
-	}
-	logger.Debug("ENS resolution completed",
+	observer.logger.Debug("ENS resolution completed",
 		"event", "ens_resolution_completed", "component", "ens-resolver",
 		"direction", boundedENSMetricValue(observation.Direction, "forward", "primary", "profile", "identity", "policy", "collection", "schedule", "worker", "resolution"),
 		"outcome", boundedENSMetricValue(observation.Outcome, "resolved", "not_found", "error", "cache_hit"),
@@ -126,29 +114,21 @@ func NewBusinessObserver(registry *Registry, logger *slog.Logger) *BusinessObser
 func (observer *BusinessObserver) RecordEnrichmentJob(transition enrich.JobTransition) {
 	stage := boundedJobStage(transition.Job.Stage.String())
 	result := boundedJobResult(transition.Result)
-	if transition.Event != enrich.JobEventStarted && observer != nil && observer.registry != nil {
+	if transition.Event != enrich.JobEventStarted && observer.registry != nil {
 		observer.registry.RecordEnrichmentJob(stage, result)
-	}
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
 	}
 	attributes := enrichmentLogAttributes(transition, stage, result)
 	switch transition.Event {
 	case enrich.JobEventStarted:
-		logger.LogAttrs(context.Background(), slog.LevelDebug, "enrichment job started", attributes...)
+		observer.logger.LogAttrs(context.Background(), slog.LevelDebug, "enrichment job started", attributes...)
 	case enrich.JobEventExecutionFailed:
-		logger.LogAttrs(context.Background(), slog.LevelError, "enrichment job execution failed", attributes...)
+		observer.logger.LogAttrs(context.Background(), slog.LevelError, "enrichment job execution failed", attributes...)
 	default:
-		logger.LogAttrs(context.Background(), businessLogLevel(result), "enrichment job transitioned", attributes...)
+		observer.logger.LogAttrs(context.Background(), businessLogLevel(result), "enrichment job transitioned", attributes...)
 	}
 }
 
 func (observer *BusinessObserver) RecordEnrichmentOutbox(transition enrich.OutboxTransition) {
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
-	}
 	attributes := []slog.Attr{
 		slog.String("event", "enrichment_outbox_transitioned"),
 		slog.String("component", boundedMetadataText(transition.Component, 128)),
@@ -191,7 +171,7 @@ func (observer *BusinessObserver) RecordEnrichmentOutbox(transition enrich.Outbo
 	if transition.Result == "retry" {
 		level = slog.LevelWarn
 	}
-	logger.LogAttrs(context.Background(), level, "enrichment outbox transitioned", attributes...)
+	observer.logger.LogAttrs(context.Background(), level, "enrichment outbox transitioned", attributes...)
 }
 
 func boundedOutboxTopic(value string) string {
@@ -296,12 +276,8 @@ func enrichmentLogAttributes(
 
 func (observer *BusinessObserver) RecordVerificationJob(transition verify.JobTransition) {
 	result := boundedJobResult(transition.Result)
-	if transition.Event != verify.JobEventStarted && observer != nil && observer.registry != nil {
+	if transition.Event != verify.JobEventStarted && observer.registry != nil {
 		observer.registry.RecordVerificationJob(result)
-	}
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
 	}
 	job := transition.Job
 	attributes := []slog.Attr{
@@ -347,11 +323,11 @@ func (observer *BusinessObserver) RecordVerificationJob(transition verify.JobTra
 	case verify.JobEventExecutionFailed:
 		level, message = slog.LevelError, "verification job execution failed"
 	}
-	logger.LogAttrs(context.Background(), level, message, attributes...)
+	observer.logger.LogAttrs(context.Background(), level, message, attributes...)
 }
 
 func (observer *BusinessObserver) RecordDerivedVerification(observation derivedverify.Observation) {
-	if observer != nil && observer.registry != nil {
+	if observer.registry != nil {
 		observer.registry.RecordDerivedVerification(observation.Kind, observation.Result)
 	}
 }
@@ -418,19 +394,15 @@ func boundedFixedHex(value string, size int) string {
 }
 
 func (observer *BusinessObserver) RecordVerificationCompiler(family string, available bool) {
-	if observer != nil && observer.registry != nil {
+	if observer.registry != nil {
 		observer.registry.SetVerificationCompilerAvailable(family, available)
 	}
 }
 
 func (observer *BusinessObserver) RecordMetadataFetch(transition metadata.FetchTransition) {
 	result := boundedJobResult(transition.Result)
-	if transition.Event != metadata.FetchEventStarted && observer != nil && observer.registry != nil {
+	if transition.Event != metadata.FetchEventStarted && observer.registry != nil {
 		observer.registry.RecordMetadataFetch(result)
-	}
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
 	}
 	attributes := metadataFetchLogAttributes(transition)
 	attributes = append([]slog.Attr{
@@ -448,7 +420,7 @@ func (observer *BusinessObserver) RecordMetadataFetch(transition metadata.FetchT
 	if transition.Event == metadata.FetchEventStarted {
 		level, message = slog.LevelDebug, "metadata fetch started"
 	}
-	logger.LogAttrs(
+	observer.logger.LogAttrs(
 		context.Background(), level, message, attributes...,
 	)
 }
@@ -467,12 +439,8 @@ func boundedMetadataEvent(event metadata.FetchEvent) string {
 func (observer *BusinessObserver) RecordMaintenanceRequest(transition maintenance.RequestTransition) {
 	operation := boundedMaintenanceOperation(string(transition.Request.Operation))
 	result := boundedJobResult(transition.Result)
-	if transition.Event != maintenance.RequestEventStarted && observer != nil && observer.registry != nil {
+	if transition.Event != maintenance.RequestEventStarted && observer.registry != nil {
 		observer.registry.RecordMaintenanceRequest(operation, result)
-	}
-	logger := slog.Default()
-	if observer != nil && observer.logger != nil {
-		logger = observer.logger
 	}
 	attributes := []slog.Attr{
 		slog.String("event", "maintenance_request_"+string(transition.Event)),
@@ -500,7 +468,7 @@ func (observer *BusinessObserver) RecordMaintenanceRequest(transition maintenanc
 	case maintenance.RequestEventExecutionFailed:
 		level, message = slog.LevelError, "maintenance request execution failed"
 	}
-	logger.LogAttrs(context.Background(), level, message, attributes...)
+	observer.logger.LogAttrs(context.Background(), level, message, attributes...)
 }
 
 func boundedMaintenanceCode(value string) string {

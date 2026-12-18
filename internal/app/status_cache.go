@@ -34,19 +34,10 @@ type statusCache interface {
 // configured PostgreSQL pool even while a previously cached status remains
 // valid.
 func (reader redisStatusReader) ReadinessStatus(ctx context.Context) (httpapi.StatusSnapshot, error) {
-	if reader.Reader == nil {
-		return httpapi.StatusSnapshot{}, errors.New("status cache reader is missing its PostgreSQL fallback")
-	}
 	return reader.Reader.Status(ctx)
 }
 
 func (reader redisStatusReader) Status(ctx context.Context) (httpapi.StatusSnapshot, error) {
-	if reader.Reader == nil {
-		return httpapi.StatusSnapshot{}, errors.New("status cache reader is missing its PostgreSQL fallback")
-	}
-	if reader.cache == nil {
-		return reader.Reader.Status(ctx)
-	}
 	key := "status:" + strconv.FormatUint(reader.chainID, 10)
 	value, generation, found := reader.cache.CacheLoad(ctx, key, maximumCachedStatusBytes)
 	if found {
