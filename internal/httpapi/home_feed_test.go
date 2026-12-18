@@ -47,8 +47,8 @@ func TestHomeFeedPublishesCompleteSnapshotsAndDisconnectsSlowSubscribers(t *test
 	broker := events.NewBroker(8)
 	fixture := &homeSnapshotReaderFixture{
 		states: []HomeSnapshotState{
-			homeState(0, "10"),
-			homeState(1, "11"),
+			homeState(0, 10),
+			homeState(1, 11),
 		},
 		calls: make(chan struct{}, 4),
 	}
@@ -113,7 +113,7 @@ func TestHomeFeedRetriesWithoutPublishingFailedRefresh(t *testing.T) {
 	t.Parallel()
 	broker := events.NewBroker(8)
 	fixture := &homeSnapshotReaderFixture{
-		states: []HomeSnapshotState{homeState(0, "10"), homeState(1, "11")},
+		states: []HomeSnapshotState{homeState(0, 10), homeState(1, 11)},
 		errs:   []error{errors.New("postgres unavailable"), nil, errors.New("refresh failed"), nil},
 		calls:  make(chan struct{}, 8),
 	}
@@ -169,12 +169,12 @@ func (fixture *homeSnapshotDuringRefreshFixture) HomeSnapshot(
 	fixture.mu.Unlock()
 	switch call {
 	case 1:
-		return homeState(0, "10"), nil
+		return homeState(0, 10), nil
 	case 2:
 		close(fixture.secondStart)
 		select {
 		case <-fixture.secondFinish:
-			return homeState(1, "11"), nil
+			return homeState(1, 11), nil
 		case <-ctx.Done():
 			return HomeSnapshotState{}, ctx.Err()
 		}
@@ -182,7 +182,7 @@ func (fixture *homeSnapshotDuringRefreshFixture) HomeSnapshot(
 		close(fixture.thirdStart)
 		select {
 		case <-fixture.thirdFinish:
-			return homeState(2, "12"), nil
+			return homeState(42, 12), nil
 		case <-ctx.Done():
 			return HomeSnapshotState{}, ctx.Err()
 		}
@@ -191,14 +191,16 @@ func (fixture *homeSnapshotDuringRefreshFixture) HomeSnapshot(
 	}
 }
 
-func TestHomeFeedRefreshesAgainWhenAnEventArrivesDuringAQuery(t *testing.T) {
+func TestHomeFeedCatchesUpWithoutBackoffAfterBurstDuringQuery(t *testing.T) {
 	t.Parallel()
 	broker := events.NewBroker(8)
 	fixture := &homeSnapshotDuringRefreshFixture{
 		secondStart: make(chan struct{}), secondFinish: make(chan struct{}),
 		thirdStart: make(chan struct{}), thirdFinish: make(chan struct{}),
 	}
-	feed, err := NewHomeFeed(fixture, broker, HomeFeedOptions{ChainID: 1})
+	feed, err := NewHomeFeed(fixture, broker, HomeFeedOptions{
+		ChainID: 1, InitialBackoff: 5 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,28 +219,35 @@ func TestHomeFeedRefreshesAgainWhenAnEventArrivesDuringAQuery(t *testing.T) {
 	if _, err := broker.Publish("reorg", map[string]string{"number": "12"}); err != nil {
 		t.Fatal(err)
 	}
+	// A single relay batch can exceed the live event buffer while the
+	// previous snapshot is still reading from PostgreSQL.
+	for range 40 {
+		if _, err := broker.Publish("status", map[string]bool{"ready": true}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	close(fixture.secondFinish)
 	if second := receiveHomePublication(t, channel); second.EventID != 1 {
 		t.Fatalf("second publication = %+v", second)
 	}
 	waitSignal(t, fixture.thirdStart, "queued event did not trigger another snapshot")
 	close(fixture.thirdFinish)
-	if third := receiveHomePublication(t, channel); third.EventID != 2 ||
+	if third := receiveHomePublication(t, channel); third.EventID != 42 ||
 		third.Data.Status.LatestBlock != "12" {
 		t.Fatalf("third publication = %+v", third)
 	}
 }
 
-func homeState(eventID uint64, latest gen.Quantity) HomeSnapshotState {
+func homeState(eventID, latest uint64) HomeSnapshotState {
 	return HomeSnapshotState{
 		EventID: eventID,
 		Status: StatusSnapshot{
-			LatestBlock: eventID + 10, IndexedBlock: eventID + 10,
-			HighestCoveredBlock: eventID + 10, HighestCoveredKnown: true,
-			BackfillComplete: true, CoverageStart: 0, CoverageEnd: eventID + 10,
+			LatestBlock: latest, IndexedBlock: latest,
+			HighestCoveredBlock: latest, HighestCoveredKnown: true,
+			BackfillComplete: true, CoverageStart: 0, CoverageEnd: latest,
 			CoreReady: true, Completeness: gen.Completeness{Core: gen.StageStateComplete},
 		},
-		Blocks: []gen.Block{{Number: latest}},
+		Blocks: []gen.Block{{Number: quantity(latest)}},
 		Transactions: []gen.Transaction{{
 			Hash: "0x0000000000000000000000000000000000000000000000000000000000000001",
 		}},

@@ -39,6 +39,10 @@ refresh and updates the home/status allowlist; the home page
 refetches one atomic `/api/v1/home` publication instead of opening a second
 stream, and canonical lists no longer poll every two seconds. Home responses
 carry `event_id`; clients pass their highest observed version as `min_event_id`.
+The home feed follows the highest event ID observed by the local broker
+through live delivery or durable replay. It coalesces bursts while reading
+the writer and refreshes again if that snapshot is already behind. Ordinary
+event subscribers retain ordered replay and live delivery.
 A lagging API replica waits up to two seconds on its background feed before
 returning `home_snapshot_unavailable`. Typed query metadata selects events, and
 a closed EventSource recovers with one cursor-free connection and bounded

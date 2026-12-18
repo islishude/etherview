@@ -58,6 +58,7 @@ type Broker struct {
 	invalidationMu    sync.Mutex
 	nextID            uint64
 	lastPublished     uint64
+	advanced          chan struct{}
 	invalidated       map[uint64]struct{}
 	invalidationOrder []uint64
 	replayLimit       int
@@ -112,7 +113,6 @@ func (b *Broker) Publish(eventType string, data any) (Event, error) {
 	if err := validateEvent(event); err != nil {
 		return Event{}, err
 	}
-	b.nextID = event.ID
 	b.lastPublished = event.ID
 	b.publishLocked(event)
 	return event, nil
@@ -140,11 +140,32 @@ func (b *Broker) PublishStoredContext(ctx context.Context, event Event) (bool, e
 		return false, nil
 	}
 	b.lastPublished = event.ID
-	if event.ID > b.nextID {
-		b.nextID = event.ID
-	}
 	b.publishLocked(event)
 	return true, nil
+}
+
+// WaitAfter returns the latest observed ID newer than after. Snapshot readers
+// reread the writer, so they can coalesce events and follow durable replay
+// without advancing the relay's live delivery cursor.
+func (b *Broker) WaitAfter(ctx context.Context, after uint64) (uint64, error) {
+	for {
+		b.mu.Lock()
+		if latest := b.nextID; latest > after {
+			b.mu.Unlock()
+			return latest, nil
+		}
+		if b.advanced == nil {
+			b.advanced = make(chan struct{})
+		}
+		advanced := b.advanced
+		b.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-advanced:
+		}
+	}
 }
 
 func (b *Broker) Subscribe(ctx context.Context, afterID string) (<-chan Event, error) {
@@ -378,6 +399,10 @@ func mergeEvents(replay, live []Event) []Event {
 func (b *Broker) rememberLocked(event Event) {
 	if event.ID > b.nextID {
 		b.nextID = event.ID
+		if b.advanced != nil {
+			close(b.advanced)
+			b.advanced = nil
+		}
 	}
 	if len(b.replay) == 0 || event.ID > b.replay[len(b.replay)-1].ID {
 		copy := event

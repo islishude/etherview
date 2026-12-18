@@ -249,6 +249,12 @@ func TestReplayForNewSubscriberDoesNotSuppressExistingLiveSubscriber(t *testing.
 	if got := <-second; got.ID != 42 {
 		t.Fatalf("second subscriber replay = %+v", got)
 	}
+	// The new browser can request a snapshot at 42 before the relay polls.
+	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if id, err := broker.WaitAfter(waitCtx, 41); err != nil || id != event.ID {
+		t.Fatalf("snapshot watermark after replay = %d, err=%v", id, err)
+	}
 	if published, err := broker.PublishStored(event); err != nil || !published {
 		t.Fatalf("relay publish = %t, err=%v", published, err)
 	}

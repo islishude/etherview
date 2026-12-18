@@ -408,6 +408,10 @@ func (stream *homeTestStream) updateLocked() homeTestUpdate {
 				"highest_covered_block": number, "backfill_complete": true,
 				"safe_block": number, "finalized_block": strconv.FormatUint(stream.head-1, 10),
 				"lag": "0", "completeness": completeness(),
+				"native_balance": map[string]any{
+					"genesis_complete": true, "indexed_through": number, "highest_indexed_block": number,
+					"coverage_complete": true, "first_gap": nil, "gap_ranges": "0",
+				},
 			},
 			"blocks": []any{
 				block(number, hash, parent, true, "latest"),

@@ -10,6 +10,7 @@ import i18n from "./i18n";
 import { brand as branding } from "virtual:etherview-branding";
 import { makeRouter } from "./router";
 import { ChainEventInvalidation } from "./api/eventInvalidation";
+import type { Completeness, HomeSnapshotResponse } from "./api/types";
 import { AuthProvider } from "./auth/AuthProvider";
 import { ThemeProvider } from "./theme/ThemeProvider";
 import { WalletProvider } from "./wallet/WalletProvider";
@@ -147,14 +148,15 @@ describe("embedded explorer shell", () => {
     const blockHash = `0x${"ab".repeat(32)}`;
     const transactionHash = `0x${"cd".repeat(32)}`;
     const address = `0x${"11".repeat(20)}`;
-    const completeness = {
+    const completeness: Completeness = {
       core: "complete",
       trace: "unavailable",
       metadata: "pending",
       state: "complete",
+      state_diff: "pending",
       user_operations: "unavailable",
     };
-    const homeSnapshot = {
+    const homeSnapshot: HomeSnapshotResponse = {
       event_id: "0",
       data: {
         status: {
@@ -165,6 +167,14 @@ describe("embedded explorer shell", () => {
           finalized_block: "10",
           backfill_complete: true,
           lag: "0",
+          native_balance: {
+            genesis_complete: true,
+            indexed_through: "11",
+            highest_indexed_block: "11",
+            coverage_complete: false,
+            first_gap: "12",
+            gap_ranges: "1",
+          },
           completeness,
         },
         blocks: [

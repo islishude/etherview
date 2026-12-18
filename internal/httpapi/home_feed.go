@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"sync"
 	"time"
 
@@ -99,8 +98,18 @@ func (*HomeFeed) Name() string { return "home-snapshot-feed" }
 func (feed *HomeFeed) Run(ctx context.Context) error {
 	defer feed.closeSubscribers()
 	backoff := feed.initialBackoff
+	var minimum uint64
 	for {
-		err := feed.runConnected(ctx)
+		publication, err := feed.refresh(ctx, minimum)
+		if err == nil {
+			feed.publish(publication)
+			backoff = feed.initialBackoff
+			minimum, err = feed.events.WaitAfter(ctx, publication.EventID)
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -120,61 +129,15 @@ func (feed *HomeFeed) Run(ctx context.Context) error {
 	}
 }
 
-func (feed *HomeFeed) runConnected(ctx context.Context) error {
+func (feed *HomeFeed) refresh(ctx context.Context, minimum uint64) (HomePublication, error) {
 	state, err := feed.reader.HomeSnapshot(ctx)
 	if err != nil {
-		return err
+		return HomePublication{}, err
 	}
-	publication, err := feed.publication(state)
-	if err != nil {
-		return err
+	if state.EventID < minimum {
+		return HomePublication{}, errors.New("home snapshot event identity is behind its trigger")
 	}
-	feed.publish(publication)
-
-	subscriptionCtx, cancelSubscription := context.WithCancel(ctx)
-	defer cancelSubscription()
-	channel, err := feed.events.Subscribe(subscriptionCtx, strconv.FormatUint(state.EventID, 10))
-	if err != nil {
-		return err
-	}
-	for {
-		event, open := <-channel
-		if !open {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return errors.New("home snapshot event subscription closed")
-		}
-		if event.ID <= state.EventID {
-			continue
-		}
-		for {
-			select {
-			case queued, queuedOpen := <-channel:
-				if !queuedOpen {
-					return errors.New("home snapshot event subscription closed")
-				}
-				if queued.ID > event.ID {
-					event = queued
-				}
-			default:
-				goto refresh
-			}
-		}
-	refresh:
-		state, err = feed.reader.HomeSnapshot(ctx)
-		if err != nil {
-			return err
-		}
-		if state.EventID < event.ID {
-			return errors.New("home snapshot event identity is behind its trigger")
-		}
-		publication, err = feed.publication(state)
-		if err != nil {
-			return err
-		}
-		feed.publish(publication)
-	}
+	return feed.publication(state)
 }
 
 func (feed *HomeFeed) publication(state HomeSnapshotState) (HomePublication, error) {

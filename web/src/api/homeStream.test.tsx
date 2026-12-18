@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { eventWatermark, observeEvent } from "./chainEvents";
 
 import { parseHomeSnapshot, useHomeSnapshot } from "./homeStream";
+import type { Completeness, HomeSnapshotResponse } from "./types";
 
 function Probe() {
   const stream = useHomeSnapshot();
@@ -195,6 +196,15 @@ describe("home snapshot query", () => {
 
   it("rejects malformed protocol fields", () => {
     const valid = snapshot("10", ["10"]);
+    const status = valid.data.status;
+    for (const invalid of [
+      { ...status, native_balance: { ...status.native_balance, first_gap: 10 } },
+      { ...status, completeness: { ...status.completeness, state_diff: "unknown" } },
+    ]) {
+      expect(() =>
+        parseHomeSnapshot(JSON.stringify({ ...valid, data: { ...valid.data, status: invalid } })),
+      ).toThrow();
+    }
     expect(() =>
       parseHomeSnapshot(
         JSON.stringify({
@@ -274,12 +284,13 @@ it("accepts consensus snapshots and exact slot sources without relaxing unknown 
   ).toThrow();
 });
 
-function snapshot(latest: string, blockNumbers: string[]) {
-  const completeness = {
+function snapshot(latest: string, blockNumbers: string[]): HomeSnapshotResponse {
+  const completeness: Completeness = {
     core: "complete",
     trace: "unavailable",
     metadata: "pending",
     state: "complete",
+    state_diff: "pending",
     user_operations: "unavailable",
   };
   return {
@@ -292,6 +303,14 @@ function snapshot(latest: string, blockNumbers: string[]) {
         indexed_block: latest,
         backfill_complete: true,
         lag: "0",
+        native_balance: {
+          genesis_complete: true,
+          indexed_through: latest,
+          highest_indexed_block: latest,
+          coverage_complete: true,
+          first_gap: null,
+          gap_ranges: "0",
+        },
         completeness,
       },
       blocks: blockNumbers.map((number) => ({

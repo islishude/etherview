@@ -123,6 +123,7 @@ function validateStatus(value: unknown): void {
       "finalized_block",
       "lag",
       "completeness",
+      "native_balance",
     ],
     [
       "chain_id",
@@ -132,6 +133,7 @@ function validateStatus(value: unknown): void {
       "backfill_complete",
       "lag",
       "completeness",
+      "native_balance",
     ],
   );
   quantity(record.chain_id, "status.chain_id");
@@ -144,7 +146,20 @@ function validateStatus(value: unknown): void {
   optional(record, "finalized_block", quantity);
   quantity(record.lag, "status.lag");
   validateCompleteness(record.completeness);
+  validateNativeBalance(record.native_balance);
   optional(record, "consensus", validateConsensusOverview);
+}
+
+function validateNativeBalance(value: unknown): void {
+  const heights = ["indexed_through", "highest_indexed_block", "first_gap"];
+  const fields = ["genesis_complete", "coverage_complete", "gap_ranges", ...heights];
+  const record = objectWithKeys(value, fields, fields);
+  boolean(record.genesis_complete, "native_balance.genesis_complete");
+  boolean(record.coverage_complete, "native_balance.coverage_complete");
+  quantity(record.gap_ranges, "native_balance.gap_ranges");
+  for (const key of heights) {
+    if (record[key] !== null) quantity(record[key], `native_balance.${key}`);
+  }
 }
 
 function validateConsensusOverview(value: unknown): void {
@@ -363,12 +378,9 @@ function validateHashes(value: unknown, label: string): void {
 }
 
 function validateCompleteness(value: unknown): void {
-  const record = objectWithKeys(
-    value,
-    ["core", "trace", "metadata", "state", "user_operations"],
-    ["core", "trace", "metadata", "state", "user_operations"],
-  );
-  for (const key of ["core", "trace", "metadata", "state", "user_operations"] as const) {
+  const required = ["core", "trace", "metadata", "state", "user_operations"];
+  const record = objectWithKeys(value, [...required, "state_diff"], required);
+  for (const key of Object.keys(record)) {
     enumeration(record[key], stageStates, `completeness.${key}`);
   }
 }
