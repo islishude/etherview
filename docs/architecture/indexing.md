@@ -191,7 +191,7 @@ withdraws the serving balance reference and preserves observations, independent
 RPC proofs and existing quarantine. Only an explicit balance reindex can
 authorize correction of withdrawn index-only observations.
 
-`reindex --stage requests|consensus|blob|native_balance|native_transfer|proxy|abi|token|stats|trace|state_diff|userop|holder` schedules or
+`reindex --stage requests|consensus|blob|native_balance|proxy|abi|token|stats|trace|state_diff|userop|holder` schedules or
 replays immutable block-hash-scoped jobs. Existing queued or leased jobs remain
 owned by their current worker; only terminal jobs may be reset. A proxy/ABI
 cutover is run in dependency order, `proxy` before `abi`. Repair does not

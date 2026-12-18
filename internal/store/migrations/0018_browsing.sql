@@ -82,7 +82,7 @@ BEGIN
     IF target_chain IS NULL OR target_number IS NULL THEN RETURN; END IF;
     singleton := nummultirange(numrange(target_number, target_number + 1, '[)'));
     -- A stable order is shared by every trigger and role.
-    FOR target IN SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_transfer', 1), ('native_balance', 2), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version) WHERE name = target_stage ORDER BY name LOOP
+    FOR target IN SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_balance', 2), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version) WHERE name = target_stage ORDER BY name LOOP
         PERFORM pg_advisory_xact_lock(hashtextextended('browsing:' || target_chain::text || ':' || target.name, 0));
         SELECT block_hash INTO canonical_hash FROM canonical_blocks
         WHERE chain_id = target_chain AND number = target_number;
@@ -214,7 +214,7 @@ BEGIN
         IF target_number IS NULL THEN CONTINUE; END IF;
         INSERT INTO browsing_refresh_work(chain_id, block_number, stage)
         SELECT (source->>'chain_id')::numeric, target_number, name
-        FROM (VALUES ('core',1),('abi',5),('native_transfer',1),('native_balance',2),('token',2),('trace',4),('userop',1)) AS stages(name,version)
+        FROM (VALUES ('core',1),('abi',5),('native_balance',2),('token',2),('trace',4),('userop',1)) AS stages(name,version)
         WHERE TG_TABLE_NAME = 'canonical_blocks'
            OR (name='native_balance' AND (
                 TG_TABLE_NAME LIKE 'native_balance_publications%' OR TG_TABLE_NAME='native_balance_conflicts'

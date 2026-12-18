@@ -377,9 +377,6 @@ func (b *Backend) Repair(ctx context.Context, cfg config.Config, operation strin
 		return fmt.Errorf("%s requires --from, --to, and --reason", operation)
 	}
 	normalizedStage := strings.ToLower(strings.TrimSpace(*stage))
-	if operation == "reindex" && !seen["stage"] {
-		return errors.New("reindex requires --stage native_balance, native_transfer, proxy, abi, token, holder, stats, trace, state_diff, userop, consensus, blob, or requests")
-	}
 	if err := maintenance.ValidateOperationStage(maintenance.Operation(operation), normalizedStage, *onlyMissing); err != nil {
 		return err
 	}

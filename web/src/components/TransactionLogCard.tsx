@@ -48,6 +48,7 @@ export function TransactionLogCard({
     setTopicModes((current) => ({ ...current, [String(index)]: mode }));
   };
 
+  const title = log.decoding.protocol === "eip7708" ? t("detail.protocolETHTransfer") : signature;
   const [expanded, setExpanded] = useState(false);
   return (
     <article className={`transaction-log${compact ? " transaction-log-compact" : ""}`}>
@@ -62,15 +63,13 @@ export function TransactionLogCard({
               onClick={() => setExpanded(!expanded)}
             >
               <UIIcon icon={ChevronRight} size={16} />
-              <strong>{signature}</strong>
+              <strong>{title}</strong>
               <Badge variant="status" className="event-status">
                 {t(logDecodingKey(log.decoding.status))}
               </Badge>
             </Button>
           ) : (
-            <strong>
-              {log.decoding.protocol === "eip7708" ? t("detail.protocolETHTransfer") : signature}
-            </strong>
+            <strong>{title}</strong>
           )}
           {!compact && !decoded && (
             <small className="transaction-log-status">

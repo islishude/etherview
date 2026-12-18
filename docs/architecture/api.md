@@ -108,9 +108,9 @@ error contract above.
 
 ## Partial explorer browsing
 
-Native token/address transfer and internal-call lists, token discovery,
-address asset candidates, UserOperation lists and protocol-native transfers
-return published canonical records even while other blocks are incomplete.
+Token transfers, address activity, internal calls, token discovery, address
+asset candidates and UserOperation lists return published canonical records
+even while other blocks are incomplete.
 `meta.browsing` distinguishes complete, partial and pending ranges, binds the
 canonical snapshot hash and exposes a publication revision. Empty incomplete
 pages do not prove absence. Precise balances, ownership, holder totals and

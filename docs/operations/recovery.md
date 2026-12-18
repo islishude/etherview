@@ -49,7 +49,7 @@ or below finalized height requires `--allow-finalized` plus the recorded
 reason; this permits only a same-identity refresh.
 
 The maintenance role executes
-`reindex --stage requests|consensus|blob|native_balance|native_transfer|proxy|abi|token|stats|trace|state_diff|userop|holder` and queues work for
+`reindex --stage requests|consensus|blob|native_balance|proxy|abi|token|stats|trace|state_diff|userop|holder` and queues work for
 the currently canonical block hash. It does not steal queued work or an active
 lease. Repair deliberately does not infer a downstream rebuild range; schedule
 each required derived stage explicitly and wait for its durable publication

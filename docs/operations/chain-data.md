@@ -341,13 +341,12 @@ execution fees and base-fee burn use
 receipt charged gas. The active enrichment versions are stats@4, token@2,
 abi@5 and trace@4.
 
-The always-on native_transfer@1 stage indexes only EIP-7708 protocol ETH logs.
-Transaction and address native-transfer tabs expose this separate history,
-including exact wei amounts and indexed coverage. Fees, withdrawals and
-historical trace transfers are excluded. Missing publication returns unavailable;
-replay and reorg revoke coverage until the current generation is published.
-An operator may explicitly reindex `--stage native_transfer` for a reviewed
-canonical range. No startup reindex or legacy data adapter is installed.
+Use transaction Logs or the System Address Logs to inspect EIP-7708 transfers.
+Core receipt ingestion supplies the exact Wei amount and participants. Internal
+Transactions use Trace and have independent availability. Deploy matching API,
+worker and Web builds with a fresh database. The dedicated transfer list routes
+and transfer reindex option have been removed. Balance queries and
+`reindex --stage native_balance` retain their existing contracts.
 
 See [Preview genesis updates](../../preview/docs/operations.md#genesis-updates).
 

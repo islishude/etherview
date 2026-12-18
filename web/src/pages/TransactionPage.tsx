@@ -3,7 +3,6 @@ import { Card } from "@/components/ui/card";
 import { ArrowRight } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import { useCursorHistory } from "@/api/pagination";
-import { NativeTransfersPanel } from "./NativeTransfersPanel";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -56,7 +55,6 @@ const TRANSACTION_TABS = [
   "user-operations",
   "internal-transactions",
   "token-transfers",
-  "native-transfers",
   "logs",
   "trace",
   "state-changes",
@@ -70,14 +68,7 @@ function transactionTabsForType(type?: string, userOperations = false): Transact
   if (type === "3") tabs.push("blob");
   if (type === "4") tabs.push("authorizations");
   if (userOperations) tabs.push("user-operations");
-  tabs.push(
-    "native-transfers",
-    "internal-transactions",
-    "token-transfers",
-    "logs",
-    "trace",
-    "state-changes",
-  );
+  tabs.push("internal-transactions", "token-transfers", "logs", "trace", "state-changes");
   return tabs;
 }
 
@@ -321,13 +312,6 @@ export function TransactionDetailPage({ hash, tab }: { hash: string; tab: string
             />
           )}
 
-          {activeTab === "native-transfers" && (
-            <NativeTransfersPanel
-              kind="transaction"
-              identity={hash}
-              blockHash={transaction.data.block_hash}
-            />
-          )}
           {activeTab === "user-operations" && (
             <TransactionUserOperationsPanel blockHash={transaction.data.block_hash} hash={hash} />
           )}

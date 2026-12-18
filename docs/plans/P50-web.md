@@ -33,8 +33,8 @@ protect browser verification and CSV downloads; address actions use a compact to
 | P50-T03 | done   | P20, P10, P40                      | Token/NFT, contract, verify, charts, pending and sync-status pages, inert canonical NFT metadata/traits, stale warnings and per-open media-link confirmation                                           | capability, ERC-721/ERC-1155, generated client, bilingual keyboard/security, embedded browser and Preview tests     |
 | P50-T04 | done   | P10, P20, P40                      | EIP-6963 discovery and wallet-only contract read/write forms                                                                                                                                           | provider/mismatch tests                                                                                             |
 | P50-T05 | done   | P50-T01                            | Precompressed immutable assets, deep-link fallback, cache headers and per-shell nonce-authorized editor styles under CSP                                                                               | cache/encoding/ETag/HEAD/fallback, CSP nonce, binary/runtime, asset and accessibility tests                         |
-| P50-T06 | done   | P40-T07, P40-T12, P40-T15, P30-T43 | Tabbed transaction/block protocol details and separate native-transfer panels, structured log ABI provenance, decoded/raw calldata, exact-decimal transfers and automatic pending/replaced transitions | generated client, ABI/failure/identity, bilingual responsive/accessibility, embedded browser and runtime tests      |
-| P50-T10 | done   | P40-T08, P40-T10, P40-T17          | Address activity/assets/withdrawals/protocol transfers, origins/QR/copy, contract entry, native labels/add-network flow, and compact Method/signature disclosure                                       | snapshot, exact Ether/decimals, wallet provider, generation, bilingual responsive/accessibility and browser tests   |
+| P50-T06 | done   | P40-T07, P40-T12, P40-T15, P30-T43 | Tabbed transaction/block protocol details and EIP-7708 protocol log rendering, structured log ABI provenance, decoded/raw calldata, exact-decimal transfers and automatic pending/replaced transitions | generated client, ABI/failure/identity, bilingual responsive/accessibility, embedded browser and runtime tests      |
+| P50-T10 | done   | P40-T08, P40-T10, P40-T17          | Address activity/assets/withdrawals and System Address logs, origins/QR/copy, contract entry, native labels/add-network flow, and compact Method/signature disclosure                                  | snapshot, exact Ether/decimals, wallet provider, generation, bilingual responsive/accessibility and browser tests   |
 | P50-T11 | done   | P40-T09                            | One recoverable EventSource, atomic version-fenced home state and page-scoped manual browsing refresh with explicit invalidation notices                                                               | Refresh races/failures, reconnect/reorg, version floors, wallet-operation independence and bilingual browser tests  |
 | P50-T14 | done   | P40-T11, P50-T10                   | Etherscan-style verified ABI read/write forms for contracts, implementations through proxies, exact management targets, and proxy histories, with real OpenZeppelin 5.6.1 Preview acceptance           | Vitest, generated client, embedded browser, responsive, accessibility, Hardhat 3, monolith/split, and Preview tests |
 | P50-T16 | done   | P50-T14                            | Verified source/artifact workspace, compiler settings, decoded constructor arguments with raw hex, contract deep links and accessible source directory tree                                            | ABI/tree-model, generated client, security/license, bilingual responsive/accessibility and embedded browser tests   |
@@ -64,7 +64,7 @@ protect browser verification and CSV downloads; address actions use a compact to
 - [x] One EventSource refreshes only home/status; asynchronous jobs retain terminal
       polling. Ordinary browsing uses page-scoped explicit refresh and notices.
       Expiry/invalidation withdraws stale ENS fields without background reads.
-- [x] UserOperation, holder, consensus, request and native-transfer views retain
+- [x] UserOperation, holder, consensus, request and protocol log views retain
       completeness/provenance, precise amounts and bilingual capability states.
 - [x] ENS name detail/search/history preserves independent field validity,
       canonical pagination, inert record values and bounded lazy expansion.
@@ -100,7 +100,7 @@ P50-T02/P50-T03/P50-T04/P50-T06/P50-T10/P50-T14/P50-T16/P50-T72/
 P50-T73/P50-T74/P50-T77 passed frontend unit, generated-client, embedded
 Chromium and responsive/accessibility checks at their feature revisions.
 Shared production topology evidence remains in P30-T35. Coverage includes bilingual explorer/account/contract pages, exact-address and ABI
-provenance, wallet fences, protocol/native-transfer views, UserOperations,
+provenance, wallet fences, protocol log views, UserOperations,
 holders, NFT metadata/stale states and per-open external-link confirmation.
 
 P50-T01/P50-T05 passed deterministic generated SDK, route/editor lazy loading,

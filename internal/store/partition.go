@@ -98,7 +98,6 @@ var blockPartitionSpecs = []blockPartitionSpec{
 	},
 	{Parent: "native_balance_publications", Default: "native_balance_publications_default", NameCode: "nbp", IntroducedBy: "0014_transfers_statistics"},
 	{Parent: "native_balance_observations", Default: "native_balance_observations_default", NameCode: "nbo", IntroducedBy: "0014_transfers_statistics"},
-	{Parent: "native_transfers", Default: "native_transfers_default", NameCode: "nt", Dependencies: []string{"transaction_inclusions"}, IntroducedBy: "0071_native_transfers"},
 	{Parent: "address_activities", Default: "address_activities_default", NameCode: "act"},
 }
 
@@ -109,7 +108,6 @@ var blockPartitionDeleteOrder = []string{
 	"native_balance_publications",
 	"address_event_logs",
 	"address_event_blocks",
-	"native_transfers",
 	"erc20_holder_balances",
 	"erc20_holder_snapshots",
 	"erc4337_user_operation_events",

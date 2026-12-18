@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/islishude/etherview/internal/stagecontract"
 )
 
 var (
@@ -30,11 +32,26 @@ func (operation Operation) Validate() error {
 	return nil
 }
 
+var replayStages = [...]stagecontract.ID{
+	stagecontract.NativeBalance, stagecontract.Proxy, stagecontract.ABI, stagecontract.Token,
+	stagecontract.Holder, stagecontract.Stats, stagecontract.Trace, stagecontract.StateDiff,
+	stagecontract.UserOperation, stagecontract.Consensus, stagecontract.Blob, stagecontract.Requests,
+}
+
+func replayStage(name string) (stagecontract.ID, bool) {
+	for _, stage := range replayStages {
+		if stage.Name == name {
+			return stage, true
+		}
+	}
+	return stagecontract.ID{}, false
+}
+
 // ValidateOperationStage is the shared admission rule for CLI persistence and
 // worker execution. Keeping it in the maintenance domain prevents durable
 // requests that can only fail after being claimed.
 func ValidateOperationStage(operation Operation, stage string, onlyMissing bool) error {
-	if onlyMissing && (operation != OperationReindex || stage != "native_balance") {
+	if onlyMissing && (operation != OperationReindex || stage != stagecontract.NativeBalance.Name) {
 		return fmt.Errorf("%w: --only-missing requires reindex --stage native_balance", ErrInvalidRequest)
 	}
 	if err := operation.Validate(); err != nil {
@@ -47,10 +64,11 @@ func ValidateOperationStage(operation Operation, stage string, onlyMissing bool)
 		}
 	case OperationReindex:
 		if _, ok := replayStage(stage); !ok {
-			return fmt.Errorf(
-				"%w: reindex only supports stage native_balance, native_transfer, proxy, abi, token, holder, stats, trace, state_diff, userop, consensus, blob, or requests, got %q",
-				ErrInvalidRequest, stage,
-			)
+			names := make([]string, len(replayStages))
+			for i, id := range replayStages {
+				names[i] = id.Name
+			}
+			return fmt.Errorf("%w: reindex requires --stage from %s, got %q", ErrInvalidRequest, strings.Join(names, ", "), stage)
 		}
 	}
 	return nil

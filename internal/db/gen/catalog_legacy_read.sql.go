@@ -971,6 +971,41 @@ func (q *Queries) CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype
 	return i, err
 }
 
+const catalogSuccessfulProtocolReceipt = `-- name: CatalogSuccessfulProtocolReceipt :one
+SELECT EXISTS (
+    SELECT 1 FROM receipts
+    WHERE chain_id = $1::numeric
+      AND block_number = $2::numeric
+      AND block_hash = $3::bytea
+      AND tx_hash = $4::bytea
+      AND tx_index = $5::bigint
+      AND raw->>'status' = '0x1'
+      AND COALESCE(raw->>'root', '0x') = '0x'
+)::boolean AS successful
+`
+
+type CatalogSuccessfulProtocolReceiptParams struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	TxHash      []byte         `db:"tx_hash" json:"tx_hash"`
+	TxIndex     int64          `db:"tx_index" json:"tx_index"`
+}
+
+// A nonempty pre-Byzantium root would replace status in the receipt trie.
+func (q *Queries) CatalogSuccessfulProtocolReceipt(ctx context.Context, arg CatalogSuccessfulProtocolReceiptParams) (bool, error) {
+	row := q.db.QueryRow(ctx, catalogSuccessfulProtocolReceipt,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.TxHash,
+		arg.TxIndex,
+	)
+	var successful bool
+	err := row.Scan(&successful)
+	return successful, err
+}
+
 const catalogTokenEvents = `-- name: CatalogTokenEvents :many
 SELECT
 e.chain_id::text AS chain_id,
@@ -1773,22 +1808,9 @@ SELECT log.log_index, log.raw, decoding.status, decoding.signature,
        decoding.target_address, decoding.target_code_hash,
        decoding.source_address, decoding.source_code_hash,
        attribution.trace_path, attribution.execution_address,
-       (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam,
-       (native_stage.block_hash IS NOT NULL)::boolean AS native_published,
-       native.from_address AS native_from, native.to_address AS native_to,
-       COALESCE(native.amount::text, '')::text AS native_amount
+       (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam
 FROM logs AS log
 JOIN blocks b ON b.chain_id=log.chain_id AND b.number=log.block_number AND b.hash=log.block_hash
-LEFT JOIN published_block_stage_results native_stage
-  ON native_stage.chain_id=log.chain_id AND native_stage.block_number=log.block_number
- AND native_stage.block_hash=log.block_hash AND native_stage.stage='native_transfer'
- AND native_stage.stage_version=1 AND native_stage.state='complete'
- AND EXISTS (SELECT 1 FROM canonical_blocks c WHERE c.chain_id=log.chain_id
-             AND c.number=log.block_number AND c.block_hash=log.block_hash)
-LEFT JOIN native_transfers native
-  ON native.chain_id=log.chain_id AND native.block_number=log.block_number
- AND native.block_hash=log.block_hash AND native.transaction_hash=log.tx_hash
- AND native.log_index=log.log_index AND native.canonical
 LEFT JOIN abi_decodings AS decoding
   ON decoding.chain_id = log.chain_id
  AND decoding.block_hash = log.block_hash
@@ -1842,10 +1864,6 @@ type CatalogTransactionLogsRow struct {
 	TracePath        *string `db:"trace_path" json:"trace_path"`
 	ExecutionAddress []byte  `db:"execution_address" json:"execution_address"`
 	Amsterdam        bool    `db:"amsterdam" json:"amsterdam"`
-	NativePublished  bool    `db:"native_published" json:"native_published"`
-	NativeFrom       []byte  `db:"native_from" json:"native_from"`
-	NativeTo         []byte  `db:"native_to" json:"native_to"`
-	NativeAmount     string  `db:"native_amount" json:"native_amount"`
 }
 
 func (q *Queries) CatalogTransactionLogs(ctx context.Context, arg CatalogTransactionLogsParams) ([]CatalogTransactionLogsRow, error) {
@@ -1880,10 +1898,6 @@ func (q *Queries) CatalogTransactionLogs(ctx context.Context, arg CatalogTransac
 			&i.TracePath,
 			&i.ExecutionAddress,
 			&i.Amsterdam,
-			&i.NativePublished,
-			&i.NativeFrom,
-			&i.NativeTo,
-			&i.NativeAmount,
 		); err != nil {
 			return nil, err
 		}

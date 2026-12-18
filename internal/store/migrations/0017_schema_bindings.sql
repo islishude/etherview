@@ -279,14 +279,6 @@ BEGIN
         current_schema(), current_schema());
     EXECUTE format('ALTER FUNCTION %I.etherview_guard_nft_metadata_update_observation() SET search_path = %I, pg_catalog',
         current_schema(), current_schema());
-    EXECUTE format('ALTER FUNCTION %I.native_transfer_canonical_coverage() SET search_path = %I, pg_catalog',
-        current_schema(), current_schema());
-    EXECUTE format('ALTER FUNCTION %I.native_transfer_job_coverage() SET search_path = %I, pg_catalog',
-        current_schema(), current_schema());
-    EXECUTE format('ALTER FUNCTION %I.native_transfer_outbox_coverage() SET search_path = %I, pg_catalog',
-        current_schema(), current_schema());
-    EXECUTE format('ALTER FUNCTION %I.native_transfer_result_coverage() SET search_path = %I, pg_catalog',
-        current_schema(), current_schema());
     EXECUTE format('ALTER FUNCTION %I.proxy_interaction_coverage_contains(target_chain_id numeric, target_start_block numeric, target_start_hash bytea, target_end_block numeric, target_end_hash bytea) SET search_path = %I, pg_catalog',
         current_schema(), current_schema());
     EXECUTE format('ALTER FUNCTION %I.ens_sync_publication_current(bigint) SET search_path = %I, pg_catalog', current_schema(), current_schema());
@@ -300,8 +292,6 @@ BEGIN
     EXECUTE format('ALTER FUNCTION %I.record_search_catalog_document() SET search_path = %I, pg_catalog',
         current_schema(), current_schema());
     EXECUTE format('ALTER FUNCTION %I.record_verified_contract_search_catalog_document() SET search_path = %I, pg_catalog',
-        current_schema(), current_schema());
-    EXECUTE format('ALTER FUNCTION %I.refresh_native_transfer_coverage(p_chain numeric, p_number numeric) SET search_path = %I, pg_catalog',
         current_schema(), current_schema());
     EXECUTE format('ALTER FUNCTION %I.refresh_proxy_interaction_coverage_block(target_chain_id numeric, target_block_number numeric) SET search_path = %I, pg_catalog',
         current_schema(), current_schema());

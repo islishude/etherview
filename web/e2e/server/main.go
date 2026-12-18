@@ -68,7 +68,6 @@ func main() {
 	homeStreams := &homeStreamHub{streams: make(map[string]*homeTestStream)}
 	registerCoreHandlers(mux, homeStreams)
 	registerResourceHandlers(mux)
-	registerNativeTransferHandlers(mux)
 	registerContractHandlers(mux)
 	baselineWeb := webui.NewHandler()
 	protectedWeb := webui.NewHandler(webui.Options{TurnstileEnabled: true})

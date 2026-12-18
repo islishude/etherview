@@ -515,7 +515,7 @@ func loadABILogs(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, err
 			}
 			if protocol {
 				continue
-			} // Protocol decoding belongs to native_transfer, not contract ABI provenance.
+			} // Receipt processing identifies this protocol log independently of contract ABIs.
 		}
 		data := common.CopyBytes(wire.Data)
 		topics := append([]common.Hash(nil), wire.Topics...)

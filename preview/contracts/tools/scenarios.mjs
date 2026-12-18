@@ -70,16 +70,19 @@ async function transactions(e, s) {
   await e.call(s, "write", target, "ToolCalls", "setValue", [largeID]);
   await e.call(s, "revert", target, "ToolCalls", "fail", [], { expected: "reverted" });
   await e.verify(s, ["target"]);
-  for (const panel of ["trace", "logs", "state-changes", "native-transfers"])
-    e.check(
-      s,
-      panel,
-      "/api/v1/transactions/" +
-        s.steps[panel === "native-transfers" ? "internal-transfer" : "write"].hash +
-        "/" +
-        panel,
-      panel === "trace" || panel === "state-changes" ? { "data.state": "complete" } : {},
-    );
+  for (const panel of ["trace", "logs", "state-changes"])
+    e.check(s, panel, "/api/v1/transactions/" + s.steps.write.hash + "/" + panel, {
+      "data.state": "complete",
+    });
+  e.check(
+    s,
+    "internal-transactions",
+    "/api/v1/transactions/" + s.steps["internal-transfer"].hash + "/internal-transactions",
+    {
+      "data.state": "complete",
+      "data.items": { $contains: { from: target, to: recipient, value: "12345678901234567" } },
+    },
+  );
 }
 function uploadIPFS(e, content) {
   const { error, status, stdout } = spawnSync(

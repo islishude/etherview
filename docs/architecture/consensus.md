@@ -12,19 +12,22 @@ See [operator procedures](../operations/chain-data.md) and
 ## Amsterdam protocol projections
 
 Amsterdam support includes the paired execution slot/BAL-hash projection,
-EIP-7778/EIP-8037 gas accounting and `native_transfer@1`. No BAL body or Engine API connection is required. The
-native-transfer processor reads authenticated stored receipts and publishes
-rows, its journal and its lease generation atomically. PostgreSQL multirange
-coverage follows canonical/outbox changes and exact publication state; it never
-infers readiness from output rows alone. API reads use the writer snapshot to
-avoid replica-lagged publication or reorg visibility. Address and transaction
-panels keep protocol ETH transfers separate from traces, fees and withdrawals.
+EIP-7778/EIP-8037 gas accounting and EIP-7708 protocol logs.
 
-Transaction Logs join the exact published native transfer identity in their read
-snapshot and expose EIP-7708 protocol arguments without ABI or trace provenance.
-Missing publication preserves raw logs with unavailable decoding. The shared Web
-address identity labels `0xfffffffffffffffffffffffffffffffffffffffe` as System
-Address in both locales while retaining the address, navigation and copying.
+Transaction and address log reads decode EIP-7708 directly from the stored
+receipt log after checking its block and transaction identity. The exact block
+header must indicate Amsterdam. The system emitter, Transfer topic, indexed
+addresses and nonzero amount identify the protocol event. Both log views check
+the matching receipt for a committed success status once per inclusion per
+page. Failed receipts, pre-Byzantium roots and malformed protocol logs fail
+decoding. Contract events with the same signature retain ordinary
+ABI handling. Protocol logs are excluded from token indexing, contract ABI
+decoding and trace attribution. They require only Core ingestion, independently
+of Native Balance Index V2 and BAL body availability.
+
+The shared Web address identity labels `0xfffffffffffffffffffffffffffffffffffffffe` as
+System Address in both locales while retaining the address, navigation and copying.
+Its Event Logs tab remains accessible even when the account has no code.
 
 ## Optional consensus observations and blob archives
 

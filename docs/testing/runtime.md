@@ -149,9 +149,9 @@ configuration enters that shared overlay:
    starting any application service.
 3. Shared readiness and parity helpers derive expected stages and components
    from the effective feature set. A globally hardcoded stage count is invalid:
-   the always-on Holder and native-transfer stages make the UserOperation
-   runtime publish nine stages, while feature-off Hardhat and Foundry
-   verification topologies publish eight.
+   the execution readiness check counts eight stages with UserOperations
+   enabled and seven in the feature-off Hardhat and Foundry topologies.
+   Native Balance Index V2 has separate coverage checks.
 4. Run all affected consumers. Passing the general runtime suite alone is
    insufficient because it cannot prove that feature-off verification
    topologies still start.
@@ -185,7 +185,7 @@ correctness checks:
 | Failure signal                                                                               | Meaning and required response                                                                                                                                                                                                                |
 | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `features.<name> requires ...` while a verification service repeatedly restarts              | A shared overlay enabled a feature without its companion configuration. Inspect the fully rendered environment for every application service; restore default-off isolation and explicit owner opt-in.                                       |
-| Canonical wait reports eight complete stages while the harness requires nine, or the reverse | The topology started, but a shared assertion encoded one feature set globally. Derive the expected count from the harness's explicit effective feature state.                                                                                |
+| Canonical wait reports seven complete stages when the harness requires eight, or the reverse | The topology started, but a shared assertion encoded one feature set globally. Derive the expected count from the harness's explicit effective feature state.                                                                                |
 | `panic: test timed out after 10m0s` after migrations succeeded                               | The managed integration runner did not apply its explicit package timeout. Confirm the emitted command contains `-timeout=15m0s`; do not drop packages, tests, tags, or concurrency to make CI green.                                        |
 | `compiler_unavailable` after the bounded external download deadline                          | This is an external compiler-artifact boundary, not proof of a Compose feature regression. Retain diagnostics and rerun the unchanged exact target once; repeated failure requires source/network diagnosis rather than weaker verification. |
 

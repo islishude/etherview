@@ -39,7 +39,7 @@ complete relevant history. NFT metadata retains its own refresh boundary.
 | P20-T34 | done   | P20-T01                        | Header-gated BAL native balance indexing, continuous publication coverage and exact RPC baselines                                                                              | Header gate, authenticated raw/JSON, exact baselines, coverage/replay/reorg, PostgreSQL race and real PoS parity                 |
 | P20-T01 | done   | P10                            | Durable bounded stages, retry budgets, reattach-safe generations and lease-fenced atomic output/journal/job publication                                                        | Crash/replay, stale-worker, publication-window, lease and retry regressions                                                      |
 | P20-T02 | done   | P20-T01                        | ABI selector/event/error decoding, confidence, and global ABI/Trace resource budgets including builtin and large-batch boundaries                                              | ABI/trace fixture/fuzz and adversarial-budget tests                                                                              |
-| P20-T04 | done   | P20-T01                        | ERC-20/721/1155 discovery, transfers, ownership, balances, supply, and separate EIP-7708 protocol-transfer publication                                                         | standard/nonstandard token tests                                                                                                 |
+| P20-T04 | done   | P20-T01                        | ERC-20/721/1155 discovery, transfers, ownership, balances, supply and exclusion of EIP-7708 protocol events                                                                    | standard/nonstandard token tests                                                                                                 |
 | P20-T05 | done   | P20-T01                        | Geth callTracer and trace_* normalization, block-hash-batched call/state-difference tracing, and bounded envelopes without per-transaction debug fallback                      | trace/revert, envelope/fallback/budget, PostgreSQL, race and production parity tests                                             |
 | P20-T06 | done   | P20-T13, P20-T04, P20-T05      | Snapshot search, exact historical analytics/rollups and price adapters                                                                                                         | Unicode/config/security, exact-block and fallback, PostgreSQL generation/snapshot/reorg, race and runtime tests                  |
 | P20-T09 | done   | P20-T04                        | Immutable exact NFT/ERC-20 state, cache-miss-only balance batches, typed capability failures, and metadata-role discovery and canonical event-driven NFT refresh               | conflict/cache/reorg, parser/schema, exact RPC, known-ID batch, concurrency and Preview tests                                    |
@@ -57,6 +57,7 @@ complete relevant history. NFT metadata retains its own refresh boundary.
 | P20-T37 | done   | P20-T36, P20-T34               | M2 Fresh balance schema and temporary BAL handoff                                                                                                                              | A01–A10 including restart and stale claims                                                                                       |
 | P20-T38 | done   | P20-T37                        | M3 Block-local native balances from BAL, State Diff or protocol changes                                                                                                        | B01–B18 including independent reference results                                                                                  |
 | P20-T39 | done   | P20-T38, P20-T01               | M4 Effective native_balance@2 publication and refresh without coverage loss                                                                                                    | D01–D18 including PostgreSQL race and reorg                                                                                      |
+| P20-T40 | done   | P20-T04, P20-T39               | Decode EIP-7708 directly from authenticated receipt logs and retire the dedicated transfer stage, storage, endpoints and tabs. Preserve Native Balance Index V2.               | PostgreSQL reorg and log decoding, generated contracts, browser and production acceptance                                        |
 
 ## Acceptance
 
@@ -199,8 +200,8 @@ Retain exact commands, inputs, observed results and limits in Evidence.
 - [x] ENS v1/v2 consumes core facts under enrich; exact resolution and registration
       profiles publish independently of directory progress and of each other.
       Canonical directory and event-time history retain expiry/reorg/lease fences.
-- [x] Analytics use exact amounts and generation-fenced rollups; native_transfer@1
-      keeps authenticated EIP-7708 protocol logs separate from ABI/contract events.
+- [x] Analytics use exact amounts and generation-fenced rollups. Token and ABI
+      processing exclude authenticated EIP-7708 protocol logs.
 - [x] Optional feature failures never corrupt core readiness. Historical replay
       uses explicit bounded reindex; startup performs no unbounded backfill.
 
@@ -212,6 +213,47 @@ Full directory coverage remains separately reported deployment progress; P70
 retains its release security, capacity, recovery and other existing gates.
 
 ## Evidence
+
+### P20-T40 receipt log decoding
+
+`internal/integration/amsterdam_test.go` verifies that Core ingestion alone
+serves the maximum uint256 amount in transaction and System Address logs.
+Both views reject a failed receipt carrying a protocol log. The fixture also
+checks pagination, orphan exclusion, cursor invalidation and reattachment.
+`web/e2e/protocol-logs.spec.ts` follows the emitter link to the code-less
+System Address and verifies the full amount after expanding the log.
+`internal/integration/token_heartbeat_test.go` retains the concurrent lease
+renewal check during publication using the token stage.
+
+On the local Amsterdam Reth/Lighthouse chain, both production layouts
+decoded the expected participants and exactly 9007199254740993 wei in
+`e2e/previewmetadata/amsterdam_test.go`. Both raw and JSON BAL authentication
+passed. All 192 offline balance comparisons matched by block number and hash
+(96 per layout), with zero execution RPC calls and zero monitored writes.
+Orphan hash queries returned HTTP 404.
+
+`make check` and `make test-e2e` passed, including all 279 browser cases.
+The managed runner passed the review regressions, including
+`go run ./e2e/cmd/testintegration -race -packages ./internal/integration -run '^Test(Amsterdam|AddressLogs|TokenHeartbeat|ABIStageBindsPriorityRangeAndForkIdentity|PostgresPartitionLifecycle)'`.
+Before review, `make test-integration` and `make test-integration-race` passed with
+`INTEGRATION_SHARDS=4 INTEGRATION_SHARD=<n>` for n from 1 to 4. The selected
+sets matched across all 687 top-level names. The deadlock child, dynamic
+Vyper matrix and rendered Helm helper skip outside their own harnesses.
+
+The initial production build used
+`make docker-build preview-images-prebuilt IMAGE=etherview:receipt-7708`.
+With that image, `make test-schema-e2e-prebuilt test-runtime-e2e-prebuilt`
+and `make test-preview-metadata-prebuilt test-preview-consensus-prebuilt test-preview-tools-e2e-prebuilt`
+passed on fresh databases. Build the corresponding clients with
+`make hardhat3-client-image-build foundry-client-image-build` using
+`HARDHAT3_IMAGE=etherview-hardhat3:receipt-7708` and
+`FOUNDRY_IMAGE=etherview-foundry:receipt-7708`. With the same application
+and client images, `make test-foundry-e2e-prebuilt test-vyper-e2e-prebuilt`
+and `make test-hardhat3-e2e-prebuilt VERIFICATION_PARALLEL=2` passed in both
+layouts. After review, the same build targets with
+`IMAGE=etherview:receipt-7708-review` passed the schema, runtime, Preview
+metadata and tools gates. The transaction scenario checked the exact sender,
+recipient and value of the internal call.
 
 ### Native balances, 2026-12-17
 

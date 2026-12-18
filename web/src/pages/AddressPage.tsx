@@ -18,7 +18,6 @@ import "./AddressQRCode.css";
 import { AddressAssets, type AddressAssetTab } from "./AddressAssets";
 import { UIIcon } from "@/components/UIIcon";
 import { useCursorHistory } from "@/api/pagination";
-import { NativeTransfersPanel } from "./NativeTransfersPanel";
 import { AddressExportLink, AddressWatchButton } from "@/components/AddressAccountActions";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
@@ -58,7 +57,7 @@ import {
 } from "@/components/format";
 import { CopyableField } from "@/components/CopyButton";
 import { usePrimaryName } from "@/ens/AddressNamesProvider";
-import { AddressIdentity } from "@/ens/AddressIdentity";
+import { AddressIdentity, isSystemAddress } from "@/ens/AddressIdentity";
 import { QueryNotice } from "@/components/QueryNotice";
 import { UserOperationTable } from "@/components/UserOperationTable";
 import {
@@ -77,7 +76,6 @@ import { TransactionStatusBadge } from "@/components/TransactionStatus";
 
 type AddressTab =
   | "logs"
-  | "native-transfers"
   | "transactions"
   | "internal-transactions"
   | "withdrawals"
@@ -113,6 +111,7 @@ export function AddressDetailPage({
   const publicConfig = usePublicConfig();
   const userOperationsEnabled = publicConfig.data?.features.user_operations === true;
   const contractAvailable = account.data?.type === "contract" && Boolean(account.data.code_hash);
+  const logsAvailable = account.data?.type === "contract" || isSystemAddress(address);
   const currentlyDelegated = account.data?.type === "delegated_eoa";
   const delegationAvailable = currentlyDelegated || Boolean(account.data?.has_delegation_history);
   const activeTab: AddressTab =
@@ -121,7 +120,7 @@ export function AddressDetailPage({
       : (account.isPending || delegationAvailable) && delegationHash
         ? "delegation"
         : isAddressTab(tab) &&
-            (tab !== "logs" || account.data?.type === "contract") &&
+            (tab !== "logs" || logsAvailable) &&
             (tab !== "delegation" || account.isPending || delegationAvailable) &&
             (tab !== "user-operations" || userOperationsEnabled)
           ? tab
@@ -215,15 +214,12 @@ export function AddressDetailPage({
         {(
           [
             ["transactions", t("addressTab.transactions")],
-            ["native-transfers", t("nativeTransfer.title")],
             ["internal-transactions", t("addressTab.internalTransactions")],
             ["withdrawals", t("addressTab.withdrawals")],
             ["erc20-transfers", t("addressTab.erc20Transfers")],
             ["nft-transfers", t("addressTab.nftTransfers")],
             ["assets", t("addressTab.assets")],
-            ...(account.data?.type === "contract"
-              ? ([["logs", t("addressLogs.title")]] as const)
-              : []),
+            ...(logsAvailable ? ([["logs", t("addressLogs.title")]] as const) : []),
             ...(userOperationsEnabled
               ? ([["user-operations", t("addressTab.userOperations")]] as const)
               : []),
@@ -370,9 +366,6 @@ export function AddressDetailPage({
       )}
       {activeTab === "logs" && <AddressLogs address={address} />}
       {activeTab === "assets" && <AddressAssets address={address} asset={asset} />}
-      {activeTab === "native-transfers" && (
-        <NativeTransfersPanel kind="address" identity={address} />
-      )}
       {activeTab === "user-operations" && (
         <BrowsingScope status={userOperations.data?.meta.browsing}>
           <Card asChild>
@@ -647,7 +640,6 @@ function AddressOriginDetails({ origin }: { origin?: AddressSummary["origin"] })
 function isAddressTab(tab: string): tab is AddressTab {
   return [
     "logs",
-    "native-transfers",
     "transactions",
     "internal-transactions",
     "withdrawals",

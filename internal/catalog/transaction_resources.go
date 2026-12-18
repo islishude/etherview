@@ -155,8 +155,9 @@ func readTransactionLogs(
 	}
 
 	items := make([]TransactionLog, 0, len(rows))
+	var projector logProjector
 	for _, row := range rows {
-		item, err := projectStoredTransactionLog(ctx, tx, resolution.identity, row, nil)
+		item, err := projector.project(ctx, tx, resolution.identity, row)
 		if err != nil {
 			return nil, err
 		}
@@ -364,7 +365,13 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 	})
 }
 
-func projectStoredTransactionLog(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, row dbgen.CatalogTransactionLogsRow, budget *logReadBudget) (TransactionLog, error) {
+// Both log pages group logs by inclusion within a single database snapshot.
+type logProjector struct {
+	budget            *logReadBudget
+	successfulReceipt TransactionResourceIdentity
+}
+
+func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, row dbgen.CatalogTransactionLogsRow) (TransactionLog, error) {
 	txHash, err := decodeFixedHex(identity.TransactionHash, 32)
 	if err != nil {
 		return TransactionLog{}, ErrCorruptData
@@ -373,7 +380,7 @@ func projectStoredTransactionLog(ctx context.Context, tx pgx.Tx, identity Transa
 	if err != nil {
 		return TransactionLog{}, ErrCorruptData
 	}
-	txIndex, err := strconv.ParseUint(identity.TransactionIndex, 10, 64)
+	txIndex, err := strconv.ParseUint(identity.TransactionIndex, 10, 63)
 	if err != nil {
 		return TransactionLog{}, ErrCorruptData
 	}
@@ -395,14 +402,24 @@ func projectStoredTransactionLog(ctx context.Context, tx pgx.Tx, identity Transa
 	for index := range decoded.Topics {
 		topics[index] = decoded.Topics[index].Hex()
 	}
-	protocol, recognized, protocolErr := decodeProtocolLog(decoded, protocolLogEvidence{
-		amsterdam: row.Amsterdam, published: row.NativePublished,
-		from: row.NativeFrom, to: row.NativeTo, amount: row.NativeAmount,
-	})
+	protocol, recognized, protocolErr := decodeProtocolLog(decoded, row.Amsterdam)
 	if protocolErr != nil {
 		return TransactionLog{}, protocolErr
 	}
 	if recognized {
+		if p.successfulReceipt != identity {
+			successful, err := dbgen.New(tx).CatalogSuccessfulProtocolReceipt(ctx, dbgen.CatalogSuccessfulProtocolReceiptParams{
+				ChainID: logNumeric(identity.ChainID), BlockNumber: dbaccess.NumericFromUint64(blockNumber),
+				BlockHash: blockHash, TxHash: txHash, TxIndex: int64(txIndex),
+			})
+			if err != nil {
+				return TransactionLog{}, fmt.Errorf("read protocol receipt status: %w", err)
+			}
+			if !successful {
+				return TransactionLog{}, ErrCorruptData
+			}
+			p.successfulReceipt = identity
+		}
 		return TransactionLog{Address: decoded.Address.Hex(), LogIndex: strconv.FormatInt(row.LogIndex, 10), Topics: topics, Data: "0x" + hex.EncodeToString(decoded.Data), Decoding: protocol}, nil
 	}
 	decodeAddress := decoded.Address
@@ -422,7 +439,7 @@ func projectStoredTransactionLog(ctx context.Context, tx pgx.Tx, identity Transa
 	}
 	decoding, decodeErr := resolveTransactionLogDecodingBudget(
 		ctx, tx, identity.ChainID, blockNumber, blockHash,
-		decodeAddress, decoded.Topics, decoded.Data, row, budget,
+		decodeAddress, decoded.Topics, decoded.Data, row, p.budget,
 	)
 	if decodeErr != nil {
 		return TransactionLog{}, fmt.Errorf("decode transaction log ABI: %w", decodeErr)

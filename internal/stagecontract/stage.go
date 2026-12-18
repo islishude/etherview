@@ -36,19 +36,18 @@ func (stage ID) Validate() error {
 func (stage ID) String() string { return fmt.Sprintf("%s@%d", stage.Name, stage.Version) }
 
 var (
-	Requests       = ID{Name: "requests", Version: 1}
-	Consensus      = ID{Name: "consensus", Version: 1}
-	Blob           = ID{Name: "blob", Version: 1}
-	NativeBalance  = ID{Name: "native_balance", Version: 2}
-	NativeTransfer = ID{Name: "native_transfer", Version: 1}
-	Proxy          = ID{Name: "proxy", Version: 2}
-	ABI            = ID{Name: "abi", Version: 5}
-	Token          = ID{Name: "token", Version: 2}
-	Stats          = ID{Name: "stats", Version: 4}
-	Trace          = ID{Name: "trace", Version: 4}
-	StateDiff      = ID{Name: "state_diff", Version: 3}
-	UserOperation  = ID{Name: "userop", Version: 1}
-	Holder         = ID{Name: "holder", Version: 1}
+	Requests      = ID{Name: "requests", Version: 1}
+	Consensus     = ID{Name: "consensus", Version: 1}
+	Blob          = ID{Name: "blob", Version: 1}
+	NativeBalance = ID{Name: "native_balance", Version: 2}
+	Proxy         = ID{Name: "proxy", Version: 2}
+	ABI           = ID{Name: "abi", Version: 5}
+	Token         = ID{Name: "token", Version: 2}
+	Stats         = ID{Name: "stats", Version: 4}
+	Trace         = ID{Name: "trace", Version: 4}
+	StateDiff     = ID{Name: "state_diff", Version: 3}
+	UserOperation = ID{Name: "userop", Version: 1}
+	Holder        = ID{Name: "holder", Version: 1}
 )
 
 type ReplaySource struct {

@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -77,36 +78,20 @@ func (h *harness) assertAmsterdam(ctx context.Context, recipient string) rpcRece
 		return values[destination] == balance, "database balance reader pending", err
 	})
 
-	for _, path := range []string{"/transactions/" + hash.Hex() + "/native-transfers", "/addresses/" + destination.Hex() + "/native-transfers"} {
-		waitFor(h.t, ctx, "Amsterdam indexed native transfer", func() (bool, string, error) {
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+"/api/v1"+path, nil)
-			if err != nil {
-				return false, "", err
-			}
-			response, err := h.http.Do(request)
-			if err != nil {
-				return false, "", err
-			}
-			defer response.Body.Close() //nolint:errcheck
-			if response.StatusCode == http.StatusServiceUnavailable || response.StatusCode == http.StatusNotFound {
-				return false, fmt.Sprintf("status %d", response.StatusCode), nil
-			}
-			if response.StatusCode != http.StatusOK {
-				return false, "", fmt.Errorf("native API status %d", response.StatusCode)
-			}
-			var payload gen.NativeTransferListResponse
-			if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-				return false, "", err
-			}
-			if !payload.Applicable || len(payload.Data) != 1 {
-				return false, "native transfer pending", nil
-			}
-			item := payload.Data[0]
-			if item.Amount != "9007199254740993" || item.TransactionHash != strings.ToLower(hash.Hex()) || item.BlockHash != strings.ToLower(receipt.BlockHash.Hex()) || !strings.EqualFold(item.From, h.developer.Hex()) || !strings.EqualFold(item.To, destination.Hex()) {
-				return false, "", fmt.Errorf("unexpected native transfer %+v", item)
-			}
-			return true, "", nil
-		})
+	var logs gen.TransactionLogResponse
+	if err := h.getJSON(ctx, h.apiURL+"/api/v1/transactions/"+hash.Hex()+"/logs", &logs); err != nil {
+		h.t.Fatal(err)
+	}
+	if logs.Data.TransactionHash != hash.Hex() || logs.Data.BlockHash != receipt.BlockHash.Hex() || len(logs.Data.Items) != 1 {
+		h.t.Fatalf("unexpected Amsterdam receipt logs: %+v", logs.Data)
+	}
+	log := logs.Data.Items[0]
+	decoded := log.Decoding
+	if !strings.EqualFold(log.Address, params.SystemAddress.Hex()) || decoded.Status != "decoded" ||
+		decoded.Protocol == nil || *decoded.Protocol != "eip7708" || decoded.Attribution.Mode != "protocol" ||
+		decoded.AbiSource != nil || len(decoded.Arguments) != 3 || decoded.Arguments[0].Value != h.developer.Hex() ||
+		decoded.Arguments[1].Value != destination.Hex() || decoded.Arguments[2].Value != "9007199254740993" {
+		h.t.Fatalf("unexpected EIP-7708 log: %+v", log)
 	}
 	// A previously unseen address must retain its real zero result and selected
 	// hash. The sync role owns the corresponding acquisition in either layout.

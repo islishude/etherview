@@ -153,7 +153,6 @@ type Options struct {
 	Catalog               catalog.Reader
 	BalanceHistory        publicquery.HistoricalBalanceReader
 	ObserveBalanceHistory func(string)
-	NativeTransfers       publicquery.NativeTransferReader
 	UserOperations        UserOperationReader
 	Analytics             AnalyticsReader
 	Web                   http.Handler
@@ -206,7 +205,6 @@ type Handler struct {
 	catalog               catalog.Reader
 	balanceHistory        publicquery.HistoricalBalanceReader
 	observeBalanceHistory func(string)
-	nativeTransfersReader publicquery.NativeTransferReader
 	userOperations        UserOperationReader
 	analytics             AnalyticsReader
 	web                   http.Handler
@@ -283,7 +281,6 @@ func New(options Options) (*Handler, error) {
 		userOperations:        options.UserOperations,
 		balanceHistory:        options.BalanceHistory,
 		observeBalanceHistory: options.ObserveBalanceHistory,
-		nativeTransfersReader: options.NativeTransfers,
 		analytics:             options.Analytics,
 		web:                   options.Web,
 		webRoutePattern:       options.WebRoutePattern,

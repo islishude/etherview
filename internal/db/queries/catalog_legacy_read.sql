@@ -706,6 +706,19 @@ ORDER BY priority, created_at DESC, request_digest ASC NULLS FIRST,
          job_id ASC NULLS FIRST, source_address, source_code_hash
 LIMIT sqlc.arg('limit');
 
+-- name: CatalogSuccessfulProtocolReceipt :one
+-- A nonempty pre-Byzantium root would replace status in the receipt trie.
+SELECT EXISTS (
+    SELECT 1 FROM receipts
+    WHERE chain_id = sqlc.arg(chain_id)::numeric
+      AND block_number = sqlc.arg(block_number)::numeric
+      AND block_hash = sqlc.arg(block_hash)::bytea
+      AND tx_hash = sqlc.arg(tx_hash)::bytea
+      AND tx_index = sqlc.arg(tx_index)::bigint
+      AND raw->>'status' = '0x1'
+      AND COALESCE(raw->>'root', '0x') = '0x'
+)::boolean AS successful;
+
 -- name: CatalogTransactionLogs :many
 SELECT log.log_index, log.raw, decoding.status, decoding.signature,
        decoding.source, decoding.confidence, decoding.arguments,
@@ -713,22 +726,9 @@ SELECT log.log_index, log.raw, decoding.status, decoding.signature,
        decoding.target_address, decoding.target_code_hash,
        decoding.source_address, decoding.source_code_hash,
        attribution.trace_path, attribution.execution_address,
-       (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam,
-       (native_stage.block_hash IS NOT NULL)::boolean AS native_published,
-       native.from_address AS native_from, native.to_address AS native_to,
-       COALESCE(native.amount::text, '')::text AS native_amount
+       (b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb)::boolean AS amsterdam
 FROM logs AS log
 JOIN blocks b ON b.chain_id=log.chain_id AND b.number=log.block_number AND b.hash=log.block_hash
-LEFT JOIN published_block_stage_results native_stage
-  ON native_stage.chain_id=log.chain_id AND native_stage.block_number=log.block_number
- AND native_stage.block_hash=log.block_hash AND native_stage.stage='native_transfer'
- AND native_stage.stage_version=1 AND native_stage.state='complete'
- AND EXISTS (SELECT 1 FROM canonical_blocks c WHERE c.chain_id=log.chain_id
-             AND c.number=log.block_number AND c.block_hash=log.block_hash)
-LEFT JOIN native_transfers native
-  ON native.chain_id=log.chain_id AND native.block_number=log.block_number
- AND native.block_hash=log.block_hash AND native.transaction_hash=log.tx_hash
- AND native.log_index=log.log_index AND native.canonical
 LEFT JOIN abi_decodings AS decoding
   ON decoding.chain_id = log.chain_id
  AND decoding.block_hash = log.block_hash

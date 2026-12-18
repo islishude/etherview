@@ -206,7 +206,7 @@ func TestTransactionLogsRequireMatchingWireIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row := []any{int64(0), raw, "decoded", nil, nil, "high", nil, nil, nil, log.Address.Bytes(), nil, nil, nil, nil, nil, false, false, nil, nil, ""}
+			row := []any{int64(0), raw, "decoded", nil, nil, "high", nil, nil, nil, log.Address.Bytes(), nil, nil, nil, nil, nil, false}
 			reader, backend := openCatalog(t, transactionResourceIdentityStep(block.Bytes()),
 				catalogQueryStep{contains: "CatalogTransactionLogs", rows: catalogRows(len(row), row)})
 			page, err := reader.TransactionLogs(context.Background(), TransactionResourceRequest{ChainID: "1", TransactionHash: transaction.Hex()})

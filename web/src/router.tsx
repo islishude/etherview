@@ -137,7 +137,6 @@ const transactionRoute = createRoute({
         "blob",
         "authorizations",
         "user-operations",
-        "native-transfers",
         "internal-transactions",
         "token-transfers",
         "logs",
@@ -215,7 +214,6 @@ const addressRoute = createRoute({
       };
     }
     return [
-      "native-transfers",
       "internal-transactions",
       "withdrawals",
       "erc20-transfers",

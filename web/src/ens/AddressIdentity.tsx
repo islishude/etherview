@@ -7,6 +7,10 @@ import { CopyableField } from "@/components/CopyButton";
 import { usePrimaryName } from "./AddressNamesProvider";
 import { SystemAddressMarker } from "./SystemAddressMarker";
 
+export function isSystemAddress(address: string) {
+  return address.toLowerCase() === "0xfffffffffffffffffffffffffffffffffffffffe";
+}
+
 export function AddressIdentity({
   address,
   activity = false,
@@ -30,7 +34,7 @@ export function AddressIdentity({
 }) {
   const primary = usePrimaryName(address);
   const { t } = useTranslation();
-  const system = address.toLowerCase() === "0xfffffffffffffffffffffffffffffffffffffffe";
+  const system = isSystemAddress(address);
   const content = (
     <span
       className={`address-identity${primary && !nameOnly ? " has-primary-name" : ""}${compact ? " is-compact" : ""}`}

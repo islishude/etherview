@@ -140,6 +140,8 @@ type Querier interface {
 	CatalogLatestStage(ctx context.Context, arg CatalogLatestStageParams) (pgtype.Text, error)
 	CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNftBalanceCandidatesParams) ([]CatalogNftBalanceCandidatesRow, error)
 	CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype.Numeric, chainID pgtype.Numeric, toBlock pgtype.Numeric) (CatalogStatsReadSnapshotRow, error)
+	// A nonempty pre-Byzantium root would replace status in the receipt trie.
+	CatalogSuccessfulProtocolReceipt(ctx context.Context, arg CatalogSuccessfulProtocolReceiptParams) (bool, error)
 	CatalogTokenContract(ctx context.Context, chainID pgtype.Numeric, address []byte, maxObservedBlockNumber pgtype.Numeric) (CatalogTokenContractRow, error)
 	CatalogTokenContracts(ctx context.Context, arg CatalogTokenContractsParams) ([]CatalogTokenContractsRow, error)
 	CatalogTokenEvents(ctx context.Context, arg CatalogTokenEventsParams) ([]CatalogTokenEventsRow, error)
@@ -718,14 +720,6 @@ type Querier interface {
 	NativeBalanceRetire(ctx context.Context, arg NativeBalanceRetireParams) (int64, error)
 	NativeBalanceWakeWaiters(ctx context.Context, jobID int64) error
 	NativeBalanceWriteMembers(ctx context.Context, arg NativeBalanceWriteMembersParams) (int64, error)
-	NativeTransferActivation(ctx context.Context, chainID pgtype.Numeric, indexStart pgtype.Numeric, snapshotNumber pgtype.Numeric) (string, error)
-	NativeTransferClear(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
-	NativeTransferCoverage(ctx context.Context, chainID pgtype.Numeric, startNumber pgtype.Numeric, endNumber pgtype.Numeric) (bool, error)
-	NativeTransferInsert(ctx context.Context, arg NativeTransferInsertParams) error
-	NativeTransferList(ctx context.Context, arg NativeTransferListParams) ([]NativeTransferListRow, error)
-	NativeTransferSourceReceipts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([][]byte, error)
-	NativeTransferTransactionBlock(ctx context.Context, chainID pgtype.Numeric, transactionHash []byte, snapshotNumber pgtype.Numeric) (NativeTransferTransactionBlockRow, error)
-	NativeTransferValidateSnapshot(ctx context.Context, chainID pgtype.Numeric, snapshotNumber pgtype.Numeric, snapshotHash []byte) (bool, error)
 	ObserveBillingTopupProgress(ctx context.Context, arg ObserveBillingTopupProgressParams) (pgtype.UUID, error)
 	OperationalMetricSnapshot(ctx context.Context, chainID pgtype.Numeric, settlementCrashDelayMicroseconds int64) ([]OperationalMetricSnapshotRow, error)
 	PruneSearchCatalog(ctx context.Context, chainID pgtype.Numeric, retentionGenerations int64) (int64, error)

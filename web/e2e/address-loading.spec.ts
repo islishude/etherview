@@ -5,7 +5,6 @@ const wallet = "0x2222222222222222222222222222222222222222";
 
 for (const [tab, endpoint, region] of [
   ["transactions", "transactions", "Transactions"],
-  ["native-transfers", "native-transfers", "Native transfers"],
   ["internal-transactions", "internal-transactions", "Internal Transactions"],
   ["withdrawals", "withdrawals", "Withdrawals"],
   ["erc20-transfers", "erc20-transfers", "ERC-20 Transfers"],

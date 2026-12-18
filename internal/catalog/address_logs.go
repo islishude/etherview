@@ -236,7 +236,7 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 		rows = rows[:limit]
 	}
 	bytes := 0
-	budget := &logReadBudget{bytes: catalog.options.MaxTraceDataBytes, candidates: 256}
+	projector := logProjector{budget: &logReadBudget{bytes: catalog.options.MaxTraceDataBytes, candidates: 256}}
 	for _, row := range rows {
 		detail, err := q.AddressLogDetail(ctx, dbgen.AddressLogDetailParams{ChainID: params.ChainID, BlockHash: row.BlockHash, TxHash: row.TxHash, BlockNumber: logNumeric(row.BlockNumber), LogIndex: row.LogIndex})
 		if err != nil {
@@ -251,7 +251,7 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 			break
 		}
 		identity := TransactionResourceIdentity{ChainID: request.ChainID, BlockNumber: row.BlockNumber, BlockHash: "0x" + hex.EncodeToString(row.BlockHash), TransactionHash: "0x" + hex.EncodeToString(row.TxHash), TransactionIndex: strconv.FormatInt(row.TxIndex, 10)}
-		item, err := projectStoredTransactionLog(ctx, tx, identity, dbgen.CatalogTransactionLogsRow(detail), budget)
+		item, err := projector.project(ctx, tx, identity, dbgen.CatalogTransactionLogsRow(detail))
 		if err != nil {
 			return page, err
 		}
