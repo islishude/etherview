@@ -1,4 +1,7 @@
 import "@/styles/account.css";
+import { ArrowLeft, Download } from "lucide-react";
+import { CopyableField } from "@/components/CopyButton";
+import { UIIcon } from "@/components/UIIcon";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
@@ -25,9 +28,18 @@ function AddressActionPage({ address, children }: { address: string; children: R
   return (
     <Page
       title={t("watchlist.export")}
-      description={<code className="address-action-address">{address}</code>}
+      description={
+        <CopyableField value={address}>
+          <code className="address-action-address">{address}</code>
+        </CopyableField>
+      }
     >
-      <Link to="/address/$address" params={{ address }}>
+      <Link
+        className="inline-flex w-fit items-center gap-2 text-sm"
+        to="/address/$address"
+        params={{ address }}
+      >
+        <UIIcon icon={ArrowLeft} />
         {t("watchlist.backToAddress")}
       </Link>
       {auth.loading ? (
@@ -111,6 +123,19 @@ function ExportForm({ address }: { address: string }) {
           </SelectControl>
         </Label>
         <Label className="field-control">
+          <span>{t("watchlist.direction")}</span>
+          <SelectControl
+            value={direction}
+            onChange={(e) => setDirection(e.target.value as AddressExportRequest["direction"])}
+          >
+            {["both", "in", "out"].map((d) => (
+              <option key={d} value={d}>
+                {t(`watchlist.${d}`)}
+              </option>
+            ))}
+          </SelectControl>
+        </Label>
+        <Label className="field-control">
           <span>{t("watchlist.fromUTC")}</span>
           <Input
             required
@@ -128,21 +153,9 @@ function ExportForm({ address }: { address: string }) {
             onChange={(e) => setTo(e.target.value)}
           />
         </Label>
-        <Label className="field-control">
-          <span>{t("watchlist.direction")}</span>
-          <SelectControl
-            value={direction}
-            onChange={(e) => setDirection(e.target.value as AddressExportRequest["direction"])}
-          >
-            {["both", "in", "out"].map((d) => (
-              <option key={d} value={d}>
-                {t(`watchlist.${d}`)}
-              </option>
-            ))}
-          </SelectControl>
-        </Label>
         {challenge.challenge}
         <Button className="button primary" disabled={action.pending || !challenge.ready}>
+          <UIIcon icon={Download} />{" "}
           {t(action.pending ? "watchlist.loading" : "watchlist.download")}
         </Button>
       </form>

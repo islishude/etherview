@@ -1,23 +1,22 @@
-import { Ellipsis } from "lucide-react";
-import { UIIcon } from "@/components/UIIcon";
-import { useTranslation } from "react-i18next";
+import type { ReactNode } from "react";
+import { Card } from "./ui/card";
 
-import { Surface } from "./DesignPrimitives";
-
-export function CapabilityPanel({ detail }: { detail?: string }) {
-  const { t } = useTranslation();
+export function CapabilityPanel({
+  title,
+  detail,
+  children,
+}: {
+  title: string;
+  detail: string;
+  children?: ReactNode;
+}) {
   return (
-    <Surface
-      className="capability-panel min-h-[180px] flex items-center gap-[1.2rem] border-dashed border-ui-line-strong p-[clamp(1.5rem,4vw,2.5rem)] max-[700px]:items-start"
-      aria-labelledby="capability-title"
-    >
-      <span className="capability-mark" aria-hidden="true">
-        <UIIcon icon={Ellipsis} size={24} />
-      </span>
-      <div>
-        <h2 id="capability-title">{t("capability.foundation")}</h2>
-        <p>{detail ?? t("capability.pendingApi")}</p>
-      </div>
-    </Surface>
+    <Card asChild>
+      <section className="grid min-w-0 gap-1 p-5" role="status">
+        <h2 className="m-0 text-base font-semibold">{title}</h2>
+        <p className="m-0 text-sm text-muted-foreground">{detail}</p>
+        {children}
+      </section>
+    </Card>
   );
 }

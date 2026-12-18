@@ -127,6 +127,24 @@ export function tokenEventKindLabel(value: string, t: Translate): string {
 
 export function featureLabel(value: string, t: Translate): string {
   switch (value) {
+    case "consensus":
+      return t("feature.consensus");
+    case "blobs":
+      return t("feature.blobs");
+    case "state_diff":
+      return t("feature.stateDiff");
+    case "x402_topups":
+      return t("feature.topups");
+    case "api_billing":
+      return t("feature.billing");
+    case "user_auth":
+      return t("feature.login");
+    case "user_api_keys":
+      return t("feature.apiKeys");
+    case "ens":
+      return "ENS";
+    case "ethereum_mainnet_token_icons":
+      return t("feature.tokenIcons");
     case "trace":
       return t("feature.trace");
     case "mempool":

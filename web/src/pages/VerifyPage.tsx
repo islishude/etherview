@@ -1,11 +1,10 @@
+import { CapabilityPanel } from "@/components/CapabilityPanel";
 import "@/styles/verification.css";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Message } from "@/components/Message";
-import { CircleAlert } from "lucide-react";
-import { UIIcon } from "@/components/UIIcon";
 import { SelectControl } from "@/components/SelectControl";
 import { type SubmitEvent, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -188,15 +187,18 @@ export function VerifyPage({
   };
 
   return (
-    <Page title={t("page.verify")} description={t("page.verifyDescription")}>
+    <Page
+      title={t("page.verify")}
+      description={!jobID && sourcifyEnabled && t("page.verifyDescription")}
+    >
       <QueryNotice loading={publicConfig.isLoading} error={publicConfig.error} />
-      {publicConfig.isSuccess && !submissionEnabled && (
-        <UnavailablePanel
+      {!jobID && publicConfig.isSuccess && !submissionEnabled && (
+        <CapabilityPanel
           title={t("verification.unavailable")}
           detail={t("verification.unavailableDetail")}
         />
       )}
-      <VerificationLogin />
+      {!jobID && submissionEnabled && <VerificationLogin />}
       <div hidden={Boolean(jobID)}>
         {sourcifyEnabled && <VerificationProviderPicker value={provider} onChange={setProvider} />}
         {showSourcify && (
@@ -430,20 +432,6 @@ function FormField({
         value={value}
       />
     </Label>
-  );
-}
-
-function UnavailablePanel({ title, detail }: { title: string; detail: string }) {
-  return (
-    <section className="capability-panel" role="status">
-      <span className="capability-mark" aria-hidden="true">
-        <UIIcon icon={CircleAlert} size={24} />
-      </span>
-      <div>
-        <h2>{title}</h2>
-        <p>{detail}</p>
-      </div>
-    </section>
   );
 }
 

@@ -26,8 +26,9 @@ import type {
 } from "@/api/types";
 import { shorten } from "@/components/format";
 import { AddressIdentity } from "@/ens/AddressIdentity";
-import { QueryNotice } from "@/components/QueryNotice";
-import { CapabilityDegraded, CursorPagination, Page, ReorgContext } from "./pages";
+import { CopyableField } from "@/components/CopyButton";
+import { DataAvailability, QueryNotice } from "@/components/QueryNotice";
+import { CursorPagination, Page, ReorgContext } from "./pages";
 import {
   TransactionAccessListPanel,
   TransactionBlobPanel,
@@ -43,7 +44,6 @@ import {
   MempoolTransactionOverview,
   resolveTransactionActionEvidence,
   TransactionOverviewPanel,
-  TransactionActionCard,
 } from "./TransactionOverview";
 export { TransactionStatusBadge, IncludedTransactionStatus } from "@/components/TransactionStatus";
 
@@ -190,7 +190,15 @@ export function TransactionDetailPage({ hash, tab }: { hash: string; tab: string
 
   if (detail?.kind === "pending" || detail?.kind === "replaced") {
     return (
-      <Page title={t("page.transactionDetails")} description={hash} mono>
+      <Page
+        title={t("page.transactionDetails")}
+        description={
+          <CopyableField value={hash}>
+            <code>{hash}</code>
+          </CopyableField>
+        }
+        mono
+      >
         <QueryNotice loading={transactionDetail.isLoading} error={transactionDetail.error} />
         <MempoolTransactionOverview
           detail={detail}
@@ -203,23 +211,21 @@ export function TransactionDetailPage({ hash, tab }: { hash: string; tab: string
   }
 
   return (
-    <Page title={t("page.transactionDetails")} description={hash} mono>
+    <Page
+      title={t("page.transactionDetails")}
+      description={
+        <CopyableField value={hash}>
+          <code>{hash}</code>
+        </CopyableField>
+      }
+      mono
+    >
       <QueryNotice loading={transactionDetail.isLoading} error={transactionDetail.error} />
       {detailExpired && !transactionDetail.error ? <MempoolDetailExpired /> : null}
       {transaction.data && (
         <>
           {!transaction.data.canonical && (
             <ReorgContext kind="transaction" hash={transaction.data.hash} />
-          )}
-          {activeTab === "overview" && (
-            <TransactionActionCard
-              transaction={transaction.data}
-              evidence={transactionActionEvidence}
-              tokenCount={tokenIdentityCurrent ? (tokenTransfers.data?.items.length ?? 0) : 0}
-              locale={locale}
-              nativeDecimals={nativeDecimals}
-              nativeSymbol={nativeSymbol}
-            />
           )}
           <NavigationTabs
             className="transaction-tabs"
@@ -271,6 +277,8 @@ export function TransactionDetailPage({ hash, tab }: { hash: string; tab: string
           {activeTab === "overview" && (
             <TransactionOverviewPanel
               transaction={{ data: transaction.data }}
+              evidence={transactionActionEvidence}
+              tokenCount={tokenIdentityCurrent ? (tokenTransfers.data?.items.length ?? 0) : 0}
               failure={failure}
               failureIdentityCurrent={failureIdentityCurrent}
               failureIdentityRetryPending={false}
@@ -380,9 +388,7 @@ export function TransactionDetailPage({ hash, tab }: { hash: string; tab: string
                 )}
                 {stateIdentityCurrent &&
                   stateChanges.data?.state !== "complete" &&
-                  stateChanges.data && (
-                    <CapabilityDegraded stage="state_diff" state={stateChanges.data.state} />
-                  )}
+                  stateChanges.data && <DataAvailability state={stateChanges.data.state} />}
                 {stateIdentityCurrent &&
                   stateChanges.data?.state === "complete" &&
                   stateGroups.length === 0 && (

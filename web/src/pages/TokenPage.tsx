@@ -75,12 +75,54 @@ export function TokenDetailPage({
   return (
     <Page
       title={token.data?.name ?? token.data?.symbol ?? t("page.token")}
-      description={address}
+      description={token.data ? undefined : address}
       mono
     >
       <QueryNotice loading={token.isLoading} error={token.error} />
       {token.data && (
-        <DetailList label={t("tokenPage.summary")}>
+        <DetailList
+          label={t("tokenPage.summary")}
+          highlights={
+            <>
+              <Detail
+                label={t("tokenPage.totalSupply")}
+                value={
+                  <>
+                    <span>{formatTokenAmount(supply, token.data.decimals, locale)}</span>
+                    {supply !== undefined && token.data.decimals === undefined && (
+                      <small> {t("tokenPage.rawUnits")}</small>
+                    )}
+                    {supply !== undefined && supplyHash && (
+                      <small className="table-secondary">
+                        {t(holderMeta ? "tokenPage.snapshotSupply" : "tokenPage.observedSupply")}{" "}
+                        <Link to="/blocks/$blockID" params={{ blockID: supplyHash }}>
+                          {formatInteger(supplyBlock, locale)}
+                        </Link>
+                      </small>
+                    )}
+                  </>
+                }
+              />
+              {token.data.standard === "erc20" && (
+                <Detail
+                  label={t("tokenHolder.count")}
+                  value={
+                    <>
+                      <span>{formatInteger(holderData?.data.holder_count, locale)}</span>
+                      {activeTab !== "holders" && (
+                        <QueryNotice
+                          compact
+                          loading={holderSummary.isLoading}
+                          error={holderSummary.error}
+                        />
+                      )}
+                    </>
+                  }
+                />
+              )}
+            </>
+          }
+        >
           <Detail label={t("detail.name")} value={token.data.name} />
           <Detail label={t("detail.symbol")} value={token.data.symbol} />
           <Detail label={t("table.standard")} value={tokenStandardLabel(token.data.standard, t)} />
@@ -95,42 +137,6 @@ export function TokenDetailPage({
               </CopyableField>
             }
           />
-          <Detail
-            label={t("tokenPage.totalSupply")}
-            value={
-              <>
-                <span>{formatTokenAmount(supply, token.data.decimals, locale)}</span>
-                {supply !== undefined && token.data.decimals === undefined && (
-                  <small> {t("tokenPage.rawUnits")}</small>
-                )}
-                {supply !== undefined && supplyHash && (
-                  <small className="table-secondary">
-                    {t(holderMeta ? "tokenPage.snapshotSupply" : "tokenPage.observedSupply")}{" "}
-                    <Link to="/blocks/$blockID" params={{ blockID: supplyHash }}>
-                      {formatInteger(supplyBlock, locale)}
-                    </Link>
-                  </small>
-                )}
-              </>
-            }
-          />
-          {token.data.standard === "erc20" && (
-            <Detail
-              label={t("tokenHolder.count")}
-              value={
-                <>
-                  <span>{formatInteger(holderData?.data.holder_count, locale)}</span>
-                  {activeTab !== "holders" && (
-                    <QueryNotice
-                      compact
-                      loading={holderSummary.isLoading}
-                      error={holderSummary.error}
-                    />
-                  )}
-                </>
-              }
-            />
-          )}
         </DetailList>
       )}
       <NavigationTabs className="transaction-tabs" aria-label={t("tokenPage.sections")}>
@@ -229,7 +235,7 @@ export function TokenDetailPage({
         />
       )}
       {activeTab === "transfers" && (
-        <BrowsingScope status={transfers.data?.meta.browsing}>
+        <BrowsingScope status={transfers.data?.meta.browsing} count={transfers.data?.items.length}>
           <TokenTransfers
             busy={transfers.isFetching}
             error={transfers.error}

@@ -90,7 +90,7 @@ export function BrowsingRefreshProvider({
               {stale && (
                 <span className="browsing-refresh-status" role="status">
                   <span aria-hidden="true" className="browsing-refresh-dot" />
-                  {t(emptyInvalid ? "refresh.stale" : "refresh.changed")}
+                  {t(emptyInvalid ? "refresh.resume" : "refresh.changed")}
                 </span>
               )}
               <Button

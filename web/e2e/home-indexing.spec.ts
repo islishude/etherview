@@ -63,6 +63,12 @@ for (const language of ["en", "zh"] as const) {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       for (const width of [390, 768, 1440]) {
         await page.setViewportSize({ width, height: 1000 });
+        const shortcuts = page.locator(".home-shortcuts").getByRole("link");
+        await expect(shortcuts).toHaveCount(3);
+        const tops = await shortcuts.evaluateAll((links) =>
+          links.map((link) => link.getBoundingClientRect().top),
+        );
+        expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1);
         const layout = await summary.evaluate((element) => {
           const bounds = element.getBoundingClientRect();
           const activity = document.querySelector(".activity-grid")!.getBoundingClientRect();
@@ -103,3 +109,33 @@ for (const language of ["en", "zh"] as const) {
     }
   });
 }
+
+test("recent activity weights gas by capacity and links to the exact head", async ({ page }) => {
+  const hash = "0x" + "a1".repeat(32);
+  let complete = true;
+  await page.route("**/api/v1/home?*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const block = body.data.blocks[0];
+    body.data.blocks = [
+      {
+        ...block,
+        hash,
+        number: "13",
+        transaction_count: 7,
+        gas_used: "100",
+        gas_limit: "100",
+        base_fee_per_gas: complete ? "2000000000" : undefined,
+      },
+      { ...block, transaction_count: 3, gas_used: complete ? "20" : undefined, gas_limit: "300" },
+    ];
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto("/");
+  const values = page.locator(".block-activity").getByRole("definition");
+  await expect(values).toHaveText(["10", "30.00%", "2 Gwei"]);
+  await expect(page.locator(".block-fingerprint")).toHaveAttribute("href", "/blocks/" + hash);
+  complete = false;
+  await page.reload();
+  await expect(values).toHaveText(["10", "—", "—"]);
+});

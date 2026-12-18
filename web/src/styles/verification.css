@@ -104,6 +104,17 @@
     gap: 0.9rem;
   }
 
+  .proxy-history > .panel-heading {
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    padding-block: 0.5rem;
+  }
+
+  .proxy-history > .quiet {
+    margin: 0;
+    font-size: 0.875rem;
+  }
+
   .history-card {
     min-width: 0;
     padding: 0.9rem;

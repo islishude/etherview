@@ -5,7 +5,7 @@ const resources = {
     defi: {
       direct: "Direct holdings only",
       category: "Position category",
-      incomplete: "Coverage incomplete. Counts include published results only.",
+      incomplete: "Partial coverage · See data sources below.",
       noMatch: "No matching positions.",
       clear: "Clear filter",
       coverage: "Data sources and coverage",
@@ -117,7 +117,7 @@ const resources = {
     defi: {
       direct: "仅展示直接持仓",
       category: "仓位类型",
-      incomplete: "数据覆盖不完整，统计仅包含已发布的结果。",
+      incomplete: "仅覆盖部分数据，详见下方数据来源。",
       noMatch: "没有符合筛选条件的仓位。",
       clear: "清除筛选",
       coverage: "数据来源与协议覆盖范围",

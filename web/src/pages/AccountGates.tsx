@@ -1,3 +1,4 @@
+import { CapabilityPanel } from "@/components/CapabilityPanel";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
 import { Card } from "@/components/ui/card";
@@ -23,11 +24,9 @@ export function AuthGate({ detail, title }: { detail: string; title: string }) {
 export function UnavailablePanel() {
   const { t } = useTranslation();
   return (
-    <Card asChild>
-      <section className="panel auth-gate" aria-labelledby="auth-unavailable-title">
-        <h2 id="auth-unavailable-title">{t("auth.unavailable.title")}</h2>
-        <p>{t("auth.unavailable.description")}</p>
-      </section>
-    </Card>
+    <CapabilityPanel
+      title={t("auth.unavailable.title")}
+      detail={t("auth.unavailable.description")}
+    />
   );
 }

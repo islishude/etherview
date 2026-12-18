@@ -212,9 +212,11 @@ export function BrowserPushPanel() {
           {active ? <UIIcon icon={BellRing} size={20} /> : <UIIcon icon={Bell} size={20} />}
         </span>
         <h3>{t("browserPush.title")}</h3>
-        <Badge variant="status" className={`browser-push-badge${active ? " is-active" : ""}`}>
-          {t(`browserPush.${badge}`)}
-        </Badge>
+        {badge !== "unavailable" && !resolving && (
+          <Badge variant="status" className={`browser-push-badge${active ? " is-active" : ""}`}>
+            {t(`browserPush.${badge}`)}
+          </Badge>
+        )}
       </div>
       <p id="browser-push-status" role="status">
         {t(`browserPush.${status}`)}

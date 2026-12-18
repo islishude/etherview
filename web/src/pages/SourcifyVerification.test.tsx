@@ -571,7 +571,7 @@ describe("Sourcify verification", () => {
 
   it("reads external results after submissions are disabled and translates their provenance", async () => {
     setup({ enabled: false, initialJob: jobID });
-    await screen.findByText("Public verification is unavailable");
+    await screen.findByText(/disabled new public verification submissions/);
     expect(
       await screen.findByText("Sourcify verification succeeded (external result)"),
     ).toBeVisible();

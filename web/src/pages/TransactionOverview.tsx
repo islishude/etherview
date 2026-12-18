@@ -1,6 +1,9 @@
+import { CapabilityPanel } from "@/components/CapabilityPanel";
+import { CopyableField } from "@/components/CopyButton";
+import { Detail } from "./pages";
 import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { ChevronRight, ArrowUpRight, CircleAlert } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -17,7 +20,6 @@ import {
   formatPercentageRatio,
   formatTimestamp,
 } from "@/components/format";
-import { CopyableField } from "@/components/CopyButton";
 import { AddressIdentity } from "@/ens/AddressIdentity";
 import {
   TransactionStatus,
@@ -62,16 +64,9 @@ export function FeeSettings({
 export function MempoolDetailExpired() {
   const { t } = useTranslation();
   return (
-    <section className="capability-panel pending-unavailable" role="status">
-      <span className="capability-mark" aria-hidden="true">
-        <UIIcon icon={CircleAlert} size={24} />
-      </span>
-      <div>
-        <h2>{t("pending.unavailable")}</h2>
-        <p>{t("pending.expiredDetail")}</p>
-        <code>snapshot_expired</code>
-      </div>
-    </section>
+    <CapabilityPanel title={t("pending.unavailable")} detail={t("pending.expiredDetail")}>
+      <code className="text-xs text-muted-foreground">snapshot_expired</code>
+    </CapabilityPanel>
   );
 }
 
@@ -128,11 +123,6 @@ export function MempoolTransactionOverview({
         >
           <h2 className="sr-only">{t("detail.transactionSummary")}</h2>
           <dl className="transaction-detail-list">
-            <TransactionDetailRow label={t("table.hash")}>
-              <CopyableField value={transaction.hash}>
-                <code>{transaction.hash}</code>
-              </CopyableField>
-            </TransactionDetailRow>
             <TransactionDetailRow label={t("table.status")}>
               <TransactionStatus
                 label={t(pending ? "transactionStatus.pending" : "transactionStatus.replaced")}
@@ -295,6 +285,8 @@ function transactionActionLabel(
 
 export function TransactionOverviewPanel({
   transaction,
+  evidence,
+  tokenCount,
   failure,
   failureIdentityCurrent,
   failureIdentityRetryPending,
@@ -306,6 +298,8 @@ export function TransactionOverviewPanel({
   t,
 }: {
   transaction: { data: Extract<TransactionDetail, { kind: "included" }>["transaction"] };
+  evidence: TransactionActionEvidence;
+  tokenCount: number;
   failure: ReturnType<typeof useTransactionFailure>;
   failureIdentityCurrent: boolean;
   failureIdentityRetryPending: boolean;
@@ -324,15 +318,41 @@ export function TransactionOverviewPanel({
           aria-label={t("detail.transactionSummary")}
         >
           <h2 className="sr-only">{t("detail.transactionSummary")}</h2>
+          <dl className="summary-metrics transaction-action-card">
+            <Detail
+              label={t("detail.transactionAction")}
+              value={
+                <div className="transaction-inline-values">
+                  <strong aria-live="polite">
+                    {transactionActionLabel(transaction.data, evidence, t)}
+                  </strong>
+                  <TransactionStatusBadge transaction={transaction.data} />
+                  {tokenCount > 0 && (
+                    <Link
+                      to="/tx/$hash"
+                      params={{ hash: transaction.data.hash }}
+                      search={{ tab: "token-transfers" }}
+                    >
+                      {t("detail.actionTokenEvents", { count: tokenCount })}
+                    </Link>
+                  )}
+                </div>
+              }
+            />
+            <Detail
+              label={t("table.value", { symbol: nativeSymbol })}
+              value={`${formatNativeAmount(transaction.data.value, locale, nativeDecimals)} ${nativeSymbol}`.trim()}
+            />
+            <Detail
+              label={t("detail.transactionFee")}
+              value={
+                transaction.data.tx_fee_wei === undefined
+                  ? undefined
+                  : `${formatNativeAmount(transaction.data.tx_fee_wei, locale, nativeDecimals)} ${nativeSymbol}`.trim()
+              }
+            />
+          </dl>
           <dl className="transaction-detail-list">
-            <TransactionDetailRow label={t("table.hash")}>
-              <CopyableField value={transaction.data.hash}>
-                <code>{transaction.data.hash}</code>
-              </CopyableField>
-            </TransactionDetailRow>
-            <TransactionDetailRow label={t("table.status")}>
-              <TransactionStatusBadge transaction={transaction.data} />
-            </TransactionDetailRow>
             {transaction.data.status === "failed" && (
               <TransactionDetailRow label={t("detail.failureReason")} wide>
                 <TransactionFailureReason
@@ -346,6 +366,26 @@ export function TransactionOverviewPanel({
                 />
               </TransactionDetailRow>
             )}
+            <TransactionDetailRow label={t("table.from")}>
+              <AddressIdentity nameOnly address={transaction.data.from} compact={false} copy />
+            </TransactionDetailRow>
+            <TransactionDetailRow label={t("table.to")}>
+              {transaction.data.to ? (
+                <AddressIdentity nameOnly address={transaction.data.to} compact={false} copy />
+              ) : transaction.data.contract_address ? (
+                <span className="transaction-inline-values">
+                  <AddressIdentity
+                    nameOnly
+                    address={transaction.data.contract_address}
+                    compact={false}
+                    copy
+                  />
+                  <span className="transaction-creation-label">{t("common.contractCreation")}</span>
+                </span>
+              ) : (
+                t("common.contractCreation")
+              )}
+            </TransactionDetailRow>
             <TransactionDetailRow label={t("table.block")}>
               {transaction.data.block_hash ? (
                 <span className="transaction-inline-values">
@@ -372,35 +412,6 @@ export function TransactionOverviewPanel({
               ) : (
                 "—"
               )}
-            </TransactionDetailRow>
-            <TransactionDetailRow label={t("table.from")}>
-              <AddressIdentity nameOnly address={transaction.data.from} compact={false} copy />
-            </TransactionDetailRow>
-            <TransactionDetailRow label={t("table.to")}>
-              {transaction.data.to ? (
-                <AddressIdentity nameOnly address={transaction.data.to} compact={false} copy />
-              ) : transaction.data.contract_address ? (
-                <span className="transaction-inline-values">
-                  <AddressIdentity
-                    nameOnly
-                    address={transaction.data.contract_address}
-                    compact={false}
-                    copy
-                  />
-                  <span className="transaction-creation-label">{t("common.contractCreation")}</span>
-                </span>
-              ) : (
-                t("common.contractCreation")
-              )}
-            </TransactionDetailRow>
-            <TransactionDetailRow label={t("table.value", { symbol: nativeSymbol })}>
-              <strong>
-                {formatNativeAmount(transaction.data.value, locale, nativeDecimals)} {nativeSymbol}
-              </strong>
-            </TransactionDetailRow>
-            <TransactionDetailRow label={t("detail.transactionFee")}>
-              {formatNativeAmount(transaction.data.tx_fee_wei, locale, nativeDecimals)}{" "}
-              {nativeSymbol}
             </TransactionDetailRow>
           </dl>
           <details className="transaction-more-details">
@@ -475,54 +486,5 @@ export function TransactionOverviewPanel({
         </section>
       </Card>
     </div>
-  );
-}
-
-export function TransactionActionCard({
-  transaction,
-  evidence,
-  tokenCount,
-  locale,
-  nativeDecimals,
-  nativeSymbol,
-}: {
-  transaction: TransactionSummary;
-  evidence: TransactionActionEvidence;
-  tokenCount: number;
-  locale: string;
-  nativeDecimals: number;
-  nativeSymbol: string;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Card asChild>
-      <section className="panel transaction-action-card" aria-labelledby="transaction-action-title">
-        <div className="transaction-action-icon" aria-hidden="true">
-          <UIIcon icon={ArrowUpRight} size={24} />
-        </div>
-        <div>
-          <span id="transaction-action-title">{t("detail.transactionAction")}</span>
-          <strong aria-live="polite">{transactionActionLabel(transaction, evidence, t)}</strong>
-          <p>
-            {formatNativeAmount(transaction.value, locale, nativeDecimals)} {nativeSymbol}
-            {transaction.to ? (
-              <>
-                {" "}
-                · <AddressIdentity nameOnly address={transaction.to} />
-              </>
-            ) : null}
-            {tokenCount > 0 ? (
-              <>
-                {" "}
-                ·{" "}
-                {t("detail.actionTokenEvents", {
-                  count: tokenCount,
-                })}
-              </>
-            ) : null}
-          </p>
-        </div>
-      </section>
-    </Card>
   );
 }

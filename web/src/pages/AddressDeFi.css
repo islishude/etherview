@@ -85,10 +85,6 @@
   color: var(--brand);
   background: var(--brand-soft);
 }
-.defi-coverage-note span {
-  display: block;
-  margin-top: 0.25rem;
-}
 .defi-toolbar .select-control {
   width: 10rem;
 }

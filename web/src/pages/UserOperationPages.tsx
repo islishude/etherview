@@ -26,7 +26,7 @@ export function UserOperationsPage() {
       title={t("page.userOperations")}
       description={`${t("page.userOperationsDescription")} ${t("page.recentListLimit", { count: 1000 })}`}
     >
-      <BrowsingScope status={operations.data?.meta.browsing}>
+      <BrowsingScope status={operations.data?.meta.browsing} count={operations.data?.items.length}>
         <QueryNotice
           loading={operations.isLoading}
           error={operations.error}
@@ -69,67 +69,47 @@ export function UserOperationDetailPage({ hash }: { hash: string }) {
   const nativeDecimals = config.data?.native_decimals ?? 18;
   const nativeSymbol = config.data?.native_symbol ?? "";
   return (
-    <Page title={t("page.userOperation")} description={hash} mono>
+    <Page title={t("page.userOperation")} description={<HashValue value={hash} />} mono>
       <QueryNotice loading={operation.isLoading} error={operation.error} />
       {operation.data && !withdrawn ? (
         <div className="page-stack user-operation-detail">
           {!operation.data.success ? <UserOperationFailure operation={operation.data} /> : null}
-          <DetailList label={t("page.userOperation")}>
-            <Detail
-              label={t("userOperation.hash")}
-              mono
-              wide
-              value={<HashValue value={operation.data.hash} />}
-            />
-            <Detail
-              label={t("table.status")}
-              value={<UserOperationStatus success={operation.data.success} />}
-            />
-            <Detail
-              label={t("userOperation.version")}
-              value={`v${operation.data.entry_point_version}`}
-            />
-            <Detail
-              label={t("userOperation.entryPoint")}
-              value={<AddressIdentity address={operation.data.entry_point} />}
-            />
-            <Detail
-              label={t("userOperation.sender")}
-              value={<AddressIdentity address={operation.data.sender} />}
-            />
-            <Detail
-              label={t("userOperation.nonce")}
-              value={formatInteger(operation.data.nonce, locale)}
-            />
-            <Detail
-              label={t("userOperation.nonceKey")}
-              value={formatInteger(operation.data.nonce_key, locale)}
-            />
-            <Detail
-              label={t("userOperation.nonceSequence")}
-              value={formatInteger(operation.data.nonce_sequence, locale)}
-            />
-            <Detail
-              label={t("userOperation.bundle")}
-              mono
-              value={
-                <Link
-                  to="/tx/$hash"
-                  params={{ hash: operation.data.transaction_hash }}
-                  search={{ tab: "user-operations" }}
-                >
-                  {shorten(operation.data.transaction_hash)}
-                </Link>
-              }
-            />
-            <Detail
-              label={t("userOperation.operationIndex")}
-              value={formatInteger(operation.data.operation_index, locale)}
-            />
-            <Detail
-              label={t("userOperation.eventLogIndex")}
-              value={formatInteger(operation.data.event_log_index, locale)}
-            />
+          <DetailList
+            label={t("page.userOperation")}
+            highlights={
+              <>
+                <Detail
+                  label={t("table.status")}
+                  value={<UserOperationStatus success={operation.data.success} />}
+                />
+                <Detail
+                  label={t("userOperation.sender")}
+                  value={<AddressIdentity address={operation.data.sender} />}
+                />
+                <Detail
+                  label={`${t("userOperation.gasCost")} (${nativeSymbol})`}
+                  value={
+                    <code>
+                      {formatNativeAmount(operation.data.actual_gas_cost, locale, nativeDecimals)}
+                    </code>
+                  }
+                />
+                <Detail
+                  label={t("userOperation.bundle")}
+                  mono
+                  value={
+                    <Link
+                      to="/tx/$hash"
+                      params={{ hash: operation.data.transaction_hash }}
+                      search={{ tab: "user-operations" }}
+                    >
+                      {shorten(operation.data.transaction_hash)}
+                    </Link>
+                  }
+                />
+              </>
+            }
+          >
             <Detail
               label={t("table.block")}
               value={
@@ -147,22 +127,16 @@ export function UserOperationDetailPage({ hash }: { hash: string }) {
               value={<FinalityBadge finality={operation.data.finality} />}
             />
             <Detail
+              label={t("userOperation.gasUsed")}
+              value={formatInteger(operation.data.actual_gas_used, locale)}
+            />
+            <Detail
               label={t("userOperation.bundler")}
               value={<AddressIdentity address={operation.data.bundler} />}
             />
             <Detail
               label={t("userOperation.beneficiary")}
               value={<AddressIdentity address={operation.data.beneficiary} />}
-            />
-            <Detail
-              label={t("userOperation.initialization")}
-              value={t(`userOperation.initKind.${operation.data.init_kind}`)}
-            />
-            <Detail
-              label={t("userOperation.factory")}
-              value={
-                operation.data.factory ? <AddressIdentity address={operation.data.factory} /> : "—"
-              }
             />
             <Detail
               label={t("userOperation.paymaster")}
@@ -185,16 +159,42 @@ export function UserOperationDetailPage({ hash }: { hash: string }) {
               }
             />
             <Detail
-              label={t("userOperation.gasUsed")}
-              value={formatInteger(operation.data.actual_gas_used, locale)}
+              label={t("userOperation.version")}
+              value={`v${operation.data.entry_point_version}`}
             />
             <Detail
-              label={`${t("userOperation.gasCost")} (${nativeSymbol})`}
+              label={t("userOperation.entryPoint")}
+              value={<AddressIdentity address={operation.data.entry_point} />}
+            />
+            <Detail
+              label={t("userOperation.initialization")}
+              value={t(`userOperation.initKind.${operation.data.init_kind}`)}
+            />
+            <Detail
+              label={t("userOperation.factory")}
               value={
-                <code>
-                  {formatNativeAmount(operation.data.actual_gas_cost, locale, nativeDecimals)}
-                </code>
+                operation.data.factory ? <AddressIdentity address={operation.data.factory} /> : "—"
               }
+            />
+            <Detail
+              label={t("userOperation.operationIndex")}
+              value={formatInteger(operation.data.operation_index, locale)}
+            />
+            <Detail
+              label={t("userOperation.eventLogIndex")}
+              value={formatInteger(operation.data.event_log_index, locale)}
+            />
+            <Detail
+              label={t("userOperation.nonce")}
+              value={formatInteger(operation.data.nonce, locale)}
+            />
+            <Detail
+              label={t("userOperation.nonceKey")}
+              value={formatInteger(operation.data.nonce_key, locale)}
+            />
+            <Detail
+              label={t("userOperation.nonceSequence")}
+              value={formatInteger(operation.data.nonce_sequence, locale)}
             />
           </DetailList>
           <UserOperationRequestPanel operation={operation.data} />

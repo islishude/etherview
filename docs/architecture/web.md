@@ -51,9 +51,15 @@ backoff.
 
 Public query functions pass React Query cancellation signals to the HTTP client.
 Cursor requests include the restart generation in their cache identity, so
-recovery from an expired cursor obtains a fresh first page. Block-dependent
-lists use the resolved block hash. Transaction decoding resources each retain
-their own bounded identity-recovery state for the complete transaction identity.
+recovery from an expired cursor obtains a fresh first page. The Blocks list
+follows `meta.next_cursor` until the API omits it. Returning to the first page
+reuses cached rows so a new head does not shift the list. Reopening the list
+or refreshing it requests the latest head. Ordinary indexing publications keep
+pagination available because the server checks the snapshot and boundary hashes
+on each continuation. A reorg or rejected cursor requires a fresh first page.
+Block-dependent lists use the resolved block hash. Transaction decoding
+resources each retain their own bounded identity-recovery state for the complete
+transaction identity.
 
 - The SPA uses the public API for explorer data. Contract `eth_call` and
   `eth_sendTransaction` use only an injected wallet provider.

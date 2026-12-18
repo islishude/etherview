@@ -21,8 +21,8 @@ test("UI icons use the shared Lucide boundary, without character or CSS image su
     assert.doesNotMatch(source, /data:image\/svg\+xml/, name);
     assert.doesNotMatch(source, /\b(?:status-dot|pulse-dot|system-address-badge)\b/, name);
     if (name === "components/UIIcon.tsx") continue;
-    // Only time-series and pool price range charts render inline SVG data.
-    if (name === "pages/defi/RangeChart.tsx") {
+    // Time series, price ranges and the latest block hash use inline SVG for data.
+    if (name === "pages/defi/RangeChart.tsx" || name === "pages/BlockFingerprint.tsx") {
       assert.equal(source.match(/<svg\b/g)?.length, 1);
       assert.match(source, /<svg [^>]*aria-hidden="true"/);
     } else if (name !== "pages/ChartsPages.tsx") assert.doesNotMatch(source, /<svg\b/, name);

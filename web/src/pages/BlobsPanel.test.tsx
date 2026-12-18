@@ -188,7 +188,9 @@ it.each(["unavailable", "pending", "failed", "disabled"] as const)(
     renderBlobs({ index: "42", metadata: { ...data, state } });
     expect(await screen.findByText(versionedHash)).toBeVisible();
     expect(screen.getByRole("status")).toBeVisible();
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "View content" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Download blob" })).not.toBeInTheDocument();
   },
 );
 

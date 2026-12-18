@@ -1,3 +1,4 @@
+import { CapabilityPanel } from "@/components/CapabilityPanel";
 import { stageStateLabel } from "@/i18n/labels";
 import { Pagination } from "@/components/ui/pagination";
 import { Button } from "@/components/ui/button";
@@ -12,8 +13,6 @@ import {
   TableBody,
   TableCell,
 } from "@/components/ui/table";
-import { CircleAlert } from "lucide-react";
-import { UIIcon } from "@/components/UIIcon";
 import { useCursorHistory } from "@/api/pagination";
 import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
@@ -182,6 +181,10 @@ function PendingSnapshotSummary({ meta, locale }: { meta: PendingMeta; locale: s
         </div>
         <dl className="pending-snapshot-grid">
           <div>
+            <dt>{t("pending.total")}</dt>
+            <dd>{formatInteger(meta.transaction_count, locale)}</dd>
+          </div>
+          <div>
             <dt>{t("pending.snapshotTime")}</dt>
             <dd>
               <time dateTime={meta.snapshot_at}>{formatTimestamp(meta.snapshot_at, locale)}</time>
@@ -198,10 +201,6 @@ function PendingSnapshotSummary({ meta, locale }: { meta: PendingMeta; locale: s
             <dd>
               <code>{meta.endpoint}</code>
             </dd>
-          </div>
-          <div>
-            <dt>{t("pending.total")}</dt>
-            <dd>{formatInteger(meta.transaction_count, locale)}</dd>
           </div>
         </dl>
       </section>
@@ -329,37 +328,30 @@ function PendingUnavailablePanel({
   const { i18n, t } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
   return (
-    <section className="capability-panel pending-unavailable" role="status">
-      <span className="capability-mark" aria-hidden="true">
-        <UIIcon icon={CircleAlert} size={24} />
-      </span>
-      <div>
-        <h2>{title}</h2>
-        <p>{detail}</p>
-        <dl className="pending-unavailable-details">
+    <CapabilityPanel title={title} detail={detail}>
+      <dl className="pending-unavailable-details">
+        <div>
+          <dt>{t("pending.state")}</dt>
+          <dd>
+            <code>{state}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{t("pending.reason")}</dt>
+          <dd>
+            <code>{reason}</code>
+          </dd>
+        </div>
+        {lastAttemptAt && (
           <div>
-            <dt>{t("pending.state")}</dt>
+            <dt>{t("pending.lastAttempt")}</dt>
             <dd>
-              <code>{state}</code>
+              <time dateTime={lastAttemptAt}>{formatTimestamp(lastAttemptAt, locale)}</time>
             </dd>
           </div>
-          <div>
-            <dt>{t("pending.reason")}</dt>
-            <dd>
-              <code>{reason}</code>
-            </dd>
-          </div>
-          {lastAttemptAt && (
-            <div>
-              <dt>{t("pending.lastAttempt")}</dt>
-              <dd>
-                <time dateTime={lastAttemptAt}>{formatTimestamp(lastAttemptAt, locale)}</time>
-              </dd>
-            </div>
-          )}
-        </dl>
-      </div>
-    </section>
+        )}
+      </dl>
+    </CapabilityPanel>
   );
 }
 

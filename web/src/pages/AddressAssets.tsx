@@ -1,5 +1,4 @@
 import { NavigationTabs, NavigationTab } from "@/components/ui/tabs";
-import { Alert } from "@/components/ui/alert";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { isAddress } from "viem";
@@ -63,16 +62,15 @@ export function AddressAssets({ address, asset }: { address: string; asset: Addr
       ) : (
         <section className="address-asset-content" aria-label={title}>
           <h2 className="sr-only">{title}</h2>
-          <BrowsingScope status={data?.meta.browsing}>
-            {data?.meta.coverage_end && (
-              <Alert asChild>
+          <BrowsingScope status={data?.meta.browsing} count={data?.items.length}>
+            {data?.meta.coverage_end &&
+              (!data.meta.browsing || data.meta.browsing.state === "complete") && (
                 <p className="context-note address-asset-snapshot" role="note">
                   {t(asset === "tokens" ? "detail.assetSnapshot" : "detail.nftSnapshot", {
                     block: formatInteger(data.meta.coverage_end, locale),
                   })}
                 </p>
-              </Alert>
-            )}
+              )}
             <QueryNotice loading={query.isLoading} error={query.error} onReset={pager.reset} />
             {data?.items.length === 0 && (
               <p className="empty-result address-asset-empty" role="status">

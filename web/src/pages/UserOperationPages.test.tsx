@@ -87,7 +87,7 @@ describe("ERC-4337 UserOperation pages", () => {
     renderExplorer("/user-operations");
     expect(await screen.findByRole("heading", { name: "UserOperations" })).toBeVisible();
     const table = await screen.findByRole("table", {
-      name: "Canonical ERC-4337 operations from one continuous indexed snapshot.",
+      name: "ERC-4337 operations on the canonical chain.",
     });
     expect(screen.queryByText(/UserOperation coverage/u)).not.toBeInTheDocument();
     expect(within(table).getByText("Succeeded")).toBeVisible();

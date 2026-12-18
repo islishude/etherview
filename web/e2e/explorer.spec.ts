@@ -152,7 +152,7 @@ test("ERC-4337 UserOperations browse globally and from transaction and address a
   expect(response?.status()).toBe(200);
   await expect(page.getByRole("heading", { name: "UserOperations" })).toBeVisible();
   const list = page.getByRole("table", {
-    name: "Canonical ERC-4337 operations from one continuous indexed snapshot.",
+    name: "ERC-4337 operations on the canonical chain.",
   });
   await expect(list.getByRole("link", { name: /0x121212/u })).toBeVisible();
   await expect(list.getByText("Failed", { exact: true })).toBeVisible();
@@ -175,7 +175,7 @@ test("ERC-4337 UserOperations browse globally and from transaction and address a
   );
   await expect(
     page.getByRole("table", {
-      name: "Canonical ERC-4337 operations from one continuous indexed snapshot.",
+      name: "ERC-4337 operations on the canonical chain.",
     }),
   ).toBeVisible();
 
@@ -594,6 +594,11 @@ test("mempool details manually refresh from pending through replacement to inclu
   await expect(listStatus).toBeVisible();
   await expect(listStatus).toHaveText("Pending");
   await expect(listStatus.locator("svg")).toHaveAttribute("aria-hidden", "true");
+  const fees = pendingRow.locator(".pending-fees code");
+  await expect(fees).toHaveText(["30,000,000,000", "1,000,000,000"]);
+  expect(
+    await fees.evaluateAll((values) => values.map((value) => value.getClientRects().length)),
+  ).toEqual([1, 1]);
   await pendingLink.click();
 
   await expect(page.getByRole("heading", { name: "Waiting for confirmation" })).toBeVisible();
@@ -997,7 +1002,8 @@ test("core explorer keeps canonical cursor pages and retained orphan context exp
   await expect(transactionSummary).toContainText("Max Priority: 0.02831988 Gwei");
   await expect(transactionSummary).toContainText("Blob Base Fee: 0.001 Gwei");
   const copyButtons = transactionSummary.getByRole("button", { name: "Copy" });
-  await expect(copyButtons).toHaveCount(4);
+  await expect(page.locator(".page-header").getByRole("button", { name: "Copy" })).toBeVisible();
+  await expect(copyButtons).toHaveCount(3);
   for (const button of await copyButtons.all()) {
     await expect(button).toBeVisible();
   }
@@ -1028,7 +1034,6 @@ test("core explorer keeps canonical cursor pages and retained orphan context exp
   await expect(qrDialog.getByText(address, { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(qrDialog).toHaveCount(0);
-  await expect(page.getByText(/unavailable state is never displayed as zero/)).toBeVisible();
   await expect(page.getByText("Data completeness", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Code hash", { exact: true })).toHaveCount(0);
   await expect(page.getByText("State block hash", { exact: true })).toHaveCount(0);
@@ -2097,7 +2102,7 @@ test("Solady legacy CWIA displays verified packed arguments and gates writes on 
 
   await page.goto(`/address/${cwiaCodeHashImplementation}#code`);
   await expect(page.getByRole("heading", { name: "MyAccount", level: 2 })).toBeVisible();
-  await expect(page.getByText("Source verified by code hash")).toHaveCount(2);
+  await expect(page.getByText("Source verified by code hash")).toBeVisible();
   await expect(page.getByText("Source code verified", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("status")).toContainText(
     "Source verified by identical runtime code hash:",
@@ -2105,7 +2110,7 @@ test("Solady legacy CWIA displays verified packed arguments and gates writes on 
   await expect(page.getByRole("link", { name: cwiaImplementation })).toBeVisible();
   await expect(page.getByRole("link", { name: "Submit a verification request" })).toHaveCount(0);
   await activateInView(page.getByRole("button", { name: "切换到中文" }));
-  await expect(page.getByText("源码已通过代码哈希验证")).toHaveCount(2);
+  await expect(page.getByText("源码已通过代码哈希验证")).toBeVisible();
   await expect(page.getByRole("status")).toContainText("源码已通过相同运行时代码哈希验证：");
   await activateInView(page.getByRole("button", { name: "Switch to English" }));
 

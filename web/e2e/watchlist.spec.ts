@@ -102,20 +102,37 @@ test("private watches, browser notification settings and CSV download use the em
   await expect(page.locator(".account-tabs a")).toHaveText(["Overview", "Watchlist", "API Keys"]);
   await expect(page.getByRole("textbox", { name: "Address", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Watch address", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Address", exact: true })).toBeVisible();
+  const addressField = page.getByRole("textbox", { name: "Address", exact: true });
+  await expect(addressField).toBeVisible();
   await expect(page.locator(".watchlist-items")).toHaveCount(0);
   await expect(page.getByRole("radio", { name: "Both directions" })).toBeChecked();
-  await page
-    .locator(".account-create-form")
-    .screenshot({ path: test.info().outputPath("watchlist-create-desktop.png") });
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page
-    .locator(".account-create-form")
-    .screenshot({ path: test.info().outputPath("watchlist-create-mobile.png") });
-  await page.setViewportSize({ width: 1280, height: 900 });
+  for (const [layout, width] of [
+    ["desktop", 1280],
+    ["mobile", 390],
+  ] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    const labelField = page.getByRole("textbox", { name: "Private label", exact: true });
+    const first = (await addressField.boundingBox())!;
+    const secondLabel = await labelField.evaluate(
+      (input: HTMLInputElement) => input.labels![0]!.getBoundingClientRect().top,
+    );
+    expect(secondLabel - first.y - first.height).toBeGreaterThanOrEqual(12);
+    await page
+      .locator(".account-create-form")
+      .screenshot({ path: test.info().outputPath(`watchlist-create-${layout}.png`) });
+  }
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.locator(".watchlist-items li")).toHaveCount(1);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const editForm = page.locator(".account-create-form");
+  await expect(editForm.getByText(address, { exact: true })).toBeVisible();
+  await expect(editForm.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+  expect(await editForm.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole("button", { name: "Watch address", exact: true }).click();
   await page.getByRole("textbox", { name: "Address", exact: true }).fill(`0x${"2".repeat(40)}`);
   await page.getByRole("textbox", { name: "Private label", exact: true }).fill("Second watch");

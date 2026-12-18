@@ -386,8 +386,8 @@ it("distinguishes future ranges and partial coverage from a complete empty resul
   expect(screen.queryByText(/Results through block/)).not.toBeInTheDocument();
   logCoverage = { state: "partial", from_block: "0", to_block: "5" };
   await user.click(screen.getByRole("button", { name: "Reset" }));
-  expect(await screen.findByText("No synced data available yet.")).toBeVisible();
-  expect(screen.getByText("Showing synced data; some data is not ready yet.")).toBeVisible();
+  expect(await screen.findByText("No matches in the available data.")).toBeVisible();
+  expect(screen.queryByText("Partial results")).not.toBeInTheDocument();
   expect(screen.getByText("Results through block 5")).toBeVisible();
 });
 

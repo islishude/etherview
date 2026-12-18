@@ -8,7 +8,7 @@ import { Check, ChevronDown, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAddressLogEvents, type AddressLogRange } from "@/api/addressLogs";
 import { useCursorHistory } from "@/api/pagination";
-import { BrowsingScope } from "@/components/BrowsingScope";
+import { BrowsingEmpty, BrowsingScope } from "@/components/BrowsingScope";
 import { QueryNotice } from "@/components/QueryNotice";
 
 export function EventNameSelect({
@@ -179,7 +179,7 @@ function EventOptions({
           }}
         />
       </Label>
-      <BrowsingScope status={events.data?.pages[0]?.meta.browsing}>
+      <BrowsingScope status={events.data?.pages[0]?.meta.browsing} count={options.length - 1}>
         <QueryNotice loading={events.isLoading} error={events.error} onReset={reset} />
         <div
           className="event-name-options"
@@ -221,7 +221,9 @@ function EventOptions({
           ))}
         </div>
         {!events.isPending && !events.error && options.length === 1 && (
-          <p role="status">{t("addressLogs.noNames")}</p>
+          <p role="status">
+            <BrowsingEmpty>{t("addressLogs.noNames")}</BrowsingEmpty>
+          </p>
         )}
         {events.error && (
           <Button variant="outline" type="button" onClick={reset}>

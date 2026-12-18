@@ -22,8 +22,7 @@ export const verificationResources = {
       invalidIdentity: "Enter a valid EVM contract address.",
       submitVerification: "Submit a verification request",
       verifiedArtifact: "Verified artifact",
-      readIndependent:
-        "Published artifacts load anonymously from the current canonical code identity; no API key is required.",
+      readIndependent: "Source files are public and no API key is required.",
       unverifiedArtifact:
         "This contract has not been verified yet. Its source code and ABI-based read/write forms are unavailable until verification is complete.",
       identity: "Verified contract identity",
@@ -401,7 +400,7 @@ export const verificationResources = {
       invalidIdentity: "请输入有效的 EVM 合约地址。",
       submitVerification: "提交合约验证请求",
       verifiedArtifact: "已验证制品",
-      readIndependent: "已发布制品按当前规范链代码身份匿名加载，无需 API Key。",
+      readIndependent: "源码公开可读，无需登录或 API Key。",
       unverifiedArtifact:
         "该合约尚未完成验证。完成验证后才能查看源码并使用基于 ABI 的合约读写功能。",
       identity: "已验证合约身份",

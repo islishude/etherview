@@ -347,13 +347,6 @@ export function ContractArtifactPanel({ artifact }: { artifact: VerifiedContract
       ) : null}
       <header className="artifact-hero">
         <div>
-          <span className="eyebrow">
-            {t(
-              artifact.resolution === "code_hash"
-                ? "contracts.artifact.verifiedByCodeHash"
-                : "contracts.artifact.verified",
-            )}
-          </span>
           <h2>{artifact.contract_name}</h2>
           <p className="quiet">{t("contracts.readIndependent")}</p>
         </div>
@@ -379,13 +372,16 @@ export function ContractArtifactPanel({ artifact }: { artifact: VerifiedContract
       </header>
 
       <dl className="artifact-summary-grid">
-        <SummaryFact label={t("contracts.contractName")} value={artifact.contract_name} />
         <SummaryFact label={t("contracts.fileName")} value={artifact.file_name} mono />
         <SummaryFact label={t("contracts.artifact.language")} value={artifact.language} />
         <SummaryFact
           label={t("verification.compilerVersion")}
           value={artifact.compiler_version}
           mono
+        />
+        <SummaryFact
+          label={t("contracts.artifact.sourceCount")}
+          value={String(manifest.files.length)}
         />
         <SummaryFact label={t("detail.codeHash")} value={artifact.target.code_hash} mono wide />
         <SummaryFact
@@ -401,10 +397,6 @@ export function ContractArtifactPanel({ artifact }: { artifact: VerifiedContract
         <SummaryFact
           label={t("contracts.artifact.verifiedAt")}
           value={formatTimestamp(artifact.source.created_at, i18n.language)}
-        />
-        <SummaryFact
-          label={t("contracts.artifact.sourceCount")}
-          value={String(manifest.files.length)}
         />
       </dl>
 
@@ -456,7 +448,6 @@ export function ContractArtifactPanel({ artifact }: { artifact: VerifiedContract
       <section className="artifact-section" aria-labelledby="contract-source-title">
         <div className="artifact-section-heading">
           <div>
-            <span className="eyebrow">{t("contracts.artifact.sourceEyebrow")}</span>
             <h3 id="contract-source-title">{t("contracts.artifact.sourceTitle")}</h3>
           </div>
           {selected ? (
@@ -497,7 +488,6 @@ export function ContractArtifactPanel({ artifact }: { artifact: VerifiedContract
       <section className="artifact-section" aria-labelledby="contract-artifacts-title">
         <div className="artifact-section-heading">
           <div>
-            <span className="eyebrow">{t("contracts.artifact.detailsEyebrow")}</span>
             <h3 id="contract-artifacts-title">{t("contracts.artifact.detailsTitle")}</h3>
           </div>
         </div>

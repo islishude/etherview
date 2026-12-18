@@ -37,7 +37,11 @@
   margin: 0.18rem 0 0;
 }
 
+.artifact-hero h2 {
+  font-size: 1.125rem;
+}
 .artifact-hero p {
+  font-size: 0.8125rem;
   margin: 0.3rem 0 0;
 }
 
@@ -82,10 +86,7 @@
 .compiler-settings-grid > div,
 .compiler-setting-group dl > div {
   min-width: 0;
-  padding: 0.78rem;
-  background: var(--surface-raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  padding-block: 0.375rem;
 }
 
 .artifact-summary-grid > .wide {
@@ -96,11 +97,9 @@
 .compiler-settings-grid dt,
 .compiler-setting-group dt {
   margin-bottom: 0.32rem;
-  color: var(--muted);
-  font-size: 0.69rem;
-  font-weight: 800;
-  letter-spacing: 0.045em;
-  text-transform: uppercase;
+  color: var(--text-soft);
+  font-size: 0.8125rem;
+  font-weight: 500;
 }
 
 .artifact-summary-grid dd,
@@ -672,11 +671,7 @@
   .artifact-summary-grid,
   .compiler-settings-grid,
   .compiler-setting-group dl {
-    grid-template-columns: 1fr;
-  }
-
-  .artifact-summary-grid > .wide {
-    grid-column: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .source-workspace {

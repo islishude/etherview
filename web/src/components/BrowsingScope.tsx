@@ -1,21 +1,27 @@
-import { Alert } from "@/components/ui/alert";
 import { createContext, useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { ApiMeta } from "@/api/types";
+import { Badge } from "./ui/badge";
 
 type Status = ApiMeta["browsing"];
 const BrowsingContext = createContext<Status>(undefined);
 
-export function BrowsingScope({ status, children }: { status?: Status; children: ReactNode }) {
+export function BrowsingScope({
+  status,
+  count,
+  children,
+}: {
+  status?: Status;
+  count: number | undefined;
+  children: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <BrowsingContext.Provider value={status}>
-      {status?.state === "partial" && (
-        <Alert asChild>
-          <p className="context-note" role="status">
-            {t("state.browsingPartial")}
-          </p>
-        </Alert>
+      {status?.state === "partial" && Boolean(count) && (
+        <Badge variant="secondary" role="status">
+          {t("state.browsingPartial")}
+        </Badge>
       )}
       {children}
     </BrowsingContext.Provider>
@@ -25,5 +31,7 @@ export function BrowsingScope({ status, children }: { status?: Status; children:
 export function BrowsingEmpty({ children }: { children: ReactNode }) {
   const status = useContext(BrowsingContext);
   const { t } = useTranslation();
-  return <>{status && status.state !== "complete" ? t("state.browsingPending") : children}</>;
+  if (status?.state === "partial") return <>{t("state.browsingPartialEmpty")}</>;
+  if (status?.state === "pending") return <>{t("state.browsingPending")}</>;
+  return <>{children}</>;
 }

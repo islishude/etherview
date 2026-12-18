@@ -3,8 +3,8 @@ import { ChevronRight, ArrowRight } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import { useTransactionTrace } from "@/api/hooks";
 import { formatNativeAmount, shorten } from "@/components/format";
-import { QueryNotice } from "@/components/QueryNotice";
-import { CapabilityDegraded, traceDecodingKey, traceOutputStatusKey } from "./pages";
+import { DataAvailability, QueryNotice } from "@/components/QueryNotice";
+import { traceDecodingKey, traceOutputStatusKey } from "./pages";
 import { formatLogArgument } from "@/components/logFormat";
 import { type Translate } from "@/i18n/labels";
 
@@ -57,7 +57,7 @@ export function TransactionTracePanel({
           <p className="capability-panel">{t("state.transactionIdentityChanged")}</p>
         )}
         {traceIdentityCurrent && trace.data && trace.data.state !== "complete" && (
-          <CapabilityDegraded stage="trace" state={trace.data.state} />
+          <DataAvailability state={trace.data.state} />
         )}
         {traceIdentityCurrent &&
           trace.data?.state === "complete" &&

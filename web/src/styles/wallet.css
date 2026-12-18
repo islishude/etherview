@@ -95,7 +95,8 @@
   border-color: var(--brand);
 }
 
-.search-result > span:nth-child(2) {
+.search-result > span:nth-child(2),
+.search-name-result > a > span:nth-child(2) {
   min-width: 0;
   display: grid;
   gap: 0.25rem;
@@ -103,9 +104,7 @@
 
 .search-result strong,
 .search-result small {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .search-result small,
@@ -146,8 +145,9 @@
   right: 0;
   width: min(300px, calc(100vw - 2rem));
   display: grid;
-  gap: 0.5rem;
-  padding: 0.75rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 1rem;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -157,14 +157,19 @@
   overscroll-behavior: contain;
 }
 
-.popover-heading {
+.popover-heading,
+.wallet-identity {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.875rem;
 }
 
-.wallet-account {
-  padding: 0.25rem;
+.wallet-identity {
+  flex-wrap: wrap;
+  padding: 0.625rem;
+  font-size: 0.8125rem;
   overflow-wrap: anywhere;
   background: var(--surface-raised);
   border-radius: var(--radius-sm);
@@ -174,6 +179,11 @@
 .empty-wallet {
   display: grid;
   gap: 0.55rem;
+}
+
+.empty-wallet {
+  text-align: center;
+  font-size: 0.875rem;
 }
 
 .empty-wallet small,
@@ -227,10 +237,6 @@
   gap: 0.7rem;
   padding-top: 0.85rem;
   border-top: 1px solid var(--line);
-}
-
-.wallet-network-section .popover-heading {
-  gap: 0.75rem;
 }
 
 .wallet-network-section .popover-heading .quiet {

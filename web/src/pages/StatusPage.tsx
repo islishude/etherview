@@ -41,7 +41,7 @@ function StatusContent() {
               <strong id="sync-status-title">
                 {t("common.chain")} {formatInteger(status.data.chain_id, locale)}
               </strong>
-              <dl>
+              <dl className="tabular-nums">
                 <div>
                   <dt>{t("context.coreReadiness")}</dt>
                   <dd>
@@ -102,7 +102,7 @@ function StatusContent() {
                 <ul>
                   {Object.entries(status.data.completeness).map(([name, state]) => (
                     <li key={name}>
-                      <code>{stageLabel(name, t)}</code>
+                      <span>{stageLabel(name, t)}</span>
                       <Badge
                         variant="status"
                         className={state === "complete" ? "availability yes" : "availability no"}
@@ -126,7 +126,7 @@ function StatusContent() {
                       .sort(([left], [right]) => left.localeCompare(right))
                       .map(([name, enabled]) => (
                         <li key={name}>
-                          <code>{featureLabel(name, t)}</code>
+                          <span className="min-w-0 break-words">{featureLabel(name, t)}</span>
                           <Badge
                             variant="status"
                             className={enabled ? "availability yes" : "availability no"}

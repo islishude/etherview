@@ -40,12 +40,8 @@
 }
 
 .context-note {
-  padding: 0.85rem 1rem;
   margin: 0;
   color: var(--text-soft);
-  background: var(--surface-raised);
-  border-left: 4px solid var(--brand);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   font-size: 0.8rem;
   line-height: 1.55;
 }

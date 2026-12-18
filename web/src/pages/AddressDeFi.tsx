@@ -68,17 +68,9 @@ export function AddressDeFi({ address }: { address: string }) {
       {data && (
         <>
           {!complete && (
-            <Alert variant="warning" className="defi-coverage-note" role="status">
+            <p className="context-note" role="status">
               {configured.length === 0 ? t("defi.states.not_configured") : t("defi.incomplete")}
-              {data.summary.positions === "0" &&
-                configured
-                  .filter((d) => d.state !== "complete")
-                  .map((d) => (
-                    <span key={d.deployment}>
-                      {protocols[d.protocol].name} · {d.deployment} · {t(`defi.states.${d.state}`)}
-                    </span>
-                  ))}
-            </Alert>
+            </p>
           )}
           {(complete || data.summary.positions !== "0") && (
             <Overview

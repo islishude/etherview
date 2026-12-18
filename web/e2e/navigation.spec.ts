@@ -1,6 +1,25 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+test("wallet title stays centered when the menu changes width", async ({ page }) => {
+  await page.goto("/blocks");
+  await page.locator(".wallet-summary").click();
+  const menu = page.locator(".wallet-popover");
+  const title = menu.getByText("Injected wallet", { exact: true });
+  await expect(title).toBeVisible();
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const bounds = (await menu.boundingBox())!;
+    const center = await title.evaluate((element) => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const rect = text.getBoundingClientRect();
+      return rect.x + rect.width / 2;
+    });
+    expect(Math.abs(center - bounds.x - bounds.width / 2)).toBeLessThanOrEqual(1);
+  }
+});
+
 test("explorer navigation switches between disclosure and links at 1024px", async ({ page }) => {
   await page.goto("/");
   const trigger = page.locator('button[aria-controls="explorer-navigation-links"]');
@@ -50,6 +69,12 @@ test("grouped navigation supports keyboard, responsive disclosure and capability
     await expect(explore).toBeVisible();
     await expect(more).toBeHidden();
     await explore.click();
+    await page.getByRole("searchbox").focus();
+    await expect(explore).toHaveAttribute("aria-expanded", "false");
+    await explore.click();
+    await page.getByRole("contentinfo").click();
+    await expect(explore).toHaveAttribute("aria-expanded", "false");
+    await explore.click();
     await more.click();
     await expect(page.getByRole("link", { name: "Verify contract", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Charts", exact: true })).toBeVisible();
@@ -85,4 +110,21 @@ test("grouped navigation supports keyboard, responsive disclosure and capability
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();
   expect(scan.violations).toEqual([]);
+});
+
+test("deep links keep the selected section visible in narrow tab lists", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [path, label] of [
+    [`/tx/0x${"a".repeat(64)}?tab=state-changes`, "State changes"],
+    [`/address/0x${"1".repeat(40)}#management`, "Proxy management"],
+  ] as const) {
+    await page.goto(path);
+    const active = page.getByRole("tab", { name: label, selected: true });
+    await expect(active).toBeInViewport({ ratio: 1 });
+    await expect(page.locator("main h1")).toBeInViewport();
+    await expect(active).not.toBeFocused();
+    await page.setViewportSize({ width: 320, height: 844 });
+    await expect(active).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
 });

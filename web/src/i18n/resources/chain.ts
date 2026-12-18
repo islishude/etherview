@@ -1,7 +1,13 @@
 export const chainResources = {
   en: {
     home: {
-      description: "Explore blocks, transactions and activity on your network.",
+      title: "{{chain}} Explorer",
+      latestHash: "Latest block hash",
+      activity: "Last {{count}} blocks",
+      activity_one: "Latest block",
+      utilization: "Gas utilization",
+      baseFee: "Latest base fee",
+      viewAll: "View all",
       metrics: "Chain metrics",
       indexed: "Indexed block",
       highestCovered: "Highest covered block",
@@ -43,6 +49,14 @@ export const chainResources = {
       failed: "Failed",
     },
     feature: {
+      consensus: "Consensus layer",
+      blobs: "Blob archive",
+      stateDiff: "State changes",
+      topups: "x402 top-ups",
+      billing: "API billing",
+      login: "Account sign-in",
+      apiKeys: "Personal API keys",
+      tokenIcons: "Ethereum mainnet token icons",
       trace: "Transaction traces",
       mempool: "Pending transactions",
       historicalState: "Historical exact state",
@@ -123,10 +137,10 @@ export const chainResources = {
       partial: "Partial",
       blockRange: "Block range",
       categories: {
-        activity: { eyebrow: "Demand and usage", title: "Activity" },
-        blocksCapacity: { eyebrow: "Execution throughput", title: "Blocks & capacity" },
-        feesBurn: { eyebrow: "Onchain economics", title: "Fees & burn" },
-        blob: { eyebrow: "EIP-4844", title: "Blob" },
+        activity: { title: "Activity" },
+        blocksCapacity: { title: "Blocks & capacity" },
+        feesBurn: { title: "Fees & burn" },
+        blob: { title: "Blob" },
       },
       presets: {
         "24h": "24H",
@@ -174,7 +188,12 @@ export const chainResources = {
   },
   zh: {
     home: {
-      description: "浏览网络中的区块、交易与链上活动。",
+      title: "{{chain}} 区块浏览器",
+      latestHash: "最新区块哈希",
+      activity: "最近 {{count}} 个区块",
+      utilization: "Gas 使用率",
+      baseFee: "最新基础费",
+      viewAll: "查看全部",
       metrics: "链指标",
       indexed: "已索引区块",
       highestCovered: "最高已覆盖区块",
@@ -216,6 +235,14 @@ export const chainResources = {
       failed: "失败",
     },
     feature: {
+      consensus: "共识层",
+      blobs: "Blob 归档",
+      stateDiff: "状态变化",
+      topups: "x402 充值",
+      billing: "API 计费",
+      login: "账户登录",
+      apiKeys: "个人 API 密钥",
+      tokenIcons: "以太坊主网代币图标",
       trace: "交易调用追踪",
       mempool: "待处理交易",
       historicalState: "历史精确状态",
@@ -295,10 +322,10 @@ export const chainResources = {
       partial: "部分数据",
       blockRange: "区块范围",
       categories: {
-        activity: { eyebrow: "需求与使用", title: "活动" },
-        blocksCapacity: { eyebrow: "执行层吞吐", title: "区块与容量" },
-        feesBurn: { eyebrow: "链上经济", title: "费用与销毁" },
-        blob: { eyebrow: "EIP-4844", title: "Blob" },
+        activity: { title: "活动" },
+        blocksCapacity: { title: "区块与容量" },
+        feesBurn: { title: "费用与销毁" },
+        blob: { title: "Blob" },
       },
       presets: {
         "24h": "24 小时",

@@ -212,7 +212,7 @@ it.each(["complete", "partial"])(
     const region = await screen.findByRole("region", { name: "ERC-20 holdings" });
     await waitFor(() => expect(region.querySelector(".empty-result")).not.toBeNull());
     expect(region.querySelector(".empty-result")).toHaveTextContent(
-      i18n.t(state === "complete" ? "state.noERC20Balances" : "state.browsingPending"),
+      i18n.t(state === "complete" ? "state.noERC20Balances" : "state.browsingPartialEmpty"),
     );
     expect(within(region).queryByRole("button", { name: "Next page" })).not.toBeInTheDocument();
   },

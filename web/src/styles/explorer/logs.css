@@ -5,6 +5,11 @@
   gap: 1rem;
 }
 
+.transaction-tab-panel > h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
 .transaction-tab-panel table small {
   display: block;
   margin-top: 0.2rem;

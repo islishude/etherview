@@ -56,7 +56,7 @@ export const accountResources = {
       empty: "No watched addresses yet.",
       loading: "Loading…",
       transactions: "Transactions",
-      hint: "Up to 5 addresses. Monitoring starts after the current indexed block; earlier activity is not backfilled. Re-enabling starts from the new current block.",
+      hint: "Notifications cover new activity after the latest indexed block. The same rule applies when you turn them back on.",
       export: "Export CSV",
 
       errors: {
@@ -72,7 +72,7 @@ export const accountResources = {
     wallet: {
       title: "Injected wallet",
       choose: "Choose a wallet",
-      none: "No EIP-6963 wallet announced",
+      none: "No wallet detected",
       installHint: "Install or unlock a browser wallet, then refresh discovery.",
       connected: "Wallet connected",
       menuConnected: "Connected {{name}} wallet {{account}}",
@@ -117,7 +117,9 @@ export const accountResources = {
     auth: {
       account: {
         title: "Account",
-        description: "Manage your profile, API keys and billing.",
+        loginTitle: "Sign in to your account",
+        transactions: "View transactions",
+        assets: "View assets",
         identityStatus: "Wallet and user authentication status",
         open: "Open account",
         sections: "Account sections",
@@ -130,8 +132,7 @@ export const accountResources = {
       apiKeys: {
         eyebrow: "Developer access",
         title: "API Keys",
-        description:
-          "Create least-privilege credentials for API clients. Secret tokens are displayed only once.",
+        description: "Select only the scopes you need. The secret token is shown once.",
         unavailableTitle: "User API keys are disabled",
         unavailableDescription: "This deployment has not enabled self-service API key issuance.",
         active: "Active keys",
@@ -147,8 +148,7 @@ export const accountResources = {
         mutationFailed: "The API key operation failed. Refresh and try again.",
         loading: "Loading API keys…",
         loadFailed: "API keys are unavailable",
-        loadFailedDescription:
-          "The writer-backed key query failed; no cached credentials were used.",
+        loadFailedDescription: "Refresh to load your API keys.",
         empty: "No API keys have been created for this account.",
         listLabel: "Account API keys",
         quota: "Quota",
@@ -195,13 +195,13 @@ export const accountResources = {
       },
       sessionState: {
         title: "{{siteName}} user session",
-        checking: "Checking the writer-backed session…",
+        checking: "Checking session…",
         authenticated: "User authenticated",
         anonymous: "Not logged in",
         walletMatches: "The connected wallet matches this authenticated user.",
         independent: "This server session is authenticated; wallet connection is shown separately.",
-        loginHint:
-          "Connecting a wallet does not log you in. Sign the server-authored message to create a user session.",
+        noWallet: "Install or unlock a browser wallet, then use Connect wallet to discover it.",
+        loginHint: "Choose your wallet and sign the login message. No transaction is sent.",
       },
       signIn: {
         eyebrow: "SIWE authentication",
@@ -227,15 +227,13 @@ export const accountResources = {
       admin: {
         actionsTitle: "Administration",
         title: "User administration",
-        description:
-          "Review chain-scoped users, change roles or status, and revoke all active sessions through the writer-backed boundary.",
+        description: "Find users by address and manage roles, status and sessions.",
         openUsers: "Manage users",
         authenticationRequired: "Log in before opening user administration.",
         adminRequired: "The current user does not have the administrator role.",
         loading: "Loading users…",
         loadFailed: "User list is unavailable",
-        loadFailedDetail:
-          "The writer-backed administrator query failed. No cached authority was inferred.",
+        loadFailedDetail: "Try refreshing the user list.",
         empty: "No users are present on this page.",
         userList: "Administrative user list",
         pagination: "Administrative user pages",
@@ -266,7 +264,7 @@ export const accountResources = {
       unavailable: {
         title: "User authentication is disabled",
         description:
-          "This deployment has not enabled wallet-backed user sessions. Explorer and wallet contract features remain available independently.",
+          "You can still explore the chain and use your wallet to interact with contracts.",
       },
       errors: {
         unavailable: "User authentication is temporarily unavailable.",
@@ -307,7 +305,7 @@ export const accountResources = {
         range: "Minimum {{min}} · Maximum {{max}}",
         authorization: "Authorize only this amount. Permit2 approval is limited to this top-up.",
         methods: {
-          eip3009: "Signature authorization (EIP-3009)",
+          eip3009: "EIP-3009 signature",
           permit2: "Token approval (Permit2)",
         },
       },
@@ -353,7 +351,7 @@ export const accountResources = {
       admin: {
         title: "Billing administration",
         description:
-          "Inspect the writer-authoritative x402 ledger and bounded aggregate summary. Settlement-unknown rows remain fenced for operator reconciliation.",
+          "Review x402 payments and totals. Payments with unknown settlement require reconciliation.",
         authenticationRequired: "Log in before opening billing administration.",
         adminRequired: "The current user does not have the administrator role.",
         authUnavailable:
@@ -362,12 +360,10 @@ export const accountResources = {
         openBilling: "Billing ledger",
         defaultWindow: "Defaults to the last 24 hours",
         summaryTitle: "Billing summary",
-        summaryDescription:
-          "Totals are exact decimal strings. With no time filters, the server selects a writer-authoritative 24-hour window.",
+        summaryDescription: "The summary covers the last 24 hours by default.",
         summaryLoading: "Loading the billing summary…",
         summaryFailed: "Billing summary is unavailable",
-        summaryFailedDetail:
-          "The writer-backed aggregate query failed. Existing totals are not inferred from the visible page.",
+        summaryFailedDetail: "Refresh the summary to try again.",
         summaryEmpty: "No aggregate groups matched this interval.",
         summaryTableLabel: "Billing summary groups",
         summaryTableDescription:
@@ -377,8 +373,7 @@ export const accountResources = {
           "Each row is a durable payment fence. A settling row marked settlement unknown cannot be replayed automatically.",
         ledgerLoading: "Loading payment ledger…",
         ledgerFailed: "Payment ledger is unavailable",
-        ledgerFailedDetail:
-          "The writer-backed administrator ledger query failed. No stale authority is displayed.",
+        ledgerFailedDetail: "Refresh the payment list to try again.",
         ledgerEmpty: "No payments matched these filters on this page.",
         tableLabel: "Administrative payment ledger",
         tableDescription:
@@ -530,7 +525,7 @@ export const accountResources = {
       empty: "尚未关注任何地址。",
       loading: "加载中…",
       transactions: "普通交易",
-      hint: "最多关注 5 个地址，从当前已索引区块之后开始监控，不补发历史活动。重新启用通知会以新的当前区块为起点。",
+      hint: "启用或重新启用通知后，只提醒当前已索引区块之后的新活动。",
       export: "导出 CSV",
 
       errors: {
@@ -546,7 +541,7 @@ export const accountResources = {
     wallet: {
       title: "注入式钱包",
       choose: "选择钱包",
-      none: "未发现 EIP-6963 钱包",
+      none: "未检测到钱包",
       installHint: "请安装或解锁浏览器钱包，然后重新发现。",
       connected: "钱包已连接",
       menuConnected: "已连接 {{name}} 钱包 {{account}}",
@@ -590,7 +585,9 @@ export const accountResources = {
     auth: {
       account: {
         title: "账户",
-        description: "管理个人资料、API Key 与账单。",
+        loginTitle: "登录账户",
+        transactions: "查看交易",
+        assets: "查看资产",
         identityStatus: "钱包与用户认证状态",
         open: "打开账户",
         sections: "账户分区",
@@ -603,7 +600,7 @@ export const accountResources = {
       apiKeys: {
         eyebrow: "开发者访问",
         title: "API Keys",
-        description: "为 API 客户端创建最小权限凭据；Secret token 只显示一次。",
+        description: "仅选择需要的权限。密钥创建后只显示一次。",
         unavailableTitle: "用户 API Key 已关闭",
         unavailableDescription: "当前部署未启用用户自助 API Key 签发。",
         active: "活动 Key",
@@ -619,7 +616,7 @@ export const accountResources = {
         mutationFailed: "API Key 操作失败，请刷新后重试。",
         loading: "正在加载 API Keys…",
         loadFailed: "API Keys 不可用",
-        loadFailedDescription: "writer 权威查询失败；不会使用缓存凭据。",
+        loadFailedDescription: "刷新后重试。",
         empty: "该账户尚未创建 API Key。",
         listLabel: "账户 API Keys",
         quota: "配额",
@@ -663,12 +660,13 @@ export const accountResources = {
       },
       sessionState: {
         title: "{{siteName}} 用户会话",
-        checking: "正在检查 writer 权威会话…",
+        checking: "正在检查登录状态…",
         authenticated: "用户已登录",
         anonymous: "用户未登录",
         walletMatches: "当前连接的钱包与已登录用户一致。",
         independent: "服务端会话已认证；钱包连接状态在旁边独立显示。",
-        loginHint: "连接钱包并不等于登录；请签署服务端生成的消息以创建用户会话。",
+        noWallet: "请安装或解锁浏览器钱包，再通过顶部的「连接钱包」查找钱包。",
+        loginHint: "选择钱包并签署登录消息，无需发送交易。",
       },
       signIn: {
         eyebrow: "SIWE 认证",
@@ -693,13 +691,13 @@ export const accountResources = {
       admin: {
         actionsTitle: "管理入口",
         title: "用户管理",
-        description: "通过 writer 权威边界查看当前链用户、修改角色或状态，并撤销全部活动会话。",
+        description: "按地址查找用户，管理角色、状态和登录会话。",
         openUsers: "管理用户",
         authenticationRequired: "请先登录再打开用户管理。",
         adminRequired: "当前用户没有管理员角色。",
         loading: "正在加载用户…",
         loadFailed: "用户列表不可用",
-        loadFailedDetail: "writer 权威管理员查询失败；不会据此使用缓存权限。",
+        loadFailedDetail: "请刷新用户列表。",
         empty: "本页没有用户。",
         userList: "管理员用户列表",
         pagination: "管理员用户分页",
@@ -729,7 +727,7 @@ export const accountResources = {
       },
       unavailable: {
         title: "用户认证已关闭",
-        description: "当前部署未启用钱包用户会话；区块浏览和钱包合约功能仍可独立使用。",
+        description: "你仍可浏览区块，也可用钱包与合约交互。",
       },
       errors: {
         unavailable: "用户认证暂时不可用。",
@@ -811,8 +809,7 @@ export const accountResources = {
       },
       admin: {
         title: "计费管理",
-        description:
-          "查看 writer 权威的 x402 账本与有界汇总；结算未知记录会保持围栏状态，等待 operator 人工对账。",
+        description: "查看 x402 付款和汇总。结算状态未知的付款需要对账。",
         authenticationRequired: "请先登录再打开计费管理。",
         adminRequired: "当前用户没有管理员角色。",
         authUnavailable: "当前部署必须启用钱包用户认证后才能使用计费管理。",
@@ -820,11 +817,10 @@ export const accountResources = {
         openBilling: "计费账本",
         defaultWindow: "默认最近 24 小时",
         summaryTitle: "计费汇总",
-        summaryDescription:
-          "总数和金额均为精确十进制字符串；未指定时间时，由服务端选择 writer 权威的 24 小时窗口。",
+        summaryDescription: "默认汇总最近 24 小时的付款。",
         summaryLoading: "正在加载计费汇总…",
         summaryFailed: "计费汇总不可用",
-        summaryFailedDetail: "writer 权威汇总查询失败；不会根据当前可见页面推断总计。",
+        summaryFailedDetail: "请刷新计费汇总。",
         summaryEmpty: "该时间范围没有匹配的汇总分组。",
         summaryTableLabel: "计费汇总分组",
         summaryTableDescription: "按操作、状态、网络和资产分组的精确付款计数与原子金额。",
@@ -832,7 +828,7 @@ export const accountResources = {
         ledgerDescription: "每一行都是持久付款围栏；标记为结算未知的 settling 记录不能自动重放。",
         ledgerLoading: "正在加载付款账本…",
         ledgerFailed: "付款账本不可用",
-        ledgerFailedDetail: "writer 权威管理员账本查询失败；不会展示过期权限数据。",
+        ledgerFailedDetail: "请刷新支付流水。",
         ledgerEmpty: "本页没有符合筛选条件的付款。",
         tableLabel: "管理员付款账本",
         tableDescription: "writer 权威的 x402 付款记录，包含可空的用户和 API Key 归属。",

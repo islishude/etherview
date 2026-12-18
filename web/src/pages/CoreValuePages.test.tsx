@@ -937,7 +937,7 @@ describe("core value and address pages", () => {
         name: "NFT",
       }),
     );
-    expect(await screen.findByText(/No positive NFT balances were observed/)).toBeVisible();
+    expect(await screen.findByText("No NFT holdings.")).toBeVisible();
     expect(requestedPaths).toContain(`/api/v1/addresses/${address}/nfts`);
     expect(requestedPaths).toContain(`/api/v1/addresses/${address}/erc20-balances`);
   });

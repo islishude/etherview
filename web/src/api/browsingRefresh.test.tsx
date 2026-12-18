@@ -267,7 +267,7 @@ it("ends initial loading after publication cancellation and recovers only on exp
   );
   await waitFor(() => expect(screen.queryByText("Loading")).toBeNull());
   expect(
-    screen.getByText(/snapshot may be out of date/, { selector: ".browsing-refresh-status" }),
+    screen.getByText("Refresh to load", { selector: ".browsing-refresh-status" }),
   ).toBeVisible();
   await act(async () => finish!("obsolete"));
   expect(reads).toBe(1);

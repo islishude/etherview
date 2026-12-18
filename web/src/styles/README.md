@@ -43,7 +43,8 @@ values. Preserve the import order unless the intended cascade change is tested.
 
 1. `explorer/shared.css` — page layout, domain status colors, and notices.
 2. `explorer/home.css` — shared panel headings, consensus metrics and recent activity.
-   `pages/HomePage.css` loads home summary and ENS participant layout with the route.
+   `pages/HomePage.css` loads the search area, block hash visualization,
+   snapshot summary and ENS participant layout with the route.
 3. `explorer/tables.css` — tables and list notes.
 4. `explorer/chain.css` — coverage and reorg context.
 5. `explorer/pending.css` — pending snapshots, fees, and pagination.

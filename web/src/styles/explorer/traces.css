@@ -9,6 +9,7 @@
   border-left: 3px solid var(--brand);
   border-radius: var(--radius-sm);
   font-size: 0.78rem;
+  overflow-wrap: anywhere;
 }
 
 .transaction-trace-summary {

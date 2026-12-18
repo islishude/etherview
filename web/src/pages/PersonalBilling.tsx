@@ -358,116 +358,165 @@ export function PersonalBilling() {
   };
 
   return (
+    <BillingWorkspace
+      view={view}
+      setView={setView}
+      account={account}
+      config={config.data}
+      notification={notification}
+    >
+      {view === "payment" && (
+        <Card asChild>
+          <section className="panel billing-payment" aria-labelledby="billing-payment-title">
+            <h2 id="billing-payment-title">{t("billing.workspace.paymentTitle")}</h2>
+            {panelState !== "form" ? (
+              <TopupStatus
+                state={panelState}
+                detail={notice ?? error ?? t(`billing.topup.progress.${stage}`)}
+                transactionHash={transaction?.hash}
+                transactionNetwork={transaction?.network}
+                approvalNetwork={approvalNetwork}
+                progress={{ ...progress, stage }}
+                approvalRequired={approvalRequired}
+                finishing={submitting}
+                queryFailed={waiting && Boolean(pending.error)}
+                retry={() => void pending.refetch()}
+                retryVerification={
+                  verification.current?.key === walletKey
+                    ? () => void submit(undefined, true)
+                    : undefined
+                }
+                continueTopup={() => {
+                  setNotice(undefined);
+                  setError(undefined);
+                  setAmount("");
+                  resetProgress();
+                  verification.clear();
+                  setFocusAmount(true);
+                }}
+                showHistory={() => {
+                  setHistoryRevision((value) => value + 1);
+                  setView("history");
+                  document.getElementById("billing-tab-history")?.focus();
+                }}
+              />
+            ) : (
+              <>
+                {config.isPending && <p role="status">{t("billing.workspace.loadingPayment")}</p>}
+                {config.error && (
+                  <BillingError
+                    title={t("billing.workspace.configFailed")}
+                    retry={() => void config.refetch()}
+                  />
+                )}
+                {config.data &&
+                  !config.error &&
+                  (config.data.x402_topups_enabled && payment ? (
+                    <>
+                      {recovery.error && (
+                        <BillingError
+                          title={t("billing.workspace.recoveryFailed")}
+                          retry={() => void recovery.refetch()}
+                        />
+                      )}
+                      <BillingSteps active={0} complete={false} failed={false} />
+                      <PaymentSelectors
+                        config={config.data}
+                        network={paymentChain!.network}
+                        optionID={paymentOption!.id}
+                        networkError={networkError}
+                        blocked={blocked}
+                        onChange={selectPayment}
+                      />
+                      <TopupForm
+                        config={payment}
+                        amount={amount}
+                        method={method}
+                        balance={
+                          wallet.active && (
+                            <WalletBalance
+                              ready={walletReady}
+                              busy={checkingBalance || balance.isFetching}
+                              disabled={submitting}
+                              failed={balanceError || Boolean(networkError)}
+                              value={balance.data}
+                              amount={atomicAmount}
+                              payment={payment}
+                              refresh={refreshBalance}
+                            />
+                          )
+                        }
+                        payer={wallet.active?.account}
+                        balanceBlocked={balanceBlocked}
+                        onAmount={(value) => {
+                          setAmount(value);
+                          setNotice(undefined);
+                          setError(undefined);
+                        }}
+                        onMethod={setMethod}
+                        blocked={blocked}
+                        busy={submitting || waiting}
+                        walletReady={walletReady}
+                        onSubmit={submit}
+                      />
+                    </>
+                  ) : (
+                    <FundingDisabled />
+                  ))}
+              </>
+            )}
+          </section>
+        </Card>
+      )}
+      <PersonalHistory key={historyRevision} visible={view === "history"} config={config.data} />
+      {view === "prices" && <BillingPricesView config={config} />}
+    </BillingWorkspace>
+  );
+}
+
+function BillingWorkspace({
+  view,
+  setView,
+  account,
+  config,
+  notification,
+  children,
+}: {
+  view: "payment" | "history" | "prices";
+  setView: (view: "payment" | "history" | "prices") => void;
+  account: UseQueryResult<BillingAccount, Error>;
+  config: BillingConfig | undefined;
+  notification?: string;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
     <div className="personal-billing">
-      <BillingBalancePanel account={account} config={config.data} />
+      <Tabs
+        value={view}
+        onValueChange={(value) => {
+          if (value === "payment" || value === "history" || value === "prices") setView(value);
+        }}
+      >
+        <TabsList className="billing-view-switch" aria-label={t("billing.workspace.sections")}>
+          {(["payment", "history", "prices"] as const).map((value) => (
+            <TabsTrigger
+              key={value}
+              value={value}
+              id={`billing-tab-${value}`}
+              aria-controls="billing-view"
+            >
+              {t(`billing.workspace.${value}`)}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
       {notification && <Message type="error">{notification}</Message>}
-      <BillingTabs view={view} setView={setView} />
-      <div id="billing-view" role="tabpanel" aria-labelledby={`billing-tab-${view}`}>
-        {view === "payment" && (
-          <Card asChild>
-            <section className="panel billing-payment" aria-labelledby="billing-payment-title">
-              <h2 id="billing-payment-title">{t("billing.workspace.paymentTitle")}</h2>
-              {panelState !== "form" ? (
-                <TopupStatus
-                  state={panelState}
-                  detail={notice ?? error ?? t(`billing.topup.progress.${stage}`)}
-                  transactionHash={transaction?.hash}
-                  transactionNetwork={transaction?.network}
-                  approvalNetwork={approvalNetwork}
-                  progress={{ ...progress, stage }}
-                  approvalRequired={approvalRequired}
-                  finishing={submitting}
-                  queryFailed={waiting && Boolean(pending.error)}
-                  retry={() => void pending.refetch()}
-                  retryVerification={
-                    verification.current?.key === walletKey
-                      ? () => void submit(undefined, true)
-                      : undefined
-                  }
-                  continueTopup={() => {
-                    setNotice(undefined);
-                    setError(undefined);
-                    setAmount("");
-                    resetProgress();
-                    verification.clear();
-                    setFocusAmount(true);
-                  }}
-                  showHistory={() => {
-                    setHistoryRevision((value) => value + 1);
-                    setView("history");
-                    document.getElementById("billing-tab-history")?.focus();
-                  }}
-                />
-              ) : (
-                <>
-                  {config.isPending && <p role="status">{t("billing.workspace.loadingPayment")}</p>}
-                  {config.error && (
-                    <BillingError
-                      title={t("billing.workspace.configFailed")}
-                      retry={() => void config.refetch()}
-                    />
-                  )}
-                  {config.data &&
-                    !config.error &&
-                    (config.data.x402_topups_enabled && payment ? (
-                      <>
-                        {recovery.error && (
-                          <BillingError
-                            title={t("billing.workspace.recoveryFailed")}
-                            retry={() => void recovery.refetch()}
-                          />
-                        )}
-                        <BillingSteps active={0} complete={false} failed={false} />
-                        <PaymentSelectors
-                          config={config.data}
-                          network={paymentChain!.network}
-                          optionID={paymentOption!.id}
-                          networkError={networkError}
-                          blocked={blocked}
-                          onChange={selectPayment}
-                        />
-                        <TopupForm
-                          config={payment}
-                          amount={amount}
-                          method={method}
-                          balance={
-                            wallet.active && (
-                              <WalletBalance
-                                ready={walletReady}
-                                busy={checkingBalance || balance.isFetching}
-                                disabled={submitting}
-                                failed={balanceError || Boolean(networkError)}
-                                value={balance.data}
-                                amount={atomicAmount}
-                                payment={payment}
-                                refresh={refreshBalance}
-                              />
-                            )
-                          }
-                          payer={wallet.active?.account}
-                          balanceBlocked={balanceBlocked}
-                          onAmount={(value) => {
-                            setAmount(value);
-                            setNotice(undefined);
-                            setError(undefined);
-                          }}
-                          onMethod={setMethod}
-                          blocked={blocked}
-                          busy={submitting || waiting}
-                          walletReady={walletReady}
-                          onSubmit={submit}
-                        />
-                      </>
-                    ) : (
-                      <FundingDisabled />
-                    ))}
-                </>
-              )}
-            </section>
-          </Card>
-        )}
-        <PersonalHistory key={historyRevision} visible={view === "history"} config={config.data} />
-        {view === "prices" && <BillingPricesView config={config} />}
+      <div className={view === "payment" ? "billing-funding" : "grid min-w-0 gap-4"}>
+        <BillingBalancePanel account={account} config={config} />
+        <div id="billing-view" role="tabpanel" aria-labelledby={`billing-tab-${view}`}>
+          {children}
+        </div>
       </div>
     </div>
   );
@@ -718,37 +767,6 @@ function BillingBalancePanel({
   );
 }
 
-function BillingTabs({
-  view,
-  setView,
-}: {
-  view: "payment" | "history" | "prices";
-  setView: (view: "payment" | "history" | "prices") => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Tabs
-      value={view}
-      onValueChange={(value) => {
-        if (value === "payment" || value === "history" || value === "prices") setView(value);
-      }}
-    >
-      <TabsList className="billing-view-switch" aria-label={t("billing.workspace.sections")}>
-        {(["payment", "history", "prices"] as const).map((value) => (
-          <TabsTrigger
-            key={value}
-            value={value}
-            id={`billing-tab-${value}`}
-            aria-controls="billing-view"
-          >
-            {t(`billing.workspace.${value}`)}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-    </Tabs>
-  );
-}
-
 function WalletBalance({
   ready,
   busy,
@@ -881,7 +899,7 @@ function TopupForm({
         />
         {balance}
         <small>{t("billing.workspace.exchangeRate", { rate: tokenCreditRate(config) })}</small>
-        <p aria-live="polite">
+        <p className="my-1 text-sm font-medium" aria-live="polite">
           {t("billing.workspace.expectedCredit", {
             amount: topupAmount(amount, config)
               ? formatTokenAmount(creditAmount(topupAmount(amount, config)!, config)!, 6)
@@ -1172,41 +1190,45 @@ function PaymentSelectors({
   const { t } = useTranslation();
   const chain = config.payment_chains.find((value) => value.network === network);
   return (
-    <div className="field-control">
-      <Label htmlFor="billing-payment-network">{t("billing.fields.network")}</Label>
-      <SelectControl
-        id="billing-payment-network"
-        aria-invalid={Boolean(networkError)}
-        aria-describedby={networkError ? "billing-network-error" : undefined}
-        disabled={blocked}
-        value={network}
-        onChange={(event) => onChange(event.target.value, "")}
-      >
-        {config.payment_chains.map((chain) => (
-          <option key={chain.network} value={chain.network}>
-            {chain.name} ({chain.network})
-          </option>
-        ))}
-      </SelectControl>
-      {networkError && (
-        <p className="billing-network-error" id="billing-network-error">
-          {networkError}
-        </p>
-      )}
-      <Label htmlFor="billing-payment-token">{t("billing.fields.asset")}</Label>
-      <SelectControl
-        id="billing-payment-token"
-        disabled={blocked}
-        value={optionID}
-        onChange={(event) => onChange(network, event.target.value)}
-      >
-        {chain?.tokens.map((token) => (
-          <option key={token.id} value={token.id}>
-            {token.name} ({token.asset})
-          </option>
-        ))}
-      </SelectControl>
-    </div>
+    <>
+      <div className="field-control">
+        <Label htmlFor="billing-payment-network">{t("billing.fields.network")}</Label>
+        <SelectControl
+          id="billing-payment-network"
+          aria-invalid={Boolean(networkError)}
+          aria-describedby={networkError ? "billing-network-error" : undefined}
+          disabled={blocked}
+          value={network}
+          onChange={(event) => onChange(event.target.value, "")}
+        >
+          {config.payment_chains.map((chain) => (
+            <option key={chain.network} value={chain.network}>
+              {chain.name} ({chain.network})
+            </option>
+          ))}
+        </SelectControl>
+        {networkError && (
+          <p className="billing-network-error" id="billing-network-error">
+            {networkError}
+          </p>
+        )}
+      </div>
+      <div className="field-control">
+        <Label htmlFor="billing-payment-token">{t("billing.fields.asset")}</Label>
+        <SelectControl
+          id="billing-payment-token"
+          disabled={blocked}
+          value={optionID}
+          onChange={(event) => onChange(network, event.target.value)}
+        >
+          {chain?.tokens.map((token) => (
+            <option key={token.id} value={token.id}>
+              {token.name} ({token.asset})
+            </option>
+          ))}
+        </SelectControl>
+      </div>
+    </>
   );
 }
 

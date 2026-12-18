@@ -16,7 +16,7 @@ const visualRoutes = [
     ready: ".source-editor .cm-content",
   },
   { name: "charts", path: "/charts", ready: ".chart-preview-card" },
-  { name: "account", path: "/account", ready: ".auth-gate" },
+  { name: "account", path: "/account", ready: 'main section[role="status"] h2' },
 ];
 
 for (const { width, language, theme } of appearanceCases) {
