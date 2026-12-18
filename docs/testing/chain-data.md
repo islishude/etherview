@@ -108,10 +108,11 @@ transaction list alone cannot certify an empty balance set.
 The chainbundle test retains a real Geth contract-creation block whose charged
 receipt gas exceeds the header's maximum execution/state dimension. Integration
 regressions cover receipt-based fees, immediate transaction and System Address
-log decoding after Core ingestion, rejection of failed receipts, canonical
-detach/reattach and scope-bound cursors. Browser tests cover exact slot values,
-optional header fields, bilingual EIP-7708 protocol attribution and navigation
-from transaction logs to System Address logs when the account has no code.
+log decoding after Core ingestion, rejection of failed receipts and mismatched
+log content, canonical detach/reattach and scope-bound cursors. Browser tests
+cover exact slot values, optional header fields, bilingual EIP-7708 protocol
+attribution, the wei unit and default Topic filtering when following the
+System Address link from a transaction.
 
 ## Consensus and blob archive acceptance
 

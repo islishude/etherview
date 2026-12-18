@@ -938,6 +938,66 @@ func (q *Queries) CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNf
 	return items, nil
 }
 
+const catalogProtocolReceiptLogs = `-- name: CatalogProtocolReceiptLogs :many
+SELECT COALESCE(entry.value->>'logIndex', '')::text AS log_index,
+       entry.value::jsonb AS raw
+FROM receipts AS r
+CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
+) AS entry(value)
+WHERE r.chain_id = $1::numeric
+  AND r.block_number = $2::numeric
+  AND r.block_hash = $3::bytea
+  AND r.tx_hash = $4::bytea
+  AND r.tx_index = $5::bigint
+  AND r.raw->>'status' = '0x1'
+  AND COALESCE(r.raw->>'root', '0x') = '0x'
+  AND lower(entry.value->>'address') = '0x' || encode($6::bytea, 'hex')
+`
+
+type CatalogProtocolReceiptLogsParams struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	TxHash      []byte         `db:"tx_hash" json:"tx_hash"`
+	TxIndex     int64          `db:"tx_index" json:"tx_index"`
+	Emitter     []byte         `db:"emitter" json:"emitter"`
+}
+
+type CatalogProtocolReceiptLogsRow struct {
+	LogIndex string `db:"log_index" json:"log_index"`
+	Raw      []byte `db:"raw" json:"raw"`
+}
+
+// A nonempty pre-Byzantium root would replace status in the receipt trie.
+// Return only system logs from the exact transaction inclusion.
+func (q *Queries) CatalogProtocolReceiptLogs(ctx context.Context, arg CatalogProtocolReceiptLogsParams) ([]CatalogProtocolReceiptLogsRow, error) {
+	rows, err := q.db.Query(ctx, catalogProtocolReceiptLogs,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.TxHash,
+		arg.TxIndex,
+		arg.Emitter,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CatalogProtocolReceiptLogsRow{}
+	for rows.Next() {
+		var i CatalogProtocolReceiptLogsRow
+		if err := rows.Scan(&i.LogIndex, &i.Raw); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const catalogStatsReadSnapshot = `-- name: CatalogStatsReadSnapshot :one
 WITH completed AS (
  SELECT canonical.number, canonical.block_hash,
@@ -969,41 +1029,6 @@ func (q *Queries) CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype
 	var i CatalogStatsReadSnapshotRow
 	err := row.Scan(&i.Number, &i.BlockHash)
 	return i, err
-}
-
-const catalogSuccessfulProtocolReceipt = `-- name: CatalogSuccessfulProtocolReceipt :one
-SELECT EXISTS (
-    SELECT 1 FROM receipts
-    WHERE chain_id = $1::numeric
-      AND block_number = $2::numeric
-      AND block_hash = $3::bytea
-      AND tx_hash = $4::bytea
-      AND tx_index = $5::bigint
-      AND raw->>'status' = '0x1'
-      AND COALESCE(raw->>'root', '0x') = '0x'
-)::boolean AS successful
-`
-
-type CatalogSuccessfulProtocolReceiptParams struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	TxHash      []byte         `db:"tx_hash" json:"tx_hash"`
-	TxIndex     int64          `db:"tx_index" json:"tx_index"`
-}
-
-// A nonempty pre-Byzantium root would replace status in the receipt trie.
-func (q *Queries) CatalogSuccessfulProtocolReceipt(ctx context.Context, arg CatalogSuccessfulProtocolReceiptParams) (bool, error) {
-	row := q.db.QueryRow(ctx, catalogSuccessfulProtocolReceipt,
-		arg.ChainID,
-		arg.BlockNumber,
-		arg.BlockHash,
-		arg.TxHash,
-		arg.TxIndex,
-	)
-	var successful bool
-	err := row.Scan(&successful)
-	return successful, err
 }
 
 const catalogTokenEvents = `-- name: CatalogTokenEvents :many
@@ -1802,7 +1827,7 @@ func (q *Queries) CatalogTransactionLogABICandidates(ctx context.Context, arg Ca
 }
 
 const catalogTransactionLogs = `-- name: CatalogTransactionLogs :many
-SELECT log.log_index, log.raw, decoding.status, decoding.signature,
+SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
        decoding.source, decoding.confidence, decoding.arguments,
        decoding.candidates, decoding.warning,
        decoding.target_address, decoding.target_code_hash,
@@ -1850,6 +1875,7 @@ type CatalogTransactionLogsParams struct {
 type CatalogTransactionLogsRow struct {
 	LogIndex         int64   `db:"log_index" json:"log_index"`
 	Raw              []byte  `db:"raw" json:"raw"`
+	Emitter          []byte  `db:"emitter" json:"emitter"`
 	Status           *string `db:"status" json:"status"`
 	Signature        *string `db:"signature" json:"signature"`
 	Source           *string `db:"source" json:"source"`
@@ -1884,6 +1910,7 @@ func (q *Queries) CatalogTransactionLogs(ctx context.Context, arg CatalogTransac
 		if err := rows.Scan(
 			&i.LogIndex,
 			&i.Raw,
+			&i.Emitter,
 			&i.Status,
 			&i.Signature,
 			&i.Source,

@@ -103,6 +103,64 @@ func TestAmsterdamReceiptLogsPaginationAndReorg(t *testing.T) {
 	assertLogs()
 }
 
+func TestAmsterdamProtocolLogsMatchReceipt(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repository, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer := func(value byte) *types.Log {
+		return &types.Log{
+			Address: params.SystemAddress,
+			Topics:  []common.Hash{nativetransfer.Topic, common.HexToHash("0x1"), common.HexToHash("0x2")},
+			Data:    common.LeftPadBytes([]byte{value}, 32),
+		}
+	}
+	// A preceding transaction makes the block log indices differ from the
+	// positions within the receipt. The two transfers differ only in value.
+	block, err := newIntegrationBundle(integrationBundleOptions{
+		Amsterdam: true,
+		Transactions: []integrationTransactionOptions{
+			{Logs: []*types.Log{{Address: testAddress(44), Topics: []common.Hash{testHash(45)}}}},
+			{Logs: []*types.Log{transfer(1), transfer(2)}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repository, block)
+	reader, err := catalog.NewPostgres(db, catalog.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transaction := catalog.TransactionResourceRequest{ChainID: "1", TransactionHash: block.Block.Transactions()[1].Hash().Hex()}
+	address := catalog.AddressLogRequest{ChainID: "1", Address: params.SystemAddress.Hex()}
+	if page, err := reader.TransactionLogs(ctx, transaction); err != nil || len(page.Items) != 2 || page.Items[1].LogIndex != "2" {
+		t.Fatalf("transaction logs = %+v, err = %v", page, err)
+	}
+	if page, err := reader.AddressLogs(ctx, address); err != nil || len(page.Items) != 2 || page.Items[0].Log.LogIndex != "2" {
+		t.Fatalf("address logs = %+v, err = %v", page, err)
+	}
+	for _, tc := range []struct{ name, path, replacement string }{
+		{"amount from another log", "{data}", common.HexToHash("0x1").Hex()},
+		{"recipient", "{topics,2}", common.HexToHash("0x3").Hex()},
+		{"signature", "{topics,0}", testHash(46).Hex()},
+		{"emitter", "{address}", testAddress(47).Hex()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execFixture(t, ctx, db, `UPDATE logs SET raw=jsonb_set($1::jsonb,$2::text::text[],to_jsonb($3::text))
+				WHERE log_index=2`, block.RawLogs[1][1], tc.path, tc.replacement)
+			if _, err := reader.TransactionLogs(ctx, transaction); !errors.Is(err, catalog.ErrCorruptData) {
+				t.Errorf("transaction logs error = %v", err)
+			}
+			if _, err := reader.AddressLogs(ctx, address); !errors.Is(err, catalog.ErrCorruptData) {
+				t.Errorf("address logs error = %v", err)
+			}
+		})
+	}
+}
+
 func TestAmsterdamFailedReceiptCannotReportTransfer(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()

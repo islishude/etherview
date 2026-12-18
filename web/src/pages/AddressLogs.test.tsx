@@ -173,6 +173,20 @@ it("filters historical signatures and resets pagination, then switches exclusive
   expect(request.searchParams.has("event_signature")).toBe(false);
 });
 
+it("defaults System Address logs to topics and restores that mode on reset", async () => {
+  const user = userEvent.setup();
+  const system = "0xfffffffffffffffffffffffffffffffffffffffe";
+  renderExplorer(`/address/${system}?tab=logs`);
+  await screen.findByText("Block 5");
+  const topicMode = () => screen.getByRole("button", { name: "Topic", pressed: true });
+  expect(topicMode()).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Event name" }));
+  await user.click(screen.getByRole("button", { name: "Query" }));
+  expect(await screen.findByRole("button", { name: /Event signature:/ })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Reset" }));
+  await waitFor(() => expect(topicMode()).toBeVisible());
+});
+
 it("restores topic deep links and rejects invalid input without a request", async () => {
   const user = userEvent.setup();
   renderExplorer(`/address/${address}?tab=logs&log_mode=topic&topic2=${topic}`);

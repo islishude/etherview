@@ -12,7 +12,7 @@ import (
 )
 
 const addressLogDetail = `-- name: AddressLogDetail :one
-SELECT log.log_index, log.raw, decoding.status, decoding.signature,
+SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
        decoding.source, decoding.confidence, decoding.arguments,
        decoding.candidates, decoding.warning,
        decoding.target_address, decoding.target_code_hash,
@@ -61,6 +61,7 @@ type AddressLogDetailParams struct {
 type AddressLogDetailRow struct {
 	LogIndex         int64   `db:"log_index" json:"log_index"`
 	Raw              []byte  `db:"raw" json:"raw"`
+	Emitter          []byte  `db:"emitter" json:"emitter"`
 	Status           *string `db:"status" json:"status"`
 	Signature        *string `db:"signature" json:"signature"`
 	Source           *string `db:"source" json:"source"`
@@ -89,6 +90,7 @@ func (q *Queries) AddressLogDetail(ctx context.Context, arg AddressLogDetailPara
 	err := row.Scan(
 		&i.LogIndex,
 		&i.Raw,
+		&i.Emitter,
 		&i.Status,
 		&i.Signature,
 		&i.Source,

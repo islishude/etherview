@@ -18,9 +18,12 @@ export interface LogDraft {
   event?: AddressLogEvent;
   conditions: LogCondition[];
 }
-export function logDraft(search: AddressLogFilter & { log_mode?: "name" | "topic" }): LogDraft {
+export function logDraft(
+  search: AddressLogFilter & { log_mode?: LogDraft["mode"] },
+  defaultMode: LogDraft["mode"],
+): LogDraft {
   return {
-    mode: search.log_mode ?? "name",
+    mode: search.log_mode ?? defaultMode,
     eventID: search.event_id ?? "",
     signature: search.event_signature ?? "",
     conditions: topicKeys.flatMap((key, position) =>
@@ -32,7 +35,7 @@ export function logDraft(search: AddressLogFilter & { log_mode?: "name" | "topic
 }
 export function logFilterKey(search: AddressLogFilter & { log_mode?: string }) {
   return JSON.stringify([
-    search.log_mode ?? "name",
+    search.log_mode,
     search.event_id ?? "",
     search.event_signature ?? "",
     ...topicKeys.map((key) => search[key] ?? ""),

@@ -17,17 +17,24 @@ EIP-7778/EIP-8037 gas accounting and EIP-7708 protocol logs.
 Transaction and address log reads decode EIP-7708 directly from the stored
 receipt log after checking its block and transaction identity. The exact block
 header must indicate Amsterdam. The system emitter, Transfer topic, indexed
-addresses and nonzero amount identify the protocol event. Both log views check
-the matching receipt for a committed success status once per inclusion per
-page. Failed receipts, pre-Byzantium roots and malformed protocol logs fail
-decoding. Contract events with the same signature retain ordinary
-ABI handling. Protocol logs are excluded from token indexing, contract ABI
-decoding and trace attribution. They require only Core ingestion, independently
-of Native Balance Index V2 and BAL body availability.
+addresses and nonzero amount identify the protocol event. Each log page loads
+system logs from the matching successful receipt once per transaction
+inclusion in the same database snapshot. The reader matches the block-wide
+log index and verifies the emitter, ordered topics and data against the
+receipt. Missing or conflicting evidence, failed receipts, pre-Byzantium
+roots and malformed protocol logs fail decoding. Contract events with the
+same signature retain ordinary ABI handling. Protocol logs are excluded
+from token indexing, contract ABI decoding and trace attribution. They require
+only Core ingestion, independently of Native Balance Index V2 and BAL body
+availability.
 
 The shared Web address identity labels `0xfffffffffffffffffffffffffffffffffffffffe` as
 System Address in both locales while retaining the address, navigation and copying.
 Its Event Logs tab remains accessible even when the account has no code.
+Opening or resetting the tab defaults to Topic filtering because the ABI
+event directory excludes protocol logs. Explicit filters in links are
+preserved. Both views label the EIP-7708 amount in wei and copy the exact
+decimal integer.
 
 ## Optional consensus observations and blob archives
 

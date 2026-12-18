@@ -100,6 +100,11 @@ test("protocol logs show bilingual system identity and retain raw data on mobile
   await page.getByRole("link", { name: "事件日志", exact: true }).click();
   await expect(page).toHaveURL(/tab=logs/);
   const logs = page.getByRole("region", { name: "事件日志" });
+  await expect(logs.getByRole("button", { name: "Topic", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   await logs.getByRole("button", { name: /ETH 转账 · EIP-7708/ }).click();
+  await expect(logs.getByText("value (wei)", { exact: true })).toBeVisible();
   await expect(logs.getByText(amount, { exact: true })).toBeVisible();
 });

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
@@ -367,8 +369,9 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 
 // Both log pages group logs by inclusion within a single database snapshot.
 type logProjector struct {
-	budget            *logReadBudget
-	successfulReceipt TransactionResourceIdentity
+	budget          *logReadBudget
+	receiptIdentity TransactionResourceIdentity
+	receiptLogs     map[uint64][]byte
 }
 
 func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, row dbgen.CatalogTransactionLogsRow) (TransactionLog, error) {
@@ -395,8 +398,13 @@ func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity Transact
 		row.Raw, common.BytesToHash(txHash), common.BytesToHash(blockHash),
 		blockNumber, txIndex, uint64(row.LogIndex),
 	)
-	if decodeErr != nil {
+	if decodeErr != nil || !bytes.Equal(row.Emitter, decoded.Address[:]) {
 		return TransactionLog{}, ErrCorruptData
+	}
+	if row.Amsterdam && decoded.Address == params.SystemAddress {
+		if err := p.verifyProtocolLog(ctx, tx, identity, decoded); err != nil {
+			return TransactionLog{}, err
+		}
 	}
 	topics := make([]string, len(decoded.Topics))
 	for index := range decoded.Topics {
@@ -407,19 +415,6 @@ func (p *logProjector) project(ctx context.Context, tx pgx.Tx, identity Transact
 		return TransactionLog{}, protocolErr
 	}
 	if recognized {
-		if p.successfulReceipt != identity {
-			successful, err := dbgen.New(tx).CatalogSuccessfulProtocolReceipt(ctx, dbgen.CatalogSuccessfulProtocolReceiptParams{
-				ChainID: logNumeric(identity.ChainID), BlockNumber: dbaccess.NumericFromUint64(blockNumber),
-				BlockHash: blockHash, TxHash: txHash, TxIndex: int64(txIndex),
-			})
-			if err != nil {
-				return TransactionLog{}, fmt.Errorf("read protocol receipt status: %w", err)
-			}
-			if !successful {
-				return TransactionLog{}, ErrCorruptData
-			}
-			p.successfulReceipt = identity
-		}
 		return TransactionLog{Address: decoded.Address.Hex(), LogIndex: strconv.FormatInt(row.LogIndex, 10), Topics: topics, Data: "0x" + hex.EncodeToString(decoded.Data), Decoding: protocol}, nil
 	}
 	decodeAddress := decoded.Address

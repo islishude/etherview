@@ -706,21 +706,26 @@ ORDER BY priority, created_at DESC, request_digest ASC NULLS FIRST,
          job_id ASC NULLS FIRST, source_address, source_code_hash
 LIMIT sqlc.arg('limit');
 
--- name: CatalogSuccessfulProtocolReceipt :one
+-- name: CatalogProtocolReceiptLogs :many
 -- A nonempty pre-Byzantium root would replace status in the receipt trie.
-SELECT EXISTS (
-    SELECT 1 FROM receipts
-    WHERE chain_id = sqlc.arg(chain_id)::numeric
-      AND block_number = sqlc.arg(block_number)::numeric
-      AND block_hash = sqlc.arg(block_hash)::bytea
-      AND tx_hash = sqlc.arg(tx_hash)::bytea
-      AND tx_index = sqlc.arg(tx_index)::bigint
-      AND raw->>'status' = '0x1'
-      AND COALESCE(raw->>'root', '0x') = '0x'
-)::boolean AS successful;
+-- Return only system logs from the exact transaction inclusion.
+SELECT COALESCE(entry.value->>'logIndex', '')::text AS log_index,
+       entry.value::jsonb AS raw
+FROM receipts AS r
+CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(r.raw->'logs') = 'array' THEN r.raw->'logs' END
+) AS entry(value)
+WHERE r.chain_id = sqlc.arg(chain_id)::numeric
+  AND r.block_number = sqlc.arg(block_number)::numeric
+  AND r.block_hash = sqlc.arg(block_hash)::bytea
+  AND r.tx_hash = sqlc.arg(tx_hash)::bytea
+  AND r.tx_index = sqlc.arg(tx_index)::bigint
+  AND r.raw->>'status' = '0x1'
+  AND COALESCE(r.raw->>'root', '0x') = '0x'
+  AND lower(entry.value->>'address') = '0x' || encode(sqlc.arg(emitter)::bytea, 'hex');
 
 -- name: CatalogTransactionLogs :many
-SELECT log.log_index, log.raw, decoding.status, decoding.signature,
+SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
        decoding.source, decoding.confidence, decoding.arguments,
        decoding.candidates, decoding.warning,
        decoding.target_address, decoding.target_code_hash,

@@ -139,9 +139,10 @@ type Querier interface {
 	CatalogHolderTokenSnapshot(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, blockNumber pgtype.Numeric) (CatalogHolderTokenSnapshotRow, error)
 	CatalogLatestStage(ctx context.Context, arg CatalogLatestStageParams) (pgtype.Text, error)
 	CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNftBalanceCandidatesParams) ([]CatalogNftBalanceCandidatesRow, error)
-	CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype.Numeric, chainID pgtype.Numeric, toBlock pgtype.Numeric) (CatalogStatsReadSnapshotRow, error)
 	// A nonempty pre-Byzantium root would replace status in the receipt trie.
-	CatalogSuccessfulProtocolReceipt(ctx context.Context, arg CatalogSuccessfulProtocolReceiptParams) (bool, error)
+	// Return only system logs from the exact transaction inclusion.
+	CatalogProtocolReceiptLogs(ctx context.Context, arg CatalogProtocolReceiptLogsParams) ([]CatalogProtocolReceiptLogsRow, error)
+	CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype.Numeric, chainID pgtype.Numeric, toBlock pgtype.Numeric) (CatalogStatsReadSnapshotRow, error)
 	CatalogTokenContract(ctx context.Context, chainID pgtype.Numeric, address []byte, maxObservedBlockNumber pgtype.Numeric) (CatalogTokenContractRow, error)
 	CatalogTokenContracts(ctx context.Context, arg CatalogTokenContractsParams) ([]CatalogTokenContractsRow, error)
 	CatalogTokenEvents(ctx context.Context, arg CatalogTokenEventsParams) ([]CatalogTokenEventsRow, error)

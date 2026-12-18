@@ -96,7 +96,7 @@ export function TransactionLogCard({
           </div>
 
           {log.decoding.arguments.length > 0 && (
-            <TransactionLogArgumentsTable arguments={log.decoding.arguments} />
+            <TransactionLogArgumentsTable decoding={log.decoding} />
           )}
 
           {log.decoding.warning && (
@@ -126,13 +126,16 @@ export function TransactionLogCard({
   );
 }
 
-function TransactionLogArgumentsTable({
-  arguments: values,
-}: {
-  arguments: TransactionLog["decoding"]["arguments"];
-}) {
+function TransactionLogArgumentsTable({ decoding }: { decoding: TransactionLog["decoding"] }) {
   const { t } = useTranslation();
-  const rows = values.flatMap((argument, index) => flattenLogArgument(argument, index));
+  const rows = decoding.arguments.flatMap((argument, index) =>
+    flattenLogArgument(
+      decoding.protocol === "eip7708" && argument.name === "value"
+        ? { ...argument, name: "value (wei)" }
+        : argument,
+      index,
+    ),
+  );
 
   return (
     <div className="transaction-log-arguments-scroll" tabIndex={0}>

@@ -123,7 +123,7 @@ FROM selected s
 ORDER BY s.block_number DESC,s.tx_index DESC,s.log_index DESC;
 
 -- name: AddressLogDetail :one
-SELECT log.log_index, log.raw, decoding.status, decoding.signature,
+SELECT log.log_index, log.raw, log.address AS emitter, decoding.status, decoding.signature,
        decoding.source, decoding.confidence, decoding.arguments,
        decoding.candidates, decoding.warning,
        decoding.target_address, decoding.target_code_hash,
