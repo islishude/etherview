@@ -8,7 +8,7 @@ import (
 const (
 	derivedJournalSchema   = "etherview.derived-canonicality"
 	derivedJournalVersion  = 1
-	derivedJournalSequence = int64(1)
+	derivedJournalSequence = 1
 )
 
 // derivedJournalPayload is deliberately a small, controlled description of

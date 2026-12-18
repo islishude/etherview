@@ -151,10 +151,10 @@ func (dispatcher *TopupDispatcher) Serve(
 	success TopupSuccessWriter,
 	writeError UsageErrorWriter,
 ) {
+	if writeError == nil {
+		writeError = writeUsageError
+	}
 	if dispatcher != nil && dispatcher.routes != nil {
-		if writeError == nil {
-			writeError = writeUsageError
-		}
 		route := dispatcher.routes[intent.PaymentOption.ID]
 		if route == nil || route.network != intent.Network {
 			writeError(writer, http.StatusServiceUnavailable, "topup_payment_unavailable", "payment option is unavailable")
@@ -169,9 +169,6 @@ func (dispatcher *TopupDispatcher) Serve(
 			dispatcher.observer.ObserveBillingTopup(observedMethod, outcome)
 		}
 	}()
-	if writeError == nil {
-		writeError = writeUsageError
-	}
 	if dispatcher == nil || request == nil || request.Method != http.MethodPost ||
 		(intent.State != TopupIntentOpen && intent.State != TopupIntentProcessing) || intent.ExpiresAt.Before(dispatcher.now()) ||
 		intent.Payer == (common.Address{}) || success == nil {
@@ -242,7 +239,7 @@ func (dispatcher *TopupDispatcher) Serve(
 	paymentID, owner := reservation.Payment.ID, reservation.Owner
 	verified, verifyErr := dispatcher.facilitator.VerifyPayment(request.Context(), payment, requirement)
 	reconciliationOnly := x402wire.IsFailure(verifyErr, x402wire.FailureReconciliationRequired)
-	if (!reconciliationOnly && (verifyErr != nil || verified == nil || !verified.IsValid)) || verified == nil || !strings.EqualFold(verified.Payer, intent.Payer.Hex()) {
+	if verified == nil || (!reconciliationOnly && (verifyErr != nil || !verified.IsValid)) || !strings.EqualFold(verified.Payer, intent.Payer.Hex()) {
 		if x402wire.IsFailure(verifyErr, x402wire.FailureRejected) {
 			code := boundaryCode(verifyErr)
 			if err := dispatcher.accounts.FailTopupPayment(request.Context(), paymentID, owner, intent.ID, code, dispatcher.now().UTC()); err != nil {

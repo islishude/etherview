@@ -84,9 +84,6 @@ func resolveDiamondABIRoute(
 			if err != nil {
 				return err
 			}
-			if ProxyStage.Version > 2147483647 {
-				return errors.New("invalid stored query value")
-			}
 			queryRow, err := dbgen.New(tx).EnrichInlineResolveDiamondABIRouteStatement2(ctx, dbgen.EnrichInlineResolveDiamondABIRouteStatement2Params{ChainID: queryValue0, BlockHash: job.BlockHash[:], DiamondAddress: observation.target[:], TransactionIndex: int64(queryValue1), StageVersion: int32(ProxyStage.Version)})
 			if err != nil {
 				return err
@@ -165,9 +162,6 @@ func resolveDiamondABIRoute(
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
-		}
-		if ProxyStage.Version > 2147483647 {
-			return errors.New("invalid stored query value")
 		}
 		queryRow, err := dbgen.New(tx).EnrichInlineResolveDiamondABIRouteStatement4(ctx, dbgen.EnrichInlineResolveDiamondABIRouteStatement4Params{ChainID: queryValue0, BlockHash: job.BlockHash[:], DiamondAddress: observation.target[:], StageVersion: int32(ProxyStage.Version)})
 		if err != nil {
@@ -320,9 +314,6 @@ func loadDiamondAuxiliaryABIBindings(
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if ProxyStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(tx).EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1(ctx, dbgen.EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1Params{ChainID: queryValue0, DiamondAddress: target.Address[:], MaxBlockNumber: queryValue1, BlockHash: job.BlockHash[:], StageVersion: int32(ProxyStage.Version), Limit: diamondMaxAuxiliaryFacetCandidates + 1})
 	}()
 	if err != nil {

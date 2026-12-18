@@ -81,12 +81,6 @@ func loadEffectiveTransactionExecutions(
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if StateDiffStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		if TraceStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(tx).EnrichInlineLoadEffectiveTransactionExecutionsStatement1(ctx, dbgen.EnrichInlineLoadEffectiveTransactionExecutionsStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: StateDiffStage.Name, StageVersion: int32(StateDiffStage.Version), Stage2: TraceStage.Name, StageVersion2: int32(TraceStage.Version)})
 	}()
 	if err != nil {

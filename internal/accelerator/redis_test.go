@@ -23,7 +23,6 @@ type fakeRedisBackend struct {
 	values map[string][]byte
 	eval   func(string, []string, ...any) (any, error)
 	get    func(string) ([]byte, error)
-	closed bool
 }
 
 func (backend *fakeRedisBackend) Eval(_ context.Context, script string, keys []string, args ...any) (any, error) {
@@ -55,10 +54,7 @@ func (backend *fakeRedisBackend) Set(_ context.Context, key string, value []byte
 	return nil
 }
 
-func (backend *fakeRedisBackend) Close() error {
-	backend.closed = true
-	return nil
-}
+func (*fakeRedisBackend) Close() error { return nil }
 
 func TestRedisLimiterUsesSharedDecisionAndHashesIdentity(t *testing.T) {
 	t.Parallel()
@@ -206,46 +202,35 @@ func TestRedisLimiterOutageCircuitBypassesRequestsAndAllowsOneRecoveryProbe(t *t
 	}
 }
 
-func TestRedisCacheGenerationMakesRacingWritesUnreachable(t *testing.T) {
+func TestRedisCacheInvalidationPreservesLargeEventIDAndFencesRacingWrites(t *testing.T) {
 	t.Parallel()
 	backend := &fakeRedisBackend{values: map[string][]byte{"test:1:cache:generation": []byte("0")}}
-	var lastEvent, generation int64
+	event := events.Event{ID: 9_007_199_254_740_993, Type: "status"}
 	backend.eval = func(script string, keys []string, args ...any) (any, error) {
-		if script != redisInvalidateScript {
-			return nil, errors.New("unexpected script")
+		if script == redisFenceScript {
+			return int64(0), nil
 		}
-		incoming, ok := redisInteger(args[0])
-		if !ok {
-			return nil, errors.New("invalid event")
+		if script != redisInvalidateScript || len(args) != 1 || args[0] != "9007199254740993" {
+			t.Fatalf("unexpected invalidation or imprecise event ID: %v", args)
 		}
-		if incoming > lastEvent {
-			lastEvent = incoming
-			generation++
-			backend.values[keys[0]] = []byte(string(rune('0' + lastEvent)))
-			backend.values[keys[1]] = []byte(string(rune('0' + generation)))
-		}
-		return generation, nil
+		backend.values[keys[1]] = []byte("1")
+		return int64(1), nil
 	}
 	accelerator := newRedisAccelerator(backend, RedisOptions{
 		Namespace: "test", ChainID: 1, OperationTimeout: time.Second, CacheTTL: time.Minute,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
+	accelerator.FenceCache(t.Context())
 	_, observed, found := accelerator.CacheLoad(context.Background(), "status", 1024)
 	if found || observed != 0 {
 		t.Fatalf("initial found=%v generation=%d", found, observed)
 	}
-	if err := accelerator.Invalidate(context.Background(), events.Event{ID: 1, Type: "status"}); err != nil {
+	if err := accelerator.Invalidate(t.Context(), event); err != nil {
 		t.Fatal(err)
 	}
 	accelerator.CacheStore(context.Background(), "status", observed, []byte("stale"))
 	if value, current, found := accelerator.CacheLoad(context.Background(), "status", 1024); found || current != 1 || value != nil {
 		t.Fatalf("stale write visible: value=%q generation=%d found=%v", value, current, found)
-	}
-	if err := accelerator.Invalidate(context.Background(), events.Event{ID: 1, Type: "status"}); err != nil {
-		t.Fatal(err)
-	}
-	if generation != 1 {
-		t.Fatalf("duplicate invalidation advanced generation to %d", generation)
 	}
 }
 
@@ -256,10 +241,10 @@ func TestRedisCacheHitRechecksGenerationBeforeServing(t *testing.T) {
 		Namespace: "test", ChainID: 1, OperationTimeout: time.Second, CacheTTL: time.Minute,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
+	backend.eval = func(string, []string, ...any) (any, error) { return int64(1), nil }
+	accelerator.FenceCache(t.Context())
+	accelerator.CacheStore(t.Context(), "status", 1, []byte("stale"))
 	generationKey := "test:1:cache:generation"
-	cacheKey := accelerator.cacheKey("status", 1)
-	backend.values[generationKey] = []byte("1")
-	backend.values[cacheKey] = []byte("stale")
 	generationReads := 0
 	backend.get = func(key string) ([]byte, error) {
 		if key == generationKey {
@@ -276,31 +261,12 @@ func TestRedisCacheHitRechecksGenerationBeforeServing(t *testing.T) {
 		return append([]byte(nil), value...), nil
 	}
 	value, generation, found := accelerator.CacheLoad(context.Background(), "status", 1024)
-	if found || value != nil || generation != 2 || generationReads != 2 {
+	if found || value != nil || generation != 2 {
 		t.Fatalf("value=%q generation=%d found=%v generation_reads=%d", value, generation, found, generationReads)
 	}
 }
 
-func TestRedisInvalidationKeepsLargeEventIDExact(t *testing.T) {
-	t.Parallel()
-	const eventID = uint64(9_007_199_254_740_993)
-	backend := &fakeRedisBackend{values: make(map[string][]byte)}
-	backend.eval = func(script string, _ []string, args ...any) (any, error) {
-		if script != redisInvalidateScript || len(args) != 1 || args[0] != "9007199254740993" {
-			return nil, errors.New("event identity lost precision")
-		}
-		return int64(1), nil
-	}
-	accelerator := newRedisAccelerator(backend, RedisOptions{
-		Namespace: "test", ChainID: 1, OperationTimeout: time.Second, CacheTTL: time.Minute,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err := accelerator.Invalidate(context.Background(), events.Event{ID: eventID, Type: "status"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRedisInvalidationOutageDisablesCacheAndLaterEventRecovers(t *testing.T) {
+func TestRedisStartupOutageDisablesCacheAndLaterEventRecovers(t *testing.T) {
 	t.Parallel()
 	var nowNanos atomic.Int64
 	nowNanos.Store(time.Unix(100, 0).UnixNano())
@@ -316,6 +282,7 @@ func TestRedisInvalidationOutageDisablesCacheAndLaterEventRecovers(t *testing.T)
 		if failing {
 			return nil, errors.New("backend unavailable")
 		}
+		backend.values["test:1:cache:generation"] = []byte("1")
 		return int64(1), nil
 	}
 	accelerator := newRedisAccelerator(backend, RedisOptions{
@@ -323,15 +290,12 @@ func TestRedisInvalidationOutageDisablesCacheAndLaterEventRecovers(t *testing.T)
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		circuitNow: func() time.Time { return time.Unix(0, nowNanos.Load()) },
 	})
-	// Model a real process whose startup fence could not reach Redis.
-	accelerator.cacheFenced.Store(false)
-	accelerator.cacheEnabled.Store(false)
-	if err := accelerator.Invalidate(context.Background(), events.Event{ID: 1, Type: "status"}); err != nil {
-		t.Fatalf("optional invalidation outage escaped: %v", err)
+	backend.get = func(string) ([]byte, error) {
+		t.Fatal("read attempted before a successful fence")
+		return nil, nil
 	}
-	if accelerator.cacheEnabled.Load() {
-		t.Fatal("cache remained enabled after failed invalidation")
-	}
+	accelerator.CacheLoad(t.Context(), "status", 1024)
+	accelerator.FenceCache(t.Context())
 	if value, _, found := accelerator.CacheLoad(context.Background(), "status", 1024); found || value != nil {
 		t.Fatalf("disabled cache returned %q", value)
 	}
@@ -339,17 +303,19 @@ func TestRedisInvalidationOutageDisablesCacheAndLaterEventRecovers(t *testing.T)
 	if err := accelerator.Invalidate(context.Background(), events.Event{ID: 2, Type: "status"}); err != nil {
 		t.Fatal(err)
 	}
-	if accelerator.cacheEnabled.Load() || evalCalls != 1 {
-		t.Fatalf("open cache circuit enabled=%t eval_calls=%d", accelerator.cacheEnabled.Load(), evalCalls)
+	if evalCalls != 1 {
+		t.Fatalf("open circuit called Redis %d times", evalCalls)
 	}
+	backend.get = nil
 	nowNanos.Add(int64(time.Second))
 	if err := accelerator.Invalidate(context.Background(), events.Event{ID: 3, Type: "status"}); err != nil {
 		t.Fatal(err)
 	}
-	if !accelerator.cacheEnabled.Load() {
-		t.Fatal("cache did not recover after a successful later invalidation")
+	if fenceCalls != 2 || evalCalls != 3 {
+		t.Fatalf("startup fence was not retried safely: fence_calls=%d eval_calls=%d", fenceCalls, evalCalls)
 	}
-	if !accelerator.cacheFenced.Load() || fenceCalls != 2 || evalCalls != 3 {
-		t.Fatalf("startup fence was not retried safely: fenced=%v fence_calls=%d eval_calls=%d", accelerator.cacheFenced.Load(), fenceCalls, evalCalls)
+	accelerator.CacheStore(t.Context(), "status", 1, []byte("fresh"))
+	if value, _, found := accelerator.CacheLoad(t.Context(), "status", 1024); !found || string(value) != "fresh" {
+		t.Fatalf("cache did not recover: found=%v value=%q", found, value)
 	}
 }

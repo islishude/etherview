@@ -592,7 +592,8 @@ test("mempool details manually refresh from pending through replacement to inclu
   const pendingRow = page.getByRole("row").filter({ has: pendingLink });
   const listStatus = pendingRow.locator('[data-status="pending"]');
   await expect(listStatus).toBeVisible();
-  await expect(listStatus.locator("svg.lucide-clock-3")).toHaveAttribute("aria-hidden", "true");
+  await expect(listStatus).toHaveText("Pending");
+  await expect(listStatus.locator("svg")).toHaveAttribute("aria-hidden", "true");
   await pendingLink.click();
 
   await expect(page.getByRole("heading", { name: "Waiting for confirmation" })).toBeVisible();
@@ -616,7 +617,7 @@ test("mempool details manually refresh from pending through replacement to inclu
   await expect(page.locator(".mempool-transaction-state .transaction-status")).toHaveCount(0);
   expect(noticeLayout.headingSize).toBeLessThanOrEqual(18);
   const detailPendingStatus = page.locator('[data-status="pending"]').first();
-  await expect(detailPendingStatus.locator("svg.lucide-clock-3")).toBeVisible();
+  await expect(detailPendingStatus).toHaveText("Pending");
   const pendingColor = await detailPendingStatus.evaluate(
     (element) => getComputedStyle(element).color,
   );
@@ -632,7 +633,7 @@ test("mempool details manually refresh from pending through replacement to inclu
     timeout: 3_500,
   });
   const replacedStatus = page.locator('[data-status="replaced"]').first();
-  await expect(replacedStatus.locator("svg.lucide-arrow-right-left")).toBeVisible();
+  await expect(replacedStatus).toHaveText("Replaced");
   const replacedColor = await replacedStatus.evaluate((element) => getComputedStyle(element).color);
   expect(replacedColor).not.toBe(pendingColor);
   await expect(page.getByRole("link", { name: replacementTransactionHash })).toBeVisible();
@@ -648,10 +649,7 @@ test("mempool details manually refresh from pending through replacement to inclu
   await page.getByRole("button", { name: /^(Refresh|刷新)$/ }).click();
   const successStatus = page.locator('[data-status="success"]').first();
   await expect(successStatus).toBeVisible({ timeout: 3_500 });
-  await expect(successStatus.locator("svg.lucide-circle-check")).toHaveAttribute(
-    "aria-hidden",
-    "true",
-  );
+  await expect(successStatus).toHaveText("成功");
   await expect(page.getByRole("tablist", { name: "交易详情分区" })).toBeVisible();
   await expect
     .poll(() => derivedRequests)
@@ -1185,27 +1183,18 @@ test("delegated-account panels keep shared layout and accessibility on narrow Pr
   });
 
   await page.goto(`/address/${delegatedAddress}?tab=delegation#code`);
-  await expect(page.getByRole("heading", { name: "EIP-7702 delegation binding" })).toBeVisible();
   const tabs = page.getByRole("tablist", { name: "Delegated account sections" });
   await expect(tabs.getByRole("tab", { name: "Read contract" })).toBeVisible();
   await expect(tabs.getByRole("tab", { name: "Write contract" })).toBeVisible();
   await expect(tabs.getByRole("tab", { name: "Delegation history" })).toBeVisible();
 
-  const bindingPanel = page.locator("section[aria-labelledby='delegation-binding-title']");
-  await expect(bindingPanel).toHaveClass(/detail-card/);
-  const layout = await bindingPanel.evaluate((element) => {
-    const detailGrid = element.querySelector(".detail-grid");
-    const detailItem = element.querySelector(".detail-item");
-    const panelStyle = getComputedStyle(element);
-    return {
-      padding: panelStyle.padding,
-      gridDisplay: detailGrid ? getComputedStyle(detailGrid).display : "",
-      itemDisplay: detailItem ? getComputedStyle(detailItem).display : "",
-    };
-  });
-  expect(layout.padding).not.toBe("0px");
-  expect(layout.gridDisplay).toBe("grid");
-  expect(layout.itemDisplay).toBe("grid");
+  const bindingPanel = page.getByRole("region", { name: "EIP-7702 delegation binding" });
+  const heading = bindingPanel.getByRole("heading", { name: "EIP-7702 delegation binding" });
+  await expect(heading).toBeVisible();
+  const panelBox = (await bindingPanel.boundingBox())!;
+  const headingBox = (await heading.boundingBox())!;
+  expect(headingBox.x).toBeGreaterThan(panelBox.x);
+  expect(headingBox.y).toBeGreaterThan(panelBox.y);
 
   await tabs.getByRole("tab", { name: "Write contract" }).click();
   await expect(

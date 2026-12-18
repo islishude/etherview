@@ -14,6 +14,7 @@ import (
 	pgconn "github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/config"
 	"github.com/islishude/etherview/internal/enrich"
 	genesisstate "github.com/islishude/etherview/internal/genesis"
@@ -262,6 +263,17 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 	if len(secondPage) != 1 || secondPage[0].Type != "contract" ||
 		secondPage[0].Nonce != "3" || next != "" {
 		t.Fatalf("second genesis account page = %+v cursor=%q", secondPage, next)
+	}
+	for _, account := range []gen.GenesisAccount{firstPage[0], secondPage[0]} {
+		kind := gen.Funding
+		if account.Type == "contract" {
+			kind = gen.ContractCreation
+		}
+		origin, err := reader.AddressOrigin(ctx, string(account.Address), gen.AddressSummaryType(account.Type), 0, common.HexToHash(integrationGenesisBlockHash))
+		if err != nil || origin.State != gen.AddressOriginStateGenesis || origin.Kind != kind ||
+			origin.SourceAddress != nil || origin.TransactionHash != nil {
+			t.Fatalf("genesis origin for %s = %+v, err=%v", account.Address, origin, err)
+		}
 	}
 	if _, err := db.Exec(ctx, `
 		UPDATE genesis_account_observations

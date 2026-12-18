@@ -250,9 +250,6 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if StateDiffStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(processor.db).EnrichLegacyTraceExecutionResolutions(ctx, dbgen.EnrichLegacyTraceExecutionResolutionsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: StateDiffStage.Name, StageVersion: int32(StateDiffStage.Version)})
 	}()
 	if err != nil {

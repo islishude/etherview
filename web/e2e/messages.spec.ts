@@ -108,7 +108,6 @@ for (const appearance of appearanceCases.filter(({ width }) => width !== 768)) {
     await button.click();
     const success = page.locator(".message-success");
     await expect(success).toContainText(zh ? "已关注地址。" : "Address watched.");
-    await expect(button.locator(".lucide-bell-ring")).toBeVisible();
     await success.hover();
     const bounds = (await success.boundingBox())!;
     expect(Math.abs(bounds.x + bounds.width / 2 - appearance.width / 2)).toBeLessThan(2);
@@ -126,7 +125,7 @@ for (const appearance of appearanceCases.filter(({ width }) => width !== 768)) {
     await button.click();
     const failure = page.locator(".message-error");
     await expect(failure.getByRole("alert")).toBeVisible();
-    await expect(button.locator(".lucide-bell-ring")).toBeVisible();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
     await failure.hover();
     await page.screenshot({ path: info.outputPath("message-error.png") });
     expect(

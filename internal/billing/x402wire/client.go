@@ -166,9 +166,6 @@ func NewClient(options ClientOptions) (*Client, error) {
 // OriginDigest is the non-secret SHA-256 identity of the fixed facilitator
 // origin, suitable for persistent request binding.
 func (c *Client) OriginDigest() [sha256.Size]byte {
-	if c == nil {
-		return [sha256.Size]byte{}
-	}
 	return c.originDigest
 }
 
@@ -356,9 +353,6 @@ func (c *Client) do(
 	path string,
 	body []byte,
 ) (int, []byte, error) {
-	if c == nil || c.httpClient == nil || ctx == nil {
-		return 0, nil, transportFailure(phase, CodeFacilitatorUnavailable)
-	}
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)

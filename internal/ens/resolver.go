@@ -452,9 +452,6 @@ func (gateway *HTTPGateway) Request(
 	sender common.Address,
 	callData []byte,
 ) ([]byte, error) {
-	if gateway == nil || gateway.client == nil {
-		return nil, errors.New("ENS gateway is unavailable")
-	}
 	if _, ok := gateway.allowed[rawURL]; !ok || sender == (common.Address{}) || len(callData) == 0 {
 		return nil, errors.New("ENS gateway request is invalid")
 	}

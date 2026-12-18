@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -72,7 +72,7 @@ describe("pending transaction route", () => {
       "href",
       `/tx/${firstHash}?tab=overview`,
     );
-    expect(document.querySelector('[data-status="pending"]')).toBeVisible();
+    expect(within(screen.getByRole("table")).getByText("Pending")).toBeVisible();
     expect(document.querySelector('time[datetime="2026-07-20T10:00:00Z"]')).not.toBeNull();
     expect(document.querySelector('time[datetime="2026-07-20T10:02:00Z"]')).not.toBeNull();
 

@@ -124,28 +124,17 @@ func (s *PostgresStore) RecordStatus(ctx context.Context, status SyncStatus) (Ev
 		return Event{}, fmt.Errorf("begin sync status update: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	if err := dbgen.New(tx).EventsWriteRecordStatusStatement1(ctx, new(s.chainID)); err != nil {
+	queries := dbgen.New(tx)
+	if err := queries.EventsWriteRecordStatusStatement1(ctx, new(s.chainID)); err != nil {
 		return Event{}, fmt.Errorf("lock sync status writer election: %w", err)
 	}
-	var reporter string
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(s.chainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if nullableNumber(status.Latest, status.LatestKnown) != nil {
-			if err := queryValue1.Scan(*nullableNumber(status.Latest, status.LatestKnown)); err != nil {
-				return err
-			}
-		}
-		queryRow, err := dbgen.New(tx).EventsWriteRecordStatusStatement2(ctx, dbgen.EventsWriteRecordStatusStatement2Params{ChainID: queryValue0, ReporterID: status.ReporterID, ObservedLatestNumber: queryValue1, ObservedLatestKnown: status.LatestKnown, SafetyHalt: status.SafetyHalt, LastError: status.ErrorCode, LeaseMilliseconds: status.ReporterLease.Milliseconds()})
-		if err != nil {
-			return err
-		}
-		reporter = queryRow
-		return nil
-	}()
+	latest := nullableNumber(status.Latest, status.LatestKnown)
+	reporter, err := queries.EventsWriteRecordStatusStatement2(ctx, dbgen.EventsWriteRecordStatusStatement2Params{
+		ChainID: s.chainNumeric, ReporterID: status.ReporterID,
+		ObservedLatestNumber: latest, ObservedLatestKnown: status.LatestKnown,
+		SafetyHalt: status.SafetyHalt, LastError: status.ErrorCode,
+		LeaseMilliseconds: status.ReporterLease.Milliseconds(),
+	})
 	if err == pgx.ErrNoRows {
 		return Event{}, nil
 	}
@@ -155,75 +144,32 @@ func (s *PostgresStore) RecordStatus(ctx context.Context, status SyncStatus) (Ev
 	if reporter != status.ReporterID {
 		return Event{}, errors.New("sync status writer lease returned an unexpected reporter")
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(s.chainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if nullableNumber(status.Latest, status.LatestKnown) != nil {
-			if err := queryValue1.Scan(*nullableNumber(status.Latest, status.LatestKnown)); err != nil {
-				return err
-			}
-		}
-		var queryValue2 pgtype.Numeric
-		if nullableNumber(status.Indexed, status.IndexedKnown) != nil {
-			if err := queryValue2.Scan(*nullableNumber(status.Indexed, status.IndexedKnown)); err != nil {
-				return err
-			}
-		}
-		var queryValue3 pgtype.Numeric
-		if nullableNumber(status.HighestCovered, status.HighestCoveredKnown) != nil {
-			if err := queryValue3.Scan(*nullableNumber(status.HighestCovered, status.HighestCoveredKnown)); err != nil {
-				return err
-			}
-		}
-		return dbgen.New(tx).EventsWriteRecordStatusStatement3(ctx, dbgen.EventsWriteRecordStatusStatement3Params{ChainID: queryValue0, LatestNumber: queryValue1, IndexedNumber: queryValue2, HighestCoveredNumber: queryValue3, BackfillComplete: status.BackfillComplete, Ready: status.Ready, LastPollAt: pgtype.Timestamptz{Time: status.PolledAt, Valid: true}, LastErrorCode: status.ErrorCode})
-	}(); err != nil {
+	if err := queries.EventsWriteRecordStatusStatement3(ctx, dbgen.EventsWriteRecordStatusStatement3Params{
+		ChainID: s.chainNumeric, LatestNumber: latest,
+		IndexedNumber:        nullableNumber(status.Indexed, status.IndexedKnown),
+		HighestCoveredNumber: nullableNumber(status.HighestCovered, status.HighestCoveredKnown),
+		BackfillComplete:     status.BackfillComplete, Ready: status.Ready,
+		LastPollAt: pgtype.Timestamptz{Time: status.PolledAt, Valid: true}, LastErrorCode: status.ErrorCode,
+	}); err != nil {
 		return Event{}, fmt.Errorf("upsert sync runtime status: %w", err)
 	}
-	var id int64
-	var createdAt time.Time
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(s.chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).EventsWriteRecordStatusStatement4(ctx, queryValue0, encoded)
-		if err != nil {
-			return err
-		}
-		id = queryRow.ID
-		if !queryRow.CreatedAt.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.CreatedAt.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		createdAt = queryRow.CreatedAt.Time
-		return nil
-	}(); err != nil {
+	event, err := queries.EventsWriteRecordStatusStatement4(ctx, s.chainNumeric, encoded)
+	if err != nil {
 		return Event{}, fmt.Errorf("insert sync status event: %w", err)
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(s.chainID); err != nil {
-			return err
-		}
-		if s.replayLimit-1 < -2147483648 || s.replayLimit-1 > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).EventsWriteRecordStatusStatement5(ctx, queryValue0, int32(s.replayLimit-1))
-	}(); err != nil {
+	if !event.CreatedAt.Valid || event.CreatedAt.InfinityModifier != pgtype.Finite {
+		return Event{}, errors.New("insert sync status event: invalid stored query value")
+	}
+	if err := queries.EventsWriteRecordStatusStatement5(ctx, s.chainNumeric, int32(s.replayLimit-1)); err != nil {
 		return Event{}, fmt.Errorf("prune runtime event replay window: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Event{}, fmt.Errorf("commit sync status update: %w", err)
 	}
-	if id <= 0 {
+	if event.ID <= 0 {
 		return Event{}, errors.New("runtime event returned an invalid ID")
 	}
-	return Event{ID: uint64(id), Type: "status", Time: createdAt.UTC(), Data: encoded}, nil
+	return Event{ID: uint64(event.ID), Type: "status", Time: event.CreatedAt.Time.UTC(), Data: encoded}, nil
 }
 
 func (s *PostgresStore) Status(ctx context.Context) (SyncStatus, bool, error) {
@@ -389,11 +335,11 @@ func validateSyncStatus(status SyncStatus) error {
 	return nil
 }
 
-func nullableNumber(value uint64, known bool) *string {
+func nullableNumber(value uint64, known bool) pgtype.Numeric {
 	if !known {
-		return nil
+		return pgtype.Numeric{}
 	}
-	return new(strconv.FormatUint(value, 10))
+	return dbaccess.NumericFromUint64(value)
 }
 
 func nullableDecimal(value uint64, known bool) *string {

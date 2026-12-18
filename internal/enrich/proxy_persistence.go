@@ -274,12 +274,6 @@ func loadProxyCoverageDetails(
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return nil, err
 		}
-		if TraceStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		if StateDiffStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(tx).EnrichInlineLoadProxyCoverageDetailsStatement1(ctx, dbgen.EnrichInlineLoadProxyCoverageDetailsStatement1Params{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: TraceStage.Name, StageVersion: int32(TraceStage.Version), Stage2: StateDiffStage.Name, StageVersion2: int32(StateDiffStage.Version)})
 	}()
 	if err != nil {

@@ -143,16 +143,12 @@ func NewRedisAccelerator(rawURL string, options RedisOptions) (*RedisAccelerator
 	parsed.DialTimeout = options.OperationTimeout
 	parsed.ReadTimeout = options.OperationTimeout
 	parsed.WriteTimeout = options.OperationTimeout
-	accelerator := newRedisAccelerator(goRedisBackend{client: redis.NewClient(parsed)}, options)
-	// A new process must first advance the cache generation. Otherwise stale
-	// entries written before an outage could become visible after restart.
-	accelerator.cacheEnabled.Store(false)
-	accelerator.cacheFenced.Store(false)
-	return accelerator, nil
+	return newRedisAccelerator(goRedisBackend{client: redis.NewClient(parsed)}, options), nil
 }
 
 func newRedisAccelerator(backend redisBackend, options RedisOptions) *RedisAccelerator {
-	accelerator := &RedisAccelerator{
+	// Start with reads disabled until the process advances the generation.
+	return &RedisAccelerator{
 		backend:          backend,
 		prefix:           fmt.Sprintf("%s:%d", options.Namespace, options.ChainID),
 		operationTimeout: options.OperationTimeout,
@@ -161,15 +157,9 @@ func newRedisAccelerator(backend redisBackend, options RedisOptions) *RedisAccel
 		rateCircuit:      newRedisRateCircuit(options.OperationTimeout, options.circuitNow),
 		cacheCircuit:     newRedisRateCircuit(options.OperationTimeout, options.circuitNow),
 	}
-	accelerator.cacheEnabled.Store(true)
-	accelerator.cacheFenced.Store(true)
-	return accelerator
 }
 
 func (accelerator *RedisAccelerator) Close() error {
-	if accelerator == nil || accelerator.backend == nil {
-		return nil
-	}
 	return accelerator.backend.Close()
 }
 
@@ -184,10 +174,7 @@ func (accelerator *RedisAccelerator) Limiter(fallback auth.Limiter) auth.Limiter
 // swallowed after disabling reads; a later durable event invalidation retries
 // the fence and re-enables the cache safely.
 func (accelerator *RedisAccelerator) FenceCache(ctx context.Context) {
-	if accelerator == nil || accelerator.backend == nil {
-		return
-	}
-	if accelerator.cacheCircuit != nil && !accelerator.cacheCircuit.Allow() {
+	if !accelerator.cacheCircuit.Allow() {
 		accelerator.cacheEnabled.Store(false)
 		return
 	}
@@ -200,9 +187,7 @@ func (accelerator *RedisAccelerator) FenceCache(ctx context.Context) {
 	}
 	accelerator.cacheFenced.Store(true)
 	accelerator.cacheEnabled.Store(true)
-	if accelerator.cacheCircuit != nil {
-		accelerator.cacheCircuit.Succeed()
-	}
+	accelerator.cacheCircuit.Succeed()
 }
 
 type redisLimiter struct {
@@ -211,14 +196,11 @@ type redisLimiter struct {
 }
 
 func (limiter *redisLimiter) Allow(ctx context.Context, key string, limit auth.Limit) (bool, time.Duration) {
-	if limiter == nil || limiter.fallback == nil {
-		return false, time.Second
-	}
-	if limiter.accelerator == nil || limiter.accelerator.backend == nil || limit.Rate <= 0 || limit.Burst <= 0 {
+	if limit.Rate <= 0 || limit.Burst <= 0 {
 		return limiter.fallback.Allow(ctx, key, limit)
 	}
 	accelerator := limiter.accelerator
-	if accelerator.rateCircuit != nil && !accelerator.rateCircuit.Allow() {
+	if !accelerator.rateCircuit.Allow() {
 		return limiter.fallback.Allow(ctx, key, limit)
 	}
 	digest := sha256.Sum256([]byte(key + "\x00" + strconv.Itoa(limit.Rate) + "\x00" + strconv.Itoa(limit.Burst)))
@@ -234,19 +216,11 @@ func (limiter *redisLimiter) Allow(ctx context.Context, key string, limit auth.L
 	)
 	allowed, retry, parseErr := parseRedisLimitResult(result)
 	if err != nil || parseErr != nil {
-		if accelerator.rateCircuit != nil {
-			if ctx != nil && ctx.Err() != nil {
-				accelerator.rateCircuit.CancelProbe()
-			} else {
-				accelerator.rateCircuit.Fail()
-			}
-		}
+		accelerator.rateCircuit.Fail(ctx)
 		accelerator.logBypass(ctx, "optional Redis rate limiter unavailable; using process-local limiter", errors.Join(err, parseErr))
 		return limiter.fallback.Allow(ctx, key, limit)
 	}
-	if accelerator.rateCircuit != nil {
-		accelerator.rateCircuit.Succeed()
-	}
+	accelerator.rateCircuit.Succeed()
 	return allowed, retry
 }
 
@@ -269,9 +243,6 @@ func newRedisRateCircuit(operationTimeout time.Duration, now func() time.Time) *
 }
 
 func (circuit *redisRateCircuit) Allow() bool {
-	if circuit == nil {
-		return true
-	}
 	circuit.mu.Lock()
 	defer circuit.mu.Unlock()
 	if circuit.failures == 0 {
@@ -284,12 +255,14 @@ func (circuit *redisRateCircuit) Allow() bool {
 	return true
 }
 
-func (circuit *redisRateCircuit) Fail() {
-	if circuit == nil {
-		return
-	}
+func (circuit *redisRateCircuit) Fail(ctx context.Context) {
 	circuit.mu.Lock()
 	defer circuit.mu.Unlock()
+	circuit.probing = false
+	// Caller cancellation says nothing about Redis availability.
+	if ctx.Err() != nil {
+		return
+	}
 	if circuit.failures < 63 {
 		circuit.failures++
 	}
@@ -302,25 +275,12 @@ func (circuit *redisRateCircuit) Fail() {
 		delay *= 2
 	}
 	circuit.openUntil = circuit.now().Add(min(delay, maximumRedisRateBackoff))
-	circuit.probing = false
 }
 
 func (circuit *redisRateCircuit) Succeed() {
-	if circuit == nil {
-		return
-	}
 	circuit.mu.Lock()
 	circuit.failures = 0
 	circuit.openUntil = time.Time{}
-	circuit.probing = false
-	circuit.mu.Unlock()
-}
-
-func (circuit *redisRateCircuit) CancelProbe() {
-	if circuit == nil {
-		return
-	}
-	circuit.mu.Lock()
 	circuit.probing = false
 	circuit.mu.Unlock()
 }
@@ -367,10 +327,7 @@ func redisInteger(value any) (int64, bool) {
 // On backend loss it disables cache reads before returning success, allowing
 // the event relay to advance and publish without making Redis authoritative.
 func (accelerator *RedisAccelerator) Invalidate(ctx context.Context, event events.Event) error {
-	if accelerator == nil || accelerator.backend == nil {
-		return nil
-	}
-	if accelerator.cacheCircuit != nil && !accelerator.cacheCircuit.Allow() {
+	if !accelerator.cacheCircuit.Allow() {
 		accelerator.cacheEnabled.Store(false)
 		return nil
 	}
@@ -391,9 +348,7 @@ func (accelerator *RedisAccelerator) Invalidate(ctx context.Context, event event
 		return nil
 	}
 	accelerator.cacheEnabled.Store(true)
-	if accelerator.cacheCircuit != nil {
-		accelerator.cacheCircuit.Succeed()
-	}
+	accelerator.cacheCircuit.Succeed()
 	return nil
 }
 
@@ -401,7 +356,7 @@ func (accelerator *RedisAccelerator) Invalidate(ctx context.Context, event event
 // caller reads PostgreSQL. CacheStore must reuse that generation so an
 // invalidation racing the database read makes the late write unreachable.
 func (accelerator *RedisAccelerator) CacheLoad(ctx context.Context, logicalKey string, maximumBytes int) ([]byte, int64, bool) {
-	if accelerator == nil || accelerator.backend == nil || !accelerator.cacheEnabled.Load() || maximumBytes <= 0 {
+	if !accelerator.cacheEnabled.Load() || maximumBytes <= 0 {
 		return nil, 0, false
 	}
 	operationCtx, cancel := accelerator.operationContext(ctx)
@@ -434,7 +389,7 @@ func (accelerator *RedisAccelerator) CacheLoad(ctx context.Context, logicalKey s
 }
 
 func (accelerator *RedisAccelerator) CacheStore(ctx context.Context, logicalKey string, generation int64, value []byte) {
-	if accelerator == nil || accelerator.backend == nil || !accelerator.cacheEnabled.Load() || generation < 0 {
+	if !accelerator.cacheEnabled.Load() || generation < 0 {
 		return
 	}
 	operationCtx, cancel := accelerator.operationContext(ctx)
@@ -465,9 +420,6 @@ func (accelerator *RedisAccelerator) cacheKey(logicalKey string, generation int6
 }
 
 func (accelerator *RedisAccelerator) operationContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	return context.WithTimeout(ctx, accelerator.operationTimeout)
 }
 
@@ -477,30 +429,19 @@ func (accelerator *RedisAccelerator) disableCache(ctx context.Context, err error
 
 func (accelerator *RedisAccelerator) disableCacheWithMessage(ctx context.Context, message string, err error) {
 	accelerator.cacheEnabled.Store(false)
-	if accelerator.cacheCircuit != nil {
-		if ctx != nil && ctx.Err() != nil {
-			accelerator.cacheCircuit.CancelProbe()
-		} else {
-			accelerator.cacheCircuit.Fail()
-		}
-	}
+	accelerator.cacheCircuit.Fail(ctx)
 	accelerator.logBypass(ctx, message, err)
 }
 
 func (accelerator *RedisAccelerator) logBypass(ctx context.Context, message string, err error) {
-	if accelerator.logger != nil && err != nil {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		code, operation, fallback := "redis_cache_bypass", "cache", "postgresql"
-		if strings.Contains(message, "rate limiter") {
-			code, operation, fallback = "redis_rate_limiter_fallback", "rate_limit", "process_local"
-		} else if strings.Contains(message, "invalidation") {
-			code, operation = "redis_cache_invalidation_bypass", "invalidate"
-		}
-		accelerator.logger.WarnContext(ctx, message,
-			"event", "optional_adapter_degraded", "component", "redis-accelerator",
-			"adapter", "redis", "operation", operation, "fallback", fallback,
-			"error_code", code, "error_type", fmt.Sprintf("%T", err))
+	code, operation, fallback := "redis_cache_bypass", "cache", "postgresql"
+	if strings.Contains(message, "rate limiter") {
+		code, operation, fallback = "redis_rate_limiter_fallback", "rate_limit", "process_local"
+	} else if strings.Contains(message, "invalidation") {
+		code, operation = "redis_cache_invalidation_bypass", "invalidate"
 	}
+	accelerator.logger.WarnContext(ctx, message,
+		"event", "optional_adapter_degraded", "component", "redis-accelerator",
+		"adapter", "redis", "operation", operation, "fallback", fallback,
+		"error_code", code, "error_type", fmt.Sprintf("%T", err))
 }

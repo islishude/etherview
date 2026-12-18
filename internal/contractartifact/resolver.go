@@ -76,7 +76,7 @@ func (resolver *Resolver) ResolveCurrent(
 	chainID string,
 	address []byte,
 ) (Result, bool, error) {
-	if resolver == nil || resolver.db == nil || chainID == "" || len(address) != 20 {
+	if chainID == "" || len(address) != 20 {
 		return Result{}, false, errors.New("contract artifact identity is invalid")
 	}
 	tx, err := resolver.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -123,7 +123,7 @@ func (resolver *Resolver) ResolveAtBlock(
 	blockNumber uint64,
 	blockHash []byte,
 ) (Result, bool, error) {
-	if resolver == nil || resolver.db == nil || chainID == "" || len(address) != 20 ||
+	if chainID == "" || len(address) != 20 ||
 		len(blockHash) != 32 {
 		return Result{}, false, errors.New("contract artifact block identity is invalid")
 	}

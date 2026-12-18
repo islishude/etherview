@@ -729,9 +729,6 @@ func (repository *PostgresRepository) VerifiedContract(
 	if err != nil {
 		return VerifiedContract{}, false, err
 	}
-	if repository == nil || repository.artifacts == nil {
-		return VerifiedContract{}, false, errors.New("verification artifact resolver is unavailable")
-	}
 	resolved, found, err := repository.artifacts.ResolveCurrent(
 		ctx, strconv.FormatUint(chainID, 10), address,
 	)

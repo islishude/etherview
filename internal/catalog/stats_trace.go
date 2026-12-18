@@ -105,9 +105,6 @@ func requireStageRange(ctx context.Context, tx pgx.Tx, chainID, fromBlock, toBlo
 		if err := queryValue2.Scan(toBlock); err != nil {
 			return err
 		}
-		if stage.Version() < -2147483648 || stage.Version() > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
 		queryRow, err := dbgen.New(tx).CatalogFirstIncompleteStageInRange(ctx, dbgen.CatalogFirstIncompleteStageInRangeParams{ChainID: queryValue0, FromBlock: queryValue1, ToBlock: queryValue2, Stage: string(stage), StageVersion: int32(stage.Version())})
 		if err != nil {
 			return err
@@ -485,9 +482,6 @@ func (catalog *Postgres) resolveTraceIdentity(ctx context.Context, tx pgx.Tx, ch
 		var queryValue1 pgtype.Numeric
 		if err := queryValue1.Scan(blockNumber); err != nil {
 			return err
-		}
-		if StageTrace.Version() < -2147483648 || StageTrace.Version() > 2147483647 {
-			return errors.New("invalid stored query value")
 		}
 		queryRow, err := dbgen.New(tx).CatalogTraceStagePublication(ctx, dbgen.CatalogTraceStagePublicationParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: blockHash, Stage: string(StageTrace), StageVersion: int32(StageTrace.Version())})
 		if err != nil {

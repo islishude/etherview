@@ -70,7 +70,6 @@ type PostgresReader struct {
 	namePolicy          common.Hash
 	userOperationDigest []byte
 	userOperationStart  uint64
-	userOperations      bool
 }
 
 var _ publicquery.Reader = (*PostgresReader)(nil)
@@ -110,9 +109,8 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 	}
 	if options.UserOperationRegistry != nil && len(options.UserOperationRegistry.Entries()) > 0 {
 		digest := options.UserOperationRegistry.Digest()
-		reader.userOperationDigest = append([]byte(nil), digest[:]...)
+		reader.userOperationDigest = digest[:]
 		reader.userOperationStart = options.UserOperationRegistry.StartBlock(options.StartBlock)
-		reader.userOperations = true
 	} else {
 		reader.completeness.UserOperations = gen.StageStateUnavailable
 	}
@@ -229,7 +227,7 @@ func (r *PostgresReader) status(
 		}
 		snapshot.Completeness.StateDiff = &state
 	}
-	if snapshot.Completeness.UserOperations == gen.StageStatePending && r.userOperations {
+	if snapshot.Completeness.UserOperations == gen.StageStatePending && r.userOperationDigest != nil {
 		coverage, err := dbgen.New(queryer).ERC4337CurrentSnapshot(ctx, dbaccess.NumericFromUint64(r.userOperationStart), r.chainNumeric, r.userOperationDigest)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -607,12 +605,7 @@ func (r *PostgresReader) search(
 	next, err := publicquery.EncodeCursor(searchCursor{
 		ChainID: r.chainID, SnapshotNumber: snapshot.SnapshotNumber, SnapshotHash: snapshot.SnapshotHash,
 		Generation: generation, Query: strings.ToLower(value),
-		UserOperationDigest: func() string {
-			if r.userOperations {
-				return hex.EncodeToString(r.userOperationDigest)
-			}
-			return ""
-		}(),
+		UserOperationDigest:       hex.EncodeToString(r.userOperationDigest),
 		UserOperationSnapshot:     userOperations.available,
 		UserOperationSnapshotEnd:  userOperations.end,
 		UserOperationSnapshotHash: userOperations.hash,
@@ -629,7 +622,7 @@ func (r *PostgresReader) currentSearchUserOperationSnapshot(
 	ctx context.Context,
 	tx pgx.Tx,
 ) (userOperationSearchSnapshot, error) {
-	if !r.userOperations {
+	if r.userOperationDigest == nil {
 		return userOperationSearchSnapshot{}, nil
 	}
 	snapshot, err := r.currentUserOperationSnapshot(ctx, tx)

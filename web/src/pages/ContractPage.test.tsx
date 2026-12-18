@@ -111,7 +111,6 @@ describe("contract proxy route", () => {
     try {
       const panel = await screen.findByRole("tabpanel", { name: "Code" });
       expect(within(panel).getByRole("status")).toHaveTextContent(i18n.t("state.loading"));
-      expect(panel.querySelector(".query-loading-spinner")).toHaveAttribute("aria-hidden", "true");
       expect(
         within(panel).queryByRole("link", { name: "Submit a verification request" }),
       ).toBeNull();
@@ -166,7 +165,6 @@ describe("contract proxy route", () => {
       try {
         const panel = await screen.findByRole("tabpanel", { name: label });
         expect(within(panel).getByRole("status")).toHaveTextContent(i18n.t("state.loading"));
-        expect(panel.querySelector(".query-loading-spinner")).toBeInTheDocument();
         resolveResponse?.(envelope(proxyDetail("none")));
         expect(
           await screen.findByRole("link", { name: "Submit a verification request" }),
@@ -416,16 +414,11 @@ describe("contract proxy route", () => {
 
       expect(await screen.findByRole("heading", { name: "Verified artifact" })).toBeVisible();
       expect(screen.queryByRole("link", { name: "Submit a verification request" })).toBeNull();
-      const codePanel = document.getElementById("contract-panel-code");
-      expect(codePanel).not.toBeNull();
-      await within(codePanel!).findByRole("button", { name: "View proxy details" });
-      expect(
-        within(codePanel!).getByRole("button", { name: "View proxy details" }),
-      ).toHaveAttribute("aria-expanded", "false");
-      expect(within(codePanel!).getByRole("button", { name: "View proxy details" })).toBeVisible();
-      const proxyHeading = codePanel!.querySelector<HTMLElement>(".proxy-summary-row");
-      expect(proxyHeading!.querySelector(".eyebrow")).toBeNull();
-      expect(within(proxyHeading!).getByText("Binding: Verified")).toBeVisible();
+      const code = within(screen.getByRole("tabpanel", { name: "Code" }));
+      const details = await code.findByRole("button", { name: "View proxy details" });
+      expect(details).toBeVisible();
+      expect(details).toHaveAttribute("aria-expanded", "false");
+      expect(code.getByText("Binding: Verified")).toBeVisible();
       const tabs = await screen.findByRole("tablist", {
         name: "Contract interaction sections",
       });

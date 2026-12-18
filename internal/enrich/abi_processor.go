@@ -275,9 +275,6 @@ func proxyDependencyState(ctx context.Context, tx pgx.Tx, job Job) (ResultState,
 		if err := queryValue0.Scan(job.ChainID); err != nil {
 			return err
 		}
-		if ProxyStage.Version > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
 		queryRow, err := dbgen.New(tx).EnrichInlineProxyDependencyStateStatement1(ctx, dbgen.EnrichInlineProxyDependencyStateStatement1Params{ChainID: queryValue0, BlockHash: job.BlockHash[:], Stage: ProxyStage.Name, StageVersion: int32(ProxyStage.Version)})
 		if err != nil {
 			return err
@@ -469,9 +466,6 @@ func loadABILogs(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, err
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if TraceStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(tx).EnrichInlineLoadABILogsStatement1(ctx, dbgen.EnrichInlineLoadABILogsStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: TraceStage.Name, StageVersion: int32(TraceStage.Version)})
 	}()
 	if err != nil {
@@ -562,9 +556,6 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 			return nil, err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if TraceStage.Version > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
 		return dbgen.New(tx).EnrichInlineLoadABITracesStatement1(ctx, dbgen.EnrichInlineLoadABITracesStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: TraceStage.Name, StageVersion: int32(TraceStage.Version)})
 	}()
 	if err != nil {
@@ -920,9 +911,6 @@ func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target abidecode.Identi
 			return err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(target.BlockNumber)
-		if ProxyStage.Version > 2147483647 {
-			return errors.New("invalid stored query value")
-		}
 		queryRow, err := dbgen.New(tx).EnrichInlineLoadProxyABIBindingStatement1(ctx, dbgen.EnrichInlineLoadProxyABIBindingStatement1Params{ChainID: queryValue0, ProxyAddress: target.Address[:], ProxyCodeHash: target.CodeHash[:], MaxBlockNumber: queryValue1, BlockHash: target.BlockHash[:], StageVersion: int32(ProxyStage.Version)})
 		if err != nil {
 			return err

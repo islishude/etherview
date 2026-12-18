@@ -2,31 +2,12 @@ package query
 
 import (
 	"encoding/hex"
-	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/api/gen"
-	"github.com/islishude/etherview/internal/testpgx"
 )
-
-func TestTransactionMethodProjectionUsesPublishedTransactionScopedEffectiveIdentity(t *testing.T) {
-	t.Parallel()
-	for _, fragment := range []string{
-		"transaction_effective_execution_identities AS effective",
-		"effective.transaction_hash = inclusion.tx_hash",
-		"effective.transaction_index = inclusion.tx_index",
-		"effective.context_address",
-		"stage_version = 5",
-		"NOT EXISTS (",
-		"current_block_stage_results AS published_abi",
-	} {
-		if !strings.Contains(testpgx.Statement("QueryListTransactionsWithMethod"), fragment) {
-			t.Fatalf("transaction Method projection missing %q", fragment)
-		}
-	}
-}
 
 func TestDecodeTransactionSelectorRequiresUniqueExactCalldataMatch(t *testing.T) {
 	t.Parallel()

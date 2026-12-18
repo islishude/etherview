@@ -170,9 +170,6 @@ func (provider boundedAWSCredentials) Retrieve(ctx context.Context) (awssdk.Cred
 }
 
 func (store *S3BlobStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
-	if store == nil || store.client == nil {
-		return nil, false, errors.New("S3-compatible blob store is nil")
-	}
 	objectName, err := store.objectName(key)
 	if err != nil {
 		return nil, false, err
@@ -209,9 +206,6 @@ func (store *S3BlobStore) Get(ctx context.Context, key string) ([]byte, bool, er
 }
 
 func (store *S3BlobStore) Put(ctx context.Context, key string, value []byte) error {
-	if store == nil || store.client == nil {
-		return errors.New("S3-compatible blob store is nil")
-	}
 	if int64(len(value)) > store.maxObjectBytes {
 		return errors.New("S3-compatible cache object exceeds configured limit")
 	}

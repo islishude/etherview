@@ -291,7 +291,7 @@ func (r *PostgresReader) validateUserOperationRequest(limit int) error {
 }
 
 func (r *PostgresReader) requireUserOperations() error {
-	if r == nil || !r.userOperations || len(r.userOperationDigest) != 32 {
+	if r.userOperationDigest == nil {
 		return publicquery.NewCapabilityUnavailableError("user_operations", "unavailable", "not_configured")
 	}
 	return nil
@@ -655,30 +655,20 @@ func cursorBoundaryHash(value string) []byte {
 }
 
 func (r *PostgresReader) currentUserOperationSnapshot(ctx context.Context, tx pgx.Tx) (userOperationCursor, error) {
-	var number string
-	var hash []byte
-	if err := func() error {
-		queryValue0 := dbaccess.NumericFromUint64(r.userOperationStart)
-		queryRow, err := dbgen.New(tx).ERC4337CurrentSnapshot(ctx, queryValue0, r.chainNumeric, r.userOperationDigest)
-		if err != nil {
-			return err
-		}
-		number = queryRow.SnapshotNumber
-		hash = queryRow.SnapshotHash
-		return nil
-	}(); err != nil {
+	snapshot, err := dbgen.New(tx).ERC4337CurrentSnapshot(ctx, dbaccess.NumericFromUint64(r.userOperationStart), r.chainNumeric, r.userOperationDigest)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return userOperationCursor{}, publicquery.ErrNotReady
 		}
 		return userOperationCursor{}, fmt.Errorf("read UserOperation coverage snapshot: %w", err)
 	}
-	snapshotNumber, err := parseDecimalUint64(number)
-	if err != nil || snapshotNumber < r.userOperationStart || len(hash) != common.HashLength {
+	snapshotNumber, err := parseDecimalUint64(snapshot.SnapshotNumber)
+	if err != nil || snapshotNumber < r.userOperationStart || len(snapshot.SnapshotHash) != common.HashLength {
 		return userOperationCursor{}, errors.New("stored UserOperation coverage snapshot is invalid")
 	}
 	return userOperationCursor{
 		ChainID: r.chainID, ConfigurationDigest: hex.EncodeToString(r.userOperationDigest),
 		IndexStart: r.userOperationStart, SnapshotNumber: snapshotNumber,
-		SnapshotHash: strings.ToLower(common.BytesToHash(hash).Hex()),
+		SnapshotHash: strings.ToLower(common.BytesToHash(snapshot.SnapshotHash).Hex()),
 	}, nil
 }

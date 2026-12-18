@@ -85,27 +85,18 @@ test("private watches, browser notification settings and CSV download use the em
   expect(mutationCount).toBe(0);
   await page.getByRole("button", { name: "Watch address", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/address/${address}$`));
-  const busyWatch = page.locator(".address-watch-button");
+  const busyWatch = page.getByRole("button", { name: "Loading…", exact: true });
   await expect(busyWatch).toBeDisabled();
   await expect(busyWatch).toHaveAttribute("aria-busy", "true");
-  await expect(busyWatch.locator(".lucide-loader-circle")).toBeVisible();
-  expect(
-    await busyWatch.locator("svg").evaluate((icon) => getComputedStyle(icon).animationName),
-  ).toBe("query-loading-spin");
+  await expect(busyWatch.locator("svg")).toBeVisible();
+  await expect(busyWatch.locator("svg")).not.toHaveCSS("animation-name", "none");
   await expect.poll(() => Boolean(releaseWatch)).toBe(true);
   releaseWatch!();
-  await expect(page.getByRole("button", { name: "Remove watch", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(busyWatch.locator(".lucide-bell-ring")).toBeVisible();
-  await expect(busyWatch.locator(".lucide-loader-circle")).toHaveCount(0);
-  await expect(page.locator(".address-watch-feedback")).toHaveCount(0);
+  const watched = page.getByRole("button", { name: "Remove watch", exact: true });
+  await expect(watched).toHaveAttribute("aria-pressed", "true");
+  await expect(watched.locator("svg")).toHaveCSS("animation-name", "none");
   await page.reload();
-  await expect(page.getByRole("button", { name: "Remove watch", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(watched).toHaveAttribute("aria-pressed", "true");
   await page.goto("/account?tab=watchlist");
   await expect(page.getByRole("heading", { name: "Watchlist", exact: true })).toBeVisible();
   await expect(page.locator(".account-tabs a")).toHaveText(["Overview", "Watchlist", "API Keys"]);
@@ -229,14 +220,9 @@ for (const language of ["en", "zh"] as const) {
     });
     await expect(watch).toBeVisible();
     await expect(watch).toHaveText("");
-    expect(
-      await watch.evaluate((element) =>
-        element.previousElementSibling?.classList.contains("address-qr-button"),
-      ),
-    ).toBe(true);
-    await expect(
-      page.getByText("Sign in to watch this address or export CSV.", { exact: true }),
-    ).toHaveCount(0);
+    await page.getByRole("button", { name: zh ? "显示二维码" : "Show QR code" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(watch).toBeFocused();
     await expect(page.locator(".address-activity table")).toHaveCount(0);
     for (const theme of ["light", "dark"]) {
       await page.evaluate((value) => {

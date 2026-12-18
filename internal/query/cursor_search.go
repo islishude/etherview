@@ -137,7 +137,7 @@ func (r *PostgresReader) searchHash(
 		})
 	}
 
-	if r.userOperations && userOperations.available {
+	if userOperations.available {
 		op, err := dbgen.New(queryer).ERC4337SearchUserOperation(ctx, dbgen.ERC4337SearchUserOperationParams{
 			ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest,
 			UserOpHash: hash[:], SnapshotNumber: dbaccess.NumericFromUint64(userOperations.end),
@@ -254,12 +254,8 @@ func (r *PostgresReader) searchText(
 type searchQueryer = dbgen.DBTX
 
 func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cursor searchCursor, query string) error {
-	expectedUserOperationDigest := ""
-	if r.userOperations {
-		expectedUserOperationDigest = hex.EncodeToString(r.userOperationDigest)
-	}
 	if cursor.ChainID != r.chainID || cursor.Query != strings.ToLower(query) || cursor.Generation < 0 ||
-		cursor.UserOperationDigest != expectedUserOperationDigest ||
+		cursor.UserOperationDigest != hex.EncodeToString(r.userOperationDigest) ||
 		cursor.AfterKind == "" || cursor.AfterKey == "" {
 		return fmt.Errorf("%w: search cursor identity is invalid", ErrInvalidCursor)
 	}
@@ -282,7 +278,7 @@ func (r *PostgresReader) validateSearchCursor(ctx context.Context, tx pgx.Tx, cu
 		return fmt.Errorf("%w: canonical branch changed", ErrInvalidCursor)
 	}
 	if cursor.UserOperationSnapshot {
-		if !r.userOperations || cursor.UserOperationSnapshotEnd < r.userOperationStart {
+		if r.userOperationDigest == nil || cursor.UserOperationSnapshotEnd < r.userOperationStart {
 			return fmt.Errorf("%w: UserOperation snapshot identity is invalid", ErrInvalidCursor)
 		}
 		userOperationHash, err := ethrpc.ParseHash(cursor.UserOperationSnapshotHash)

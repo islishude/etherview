@@ -205,7 +205,6 @@ describe("authentication pages", () => {
     await screen.findByRole("heading", { name: "Account" });
 
     await waitFor(() => expect(accountPageSignInButton()).toBeDisabled());
-    expect(document.querySelector(".wallet-popover")).not.toHaveTextContent("Open account");
     expect(
       screen.getByText("Install or unlock a browser wallet, then refresh discovery."),
     ).toBeInTheDocument();
@@ -280,13 +279,15 @@ describe("authentication pages", () => {
     await user.click(accountPageSignInButton());
 
     expect(await screen.findByRole("heading", { name: "Profile" })).toBeVisible();
-    expect(document.querySelector(".account-identity")).toBeNull();
-    expect(document.querySelector(".authenticated-user")).toHaveAttribute("href", "/account");
-    expect(document.querySelector(".wallet-account")).toHaveAttribute(
+    const wallet = screen.getByLabelText(/Connected .* wallet/, { selector: "summary" });
+    await user.click(wallet);
+    const menu = within(wallet.closest("details")!);
+    expect(menu.getByRole("link", { name: /Administrator/ })).toHaveAttribute("href", "/account");
+    expect(menu.getByRole("link", { name: account })).toHaveAttribute(
       "href",
       `/address/${account}`,
     );
-    expect(document.querySelector(".wallet-popover")).not.toHaveTextContent("Open account");
+    await user.click(wallet);
     expect(screen.getAllByText("User authenticated", { exact: true })).toHaveLength(1);
     expect(screen.getByRole("link", { name: "Admin" })).toBeVisible();
     expect(document.body).not.toHaveTextContent(csrfToken);

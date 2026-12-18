@@ -243,8 +243,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.writeErrorStatus(w, http.StatusInternalServerError, "compatibility operation catalog is unavailable")
 		return
 	}
-	amount, priced := h.Usage.Price(operation.ID)
-	_ = amount
+	_, priced := h.Usage.Price(operation.ID)
 	if (h.APIBilling || h.Usage != nil) && operation.BillingEligible && !priced {
 		h.writeUsageError(w, http.StatusServiceUnavailable, "billing_unavailable", "API billing is unavailable")
 		return

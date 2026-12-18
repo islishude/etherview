@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	dbaccess "github.com/islishude/etherview/internal/db"
 	pgx "github.com/jackc/pgx/v5"
 
@@ -35,27 +33,18 @@ func (r *PostgresReader) HasAddressDelegationHistory(
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
-	var referenceCanonical, hasHistory bool
-	if err := func() error {
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(fmt.Sprint(referenceNumber)); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).GetAddressDelegationHistory(ctx, dbgen.GetAddressDelegationHistoryParams{ChainID: r.chainNumeric, ReferenceNumber: queryValue1, ReferenceHash: referenceHash.Bytes(), Authority: address.Bytes()})
-		if err != nil {
-			return err
-		}
-		referenceCanonical = queryRow.ReferenceCanonical
-		hasHistory = queryRow.HasHistory
-		return nil
-	}(); err != nil {
+	history, err := dbgen.New(tx).GetAddressDelegationHistory(ctx, dbgen.GetAddressDelegationHistoryParams{
+		ChainID: r.chainNumeric, ReferenceNumber: dbaccess.NumericFromUint64(referenceNumber),
+		ReferenceHash: referenceHash.Bytes(), Authority: address.Bytes(),
+	})
+	if err != nil {
 		return false, fmt.Errorf("check address delegation history: %w", err)
 	}
-	if !referenceCanonical {
+	if !history.ReferenceCanonical {
 		return false, fmt.Errorf("%w: address state reference is no longer canonical", publicquery.ErrNotReady)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit delegation history snapshot: %w", err)
 	}
-	return hasHistory, nil
+	return history.HasHistory, nil
 }
