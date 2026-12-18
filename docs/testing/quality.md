@@ -81,32 +81,30 @@
   regenerate affected artifacts through their maintained generators and run
   `make preview-contracts-check` to verify source and artifact consistency.
 - `make format` / `make format-check`: write formatting / check without writing,
-  using Forge for Solidity and locked Oxfmt from the root pnpm workspace. The root configuration covers
-  `.js`, `.mjs`, `.cjs`, `.yaml`, `.yml`, and `.md`, including hidden workflow
-  and script directories. The existing frontend scope runs separately, using
-  its own configuration. Root `pnpm run format` and `pnpm run format:check`
-  run repository formatting followed by `pnpm -r run format` and
-  `pnpm -r run format:check`, respectively. Recursive execution discovers child
-  workspaces with the matching script and excludes the root aggregator.
-  `make format` and `make format-check` use these root entry points.
-  `make lint` runs Go checks and root `pnpm run lint`, which runs Preview lint,
-  `pnpm -r run lint`, and repository format checking. Child workspace lint
-  scripts own their format checks, so frontend formatting runs once.
+  using Forge for Solidity and Oxfmt from the root pnpm workspace.
+  Root `pnpm run format` and `pnpm run format:check` each run Oxfmt once
+  over `.js`, `.mjs`, `.cjs`, `.yaml`, `.yml`, and `.md` files, including
+  hidden workflow and script directories, plus all supported files under
+  `web/`. Use `make web-format-check` for Web alone or `make repo-format-check`
+  for the Oxfmt scope outside Web.
+  `make lint` runs Go checks and root `pnpm run lint`, which runs
+  `oxlint preview web/src` once, then `pnpm -r run lint` for workspace checks
+  (currently Web TypeScript) and `pnpm run format:check` for formatting.
   Individual `make web-lint` and `make preview-lint` targets remain available.
   Root exclusions cover dependencies, build outputs, local runtime files,
   generated `*.gen.*` / `*_generated.*` files,
   `internal/**/testdata/**`, and Helm `templates/**`; ordinary Helm values and
   Chart YAML remain included. Git-ignored files are also excluded.
-  Markdown preserves prose wrapping and leaves fenced code untouched. Both
-  configurations retain two spaces, double quotes, semicolons, 100 columns,
-  LF and trailing commas. Root formatting enables import sorting; frontend
-  import order and the other sorting options remain unchanged.
+  Markdown preserves prose wrapping and leaves fenced code untouched.
+  The root `.oxfmtrc.json` uses two spaces, double quotes, semicolons, 100
+  columns, LF and trailing commas. It sorts imports except under `web/`
+  and disables Tailwind class and package key sorting.
 - `make preview-lint`: run Oxlint on all scripts under `preview/`, including
   contract generators and tests. Unused imports and variables fail with
   `eslint(no-unused-vars)`. Both `make lint` and root `pnpm run lint` include this gate.
-- `make web-lint`: run TypeScript project checking, pinned Oxlint 1.95.0, and
-  Oxfmt format checking. Type-aware lint uses pinned `oxlint-tsgolint`
-  7.0.2005 and rejects `@deprecated` references through
+- `make web-lint`: run `make web-format-check`, the Web workspace's TypeScript
+  check and `oxlint web/src` from the repository root. The root `package.json`
+  pins Oxlint and `oxlint-tsgolint`. Type-aware lint rejects `@deprecated` references through
   `typescript/no-deprecated`, including aliased imports, types, methods and
   test code. Oxlint checks hand-written `src` TS/TSX for unused code, hook
   placement/dependencies, and size. Production files/functions
@@ -115,13 +113,11 @@
   Production classic cyclomatic complexity is capped at 150; test complexity
   is excluded. This is a new metric baseline, not an equivalent conversion of
   the former Biome cognitive complexity threshold of 75. Generated OpenAPI
-  types remain the only source exception in `web/.oxlintrc.json`.
-  `pnpm --dir web run format` formats hand-written frontend sources, CSS,
-  scripts, configuration, HTML, and Playwright tests; `format:check` is read-only.
-  `web/.oxfmtrc.json` excludes generated API types, lockfiles, distributions,
-  dependencies, browser reports, and Go files. Formatting uses two spaces,
-  double quotes, semicolons, 100 columns, LF, and trailing commas without import,
-  Tailwind-class, or package-key sorting.
+  types under `web/src/api/heyapi/` are excluded by the root `.oxlintrc.json`.
+  `pnpm exec oxfmt --write web` formats hand-written frontend sources, CSS,
+  scripts, configuration, HTML, and Playwright tests. The root Oxfmt
+  configuration excludes generated API types, lockfiles, distributions,
+  dependencies, browser reports, and Go files under `web/`.
 - `make test`: Go and frontend unit tests.
   Browser ABI regressions include the published Solidity 0.5.3 ERC1820Registry
   ABI and unmodified native Standard JSON ABI output from official solc-js

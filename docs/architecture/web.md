@@ -17,9 +17,10 @@ The SPA keeps route dispatch in `router.tsx`, shared explorer primitives in
 and entity dispatch in separate page modules. English and Chinese resources
 are merged from matching domain modules, with Requests and Sourcify resources
 loaded by their feature routes, preventing one language from silently acquiring
-a different key layout. The pinned Oxlint and Oxfmt gates
-are part of `web-lint`: TypeScript checking is followed by hooks, unused code,
-classic cyclomatic complexity, function/file size, and formatting checks.
+a different key layout. `make web-lint` checks the Web workspace's TypeScript
+project and runs Oxfmt and Oxlint from the repository root. Oxfmt preserves
+import order under `web/`. The Oxlint rules for `web/src` cover
+hooks, unused code, classic cyclomatic complexity and function/file size.
 Oxlint checks static import cycles and prevents shared components from importing
 route modules. Vite checks the resolved JavaScript and TypeScript dependencies
 under `src/` in each production application and worker build, including lazy

@@ -4,12 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint:preview": "oxlint --config .oxlintrc.json preview",
-    "lint": "pnpm run lint:preview && pnpm -r run lint && pnpm run format:repo:check",
-    "format": "pnpm run format:repo && pnpm -r run format",
-    "format:check": "pnpm run format:repo:check && pnpm -r run format:check",
-    "format:repo": "oxfmt --config .oxfmtrc.json --disable-nested-config --write '**/*.{js,mjs,cjs,yaml,yml,md}'",
-    "format:repo:check": "oxfmt --config .oxfmtrc.json --disable-nested-config --check '**/*.{js,mjs,cjs,yaml,yml,md}'"
+    "lint:preview": "oxlint preview",
+    "lint": "oxlint preview web/src && pnpm -r run lint && pnpm run format:check",
+    "format": "oxfmt --disable-nested-config --write '**/*.{js,mjs,cjs,yaml,yml,md}' web",
+    "format:check": "oxfmt --disable-nested-config --check '**/*.{js,mjs,cjs,yaml,yml,md}' web"
   },
   "devDependencies": {
     "js-yaml": "5.5.0",
