@@ -2,6 +2,63 @@ import { expect, test } from "@playwright/test";
 
 const operationHash = `0x${"12".repeat(32)}`;
 
+test("block pagination survives indexing publications but stops on a reorg", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 850 });
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        Object.assign(window, { chainEvents: this });
+      }
+    };
+  });
+  let head = "2";
+  await page.route("**/api/v1/blocks?*", async (route) => {
+    if (new URL(route.request().url()).searchParams.has("cursor")) return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data[0].number = head;
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto("/blocks");
+  const next = page.getByRole("button", { name: "Next page" });
+  await expect(next).toBeEnabled();
+  await page.evaluate(() => {
+    const data = JSON.stringify({
+      reason: "browsing_publication",
+      stage: "core",
+      block_number: "3",
+    });
+    Reflect.get(window, "chainEvents").dispatchEvent(new MessageEvent("status", { data }));
+  });
+  await page.clock.runFor(300);
+  await expect(next).toBeEnabled();
+  await next.click();
+  await expect(page.getByRole("table").getByRole("link", { name: "1", exact: true })).toBeVisible();
+  const previous = page.getByRole("button", { name: "Previous page" });
+  await expect(previous).toBeEnabled();
+  head = "3";
+  await page.clock.fastForward(5_000);
+  await previous.click();
+  await expect(next).toBeEnabled();
+  const block = page.getByRole("table").getByRole("link");
+  await expect(block).toHaveText("2");
+  await expect(previous).toBeDisabled();
+  expect((await previous.boundingBox())!.y).toBe((await next.boundingBox())!.y);
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await next.click();
+  await expect(previous).toBeEnabled();
+  await page.evaluate(() => {
+    Reflect.get(window, "chainEvents").dispatchEvent(new MessageEvent("reorg"));
+  });
+  await expect(page.getByText("Data changed", { exact: true })).toBeVisible();
+  await expect(previous).toBeDisabled();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(next).toBeEnabled();
+  await expect(block).toHaveText("3");
+});
+
 test("native EventSource recovers from an expired cursor without duplicate instances", async ({
   page,
   context,

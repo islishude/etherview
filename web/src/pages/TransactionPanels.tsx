@@ -25,14 +25,8 @@ import {
 import type { TransactionSummary } from "@/api/types";
 import { formatInteger, formatNativeAmount, shorten } from "@/components/format";
 import { AddressIdentity } from "@/ens/AddressIdentity";
-import { QueryNotice } from "@/components/QueryNotice";
-import {
-  CapabilityDegraded,
-  CursorPagination,
-  NFTTokenIDLink,
-  formatTokenEventAmount,
-  isNFTStandard,
-} from "./pages";
+import { DataAvailability, QueryNotice } from "@/components/QueryNotice";
+import { CursorPagination, NFTTokenIDLink, formatTokenEventAmount, isNFTStandard } from "./pages";
 import { type Translate } from "@/i18n/labels";
 import { UserOperationTable } from "@/components/UserOperationTable";
 import { FeeSettings } from "./TransactionOverview";
@@ -152,7 +146,7 @@ export function TransactionAuthorizationsPanel({
           <p className="capability-panel">{t("state.transactionIdentityChanged")}</p>
         ) : null}
         {identityCurrent && authorizations.data?.state !== "complete" && authorizations.data ? (
-          <CapabilityDegraded stage="state_diff" state={authorizations.data.state} />
+          <DataAvailability state={authorizations.data.state} />
         ) : null}
         {identityCurrent &&
         authorizations.data?.state === "complete" &&
@@ -267,7 +261,10 @@ export function TransactionUserOperationsPanel({
   return (
     <Card asChild>
       <section className="panel transaction-tab-panel" role="tabpanel">
-        <BrowsingScope status={operations.data?.meta.browsing}>
+        <BrowsingScope
+          status={operations.data?.meta.browsing}
+          count={identityCurrent ? operations.data?.items.length : undefined}
+        >
           <QueryNotice
             loading={operations.isLoading}
             error={operations.error}
@@ -337,7 +334,7 @@ export function TransactionInternalTransactionsPanel({
           <p className="capability-panel">{t("state.transactionIdentityChanged")}</p>
         ) : null}
         {identityCurrent && resource.data?.state !== "complete" && resource.data ? (
-          <CapabilityDegraded stage="trace" state={resource.data.state} />
+          <DataAvailability state={resource.data.state} />
         ) : null}
         {identityCurrent &&
         resource.data?.state === "complete" &&
@@ -438,9 +435,7 @@ export function TransactionTokenTransfersPanel({
         )}
         {tokenIdentityCurrent &&
           tokenTransfers.data?.state !== "complete" &&
-          tokenTransfers.data && (
-            <CapabilityDegraded stage="token" state={tokenTransfers.data.state} />
-          )}
+          tokenTransfers.data && <DataAvailability state={tokenTransfers.data.state} />}
         {tokenIdentityCurrent &&
           tokenTransfers.data?.state === "complete" &&
           tokenTransfers.data.items.length === 0 && (

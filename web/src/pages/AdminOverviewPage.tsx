@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { RotateCw } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { ArrowRight, RotateCw } from "lucide-react";
 import { AdminSurface, AdminPanel, useAdminIdentity } from "@/components/AdminSurface";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -61,36 +62,64 @@ function AdminOverviewContent() {
         </Button>
       }
     >
-      <Card className="p-4">
-        <h3 className="m-0 text-sm text-muted-foreground">{t("adminUI.userCount")}</h3>
-        {users.isPending && <p role="status">{t("auth.admin.loading")}</p>}
-        {users.error && (
-          <BillingLoadError
-            title={t("adminUI.overviewFailed")}
-            detail={t("auth.admin.loadFailedDetail")}
-            onRetry={() => void users.refetch()}
-          />
-        )}
-        {users.data && (
-          <p className="my-2 text-lg font-semibold tabular-nums">{users.data.user_count}</p>
-        )}
-      </Card>
-      {billingEnabled && (
-        <Card className="min-w-0 p-4">
-          <h3 className="m-0 text-base font-semibold">{t("billing.admin.summaryTitle")}</h3>
-          {summary.isPending && <p role="status">{t("billing.admin.summaryLoading")}</p>}
-          {summary.error && (
+      <div
+        className={
+          billingEnabled
+            ? "grid min-w-0 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2.5fr)]"
+            : undefined
+        }
+      >
+        <Card className="grid min-w-0 content-start gap-2 p-5">
+          <h3 className="m-0 text-base font-semibold">
+            <Link
+              className="flex items-center justify-between gap-2"
+              to="/account"
+              search={{ tab: "admin", section: "users" }}
+            >
+              {t("adminUI.userCount")}
+              <UIIcon icon={ArrowRight} />
+            </Link>
+          </h3>
+          {users.isPending && <p role="status">{t("auth.admin.loading")}</p>}
+          {users.error && (
             <BillingLoadError
-              title={t("billing.admin.summaryFailed")}
-              detail={t("billing.admin.summaryFailedDetail")}
-              onRetry={() => void summary.refetch()}
+              title={t("adminUI.overviewFailed")}
+              detail={t("auth.admin.loadFailedDetail")}
+              onRetry={() => void users.refetch()}
             />
           )}
-          {summary.data && (
-            <BillingSummaryView locale={i18n.resolvedLanguage ?? "en"} summary={summary.data} />
+          {users.data && (
+            <p className="my-2 text-2xl font-semibold break-all tabular-nums">
+              {users.data.user_count}
+            </p>
           )}
         </Card>
-      )}
+        {billingEnabled && (
+          <Card className="min-w-0 p-5">
+            <h3 className="m-0 text-base font-semibold">
+              <Link
+                className="flex items-center justify-between gap-2"
+                to="/account"
+                search={{ tab: "admin", section: "billing" }}
+              >
+                {t("billing.admin.summaryTitle")}
+                <UIIcon icon={ArrowRight} />
+              </Link>
+            </h3>
+            {summary.isPending && <p role="status">{t("billing.admin.summaryLoading")}</p>}
+            {summary.error && (
+              <BillingLoadError
+                title={t("billing.admin.summaryFailed")}
+                detail={t("billing.admin.summaryFailedDetail")}
+                onRetry={() => void summary.refetch()}
+              />
+            )}
+            {summary.data && (
+              <BillingSummaryView locale={i18n.resolvedLanguage ?? "en"} summary={summary.data} />
+            )}
+          </Card>
+        )}
+      </div>
     </AdminPanel>
   );
 }

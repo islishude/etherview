@@ -134,6 +134,13 @@ test("archive history and capability failures retain metadata without downloads"
 test("consensus freshness expires while the last successful snapshot stays visible", async ({
   page,
 }) => {
+  await page.context().addCookies([
+    {
+      name: "etherview_e2e_home",
+      value: `freshness-${Date.now()}`,
+      url: "http://127.0.0.1:4173",
+    },
+  ]);
   await page.clock.install({ time: new Date("2026-10-20T00:00:00Z") });
   await page.route("**/api/v1/home?*", async (route) => {
     const response = await route.fetch();

@@ -9,20 +9,24 @@ import { useImportSourcifyContract, useVerificationJob } from "@/api/browserVeri
 import { usePrivateIdentity } from "@/api/privateAccount";
 import { usePublicConfig } from "@/api/publicConfig";
 import type { BrowserVerificationJob } from "@/api/types";
+import { useWallet } from "@/wallet/WalletProvider";
 import { SIWELoginControl } from "@/components/SIWELoginControl";
 import { QueryNotice } from "@/components/QueryNotice";
 import { VerificationJobPanel } from "./VerificationJobPanel";
 import { errorMessage } from "./pages";
 
-export function VerificationLogin() {
+export function VerificationLogin({ result = false }: { result?: boolean }) {
   const { t } = useTranslation();
   const auth = useAuth();
+  const wallet = useWallet();
   if (auth.loading) return <QueryNotice loading error={null} />;
   if (auth.session.authenticated && auth.enabled) return null;
+  const prompt = result ? "verification.signInForResult" : "verification.signInRequired";
+  const hint = wallet.active || wallet.providers.length ? prompt : "auth.sessionState.noWallet";
   return (
     <Card asChild>
-      <section className="panel verification-login">
-        <p>{t(auth.enabled ? "verification.signInRequired" : "verification.signInUnavailable")}</p>
+      <section className="panel verification-login verification-sign-in">
+        <p>{t(auth.enabled ? hint : "verification.signInUnavailable")}</p>
         {auth.enabled && <SIWELoginControl />}
         {auth.error && <Message type="error">{t(authErrorTranslationKey(auth.error))}</Message>}
       </section>
@@ -73,6 +77,7 @@ export function VerificationResults({
       <h2 ref={heading} tabIndex={-1}>
         {t("verification.resultsTitle")}
       </h2>
+      <VerificationLogin result />
       {auth.enabled && auth.session.authenticated && (
         <>
           <QueryNotice loading={job.isLoading} error={job.error} />
@@ -117,10 +122,19 @@ export function VerificationResults({
           )}
         </>
       )}
-      <Button variant="outline" className="button secondary" type="button" onClick={onBack}>
-        {t("verification.backToForm")}
-      </Button>
-      <p className="quiet">{t("verification.resultLinkHelp")}</p>
+      {config.isSuccess &&
+        (config.data.features.verification ? (
+          <>
+            <Button variant="outline" className="button secondary" type="button" onClick={onBack}>
+              {t("verification.backToForm")}
+            </Button>
+            {auth.session.authenticated && (
+              <p className="quiet">{t("verification.resultLinkHelp")}</p>
+            )}
+          </>
+        ) : (
+          <p className="quiet">{t("verification.unavailableDetail")}</p>
+        ))}
     </div>
   );
 }

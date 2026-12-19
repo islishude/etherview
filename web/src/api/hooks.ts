@@ -40,7 +40,8 @@ export function useBlocks(page: CursorRequest = firstPage, limit = 12) {
   const { cursor, refreshGeneration } = page;
   return useQuery({
     queryKey: ["blocks", limit, cursor ?? null, refreshGeneration],
-    meta: { ...statusQueryMeta, pagination: page.identity },
+    // The cursor pins canonical hashes and survives ordinary indexing publications.
+    meta: { ...chainQueryMeta, pagination: page.identity },
     queryFn: async ({ signal }): Promise<CursorPage<BlockSummary>> => {
       const response = requireEnvelope(
         await sdk.listBlocks({ client: apiClient, signal, query: { limit, cursor } }),
@@ -52,7 +53,10 @@ export function useBlocks(page: CursorRequest = firstPage, limit = 12) {
       };
     },
     retry: false,
-    staleTime: liveRefetchInterval,
+    // Returning to the cursorless page should restore the same head. Opening
+    // the list again or explicitly refreshing starts a new browsing snapshot.
+    staleTime: cursor ? liveRefetchInterval : Infinity,
+    refetchOnMount: "always",
   });
 }
 

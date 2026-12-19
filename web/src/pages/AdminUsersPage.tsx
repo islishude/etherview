@@ -181,7 +181,10 @@ function AdminUsersContent() {
             </p>
           )}
           {users.data && users.data.data.length > 0 && (
-            <div className="admin-user-list" aria-label={t("auth.admin.userList")}>
+            <div
+              className="admin-user-list rounded-lg border border-border bg-card px-4 [&>article:last-child]:border-b-0"
+              aria-label={t("auth.admin.userList")}
+            >
               {users.data.data.map((user) => (
                 <AdminUserRow
                   currentUserID={auth.session.user?.id}

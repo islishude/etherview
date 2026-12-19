@@ -99,7 +99,7 @@ export function AddNetworkControl({ menuOpen }: AddNetworkControlProps) {
           {wallet.providers.slice(0, 32).map((provider) => (
             <Button
               variant="ghost"
-              className="add-network-option"
+              className="add-network-option justify-start"
               disabled={wallet.addingChain}
               key={provider.uuid}
               onClick={() => void add(provider.uuid)}

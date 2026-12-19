@@ -29,11 +29,14 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Follow system theme" }).click();
     const systemTheme = page.getByRole("button", { name: "Follow system theme" });
     await expect(systemTheme).toHaveAttribute("aria-pressed", "true");
-    await expect.soft(systemTheme).toHaveCSS("border-top-color", await tokenColor(page, "--brand"));
+    await expect
+      .soft(systemTheme)
+      .toHaveCSS("background-color", await tokenColor(page, "--brand-soft"));
+    await expect.soft(systemTheme).toHaveCSS("color", await tokenColor(page, "--brand"));
 
     await page.goto("/charts");
     const more = page.getByRole("button", { name: "More", exact: true });
-    await expect.soft(more).toHaveCSS("border-bottom-color", await tokenColor(page, "--brand"));
+    await expect.soft(more).toHaveCSS("background-color", await tokenColor(page, "--brand-soft"));
     await more.click();
     await expect.soft(more).toHaveCSS("color", await tokenColor(page, "--brand"));
 

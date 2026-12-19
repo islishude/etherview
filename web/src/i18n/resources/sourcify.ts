@@ -8,8 +8,8 @@ const resources = {
         "Verify sources in Etherview, import existing Sourcify sources, or publish new sources to Sourcify.",
     },
     verification: {
-      signInRequired:
-        "Sign in to submit or view verification results. No Etherview API key is needed.",
+      signInRequired: "Sign in to submit a verification request.",
+      signInForResult: "Sign in with the wallet that submitted this request to view the result.",
       signInUnavailable:
         "Browser verification requires user sign-in, which is disabled on this deployment.",
       resultsTitle: "Verification result",
@@ -45,8 +45,7 @@ const resources = {
       unavailable: "Public verification is unavailable",
       unavailableDetail: "This deployment has disabled new public verification submissions.",
       request: "Verification request",
-      securityNotice:
-        "Compilation runs asynchronously. Canonical code, block and creation facts are resolved by the server; sign in to submit without an API key.",
+      securityNotice: "Enter the deployed address and upload the source files for compilation.",
       language: "Language",
       inputKind: "Input format",
       compilerVersion: "Compiler version",
@@ -175,7 +174,8 @@ const resources = {
         "在 Etherview 验证合约、导入 Sourcify 已有源码，或向 Sourcify 公开发布新源码。",
     },
     verification: {
-      signInRequired: "登录后可提交校验或查看结果，无需 Etherview API key。",
+      signInRequired: "登录后即可提交验证请求。",
+      signInForResult: "请使用提交请求的钱包登录，查看验证结果。",
       signInUnavailable: "当前部署未启用用户登录，网页校验不可用。",
       resultsTitle: "校验结果",
       backToForm: "返回修改",
@@ -205,8 +205,7 @@ const resources = {
       unavailable: "公开合约验证不可用",
       unavailableDetail: "当前部署已关闭新的公开验证提交。",
       request: "验证请求",
-      securityNotice:
-        "编译任务异步执行；规范代码、区块与创建事实由服务端解析，登录后即可提交，无需 API Key。",
+      securityNotice: "填写已部署的合约地址，上传源码进行编译验证。",
       language: "语言",
       inputKind: "输入格式",
       compilerVersion: "编译器版本",

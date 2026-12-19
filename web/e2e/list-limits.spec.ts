@@ -1,9 +1,44 @@
 import { expect, test } from "@playwright/test";
 import { configureAppearance } from "./appearance";
 
+test("blocks follow the server cursor past 1,000 rows to the last block", async ({ page }) => {
+  test.setTimeout(90_000);
+  await configureAppearance(page, { width: 1440, language: "zh", theme: "light" });
+  await page.route("**/api/v1/blocks?*", async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const first = Number(query.get("cursor") ?? 1000);
+    const count = Math.min(first + 1, Number(query.get("limit")));
+    const response = await route.fetch();
+    const body = await response.json();
+    const data = Array.from({ length: count }, (_, index) => ({
+      ...body.data[0],
+      number: String(first - index),
+      hash: `0x${(first - index).toString(16).padStart(64, "0")}`,
+    }));
+    const next_cursor = first >= count ? String(first - count) : undefined;
+    await route.fulfill({ json: { data, meta: { ...body.meta, next_cursor } } });
+  });
+  await page.goto("/blocks");
+  const next = page.getByRole("button", { name: "下一页", exact: true });
+  const previous = page.getByRole("button", { name: "上一页", exact: true });
+  await expect(previous).toBeDisabled();
+  const rows = page.locator("tbody tr");
+  for (let first = 1000; first > 0; first -= 25) {
+    await expect(rows.first().getByRole("link")).toHaveText(first.toLocaleString("zh"));
+    await expect(next).toBeEnabled();
+    await next.click();
+  }
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().getByRole("link")).toHaveText("0");
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(rows.last().getByRole("link")).toHaveText("1");
+  await expect(previous).toBeEnabled();
+  await expect(next).toBeEnabled();
+});
+
 for (const language of ["en", "zh"] as const) {
   for (const [resource, cap] of [
-    ["blocks", 1000],
     ["transactions", 1000],
     ["user-operations", 1000],
     ["tokens", 150],

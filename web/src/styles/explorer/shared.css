@@ -2,7 +2,8 @@
 
 .page-stack {
   display: grid;
-  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
 }
 
 .eyebrow {
@@ -79,7 +80,7 @@
 }
 
 .query-notice {
-  min-height: 74px;
+  min-height: 3rem;
   display: flex;
   gap: 0.75rem;
   align-items: center;
@@ -88,6 +89,13 @@
   background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
+}
+
+.query-notice.query-loading {
+  padding: 0.5rem 0;
+  font-size: 0.875rem;
+  border: 0;
+  background: transparent;
 }
 
 .query-loading-spinner {
@@ -162,21 +170,17 @@
   animation: pulse 1.2s ease-in-out infinite;
 }
 
-.inner-page {
-  gap: 1.6rem;
-}
-
 .page-header {
   padding: 0.25rem 0;
 }
 
 .page-header h1 {
-  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-size: clamp(1.35rem, 2.4vw, 1.75rem);
 }
 
 .page-description {
-  max-width: 780px;
-  margin: 0.5rem 0 0;
+  font-size: 0.875rem;
+  margin: 0.25rem 0 0;
   color: var(--text-soft);
   line-height: 1.65;
 }

@@ -213,7 +213,11 @@ function AddressLogsContent({
           )}
         </form>
         <div className="address-log-results-bar">
-          <span>{t("addressLogs.pageCount", { count: logs.data?.data.length ?? 0 })}</span>
+          {!logs.error &&
+            logs.data &&
+            (logs.data.data.length > 0 || !status || status.state === "complete") && (
+              <span>{t("addressLogs.pageCount", { count: logs.data.data.length })}</span>
+            )}
           <div className="address-log-applied" aria-label={t("addressLogs.applied")}>
             <span>{appliedRange}</span>
             {filter.event_signature && <span>{filter.event_signature}</span>}
@@ -234,12 +238,12 @@ function AddressLogsContent({
             )}
           </div>
         </div>
-        {status && !future && (
+        {status && !logs.error && !future && status.state !== "pending" && (
           <p className="address-log-coverage">
             {t("addressLogs.throughBlock", { number: formatInteger(status.to_block, locale) })}
           </p>
         )}
-        <BrowsingScope status={status}>
+        <BrowsingScope status={status} count={logs.error ? undefined : logs.data?.data.length}>
           <QueryNotice
             loading={
               logs.isPending && validLogRange(filter.from_block ?? "", filter.to_block ?? "")

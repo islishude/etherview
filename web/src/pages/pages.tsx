@@ -1,5 +1,4 @@
 import {
-  stageLabel,
   stageStateLabel,
   tokenStandardLabel,
   confidenceLabel,
@@ -23,7 +22,7 @@ import { useBrowsingInvalidated } from "@/api/browsingHooks";
 import { expirationText } from "@/ens/nameDetails";
 import { useNameFreshness } from "@/ens/useNameFreshness";
 import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
-import { ArrowRight, CircleAlert, History } from "lucide-react";
+import { ArrowRight, History } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import { useCursorHistory } from "@/api/pagination";
 import { Link } from "@tanstack/react-router";
@@ -102,14 +101,11 @@ export function FinalityBadge({ finality }: { finality: string }) {
 
 export function BlocksPage() {
   const { i18n, t } = useTranslation();
-  const pager = useCursorHistory("blocks", 1000);
+  const pager = useCursorHistory("blocks");
   const blocks = useBlocks(pager.request, CORE_PAGE_SIZE);
   const locale = i18n.resolvedLanguage ?? "en";
   return (
-    <Page
-      title={t("page.blocks")}
-      description={`${t("page.blocksDescription")} ${t("page.recentListLimit", { count: 1000 })}`}
-    >
+    <Page title={t("page.blocks")} description={t("page.blocksDescription")}>
       <QueryNotice loading={blocks.isLoading} error={blocks.error} onReset={pager.reset} />
       {blocks.data?.items.length === 0 && (
         <p className="empty-result" role="status">
@@ -130,7 +126,7 @@ export function BlocksPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {blocks.data.items.slice(0, pager.remaining).map((block) => (
+              {blocks.data.items.map((block) => (
                 <TableRow key={block.hash}>
                   <TableCell>
                     <Link to="/blocks/$blockID" params={{ blockID: block.hash }}>
@@ -156,13 +152,14 @@ export function BlocksPage() {
       )}
       {blocks.data && (
         <CursorPagination
-          itemCount={blocks.data?.items.length ?? 0}
+          showBothButtons
+          itemCount={blocks.data.items.length}
           onReset={pager.reset}
           busy={blocks.isFetching}
-          hasNext={Boolean(blocks.data.next_cursor) && blocks.data.items.length < pager.remaining}
-          hasPrevious={pager.hasPrevious}
+          hasNext={Boolean(blocks.data.next_cursor)}
+          hasPrevious={pager.page > 1}
           label={t("pagination.blocks")}
-          onNext={() => pager.next(blocks.data?.next_cursor, blocks.data?.items.length)}
+          onNext={() => pager.next(blocks.data?.next_cursor)}
           onPrevious={pager.previous}
           page={pager.page}
         />
@@ -181,11 +178,6 @@ export function GenesisPage() {
   const locale = i18n.resolvedLanguage ?? "en";
   return (
     <Page title={t("page.genesis")} description={t("page.genesisDescription")}>
-      <Alert asChild>
-        <p className="context-note" role="note">
-          {t("context.genesisAuthenticated")}
-        </p>
-      </Alert>
       <QueryNotice loading={accounts.isLoading} error={accounts.error} onReset={pager.reset} />
       {accounts.data?.items.length === 0 && (
         <p className="empty-result" role="status">
@@ -280,9 +272,9 @@ export function TransactionsPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>{t("table.hash")}</TableHead>
+                <TableHead>{t("table.status")}</TableHead>
                 <TableHead>{t("table.method")}</TableHead>
                 <TableHead className="numeric">{t("table.block")}</TableHead>
-                <TableHead>{t("table.status")}</TableHead>
                 <TableHead>{t("table.from")}</TableHead>
                 <TableHead>{t("table.to")}</TableHead>
                 <TableHead className="numeric">
@@ -300,8 +292,11 @@ export function TransactionsPage() {
                       params={{ hash: transaction.hash }}
                       search={{ tab: "overview" }}
                     >
-                      {shorten(transaction.hash)}
+                      <code className="whitespace-nowrap">{shorten(transaction.hash)}</code>
                     </Link>
+                  </TableCell>
+                  <TableCell>
+                    <IncludedTransactionStatus transaction={transaction} />
                   </TableCell>
                   <TransactionMethodCell
                     method={transaction.method}
@@ -315,9 +310,6 @@ export function TransactionsPage() {
                     ) : (
                       "—"
                     )}
-                  </TableCell>
-                  <TableCell>
-                    <IncludedTransactionStatus transaction={transaction} />
                   </TableCell>
                   <TableCell>
                     <AddressIdentity nameOnly address={transaction.from} />
@@ -371,7 +363,7 @@ export function TokensPage() {
       title={t("page.tokens")}
       description={`${t("page.tokensDescription")} ${t("page.recentListLimit", { count: 150 })}`}
     >
-      <BrowsingScope status={tokens.data?.meta.browsing}>
+      <BrowsingScope status={tokens.data?.meta.browsing} count={tokens.data?.items.length}>
         <QueryNotice loading={tokens.isLoading} error={tokens.error} onReset={pager.reset} />
         {tokens.data && tokens.data.items.length === 0 && (
           <p className="empty-result" role="status">
@@ -460,6 +452,7 @@ export function CursorPagination({
   itemCount,
   onReset,
   busy,
+  showBothButtons = false,
   hasNext,
   hasPrevious,
   label,
@@ -470,6 +463,7 @@ export function CursorPagination({
   itemCount: number;
   onReset: () => void;
   busy: boolean;
+  showBothButtons?: boolean;
   hasNext: boolean;
   hasPrevious: boolean;
   label: string;
@@ -487,11 +481,11 @@ export function CursorPagination({
       hasPrevious={hasPrevious}
       hasNext={hasNext}
       busy={busy}
-      className="cursor-pagination"
+      className={showBothButtons ? "cursor-pagination gap-2 [&>span]:min-w-0" : "cursor-pagination"}
       aria-busy={busy}
       aria-label={label}
     >
-      {hasPrevious && (
+      {(hasPrevious || showBothButtons) && (
         <Button
           variant="outline"
           className="button secondary"
@@ -503,7 +497,7 @@ export function CursorPagination({
         </Button>
       )}
       <span aria-live="polite">{t("pagination.page", { page: formatInteger(page, locale) })}</span>
-      {hasNext && (
+      {(hasNext || showBothButtons) && (
         <Button
           variant="outline"
           className="button secondary"
@@ -518,11 +512,20 @@ export function CursorPagination({
   );
 }
 
-export function DetailList({ label, children }: { label: string; children: React.ReactNode }) {
+export function DetailList({
+  label,
+  highlights,
+  children,
+}: {
+  label: string;
+  highlights?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <Card asChild>
       <section className="panel detail-card" aria-label={label}>
-        <h2>{label}</h2>
+        <h2 className={highlights ? "sr-only" : undefined}>{label}</h2>
+        {highlights && <dl className="summary-metrics">{highlights}</dl>}
         <dl className="detail-grid">{children}</dl>
       </section>
     </Card>
@@ -548,23 +551,6 @@ export function Detail({
   );
 }
 
-export function CapabilityDegraded({ stage, state }: { stage: string; state: string }) {
-  const { t } = useTranslation();
-  return (
-    <Alert asChild>
-      <div className="query-notice degraded" role="status">
-        <UIIcon icon={CircleAlert} size={14} className="status-icon warning" />
-        <span>
-          <strong>{t("state.stageUnavailable", { stage: stageLabel(stage, t) })}</strong>
-          <small>
-            {t("state.stageUnavailableDetail", { state: stageStateLabel(state, t), block: "" })}
-          </small>
-        </span>
-      </div>
-    </Alert>
-  );
-}
-
 export function SearchPage({ query }: { query: string }) {
   const { t } = useTranslation();
   const normalizedQuery = query.trim();
@@ -579,11 +565,7 @@ export function SearchPage({ query }: { query: string }) {
   ]);
   return (
     <Page title={t("page.search")} description={query} mono>
-      {normalizedQuery.length === 0 && (
-        <Alert asChild>
-          <p className="context-note">{t("search.prompt")}</p>
-        </Alert>
-      )}
+      {normalizedQuery.length === 0 && <p className="empty-result">{t("search.prompt")}</p>}
       <QueryNotice
         loading={search.isPending && normalizedQuery.length > 0}
         error={search.error}
@@ -600,9 +582,10 @@ export function SearchPage({ query }: { query: string }) {
         </Alert>
       )}
       {!search.error && search.data && search.data.items.length === 0 && (
-        <p className="empty-result" role="status">
-          {t("state.noResults")}
-        </p>
+        <Card className="grid justify-items-center gap-2 p-8 text-center" role="status">
+          <h2 className="m-0 text-base font-semibold">{t("state.noResults")}</h2>
+          <p className="m-0 text-sm text-muted-foreground">{t("search.prompt")}</p>
+        </Card>
       )}
       <div className="search-results">
         {!search.error &&
@@ -638,7 +621,7 @@ function SearchResultLink({ result }: { result: SearchResult }) {
         <strong>
           <bdi>{result.label}</bdi>
         </strong>
-        <small>{result.key}</small>
+        {result.key !== result.label && <small>{result.key}</small>}
       </span>
       <span className="search-result-tail">
         {result.canonical !== undefined && (
@@ -784,13 +767,20 @@ export function traceOutputStatusKey(status: string) {
 export function NotFoundPage() {
   const { t } = useTranslation();
   return (
-    <Page title="404 ·" description={t("page.notFound")}>
-      <p>{t("page.notFoundDescription")}</p>
-      <Button asChild variant="default">
-        <Link className="button primary inline-button" to="/">
-          {t("nav.home")}
-        </Link>
-      </Button>
+    <Page title={`404 · ${t("page.notFound")}`} description={t("page.notFoundDescription")}>
+      <div className="flex flex-wrap gap-3">
+        <Button asChild variant="default">
+          <Link className="button primary inline-button" to="/">
+            {t("nav.home")}
+          </Link>
+        </Button>
+        <Button asChild variant="outline">
+          <Link to="/blocks">
+            {t("page.blocks")}
+            <UIIcon icon={ArrowRight} />
+          </Link>
+        </Button>
+      </div>
     </Page>
   );
 }
@@ -802,7 +792,7 @@ export function Page({
   mono,
 }: {
   title: string;
-  description: React.ReactNode;
+  description?: React.ReactNode;
   children: React.ReactNode;
   mono?: boolean;
 }) {

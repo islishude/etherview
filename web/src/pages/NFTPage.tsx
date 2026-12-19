@@ -34,13 +34,22 @@ export function NFTDetailPage({ address, tokenID }: { address: string; tokenID: 
   return (
     <Page
       title={nftMetadata.data?.name || t("page.nft")}
-      description={`${address} / ${tokenID}`}
+      description={
+        token.data && isNFTStandard(token.data.standard) ? undefined : `${address} / ${tokenID}`
+      }
       mono
     >
       <QueryNotice loading={token.isLoading} error={token.error} />
       {token.data && isNFTStandard(token.data.standard) ? (
-        <DetailList label={t("nftMetadata.instance")}>
-          <Detail label={t("tokenPage.collectionName")} value={token.data.name} />
+        <DetailList
+          label={t("nftMetadata.instance")}
+          highlights={
+            <>
+              <Detail label={t("tokenPage.collectionName")} value={token.data.name} />
+              <Detail label={t("detail.tokenID")} value={tokenID} />
+            </>
+          }
+        >
           <Detail label={t("tokenPage.collectionSymbol")} value={token.data.symbol} />
           <Detail
             label={t("page.token")}
@@ -51,7 +60,6 @@ export function NFTDetailPage({ address, tokenID }: { address: string; tokenID: 
               </Link>
             }
           />
-          <Detail label={t("detail.tokenID")} value={tokenID} />
           <Detail label={t("table.standard")} value={tokenStandardLabel(token.data.standard, t)} />
         </DetailList>
       ) : null}

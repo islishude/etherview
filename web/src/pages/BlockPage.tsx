@@ -1,3 +1,4 @@
+import { CopyableField } from "@/components/CopyButton";
 import { Card } from "@/components/ui/card";
 import {
   Table,
@@ -30,7 +31,7 @@ import {
 import { AddressIdentity } from "@/ens/AddressIdentity";
 import { QueryNotice } from "@/components/QueryNotice";
 import { CursorPagination, Detail, DetailList, FinalityBadge, Page, ReorgContext } from "./pages";
-import { finalityLabel, TransactionStatusBadge } from "@/components/TransactionStatus";
+import { TransactionStatusBadge } from "@/components/TransactionStatus";
 import { yesNo } from "@/i18n/labels";
 
 const BLOCK_TABS = [
@@ -255,7 +256,19 @@ export function BlockDetailPage({ identifier, tab }: { identifier: string; tab: 
   const nativeSymbol = publicConfig.data?.native_symbol ?? "";
 
   return (
-    <Page title={t("page.block")} description={identifier} mono>
+    <Page
+      title={t("page.block")}
+      description={
+        block.data ? (
+          <CopyableField value={block.data.hash}>
+            <code>{block.data.hash}</code>
+          </CopyableField>
+        ) : (
+          identifier
+        )
+      }
+      mono
+    >
       <QueryNotice loading={block.isLoading} error={block.error} />
       {block.data && (
         <>
@@ -309,43 +322,37 @@ export function BlockDetailPage({ identifier, tab }: { identifier: string; tab: 
           </NavigationTabs>
           {activeTab === "overview" && (
             <>
-              <DetailList label={t("detail.blockSummary")}>
-                <Detail label={t("table.block")} value={formatInteger(block.data.number, locale)} />
-                {block.data.slot_number !== undefined && (
-                  <Detail
-                    label={`${t("detail.slotNumber")} · ${t(`consensus.sources.${block.data.slot_number_source ?? "execution"}`)}`}
-                    value={formatInteger(block.data.slot_number, locale)}
-                  />
-                )}
-                <Detail label={t("table.hash")} value={block.data.hash} mono />
-                {block.data.block_access_list_hash !== undefined && (
-                  <Detail
-                    label={t("detail.blockAccessListHash")}
-                    value={block.data.block_access_list_hash}
-                    mono
-                  />
-                )}
-                <Detail
-                  label={t("detail.parentHash")}
-                  mono
-                  value={
-                    block.data.number === "0" ? (
-                      block.data.parent_hash
-                    ) : (
-                      <Link to="/blocks/$blockID" params={{ blockID: block.data.parent_hash }}>
-                        {block.data.parent_hash}
-                      </Link>
-                    )
-                  }
-                />
-                <Detail
-                  label={t("table.age")}
-                  value={formatTimestamp(block.data.timestamp, locale)}
-                />
-                <Detail
-                  label={t("table.transactions")}
-                  value={formatInteger(block.data.transaction_count, locale)}
-                />
+              <DetailList
+                label={t("detail.blockSummary")}
+                highlights={
+                  <>
+                    <Detail
+                      label={t("table.block")}
+                      value={<>#{formatInteger(block.data.number, locale)}</>}
+                    />
+                    <Detail
+                      label={t("table.finality")}
+                      value={<FinalityBadge finality={block.data.finality} />}
+                    />
+                    <Detail
+                      label={t("table.transactions")}
+                      value={
+                        <Link
+                          to="/blocks/$blockID"
+                          params={{ blockID: block.data.hash }}
+                          search={{ tab: "transactions" }}
+                        >
+                          {formatInteger(block.data.transaction_count, locale)}
+                        </Link>
+                      }
+                    />
+                    <Detail
+                      label={t("table.age")}
+                      value={formatTimestamp(block.data.timestamp, locale)}
+                    />
+                  </>
+                }
+              >
                 <Detail label={t("table.gas")} value={formatInteger(block.data.gas_used, locale)} />
                 <Detail
                   label={t("detail.gasLimit")}
@@ -364,7 +371,34 @@ export function BlockDetailPage({ identifier, tab }: { identifier: string; tab: 
                   }
                 />
                 <Detail label={t("detail.canonical")} value={yesNo(block.data.canonical, t)} />
-                <Detail label={t("table.finality")} value={finalityLabel(block.data.finality, t)} />
+                {block.data.slot_number !== undefined && (
+                  <Detail
+                    label={`${t("detail.slotNumber")} · ${t(`consensus.sources.${block.data.slot_number_source ?? "execution"}`)}`}
+                    value={formatInteger(block.data.slot_number, locale)}
+                  />
+                )}
+                {block.data.block_access_list_hash !== undefined && (
+                  <Detail
+                    wide
+                    label={t("detail.blockAccessListHash")}
+                    value={block.data.block_access_list_hash}
+                    mono
+                  />
+                )}
+                <Detail
+                  wide
+                  label={t("detail.parentHash")}
+                  mono
+                  value={
+                    block.data.number === "0" ? (
+                      block.data.parent_hash
+                    ) : (
+                      <Link to="/blocks/$blockID" params={{ blockID: block.data.parent_hash }}>
+                        {block.data.parent_hash}
+                      </Link>
+                    )
+                  }
+                />
               </DetailList>
               {block.data.number === "0" && block.data.canonical && (
                 <Alert asChild>

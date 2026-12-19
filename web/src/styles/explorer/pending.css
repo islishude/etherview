@@ -19,17 +19,15 @@
   min-width: 0;
   display: grid;
   gap: 0.35rem;
-  padding: 0.85rem;
-  background: var(--surface-raised);
-  border-radius: var(--radius-sm);
+  align-content: start;
 }
 
 .pending-snapshot-grid dt,
 .pending-fees dt,
 .pending-unavailable-details dt {
   color: var(--text-soft);
-  font-size: 0.68rem;
-  font-weight: 750;
+  font-size: 0.75rem;
+  font-weight: 550;
 }
 
 .pending-snapshot-grid dd,
@@ -76,7 +74,9 @@
   line-height: 1.6;
 }
 
-.pending-table time {
+.pending-table time,
+.pending-fees dd,
+.pending-table td:first-child a {
   white-space: nowrap;
 }
 
@@ -88,7 +88,8 @@
 
 .pending-fees > div {
   display: grid;
-  grid-template-columns: minmax(5.5rem, auto) minmax(0, 1fr);
+  grid-template-columns: max-content max-content;
+  justify-content: space-between;
   gap: 0.45rem;
 }
 
@@ -119,10 +120,6 @@
   text-align: center;
   font-size: 0.8rem;
   font-weight: 700;
-}
-
-.pending-unavailable > div {
-  min-width: 0;
 }
 
 .pending-unavailable-details {

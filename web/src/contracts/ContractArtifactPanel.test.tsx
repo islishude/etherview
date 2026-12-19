@@ -343,7 +343,7 @@ describe("ContractArtifactPanel", () => {
       </RouterContextProvider>,
     );
 
-    expect(screen.getAllByText("Source verified by code hash")).toHaveLength(2);
+    expect(screen.getByText("Source verified by code hash")).toBeVisible();
     expect(screen.queryByText("Auto-verified from verified factory:")).not.toBeInTheDocument();
     expect(screen.queryByText("Source code verified", { exact: true })).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent(

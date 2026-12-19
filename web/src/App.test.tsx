@@ -85,13 +85,13 @@ describe("embedded explorer shell", () => {
   it("returns 404 for the removed standalone contract route", async () => {
     renderExplorer(`/contract/0x${"11".repeat(20)}`);
 
-    expect(await screen.findByRole("heading", { name: "404 ·" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "404 · Page not found" })).toBeVisible();
   });
 
   it("removes the standalone Contracts navigation and lookup route", async () => {
     renderExplorer("/contracts");
 
-    expect(await screen.findByRole("heading", { name: "404 ·" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "404 · Page not found" })).toBeVisible();
     expect(screen.queryByRole("link", { name: "Contracts" })).toBeNull();
 
     await userEvent.setup().click(screen.getByRole("button", { name: "切换到中文" }));
@@ -136,8 +136,10 @@ describe("embedded explorer shell", () => {
     await user.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByText("raffy🚴‍♂.eth")).toBeVisible();
 
-    await user.clear(input);
-    await user.type(input, "foo..eth");
+    const headerInput = screen.getByRole("searchbox", { name: "Search" });
+    expect(headerInput).toHaveValue("raffy🚴‍♂.eth");
+    await user.clear(headerInput);
+    await user.type(headerInput, "foo..eth");
     await user.click(screen.getByRole("button", { name: "Search" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Enter a valid ENS name");
   });
@@ -244,7 +246,9 @@ describe("embedded explorer shell", () => {
     });
     expect(AppEventSource.current()?.url).toBe("/api/v1/events");
     expect(await screen.findByText("#12")).toBeVisible();
-    expect(await screen.findByRole("heading", { name: "Testnet", level: 1 })).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "Testnet Explorer", level: 1 }),
+    ).toBeVisible();
     expect(screen.getByText("0xcdcdcd…cdcdcd")).toBeVisible();
     expect(screen.getByText("1 minute ago")).toBeVisible();
     expect(document.querySelector(".hero")).not.toBeInTheDocument();
@@ -607,7 +611,7 @@ describe("embedded explorer shell", () => {
 
   it("routes unknown chart metrics through the existing not-found page", async () => {
     renderExplorer("/charts/not-a-metric");
-    expect(await screen.findByText("Page not found", { exact: true })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "404 · Page not found" })).toBeVisible();
     expect(screen.queryByText("Chart range and interval controls")).not.toBeInTheDocument();
   });
 
@@ -637,7 +641,7 @@ describe("embedded explorer shell", () => {
 
     renderExplorer("/charts");
 
-    expect(await screen.findByText("No synced data available yet.")).toBeVisible();
+    expect(await screen.findByText("Data pending. Check back later.")).toBeVisible();
   });
 
   it("rejects invalid Standard JSON locally and explains disabled verification", async () => {

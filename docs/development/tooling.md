@@ -36,11 +36,9 @@ the completed build. Independent worktrees provide separate asset directories
 for concurrent builds.
 
 Use `make format` to format repository JavaScript, YAML, Markdown, and the
-existing hand-written frontend scope. Root formatting sorts imports; the separate
-frontend configuration retains its existing import order. `make preview-lint`
-checks all Preview scripts with Oxlint `no-unused-vars` as an error and runs
-through both `make lint` and root `pnpm run lint`. Use `make format-check` for a read-only
-check; `make lint` and CI include it. Both commands install the locked root pnpm
+hand-written frontend files. The root `.oxfmtrc.json` sorts imports by default
+and preserves import order under `web/`. Use `make format-check` for a read-only
+check. Both `make lint` and CI check formatting. The Make targets install the locked root pnpm
 workspace. `pnpm-workspace.yaml` owns the workspace list, install policy and
 dependency overrides. All workspaces share the root `pnpm-lock.yaml`. Install the latest stable Node.js and pnpm, then run
 `pnpm install --frozen-lockfile` (or `make pnpm-install`) at the repository root.
@@ -66,11 +64,15 @@ from the owning module instead of assuming a hoisted `node_modules` directory.
 
 After installation, `pnpm run lint`, `pnpm run format`, and `pnpm run format:check`
 provide the JavaScript/frontend gates directly. Use
-`pnpm --dir web run format` for frontend-only edits.
-`make web-lint` runs TypeScript, Oxlint, and a read-only Oxfmt check through the
-same pnpm scripts used by CI. The Web Oxlint configuration enables type-aware
-`typescript/no-deprecated` checks using the pinned root `oxlint-tsgolint`
-dependency. Replace references to declarations marked `@deprecated`, including
+`pnpm exec oxfmt --write web` for frontend-only edits or `make web-format-check`
+to check them without writing.
+Root `pnpm run lint` runs `oxlint preview web/src` once. The root
+`.oxlintrc.json` treats unused variables as errors in both trees and applies
+Web rules through path overrides. Use `make preview-lint` for Preview alone
+or `make web-lint` for the full Web checks. The Web workspace's own
+`pnpm --dir web run lint` checks TypeScript only.
+Type-aware `typescript/no-deprecated` checks use the pinned root
+`oxlint-tsgolint` dependency. Replace references to declarations marked `@deprecated`, including
 types, methods and test assertions, with their supported equivalents. Keep
 generated API types under the API generator;
 do not format them manually. `api/openapi-ts.config.ts` generates the Hey API

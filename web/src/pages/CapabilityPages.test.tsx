@@ -185,16 +185,14 @@ describe("P50 capability pages", () => {
       screen.getByText(`Quantity: ${new Intl.NumberFormat("en").format(BigInt(balance))}`),
     ).toBeVisible();
     expect(screen.getByText("Exact RPC observation")).toBeVisible();
-    expect(screen.getByText("Exact state reconciled against canonical block 999.")).toBeVisible();
+    expect(screen.getByText("Holdings at block #999")).toBeVisible();
     expect(screen.getByRole("link", { name: "0x121212…121212" })).toHaveAttribute(
       "href",
       `/token/${address}`,
     );
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Next page" }));
-    expect(
-      await screen.findByText("No positive NFT balances were observed in this canonical snapshot."),
-    ).toBeVisible();
+    expect(await screen.findByText("No NFT holdings.")).toBeVisible();
     expect(fetcher).toHaveBeenCalledWith(
       `/api/v1/addresses/${owner}/nfts?limit=25&cursor=nft-owner%3Asnapshot%2Bnext%2Fpage%3F2`,
       expect.anything(),
@@ -524,9 +522,7 @@ describe("P50 capability pages", () => {
 
     expect(await screen.findByText("This data is currently unavailable.")).toBeVisible();
     expect(screen.queryByText("stage_unavailable")).not.toBeInTheDocument();
-    expect(
-      screen.queryByText("No positive NFT balances were observed in this canonical snapshot."),
-    ).toBeNull();
+    expect(screen.queryByText("No NFT holdings.")).toBeNull();
   });
 
   it("keeps durable verification reads available when new submissions are disabled", async () => {
@@ -570,9 +566,7 @@ describe("P50 capability pages", () => {
     vi.stubGlobal("fetch", fetcher);
     renderExplorer(`/verify?job=${jobID}`);
 
-    expect(
-      await screen.findByRole("heading", { name: "Public verification is unavailable" }),
-    ).toBeVisible();
+    expect(await screen.findByText(/disabled new public verification submissions/)).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Verification request" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Open a durable verification job" })).toBeNull();
     await userEvent.setup().click(await screen.findByText("Technical details"));

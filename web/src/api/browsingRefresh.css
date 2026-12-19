@@ -23,7 +23,7 @@
   height: 2.5rem;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text-soft);
   cursor: pointer;
@@ -61,7 +61,7 @@
   width: 0.375rem;
   height: 0.375rem;
   border-radius: 50%;
-  background: var(--warning);
+  background: var(--brand);
 }
 .browsing-refresh-hint {
   position: absolute;
@@ -74,7 +74,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+  box-shadow: var(--shadow);
   color: var(--text-soft);
   font-size: 0.75rem;
   line-height: 1.5;

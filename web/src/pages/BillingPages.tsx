@@ -269,9 +269,9 @@ function AdminBillingContent({ mode, active }: { mode: "overview" | "payments"; 
                 aria-labelledby="billing-summary-title"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-                  <div>
-                    <h2 id="billing-summary-title">{t("billing.admin.summaryTitle")}</h2>
-                  </div>
+                  <h2 id="billing-summary-title" className="m-0 text-lg font-semibold">
+                    {t("billing.admin.summaryTitle")}
+                  </h2>
                   <Button
                     variant="outline"
                     className="button secondary"
@@ -308,9 +308,9 @@ function AdminBillingContent({ mode, active }: { mode: "overview" | "payments"; 
                 aria-labelledby="billing-ledger-title"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-                  <div>
-                    <h2 id="billing-ledger-title">{t("billing.admin.ledgerTitle")}</h2>
-                  </div>
+                  <h2 id="billing-ledger-title" className="m-0 text-lg font-semibold">
+                    {t("billing.admin.ledgerTitle")}
+                  </h2>
                   <div className="billing-ledger-actions">
                     <span>{t("pagination.page", { page: cursors.length })}</span>
                     <Button
@@ -520,7 +520,7 @@ export function BillingSummaryView({
         </div>
       </dl>
       <section aria-label={t("adminUI.assetTotals")}>
-        <h3 className="text-base">{t("adminUI.assetTotals")}</h3>
+        <h3 className="m-0 text-base">{t("adminUI.assetTotals")}</h3>
         {[...totals.entries()].map(([key, group]) => (
           <div
             key={key}
@@ -538,13 +538,13 @@ export function BillingSummaryView({
           </div>
         ))}
       </section>
-      <details className="mt-4">
-        <summary>{t("adminUI.breakdown")}</summary>
-        {summary.rows.length === 0 ? (
-          <p className="empty-result billing-empty" role="status">
-            {t("billing.admin.summaryEmpty")}
-          </p>
-        ) : (
+      {summary.rows.length === 0 ? (
+        <p className="mt-2 text-sm text-muted-foreground" role="status">
+          {t("billing.admin.summaryEmpty")}
+        </p>
+      ) : (
+        <details className="mt-4">
+          <summary>{t("adminUI.breakdown")}</summary>
           <div
             className="table-scroll billing-table"
             tabIndex={0}
@@ -594,8 +594,8 @@ export function BillingSummaryView({
               </TableBody>
             </Table>
           </div>
-        )}
-      </details>
+        </details>
+      )}
     </>
   );
 }

@@ -1,5 +1,5 @@
 import { Badge } from "@/components/ui/badge";
-import { Alert } from "@/components/ui/alert";
+import { PageHeading } from "@/components/PageHeading";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -42,43 +42,37 @@ export function NamePage({ name }: { name: string }) {
   const locale = i18n.resolvedLanguage ?? "en";
   return (
     <div className="page-stack inner-page name-page">
-      <header className="name-heading">
-        <p className="name-eyebrow">ENS</p>
-        <div className="name-title-row">
-          <h1>{detail?.name ?? name}</h1>
-          <CopyButton value={detail?.name ?? name} />
-          <BrowsingRefreshControl />
-        </div>
-        {detail?.state === "indexed" && (
-          <Badge
-            variant="status"
-            className={`name-status name-status-${detail.registration_state}`}
-          >
-            {t(`names.${detail.registration_state}`)}
-          </Badge>
-        )}
-      </header>
+      <PageHeading
+        title={detail?.name ?? name}
+        actions={
+          <>
+            <CopyButton value={detail?.name ?? name} />
+            <BrowsingRefreshControl />
+          </>
+        }
+        description={
+          <div className="flex items-center gap-2">
+            <span>ENS</span>
+            {detail?.state === "indexed" && (
+              <Badge
+                variant="status"
+                className={`name-status name-status-${detail.registration_state}`}
+              >
+                {t(`names.${detail.registration_state}`)}
+              </Badge>
+            )}
+          </div>
+        }
+      />
       <QueryNotice loading={query.isLoading} error={query.error} />
       {detail?.state === "not_indexed" && (
-        <Alert asChild>
-          <p className="context-note">{t("names.notIndexed")}</p>
-        </Alert>
+        <p role="status" className="empty-result">
+          {t("names.notIndexed")}
+        </p>
       )}
       {detail?.state === "indexed" && (
         <section className="name-overview" aria-label={t("names.title")}>
           <dl className="name-facts">
-            <div>
-              <dt>{t("names.registrant")}</dt>
-              <dd>
-                <AddressField field={detail.registrant} />
-              </dd>
-            </div>
-            <div>
-              <dt>{t("names.controller")}</dt>
-              <dd>
-                <AddressField field={detail.controller} />
-              </dd>
-            </div>
             <div>
               <dt>{t("names.address")}</dt>
               <dd>
@@ -91,6 +85,18 @@ export function NamePage({ name }: { name: string }) {
                 {detail.expiration_time.state === "value"
                   ? expirationText(detail.expiration_time.value, locale)
                   : t(`names.${detail.expiration_time.state}`)}
+              </dd>
+            </div>
+            <div>
+              <dt>{t("names.registrant")}</dt>
+              <dd>
+                <AddressField field={detail.registrant} />
+              </dd>
+            </div>
+            <div>
+              <dt>{t("names.controller")}</dt>
+              <dd>
+                <AddressField field={detail.controller} />
               </dd>
             </div>
           </dl>

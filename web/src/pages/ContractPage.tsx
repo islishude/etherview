@@ -701,10 +701,7 @@ function ArtifactPanel({
   const unverified = !loading && !artifact && isUnverifiedArtifactError(error);
   return (
     <div className="verified-artifacts">
-      <div>
-        <h2>{t("contracts.verifiedArtifact")}</h2>
-        <p className="quiet">{t("contracts.readIndependent")}</p>
-      </div>
+      <h2 className="sr-only">{t("contracts.verifiedArtifact")}</h2>
       <QueryNotice loading={loading} error={unverified ? undefined : error} />
       {unverified ? (
         <div className="chain-warning unverified-contract">

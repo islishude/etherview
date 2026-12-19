@@ -2,61 +2,69 @@ import { Button } from "@/components/ui/button";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DropdownChevron } from "./DropdownChevron";
 
-/** A disclosure of ordinary navigation links, preserving native Tab navigation. */
-export function NavigationDisclosure({ label, children }: { label: string; children: ReactNode }) {
+/** Both the mobile menu and its nested link groups dismiss on outside interaction. */
+export function useNavigationDisclosure() {
   const [open, setOpen] = useState(false);
-  const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    const dismiss = (event: PointerEvent) => {
+    const dismiss = (event: Event) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
     };
     document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
   }, [open]);
 
-  return (
-    <div
-      className="navigation-disclosure group/navigation"
-      ref={root}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-      }}
-      onKeyDown={(event) => {
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  return {
+    open,
+    container: {
+      ref: root,
+      onKeyDown(event: React.KeyboardEvent) {
         if (event.key === "Escape" && open) {
           event.preventDefault();
           event.stopPropagation();
-          setOpen(false);
-          trigger.current?.focus();
+          close();
         }
-      }}
-    >
+      },
+      onClick(event: React.MouseEvent) {
+        if (open && event.target instanceof Element && event.target.closest("a")) close();
+      },
+    },
+    trigger: {
+      ref: trigger,
+      "aria-expanded": open,
+      onClick: () => setOpen(!open),
+    },
+  };
+}
+
+export function NavigationDisclosure({ label, children }: { label: string; children: ReactNode }) {
+  const disclosure = useNavigationDisclosure();
+  const id = useId();
+  return (
+    <div className="navigation-disclosure group/navigation" {...disclosure.container}>
       <Button
         variant="ghost"
-        className="navigation-trigger aria-expanded:text-ui-brand group-has-[a.active]/navigation:border-b-ui-brand group-has-[a.active]/navigation:text-ui-brand"
+        className="navigation-trigger aria-expanded:text-ui-brand group-has-[a.active]/navigation:bg-ui-brand-soft group-has-[a.active]/navigation:text-ui-brand"
         type="button"
-        aria-expanded={open}
         aria-controls={id}
-        ref={trigger}
-        onClick={() => setOpen(!open)}
+        {...disclosure.trigger}
       >
         {label}
         <DropdownChevron />
       </Button>
-      <div
-        className="navigation-popover"
-        id={id}
-        hidden={!open}
-        onClick={(event) => {
-          if (event.target instanceof Element && event.target.closest("a")) {
-            setOpen(false);
-            trigger.current?.focus();
-          }
-        }}
-      >
+      <div className="navigation-popover" id={id} hidden={!disclosure.open}>
         {children}
       </div>
     </div>

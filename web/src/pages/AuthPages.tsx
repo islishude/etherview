@@ -11,7 +11,17 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Alert } from "@/components/ui/alert";
 import { BillingPagination } from "./BillingControls";
 import { Message } from "@/components/Message";
-import { X } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ChartPie,
+  FileDown,
+  KeyRound,
+  ShieldCheck,
+  Star,
+  UserRound,
+  Wallet,
+  X,
+} from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import { WatchlistPanel } from "./WatchlistPages";
 import { usePrivateIdentity, usePrivateLifetime } from "@/api/privateAccount";
@@ -40,8 +50,9 @@ import {
   type UserAPIKeyPage,
 } from "@/api/userApiKeys";
 import { usePublicConfig } from "@/api/publicConfig";
-import { CopyButton } from "@/components/CopyButton";
+import { CopyButton, CopyableField } from "@/components/CopyButton";
 import { formatTimestamp } from "@/components/format";
+import { useWallet } from "@/wallet/WalletProvider";
 import { SIWELoginControl } from "@/components/SIWELoginControl";
 import { authErrorTranslationKey, useAuth } from "@/auth/AuthProvider";
 import { PersonalBilling } from "./PersonalBilling";
@@ -72,6 +83,7 @@ export function AccountPage({
   const privateIdentity = usePrivateIdentity();
   const { i18n, t } = useTranslation();
   const auth = useAuth();
+  const wallet = useWallet();
   const adminIdentity = useAdminIdentity();
   const publicConfig = usePublicConfig();
   const locale = i18n.resolvedLanguage ?? "en";
@@ -81,7 +93,7 @@ export function AccountPage({
   const activeTab = tab === "billing" && !billingEnabled ? "overview" : tab;
 
   return (
-    <Page title={t("auth.account.title")} description={t("auth.account.description")}>
+    <Page title={t("auth.account.title")}>
       {!auth.enabled && !auth.loading ? (
         <UnavailablePanel />
       ) : (
@@ -92,160 +104,188 @@ export function AccountPage({
           {!auth.loading && !auth.session.authenticated && (
             <section
               data-account-sign-in
-              className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3"
+              className="account-login"
               aria-label={t("auth.signIn.title")}
             >
+              <UIIcon icon={Wallet} size={24} />
+              <h2>{t("auth.account.loginTitle")}</h2>
               <p className="m-0 text-sm text-muted-foreground">
-                {t("auth.sessionState.loginHint")}
+                {t(
+                  wallet.active || wallet.providers.length
+                    ? "auth.sessionState.loginHint"
+                    : "auth.sessionState.noWallet",
+                )}
               </p>
               <SIWELoginControl />
             </section>
           )}
 
-          {auth.session.authenticated && sessionUser && (
-            <NavigationTabs
-              className="account-tabs gap-2 [&>a]:px-1"
-              aria-label={t("auth.account.sections")}
-            >
-              <NavigationTab>
-                <Link
-                  aria-current={activeTab === "overview" ? "page" : undefined}
-                  search={{ tab: "overview" }}
-                  to="/account"
-                >
-                  {t("auth.account.tabs.overview")}
-                </Link>
-              </NavigationTab>
-              <NavigationTab>
-                <Link
-                  to="/account"
-                  search={{ tab: "watchlist" }}
-                  aria-current={activeTab === "watchlist" ? "page" : undefined}
-                >
-                  {t("watchlist.title")}
-                </Link>
-              </NavigationTab>
-              <NavigationTab>
-                <Link
-                  aria-current={activeTab === "api-keys" ? "page" : undefined}
-                  search={{ tab: "api-keys" }}
-                  to="/account"
-                >
-                  {t("auth.account.tabs.apiKeys")}
-                </Link>
-              </NavigationTab>
-              {billingEnabled && (
-                <NavigationTab>
-                  <Link
-                    aria-current={activeTab === "billing" ? "page" : undefined}
-                    search={{ tab: "billing" }}
-                    to="/account"
-                  >
-                    {t("auth.account.tabs.billing")}
-                  </Link>
-                </NavigationTab>
-              )}
-              {adminIdentity && (
-                <NavigationTab>
-                  <Link
-                    to="/account"
-                    search={{ tab: "admin", section: "overview" }}
-                    aria-current={activeTab === "admin" ? "page" : undefined}
-                  >
-                    {t("adminUI.title")}
-                  </Link>
-                </NavigationTab>
-              )}
-            </NavigationTabs>
-          )}
-
-          <AccountWalletNotice />
-          {activeTab === "admin" &&
-            (adminIdentity ? (
-              <Suspense fallback={<p role="status">{t("adminUI.checking")}</p>}>
-                {section === "billing" ? (
-                  <AdminBillingPage />
-                ) : section === "status" ? (
-                  <StatusPage />
-                ) : section === "users" ? (
-                  <AdminUsersPage />
+          <div className={auth.session.authenticated && sessionUser ? "account-layout" : undefined}>
+            {auth.session.authenticated && sessionUser && (
+              <NavigationTabs
+                className="account-tabs gap-2 max-sm:gap-1 max-sm:[&>a]:px-0.5 max-sm:[&>a]:text-[0.8125rem] sm:max-lg:[&>a]:px-1 lg:flex-col lg:gap-1 lg:border-b-0 lg:pt-0"
+                aria-label={t("auth.account.sections")}
+              >
+                {(
+                  [
+                    ["overview", UserRound, t("auth.account.tabs.overview")],
+                    ["watchlist", Star, t("watchlist.title")],
+                    ["api-keys", KeyRound, t("auth.account.tabs.apiKeys")],
+                    ["billing", Wallet, t("auth.account.tabs.billing")],
+                    ["admin", ShieldCheck, t("adminUI.title")],
+                  ] as const
+                ).map(([item, icon, label]) => {
+                  if (
+                    (item === "billing" && !billingEnabled) ||
+                    (item === "admin" && !adminIdentity)
+                  )
+                    return null;
+                  return (
+                    <NavigationTab
+                      key={item}
+                      className="lg:justify-start lg:gap-3 lg:border-b-0 lg:border-l-2 lg:pl-4"
+                    >
+                      <Link
+                        to="/account"
+                        search={
+                          item === "admin" ? { tab: item, section: "overview" } : { tab: item }
+                        }
+                        aria-current={activeTab === item ? "page" : undefined}
+                      >
+                        <span className="hidden lg:inline-flex">
+                          <UIIcon icon={icon} />
+                        </span>
+                        {label}
+                      </Link>
+                    </NavigationTab>
+                  );
+                })}
+              </NavigationTabs>
+            )}
+            <div className="grid min-w-0 gap-4">
+              <AccountWalletNotice />
+              {activeTab === "admin" &&
+                (adminIdentity ? (
+                  <Suspense fallback={<p role="status">{t("adminUI.checking")}</p>}>
+                    {section === "billing" ? (
+                      <AdminBillingPage />
+                    ) : section === "status" ? (
+                      <StatusPage />
+                    ) : section === "users" ? (
+                      <AdminUsersPage />
+                    ) : (
+                      <AdminOverviewPage />
+                    )}
+                  </Suspense>
                 ) : (
-                  <AdminOverviewPage />
-                )}
-              </Suspense>
-            ) : (
-              <AdminSurface>{null}</AdminSurface>
-            ))}
-          {privateIdentity && activeTab === "watchlist" && <WatchlistPanel key={privateIdentity} />}
-          {auth.session.authenticated && sessionUser && activeTab === "overview" && (
-            <div className="account-layout account-layout-single" data-account-tab="overview">
-              <Card asChild>
-                <section className="panel profile-panel" aria-labelledby="profile-title">
-                  <div className="panel-heading">
-                    <h2 id="profile-title">{t("auth.profile.title")}</h2>
-                    <Badge variant="status" className={`user-state ${sessionUser.status}`}>
-                      {t(`auth.status.${sessionUser.status}`)}
-                    </Badge>
-                  </div>
-                  <dl className="profile-details">
-                    <div>
-                      <dt>{t("auth.fields.address")}</dt>
-                      <dd>
-                        <Link
-                          className="account-address"
-                          to="/address/$address"
-                          params={{ address: sessionUser.address }}
-                        >
-                          <code>{sessionUser.address}</code>
-                        </Link>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{t("auth.fields.role")}</dt>
-                      <dd>{t(`auth.role.${sessionUser.role}`)}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("auth.fields.expiresAt")}</dt>
-                      <dd>
-                        <time dateTime={auth.session.expires_at}>
-                          {formatTimestamp(auth.session.expires_at ?? "", locale)}
-                        </time>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{t("auth.fields.lastLogin")}</dt>
-                      <dd>
-                        {sessionUser.last_login_at ? (
-                          <time dateTime={sessionUser.last_login_at}>
-                            {formatTimestamp(sessionUser.last_login_at, locale)}
-                          </time>
-                        ) : (
-                          "—"
-                        )}
-                      </dd>
-                    </div>
-                  </dl>
-                </section>
-              </Card>
+                  <AdminSurface>{null}</AdminSurface>
+                ))}
+              {privateIdentity && activeTab === "watchlist" && (
+                <WatchlistPanel key={privateIdentity} />
+              )}
+              {auth.session.authenticated && sessionUser && activeTab === "overview" && (
+                <div className="grid min-w-0 gap-4" data-account-tab="overview">
+                  <Card asChild>
+                    <section className="panel profile-panel" aria-labelledby="profile-title">
+                      <div className="panel-heading">
+                        <h2 id="profile-title">{t("auth.profile.title")}</h2>
+                        <Badge variant="status" className={`user-state ${sessionUser.status}`}>
+                          {t(`auth.status.${sessionUser.status}`)}
+                        </Badge>
+                      </div>
+                      <dl className="profile-details">
+                        <div>
+                          <dt>{t("auth.fields.address")}</dt>
+                          <dd>
+                            <CopyableField value={sessionUser.address}>
+                              <Link
+                                className="account-address"
+                                to="/address/$address"
+                                params={{ address: sessionUser.address }}
+                              >
+                                <code>{sessionUser.address}</code>
+                              </Link>
+                            </CopyableField>
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{t("auth.fields.role")}</dt>
+                          <dd>{t(`auth.role.${sessionUser.role}`)}</dd>
+                        </div>
+                        <div>
+                          <dt>{t("auth.fields.expiresAt")}</dt>
+                          <dd>
+                            <time dateTime={auth.session.expires_at}>
+                              {formatTimestamp(auth.session.expires_at ?? "", locale)}
+                            </time>
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{t("auth.fields.lastLogin")}</dt>
+                          <dd>
+                            {sessionUser.last_login_at ? (
+                              <time dateTime={sessionUser.last_login_at}>
+                                {formatTimestamp(sessionUser.last_login_at, locale)}
+                              </time>
+                            ) : (
+                              "—"
+                            )}
+                          </dd>
+                        </div>
+                      </dl>
+                      <div className="profile-links max-md:[&>a]:min-h-16 max-md:[&>a]:gap-1.5 max-md:[&>a]:px-1 max-md:[&>a]:text-[0.8125rem]">
+                        <Button asChild variant="outline">
+                          <Link to="/address/$address" params={{ address: sessionUser.address }}>
+                            <UIIcon icon={ArrowLeftRight} />
+                            {t("auth.account.transactions")}
+                          </Link>
+                        </Button>
+                        <Button asChild variant="outline">
+                          <Link
+                            to="/address/$address"
+                            params={{ address: sessionUser.address }}
+                            search={{ tab: "assets", asset: "tokens" }}
+                          >
+                            <UIIcon icon={ChartPie} />
+                            {t("auth.account.assets")}
+                          </Link>
+                        </Button>
+                        <Button asChild variant="outline">
+                          <Link
+                            to="/address/$address/export"
+                            params={{ address: sessionUser.address }}
+                          >
+                            <UIIcon icon={FileDown} />
+                            {t("watchlist.export")}
+                          </Link>
+                        </Button>
+                      </div>
+                    </section>
+                  </Card>
+                </div>
+              )}
+              {auth.session.authenticated &&
+                sessionUser &&
+                activeTab === "api-keys" &&
+                (apiKeysEnabled ? (
+                  <UserAPIKeysPanel key={privateIdentity} locale={locale} />
+                ) : (
+                  <Card asChild>
+                    <section
+                      className="panel auth-gate"
+                      aria-labelledby="api-keys-unavailable-title"
+                    >
+                      <h2 id="api-keys-unavailable-title">{t("auth.apiKeys.unavailableTitle")}</h2>
+                      <p>{t("auth.apiKeys.unavailableDescription")}</p>
+                    </section>
+                  </Card>
+                ))}
+              {billingEnabled &&
+                auth.session.authenticated &&
+                sessionUser &&
+                activeTab === "billing" && <PersonalBilling key={privateIdentity} />}
             </div>
-          )}
-          {auth.session.authenticated &&
-            sessionUser &&
-            activeTab === "api-keys" &&
-            (apiKeysEnabled ? (
-              <UserAPIKeysPanel key={privateIdentity} locale={locale} />
-            ) : (
-              <Card asChild>
-                <section className="panel auth-gate" aria-labelledby="api-keys-unavailable-title">
-                  <h2 id="api-keys-unavailable-title">{t("auth.apiKeys.unavailableTitle")}</h2>
-                  <p>{t("auth.apiKeys.unavailableDescription")}</p>
-                </section>
-              </Card>
-            ))}
-          {billingEnabled &&
-            auth.session.authenticated &&
-            sessionUser &&
-            activeTab === "billing" && <PersonalBilling key={privateIdentity} />}
+          </div>
         </>
       )}
     </Page>
@@ -284,31 +324,26 @@ function APIKeyTabs({
 function APIKeyPolicyCard({ policy }: { policy: UserAPIKeyPage["policy"] | undefined }) {
   const { t } = useTranslation();
   return (
-    <div className="api-key-summary-grid">
-      <Card asChild>
-        <article className="panel api-key-policy-card">
-          <span className="eyebrow">{t("auth.apiKeys.eyebrow")}</span>
-          <p>{t("auth.apiKeys.description")}</p>
-          {policy && (
-            <dl>
-              <div>
-                <dt>{t("auth.apiKeys.active")}</dt>
-                <dd>
-                  {policy.active_count} / {policy.maximum_active}
-                </dd>
-              </div>
-              <div>
-                <dt>{t("auth.apiKeys.rate")}</dt>
-                <dd>{policy.rate_per_second} /s</dd>
-              </div>
-              <div>
-                <dt>{t("auth.apiKeys.burst")}</dt>
-                <dd>{policy.burst}</dd>
-              </div>
-            </dl>
-          )}
-        </article>
-      </Card>
+    <div className="api-key-policy-card">
+      {policy && (
+        <dl>
+          <div>
+            <dt>{t("auth.apiKeys.active")}</dt>
+            <dd>
+              {policy.active_count} / {policy.maximum_active}
+            </dd>
+          </div>
+          <div>
+            <dt>{t("auth.apiKeys.rate")}</dt>
+            <dd>{policy.rate_per_second} /s</dd>
+          </div>
+          <div>
+            <dt>{t("auth.apiKeys.burst")}</dt>
+            <dd>{policy.burst}</dd>
+          </div>
+        </dl>
+      )}
+      <p>{t("auth.apiKeys.description")}</p>
     </div>
   );
 }
@@ -473,12 +508,11 @@ function UserAPIKeysPanel({ locale }: { locale: string }) {
         tabIndex={0}
         aria-labelledby={`api-key-tab-${creating}`}
       >
-        {creating && <APIKeyPolicyCard policy={policy} />}
-
         {creating && (
           <Card asChild>
             <form className="panel api-key-create-form account-create-form" onSubmit={createKey}>
               <h2>{t("auth.apiKeys.createTitle")}</h2>
+              <APIKeyPolicyCard policy={policy} />
               <Label className="field-control" htmlFor="api-key-name">
                 <span>{t("auth.apiKeys.name")}</span>
                 <Input

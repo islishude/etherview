@@ -45,7 +45,7 @@ export const billingPriceResources = {
         tokenAmount: "Token amount",
         creditUnit: "Credits",
         expectedCredit: "Expected credit: {{amount}} credits",
-        exchangeRate: "1 token = {{rate}} credits",
+        exchangeRate: "Credits per token · {{rate}}",
         prices: "Query prices",
         weight: "Complexity weight",
         pricePolicy:

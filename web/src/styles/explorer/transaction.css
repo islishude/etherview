@@ -5,50 +5,6 @@
   gap: 0.9rem;
 }
 
-.transaction-action-card {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.9rem;
-  align-items: center;
-  padding: 1rem 1.2rem;
-}
-
-.transaction-action-icon {
-  width: 2.7rem;
-  height: 2.7rem;
-  display: grid;
-  place-items: center;
-  color: var(--brand-strong);
-  background: var(--brand-soft);
-  border-radius: 50%;
-  font-size: 1.25rem;
-  font-weight: 900;
-}
-
-.transaction-action-card > div:last-child {
-  min-width: 0;
-  display: grid;
-  gap: 0.18rem;
-}
-
-.transaction-action-card span {
-  color: var(--text-soft);
-  font-size: 0.68rem;
-  font-weight: 850;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.transaction-action-card strong {
-  font-size: 0.98rem;
-}
-
-.transaction-action-card p {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: 0.82rem;
-}
-
 .transaction-detail-card,
 .transaction-tab-panel {
   padding: clamp(1rem, 3vw, 1.35rem);
@@ -65,7 +21,7 @@
   grid-template-columns: minmax(9.5rem, 0.26fr) minmax(0, 1fr);
   gap: 1rem;
   align-items: center;
-  padding: 0.82rem 0.25rem;
+  padding: 0.75rem 0;
   border-bottom: 1px solid var(--line);
 }
 
@@ -75,8 +31,8 @@
 
 .transaction-detail-row dt {
   color: var(--text-soft);
-  font-size: 0.77rem;
-  font-weight: 720;
+  font-size: 0.8125rem;
+  font-weight: 500;
 }
 
 .transaction-detail-row dd {
@@ -194,8 +150,7 @@
   word-break: break-all;
 }
 
-@media (max-width: 767px) {
-  .transaction-action-card {
-    align-items: start;
-  }
+.transaction-action-card .transaction-inline-values a {
+  font-size: 0.8125rem;
+  font-weight: 500;
 }

@@ -26,12 +26,12 @@ const id = "123e4567-e89b-42d3-a456-426614174000";
 const address = "0x1111111111111111111111111111111111111111";
 const envelope = (data: unknown, status = 200) =>
   Response.json({ data, meta: { chain_id: "1", request_id: "flow" } }, { status });
-function setup(initialJob = "") {
+function setup(initialJob = "", verification = true) {
   const onJobChange = vi.fn();
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path === "/api/v1/config")
-      return envelope({ chain_id: "1", features: { verification: true, user_auth: true } });
+      return envelope({ chain_id: "1", features: { verification, user_auth: true } });
     if (path.includes("compilers")) return envelope({ language: "solidity", versions: ["0.8.30"] });
     if (init?.method === "POST") return envelope({ id, kind: "address", status: "queued" }, 202);
     return envelope({
@@ -225,10 +225,28 @@ describe("browser verification flow", () => {
     expect(screen.getByLabelText("Address")).toHaveValue(address);
   });
 
+  it("keeps login available for a saved result when new submissions close", async () => {
+    auth.session = { authenticated: false };
+    const view = setup(id, false);
+    await screen.findByText(/disabled new public verification submissions/);
+    const login = { name: "Sign in with Ethereum" };
+    expect(screen.getByRole("button", login)).toBeVisible();
+    expect(view.fetcher.mock.calls.some(([path]) => String(path).includes(id))).toBe(false);
+    expect(screen.queryByRole("button", { name: "Back to form" })).toBeNull();
+    expect(screen.queryByText(/Save this page link/)).toBeNull();
+  });
+
+  it("omits the login prompt on a closed submission form", async () => {
+    auth.session = { authenticated: false };
+    setup("", false);
+    await screen.findByRole("heading", { name: "Public verification is unavailable" });
+    expect(screen.queryByRole("button", { name: "Sign in with Ethereum" })).toBeNull();
+  });
+
   it("restores a result only after login, clears it on logout, and permits explicit read retry", async () => {
     auth.session = { authenticated: false };
     const view = setup(id);
-    await screen.findByText(/Sign in to submit or view/);
+    await screen.findByRole("button", { name: "Sign in with Ethereum" });
     expect(view.fetcher.mock.calls.some(([path]) => String(path).includes(id))).toBe(false);
     auth.session = verificationSession;
     view.refresh();
@@ -268,7 +286,7 @@ describe("browser verification flow", () => {
   it("ignores a late authentication error from a cancelled result read", async () => {
     auth.session = { authenticated: false };
     const view = setup(id);
-    await screen.findByText(/Sign in to submit or view/);
+    await screen.findByRole("button", { name: "Sign in with Ethereum" });
     let resolve: ((value: Response) => void) | undefined;
     let signal: AbortSignal | null | undefined;
     const original = view.fetcher.getMockImplementation()!;

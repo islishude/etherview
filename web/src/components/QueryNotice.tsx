@@ -6,6 +6,21 @@ import { useTranslation } from "react-i18next";
 
 import { ApiError } from "@/api/client";
 
+export function DataAvailability({ state, name }: { state: string; name?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <p className="context-note" role="status">
+      {t(
+        name
+          ? "state.namePending"
+          : state === "unavailable" || state === "failed"
+            ? "state.browsingUnavailable"
+            : "state.browsingPending",
+      )}
+    </p>
+  );
+}
+
 interface QueryNoticeProps {
   loading?: boolean;
   error?: unknown;
@@ -17,66 +32,46 @@ export function QueryNotice({ loading, error, compact, onReset }: QueryNoticePro
   const { t } = useTranslation();
   if (loading) {
     return (
-      <Alert asChild>
-        <div className={compact ? "query-notice compact" : "query-notice"} role="status">
-          <UIIcon icon={LoaderCircle} size={20} className="query-loading-spinner" />
-          <span>{t("state.loading")}</span>
-        </div>
-      </Alert>
+      <div className="query-notice query-loading" role="status">
+        <UIIcon icon={LoaderCircle} size={16} className="query-loading-spinner" />
+        <span>{t("state.loading")}</span>
+      </div>
     );
   }
   if (!error) return null;
   if (
     error instanceof ApiError &&
     [
+      "not_ready",
       "stage_unavailable",
       "token_holders_unavailable",
       "analytics_pending",
       "capability_unavailable",
     ].includes(error.code.toLowerCase())
   ) {
-    if (detailString(error.details, "capability") === "name") {
-      return (
-        <Alert asChild>
-          <p className="context-note" role="status">
-            {t("state.namePending")}
-          </p>
-        </Alert>
-      );
-    }
     const state =
       detailString(error.details, "state") ??
       (error.code.toLowerCase() === "capability_unavailable" ? "unavailable" : "pending");
     return (
-      <Alert asChild>
-        <p className="context-note" role="status">
-          {t(
-            state === "unavailable" || state === "failed"
-              ? "state.browsingUnavailable"
-              : "state.browsingPending",
-          )}
-        </p>
-      </Alert>
+      <DataAvailability state={state} name={detailString(error.details, "capability") === "name"} />
     );
   }
   if (error instanceof ApiError) {
     const code = error.code.toLowerCase();
     const typed =
-      code === "not_ready"
-        ? { title: t("state.coreNotReady"), detail: t("state.coreNotReadyDetail") }
-        : code === "mempool_unavailable"
-          ? {
-              title: t("pending.unavailable"),
-              detail: t("pending.unavailableDetail"),
-              diagnosticCode: detailString(error.details, "reason"),
-            }
-          : code === "invalid_cursor"
-            ? { title: t("state.cursorInvalid"), detail: t("state.cursorInvalidDetail") }
-            : code === "not_found"
-              ? { title: t("state.notFound"), detail: t("state.notFoundDetail") }
-              : code.startsWith("invalid_")
-                ? { title: t("state.invalidRequest"), detail: t("state.invalidRequestDetail") }
-                : undefined;
+      code === "mempool_unavailable"
+        ? {
+            title: t("pending.unavailable"),
+            detail: t("pending.unavailableDetail"),
+            diagnosticCode: detailString(error.details, "reason"),
+          }
+        : code === "invalid_cursor"
+          ? { title: t("state.cursorInvalid"), detail: t("state.cursorInvalidDetail") }
+          : code === "not_found"
+            ? { title: t("state.notFound"), detail: t("state.notFoundDetail") }
+            : code.startsWith("invalid_")
+              ? { title: t("state.invalidRequest"), detail: t("state.invalidRequestDetail") }
+              : undefined;
     if (typed) {
       return (
         <Alert asChild variant="warning">

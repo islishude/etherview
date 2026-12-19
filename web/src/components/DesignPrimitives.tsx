@@ -1,6 +1,6 @@
 import { Card } from "./ui/card";
 import { cn } from "@/lib/utils";
-import { Menu, Monitor, Moon, Sun, X } from "lucide-react";
+import { Menu, Monitor, Moon, SunMedium, X } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import type { ComponentPropsWithoutRef } from "react";
 
@@ -26,7 +26,7 @@ export function ShellIcon({ name }: { name: "menu" | "close" | "moon" | "sun" | 
     menu: Menu,
     close: X,
     moon: Moon,
-    sun: Sun,
+    sun: SunMedium,
     monitor: Monitor,
   };
   return <UIIcon icon={icons[name]} />;

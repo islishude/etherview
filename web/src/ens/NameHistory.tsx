@@ -128,7 +128,7 @@ function HistoryRow({
           variant="ghost"
           size="sm"
           type="button"
-          className="name-history-toggle"
+          className="name-history-toggle h-auto justify-start"
           aria-expanded={open}
           aria-controls={id}
           onClick={() => setOpen(!open)}

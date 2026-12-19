@@ -205,6 +205,9 @@ describe("authentication pages", () => {
     await screen.findByRole("heading", { name: "Account" });
 
     await waitFor(() => expect(accountPageSignInButton()).toBeDisabled());
+    expect(screen.getByRole("region", { name: "Sign in with Ethereum" })).toHaveTextContent(
+      "Install or unlock a browser wallet",
+    );
     expect(
       screen.getByText("Install or unlock a browser wallet, then refresh discovery."),
     ).toBeInTheDocument();
@@ -279,6 +282,18 @@ describe("authentication pages", () => {
     await user.click(accountPageSignInButton());
 
     expect(await screen.findByRole("heading", { name: "Profile" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "View transactions" })).toHaveAttribute(
+      "href",
+      `/address/${account}`,
+    );
+    expect(screen.getByRole("link", { name: "View assets" })).toHaveAttribute(
+      "href",
+      `/address/${account}?tab=assets&asset=tokens`,
+    );
+    expect(screen.getByRole("link", { name: "Export CSV" })).toHaveAttribute(
+      "href",
+      `/address/${account}/export`,
+    );
     const wallet = screen.getByLabelText(/Connected .* wallet/, { selector: "summary" });
     await user.click(wallet);
     const menu = within(wallet.closest("details")!);

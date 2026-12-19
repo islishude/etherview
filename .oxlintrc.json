@@ -1,9 +1,88 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "import"],
+  "options": {
+    "typeAware": true
+  },
   "categories": {
     "correctness": "off"
   },
   "rules": {
     "no-unused-vars": "error"
-  }
+  },
+  "ignorePatterns": ["web/src/api/heyapi/**"],
+  "overrides": [
+    {
+      "files": ["web/src/**"],
+      "rules": {
+        "import/no-cycle": "error",
+        "typescript/no-deprecated": "error",
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "error",
+        "complexity": [
+          "error",
+          {
+            "max": 150,
+            "variant": "classic"
+          }
+        ],
+        "max-lines": [
+          "error",
+          {
+            "max": 1400,
+            "skipBlankLines": true,
+            "skipComments": false
+          }
+        ],
+        "max-lines-per-function": [
+          "error",
+          {
+            "max": 400,
+            "skipBlankLines": true,
+            "skipComments": false,
+            "IIFEs": false
+          }
+        ]
+      }
+    },
+    {
+      "files": ["web/src/components/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@/pages/**", "**/pages/**"],
+                "message": "Shared components must be usable independently of explorer routes."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["web/src/**/*.test.{ts,tsx}", "web/src/test/**/*.{ts,tsx}"],
+      "rules": {
+        "complexity": "off",
+        "max-lines": [
+          "error",
+          {
+            "max": 2500,
+            "skipBlankLines": true,
+            "skipComments": false
+          }
+        ],
+        "max-lines-per-function": [
+          "error",
+          {
+            "max": 1000,
+            "skipBlankLines": true,
+            "skipComments": false,
+            "IIFEs": false
+          }
+        ]
+      }
+    }
+  ]
 }

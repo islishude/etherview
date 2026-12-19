@@ -14,7 +14,15 @@ import {
   TableBody,
   TableCell,
 } from "@/components/ui/table";
-import { Activity, ArrowDown, ArrowRight, ArrowUp, CircleDot } from "lucide-react";
+import {
+  Activity,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  CircleDot,
+  Download,
+  RotateCcw,
+} from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import { SelectControl } from "@/components/SelectControl";
 import { BrowsingRefreshControl } from "@/components/BrowsingRefreshControl";
@@ -45,28 +53,15 @@ const MetricChart = lazy(async () => {
 const sections: Array<{ key: string; metrics: ChartMetric[] }> = [
   {
     key: "activity",
-    metrics: [
-      "transactions",
-      "failed-transactions",
-      "average-tps",
-      "erc20-transfers",
-      "nft-transfers",
-      "contract-creations",
-    ],
+    metrics: ["failed-transactions", "erc20-transfers", "nft-transfers", "contract-creations"],
   },
   {
     key: "blocksCapacity",
-    metrics: ["blocks", "average-block-time", "gas-used", "gas-utilization"],
+    metrics: ["blocks", "average-block-time", "gas-used"],
   },
   {
     key: "feesBurn",
-    metrics: [
-      "average-base-fee",
-      "execution-fees",
-      "average-transaction-fee",
-      "priority-fees",
-      "burned-fees",
-    ],
+    metrics: ["average-base-fee", "average-transaction-fee", "priority-fees", "burned-fees"],
   },
   {
     key: "blob",
@@ -112,16 +107,14 @@ export function ChartsPage() {
               <CoverageBadge coverage={overview.data.coverage} />
             </div>
             <div className="charts-overview-grid">
-              {overviewMetrics.map((metric) => {
-                const preview = previews.get(metric);
-                return (
-                  <article className="overview-stat-card" key={metric}>
-                    <span>{metricLabel(metric, t)}</span>
-                    <strong>{format(metric, preview?.current_value)}</strong>
-                    <Change value={preview?.change_percent} />
-                  </article>
-                );
-              })}
+              {overviewMetrics.map((metric) => (
+                <PreviewCard
+                  format={format}
+                  key={metric}
+                  metric={metric}
+                  preview={previews.get(metric)}
+                />
+              ))}
             </div>
             {overview.data.pending && (
               <div className="analytics-pending" role="status">
@@ -137,19 +130,14 @@ export function ChartsPage() {
               </div>
             )}
           </section>
-          {sections.map((section) => (
-            <section
-              className="chart-category"
-              key={section.key}
-              aria-labelledby={`chart-${section.key}`}
-            >
-              <div className="charts-section-heading">
-                <div>
-                  <span className="eyebrow">{t(`charts.categories.${section.key}.eyebrow`)}</span>
-                  <h2 id={`chart-${section.key}`}>{t(`charts.categories.${section.key}.title`)}</h2>
-                </div>
-              </div>
-              <div className="chart-card-grid">
+          <div className="chart-categories">
+            {sections.map((section) => (
+              <section
+                className="chart-category"
+                key={section.key}
+                aria-labelledby={`chart-${section.key}`}
+              >
+                <h2 id={`chart-${section.key}`}>{t(`charts.categories.${section.key}.title`)}</h2>
                 {section.metrics.map((metric) => (
                   <PreviewCard
                     format={format}
@@ -158,9 +146,9 @@ export function ChartsPage() {
                     preview={previews.get(metric)}
                   />
                 ))}
-              </div>
-            </section>
-          ))}
+              </section>
+            ))}
+          </div>
           <p className="charts-snapshot">
             {t("charts.snapshot")}{" "}
             <Link to="/blocks/$blockID" params={{ blockID: overview.data.snapshot.block_hash }}>
@@ -294,27 +282,11 @@ export function ChartMetricPage({
       />
       {series.data && (
         <>
-          <section className="chart-summary-grid" aria-label={t("charts.summary")}>
-            {(
-              [
-                "current",
-                "highest",
-                "lowest",
-                metricIsAverage(metric) ? "average" : "total",
-              ] as const
-            ).map((key) => (
-              <article className="chart-summary-card" key={key}>
-                <span>{t(`charts.summaryLabels.${key}`)}</span>
-                <strong>{display(series.data.summary[key])}</strong>
-              </article>
-            ))}
-          </section>
           <Card asChild>
             <section className="panel chart-detail-panel" aria-labelledby="chart-detail-title">
               <div className="charts-section-heading">
                 <div>
-                  <span className="eyebrow">{t("charts.utcHistory")}</span>
-                  <h2 id="chart-detail-title">{label}</h2>
+                  <h2 id="chart-detail-title">{t("charts.utcHistory")}</h2>
                 </div>
                 <div className="chart-actions">
                   <Button
@@ -323,6 +295,7 @@ export function ChartMetricPage({
                     onClick={() => setResetKey((value) => value + 1)}
                     type="button"
                   >
+                    <UIIcon icon={RotateCcw} />
                     {t("charts.resetZoom")}
                   </Button>
                   <Button
@@ -330,10 +303,26 @@ export function ChartMetricPage({
                     onClick={() => downloadCSV(series.data)}
                     type="button"
                   >
+                    <UIIcon icon={Download} />
                     {t("charts.downloadCSV")}
                   </Button>
                 </div>
               </div>
+              <section className="chart-summary-grid" aria-label={t("charts.summary")}>
+                {(
+                  [
+                    "current",
+                    "highest",
+                    "lowest",
+                    metricIsAverage(metric) ? "average" : "total",
+                  ] as const
+                ).map((key) => (
+                  <article className="chart-summary-card" key={key}>
+                    <span>{t(`charts.summaryLabels.${key}`)}</span>
+                    <strong>{display(series.data.summary[key])}</strong>
+                  </article>
+                ))}
+              </section>
               <Suspense fallback={<Skeleton className="metric-detail-chart" aria-hidden="true" />}>
                 <MetricChart
                   data={series.data.points}
@@ -380,29 +369,29 @@ function PreviewCard({
   format: (metric: ChartMetric, value?: string) => string;
 }) {
   const { t } = useTranslation();
+  const value = format(metric, preview?.current_value);
   return (
-    <article className="chart-preview-card">
+    <Link
+      className="chart-preview-card"
+      aria-label={`${t("charts.viewChart")} · ${metricLabel(metric, t)}`}
+      to="/charts/$metric"
+      params={{ metric }}
+      search={{ range: "7d", interval: "auto" }}
+    >
       <div className="chart-card-copy">
         <span>{metricLabel(metric, t)}</span>
-        <strong>{format(metric, preview?.current_value)}</strong>
+        <strong className={value.length > 16 ? "long-value" : undefined}>{value}</strong>
         <Change value={preview?.change_percent} />
       </div>
       <Sparkline points={preview?.points ?? []} />
-      <Link
-        className="chart-card-link"
-        to="/charts/$metric"
-        params={{ metric }}
-        search={{ range: "7d", interval: "auto" }}
-      >
-        {t("charts.viewChart")} <UIIcon icon={ArrowRight} />
-      </Link>
-    </article>
+      <UIIcon icon={ArrowRight} />
+    </Link>
   );
 }
 
 function Sparkline({ points }: { points: ChartPoint[] }) {
   const values = points.map((point) => Number(point.value)).filter(Number.isFinite);
-  if (values.length < 2) return <div className="sparkline empty" aria-hidden="true" />;
+  if (values.length < 2) return null;
   const minimum = Math.min(...values);
   const maximum = Math.max(...values);
   const spread = maximum - minimum || 1;

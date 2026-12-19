@@ -25,34 +25,51 @@ for (const locale of ["en", "zh"] as const) {
     });
     await page.goto(`/address/${address}?tab=nft-transfers`);
     await expect(page.locator(".address-activity-table tbody tr").first()).toBeVisible();
-    await expect(
-      page.getByText(
-        locale === "en"
-          ? "Showing synced data; some data is not ready yet."
-          : "展示已同步数据，部分数据尚未就绪。",
-      ),
-    ).toBeVisible();
+    await expect(page.getByText(locale === "en" ? "Partial results" : "部分结果")).toBeVisible();
     await expect(page.getByText("stage_unavailable", { exact: true })).toHaveCount(0);
     state = "pending";
     await page.reload();
     await expect(
-      page.getByText(locale === "en" ? "No synced data available yet." : "暂无已同步数据。"),
+      page.getByText(
+        locale === "en" ? "Data pending. Check back later." : "数据准备中，请稍后查看。",
+      ),
     ).toBeVisible();
     await expect(page.locator(".address-activity-table")).toHaveCount(0);
     state = "complete";
     await page.reload();
     await expect(
-      page.getByText(
-        locale === "en"
-          ? "No matching address activity is available in this snapshot."
-          : "当前快照中没有匹配的地址活动。",
-      ),
+      page.getByText(locale === "en" ? "No matching activity." : "没有匹配的活动。"),
     ).toBeVisible();
     await expect(
-      page.getByText(locale === "en" ? "No synced data available yet." : "暂无已同步数据。"),
+      page.getByText(
+        locale === "en" ? "Data pending. Check back later." : "数据准备中，请稍后查看。",
+      ),
     ).toHaveCount(0);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
     ).toBeLessThanOrEqual(1);
   });
 }
+
+test("transaction token events show a single local status until coverage is complete", async ({
+  page,
+}) => {
+  const hash = "0x" + "a".repeat(64);
+  let state = "pending";
+  await page.route(`**/api/v1/transactions/${hash}/token-transfers*`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data.state = state;
+    body.data.items = [];
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto(`/tx/${hash}?tab=token-transfers`);
+  const panel = page.getByRole("tabpanel");
+  await expect(panel).toHaveText("Data pending. Check back later.");
+  state = "unavailable";
+  await page.reload();
+  await expect(panel).toHaveText("This data is currently unavailable.");
+  state = "complete";
+  await page.reload();
+  await expect(panel).toHaveText("This transaction has no published token transfers.");
+});

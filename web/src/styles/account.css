@@ -3,13 +3,38 @@
 
   .account-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(240px, 0.6fr);
-    gap: 1rem;
+    gap: 1.25rem;
     align-items: start;
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .account-layout-single {
-    grid-template-columns: minmax(0, 1fr);
+  @media (min-width: 1024px) {
+    .account-layout {
+      grid-template-columns: 12rem minmax(0, 1fr);
+      gap: 2rem;
+    }
+  }
+
+  .account-login {
+    display: grid;
+    justify-items: center;
+    gap: 1rem;
+    width: min(100%, 30rem);
+    margin: clamp(1rem, 7vh, 5rem) auto;
+    padding: 2rem 1.25rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    text-align: center;
+  }
+
+  .account-login > svg {
+    color: var(--brand);
+  }
+
+  .account-login h2 {
+    margin: 0;
+    font-size: 1.25rem;
   }
 
   .api-key-workspace {
@@ -17,21 +42,12 @@
     gap: 1rem;
   }
 
-  .api-key-summary-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1rem;
-    align-items: start;
-  }
-
-  .api-key-policy-card,
   .api-key-create-form,
   .api-key-card,
   .api-key-issued-dialog {
     padding: clamp(1rem, 3vw, 1.4rem);
   }
 
-  .api-key-policy-card h2,
   .api-key-policy-card p,
   .api-key-create-form h2,
   .api-key-card h3,
@@ -148,6 +164,9 @@
   }
 
   .api-key-policy-card dl {
+    padding-block: 0.875rem;
+    border-block: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
@@ -172,16 +191,13 @@
     overflow-wrap: anywhere;
   }
 
-  .api-key-create-form {
-    display: grid;
-    gap: 0.9rem;
-  }
-
   .api-key-create-form .button {
     justify-self: start;
   }
 
   .account-create-form {
+    display: grid;
+    gap: 1rem;
     width: min(100%, 36rem);
     min-width: 0;
     justify-self: start;
@@ -335,23 +351,36 @@
 
   .profile-details {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    margin: 0 0 1rem;
+    grid-template-columns: 1fr 2fr 2fr;
+    gap: 1.25rem;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
   }
 
   .profile-details > div {
     min-width: 0;
     display: grid;
-    gap: 0.35rem;
-    padding: 0.85rem 0;
+    gap: 0.375rem;
+  }
+
+  .profile-details > div:first-child {
+    grid-column: 1 / -1;
+    padding-block: 0.5rem 1.25rem;
     border-bottom: 1px solid var(--line);
   }
 
-  .profile-details > div:nth-child(odd) {
-    padding-right: 0.85rem;
+  .profile-details dt {
+    color: var(--text-soft);
+    font-size: 0.8125rem;
   }
 
-  .profile-details dt,
+  .profile-links {
+    display: flex;
+    gap: 0.625rem;
+    flex-wrap: wrap;
+    margin-top: 1.5rem;
+  }
+
   .admin-user-card dt {
     color: var(--text-soft);
     font-size: 0.7rem;
@@ -366,6 +395,7 @@
   }
 
   .profile-details code {
+    font-size: clamp(0.875rem, 1.4vw, 1.125rem);
     overflow-wrap: anywhere;
   }
 
@@ -452,34 +482,6 @@
     display: grid;
     gap: 1rem;
     padding: clamp(1rem, 3vw, 1.4rem);
-  }
-
-  .billing-section-heading {
-    min-height: 0;
-    align-items: flex-start;
-    padding-bottom: 1rem;
-  }
-
-  .billing-section-heading > div:first-child {
-    min-width: 0;
-    display: grid;
-    gap: 0.35rem;
-  }
-
-  .billing-section-heading h2,
-  .billing-section-heading p {
-    margin: 0;
-  }
-
-  .billing-section-heading h2 {
-    font-size: 1.2rem;
-  }
-
-  .billing-section-heading p {
-    max-width: 760px;
-    color: var(--text-soft);
-    font-size: 0.8rem;
-    line-height: 1.55;
   }
 
   .billing-boundary-note {
@@ -696,19 +698,6 @@
     margin-block: 0;
     min-width: 0;
   }
-  .watchlist-panel label {
-    display: block;
-  }
-  .watchlist-panel input:not([type="checkbox"]):not([type="radio"]) {
-    display: block;
-    max-width: 100%;
-    width: 100%;
-  }
-  .watchlist-panel fieldset {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 1rem;
-  }
   .watchlist-items {
     list-style: none;
     padding: 0;
@@ -716,14 +705,26 @@
     gap: 1rem;
   }
   .watchlist-items li {
-    padding: 1rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    background: var(--surface-raised);
+    padding-block: 1rem;
+    border-top: 1px solid var(--line);
     display: grid;
     gap: 0.5rem;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  @media (min-width: 768px) {
+    .watchlist-items li {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .watchlist-items li > div {
+      grid-column: 2;
+      grid-row: 1 / span 3;
+      align-self: center;
+    }
+  }
+  .watchlist-items li > span {
+    font-size: 0.8125rem;
+    color: var(--text-soft);
   }
   .watchlist-items code {
     overflow-wrap: anywhere;
@@ -737,14 +738,8 @@
     margin: 0;
   }
 
-  .watchlist-panel > h2,
   .watchlist-panel > p {
     margin: 0;
-  }
-  .watchlist-panel > h2 {
-    font-size: 1.1rem;
-  }
-  .watchlist-panel > p {
     color: var(--text-soft);
   }
   .watchlist-panel label {
@@ -752,30 +747,33 @@
     font-size: 0.875rem;
   }
   .watchlist-panel fieldset {
-    padding: 0.8rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.25rem;
+  }
+  .watchlist-panel legend {
+    margin-bottom: 0.5rem;
+    padding: 0;
+    color: var(--text-soft);
+    font-size: 0.875rem;
+    font-weight: 500;
   }
   .watchlist-panel fieldset label {
     display: inline-flex;
+    cursor: pointer;
     align-items: center;
     gap: 0.4rem;
   }
   .watchlist-panel input[type="checkbox"] {
-    accent-color: var(--brand);
+    margin: 0;
   }
 
   .watchlist-panel .watch-direction {
     display: block;
-    padding: 0;
-    border: 0;
-    min-width: 0;
-  }
-
-  .watch-direction legend {
-    margin-bottom: 0.45rem;
-    color: var(--text-soft);
-    font-size: 0.875rem;
   }
 
   .watch-direction-options {
@@ -822,7 +820,6 @@
     outline: 2px solid var(--brand);
     outline-offset: 2px;
   }
-  .watchlist-panel > .button,
   .watchlist-items .button {
     justify-self: start;
   }
@@ -834,10 +831,6 @@
   }
 
   @media (max-width: 980px) {
-    .api-key-summary-grid {
-      grid-template-columns: 1fr;
-    }
-
     .billing-summary-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -853,6 +846,12 @@
   }
 
   @media (max-width: 767px) {
+    .watchlist-panel .watch-kinds {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 0.5rem;
+    }
+
     .profile-details,
     .admin-user-card,
     .admin-user-card dl,
@@ -862,13 +861,24 @@
       grid-template-columns: 1fr;
     }
 
-    .api-key-policy-card dl,
     .api-key-card dl {
       grid-template-columns: 1fr;
     }
 
-    .account-tabs {
-      overflow-x: auto;
+    .profile-details {
+      gap: 0.875rem;
+    }
+
+    .profile-links {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+
+    .profile-links a {
+      min-width: 0;
+      flex-direction: column;
+      text-align: center;
     }
 
     .api-key-card-heading,
@@ -887,8 +897,7 @@
       grid-column: auto;
     }
 
-    .admin-toolbar,
-    .billing-section-heading {
+    .admin-toolbar {
       align-items: stretch;
       flex-direction: column;
     }
@@ -901,8 +910,7 @@
 
     .admin-toolbar-actions > *,
     .billing-filter-actions > *,
-    .billing-ledger-actions > .button,
-    .billing-section-heading > .button {
+    .billing-ledger-actions > .button {
       flex: 1 1 auto;
       justify-content: center;
     }

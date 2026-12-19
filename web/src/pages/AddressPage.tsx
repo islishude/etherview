@@ -1,5 +1,4 @@
 import { TransactionMethodCell } from "@/components/TransactionMethodCell";
-import { Alert } from "@/components/ui/alert";
 import { NavigationTabs, NavigationTab } from "@/components/ui/tabs";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -194,21 +193,20 @@ export function AddressDetailPage({
     <Page title={title} description={<AddressHeader address={displayAddress} />} mono>
       <QueryNotice loading={account.isLoading} error={account.error} />
       {account.data && (
-        <>
-          <DetailList label={t("detail.addressSummary")}>
-            <Detail
-              label={t("detail.nativeBalance", { symbol: nativeSymbol })}
-              value={`${formatNativeAmount(account.data.balance, locale, nativeDecimals)} ${nativeSymbol}`.trim()}
-            />
-            <Detail label={t("detail.nonce")} value={formatInteger(account.data.nonce, locale)} />
-            <AddressOriginDetails origin={account.data.origin} />
-          </DetailList>
-          <Alert asChild>
-            <p className="context-note" role="note">
-              {t("context.addressSnapshot")}
-            </p>
-          </Alert>
-        </>
+        <DetailList
+          label={t("detail.addressSummary")}
+          highlights={
+            <>
+              <Detail
+                label={t("detail.nativeBalance", { symbol: nativeSymbol })}
+                value={`${formatNativeAmount(account.data.balance, locale, nativeDecimals)} ${nativeSymbol}`.trim()}
+              />
+              <Detail label={t("detail.nonce")} value={formatInteger(account.data.nonce, locale)} />
+            </>
+          }
+        >
+          <AddressOriginDetails origin={account.data.origin} />
+        </DetailList>
       )}
       <NavigationTabs className="transaction-tabs" aria-label={t("detail.addressSections")}>
         {(
@@ -292,7 +290,10 @@ export function AddressDetailPage({
         />
       )}
       {activeTab === "internal-transactions" && (
-        <BrowsingScope status={internalTransactions.data?.meta.browsing}>
+        <BrowsingScope
+          status={internalTransactions.data?.meta.browsing}
+          count={internalTransactions.error ? undefined : internalTransactions.data?.items.length}
+        >
           <AddressInternalTransactions
             address={address}
             busy={internalTransactions.isFetching}
@@ -327,7 +328,10 @@ export function AddressDetailPage({
         />
       )}
       {activeTab === "erc20-transfers" && (
-        <BrowsingScope status={erc20Transfers.data?.meta.browsing}>
+        <BrowsingScope
+          status={erc20Transfers.data?.meta.browsing}
+          count={erc20Transfers.error ? undefined : erc20Transfers.data?.items.length}
+        >
           <AddressTokenTransfers
             address={address}
             busy={erc20Transfers.isFetching}
@@ -346,7 +350,10 @@ export function AddressDetailPage({
         </BrowsingScope>
       )}
       {activeTab === "nft-transfers" && (
-        <BrowsingScope status={nftTransfers.data?.meta.browsing}>
+        <BrowsingScope
+          status={nftTransfers.data?.meta.browsing}
+          count={nftTransfers.error ? undefined : nftTransfers.data?.items.length}
+        >
           <AddressTokenTransfers
             address={address}
             busy={nftTransfers.isFetching}
@@ -367,7 +374,10 @@ export function AddressDetailPage({
       {activeTab === "logs" && <AddressLogs address={address} />}
       {activeTab === "assets" && <AddressAssets address={address} asset={asset} />}
       {activeTab === "user-operations" && (
-        <BrowsingScope status={userOperations.data?.meta.browsing}>
+        <BrowsingScope
+          status={userOperations.data?.meta.browsing}
+          count={userOperations.error ? undefined : userOperations.data?.items.length}
+        >
           <Card asChild>
             <section
               className="panel transaction-tab-panel"
@@ -623,11 +633,13 @@ function AddressOriginDetails({ origin }: { origin?: AddressSummary["origin"] })
           origin.transaction_hash ? (
             <CopyableField value={origin.transaction_hash}>
               <Link
+                aria-label={origin.transaction_hash}
+                title={origin.transaction_hash}
                 params={{ hash: origin.transaction_hash }}
                 search={{ tab: "overview" }}
                 to="/tx/$hash"
               >
-                {origin.transaction_hash}
+                {shorten(origin.transaction_hash)}
               </Link>
             </CopyableField>
           ) : undefined

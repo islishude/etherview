@@ -63,16 +63,17 @@ describe("core explorer pages", () => {
     );
 
     const user = userEvent.setup();
-    expect(screen.queryByRole("button", { name: "Previous page" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Next page" }));
     expect(await screen.findByRole("link", { name: "11" })).toBeVisible();
     expect(screen.getByText("Page 2")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Next page" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
     expect(requestedCursors).toContain(opaqueCursor);
 
     await user.click(screen.getByRole("button", { name: "Previous page" }));
     expect(await screen.findByRole("link", { name: "12" })).toBeVisible();
     expect(screen.getByText("Page 1")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
     expect(screen.queryByRole("heading", { name: "Coverage and finality context" })).toBeNull();
     expect(
       vi

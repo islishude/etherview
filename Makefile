@@ -164,10 +164,10 @@ solidity-format solidity-format-check:
 	FORGE="$(FORGE)" $(NODE) .github/scripts/solidity-format.mjs $(if $(filter solidity-format-check,$@),--check)
 
 repo-format-check: pnpm-install
-	$(PNPM) run format:repo:check
+	$(PNPM) run format:check '!web/**'
 
 web-format-check: web-install
-	$(PNPM) --dir web run format:check
+	$(PNPM) exec oxfmt --check web
 
 lint: solidity-format-check lint-go pnpm-install
 	$(PNPM) run lint
@@ -191,8 +191,9 @@ test-lint-policy: lint-tool-check
 preview-lint: pnpm-install
 	$(PNPM) run lint:preview
 
-web-lint: web-install web-format-check
-	$(PNPM) --dir web run lint:code
+web-lint: web-format-check
+	$(PNPM) --dir web run lint
+	$(PNPM) exec oxlint web/src
 
 install-lint-tools:
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest

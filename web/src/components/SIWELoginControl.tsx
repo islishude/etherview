@@ -62,7 +62,7 @@ export function SIWELoginControl({ full = false, compact = false, label }: SIWEL
           {wallet.providers.slice(0, 32).map((provider) => (
             <Button
               variant="ghost"
-              className="wallet-option"
+              className="wallet-option justify-start only:justify-center"
               disabled={busy}
               key={provider.uuid}
               onClick={() => {

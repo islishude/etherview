@@ -94,17 +94,11 @@ test("long quantities and empty/error states stay readable in narrow explorer li
   ).toBeLessThanOrEqual(1);
   mode = "empty";
   await page.reload();
-  await expect(
-    page.getByText("No canonical blocks are available in this snapshot.", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("No blocks yet.", { exact: true })).toBeVisible();
   mode = "error";
   await page.reload();
-  await expect(
-    page.getByText("Canonical indexed data is not ready", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("No canonical blocks are available in this snapshot.", { exact: true }),
-  ).toHaveCount(0);
+  await expect(page.getByText("Data pending. Check back later.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No blocks yet.", { exact: true })).toHaveCount(0);
   const scan = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();

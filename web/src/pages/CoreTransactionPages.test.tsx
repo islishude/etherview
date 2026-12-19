@@ -870,13 +870,9 @@ describe("transaction failures and types", () => {
       screen.getByText("Complex(address,uint256,bool,(address,uint16),uint256[],uint256[][])"),
     ).toBeVisible();
     expect(screen.getByText("Revert data", { exact: true })).toBeVisible();
-    const statusRow = screen
-      .getByText("Status", { exact: true })
-      .closest(".transaction-detail-row");
-    const failureRow = screen
-      .getByText("Failure reason", { exact: true })
-      .closest(".transaction-detail-row");
-    expect(statusRow?.nextElementSibling).toBe(failureRow);
+    const summary = screen.getByRole("region", { name: "Transaction summary" });
+    expect(within(summary).getByText("Failed", { exact: true })).toBeVisible();
+    expect(within(summary).getByText("Failure reason", { exact: true })).toBeVisible();
     expect(requested).toContain(`/api/v1/transactions/${transactionHash}/failure`);
 
     await userEvent.setup().click(screen.getByRole("button", { name: "切换到中文" }));

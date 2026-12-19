@@ -17,9 +17,10 @@ The SPA keeps route dispatch in `router.tsx`, shared explorer primitives in
 and entity dispatch in separate page modules. English and Chinese resources
 are merged from matching domain modules, with Requests and Sourcify resources
 loaded by their feature routes, preventing one language from silently acquiring
-a different key layout. The pinned Oxlint and Oxfmt gates
-are part of `web-lint`: TypeScript checking is followed by hooks, unused code,
-classic cyclomatic complexity, function/file size, and formatting checks.
+a different key layout. `make web-lint` checks the Web workspace's TypeScript
+project and runs Oxfmt and Oxlint from the repository root. Oxfmt preserves
+import order under `web/`. The Oxlint rules for `web/src` cover
+hooks, unused code, classic cyclomatic complexity and function/file size.
 Oxlint checks static import cycles and prevents shared components from importing
 route modules. Vite checks the resolved JavaScript and TypeScript dependencies
 under `src/` in each production application and worker build, including lazy
@@ -50,9 +51,15 @@ backoff.
 
 Public query functions pass React Query cancellation signals to the HTTP client.
 Cursor requests include the restart generation in their cache identity, so
-recovery from an expired cursor obtains a fresh first page. Block-dependent
-lists use the resolved block hash. Transaction decoding resources each retain
-their own bounded identity-recovery state for the complete transaction identity.
+recovery from an expired cursor obtains a fresh first page. The Blocks list
+follows `meta.next_cursor` until the API omits it. Returning to the first page
+reuses cached rows so a new head does not shift the list. Reopening the list
+or refreshing it requests the latest head. Ordinary indexing publications keep
+pagination available because the server checks the snapshot and boundary hashes
+on each continuation. A reorg or rejected cursor requires a fresh first page.
+Block-dependent lists use the resolved block hash. Transaction decoding
+resources each retain their own bounded identity-recovery state for the complete
+transaction identity.
 
 - The SPA uses the public API for explorer data. Contract `eth_call` and
   `eth_sendTransaction` use only an injected wallet provider.

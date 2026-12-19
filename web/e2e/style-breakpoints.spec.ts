@@ -1,5 +1,20 @@
 import { expect, test, type Locator } from "@playwright/test";
 
+test("narrow layouts keep result labels and upgrade history inside their panels", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 850 });
+  await page.goto("/search?q=activity");
+  const label = page.locator(".search-result strong").first();
+  await expect(label).toBeVisible();
+  expect.soft(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+  await page.goto(`/address/0x3${"0".repeat(38)}3#upgrades`);
+  const history = page.locator(".proxy-history");
+  await expect(history.locator(".history-card").first()).toBeVisible();
+  expect(await history.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});
+
 async function expectColumns(locator: Locator, count: number) {
   await expect(locator).toBeVisible();
   await expect
@@ -16,8 +31,16 @@ test("feature styles retain grid transitions on both sides of their breakpoints"
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
-  for (const width of [1024, 1023, 1022, 981, 980, 979, 768, 767, 766]) {
+  const participants = page.locator(".transaction-participant .address-identity-value");
+  await expect(participants.first()).toBeVisible();
+  for (const width of [1024, 1023, 1022, 981, 980, 979, 768, 767, 766, 320]) {
     await page.setViewportSize({ width, height: 1000 });
+    expect(
+      await participants.evaluateAll((items) =>
+        items.every((item) => item.scrollWidth <= item.clientWidth + 1),
+      ),
+      `Short addresses should fit the recent transactions panel at ${width}px`,
+    ).toBe(true);
     const summary = page.locator(".home-indexing-summary");
     await expect(summary.locator("dd")).toHaveCount(3);
     const activityBounds = await page.locator(".activity-grid").boundingBox();
@@ -31,7 +54,7 @@ test("feature styles retain grid transitions on both sides of their breakpoints"
   for (const width of [981, 980, 979, 768, 767, 766]) {
     await page.setViewportSize({ width, height: 1000 });
     await expectColumns(page.locator(".detail-grid").first(), width > 980 ? 2 : 1);
-    await expectColumns(page.locator(".detail-item").first(), width > 767 ? 2 : 1);
+    await expectColumns(page.locator(".detail-grid .detail-item").first(), width > 767 ? 2 : 1);
   }
 
   const transaction = `0x${"a".repeat(64)}`;
@@ -43,9 +66,15 @@ test("feature styles retain grid transitions on both sides of their breakpoints"
     await expect(row).toHaveCSS("gap", width > 767 ? "16px" : "4.8px");
   }
   await page.goto(`/tx/${transaction}?tab=trace`);
-  for (const width of [768, 767, 766]) {
+  for (const width of [768, 767, 766, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 });
     await expectColumns(page.locator(".transaction-trace-summary").first(), width > 767 ? 4 : 1);
+    for (const frame of await page.locator(".transaction-trace-frame").all()) {
+      expect(
+        await frame.evaluate((element) => element.scrollWidth - element.clientWidth),
+        `Trace addresses stay inside the call frame at ${width}px`,
+      ).toBeLessThanOrEqual(1);
+    }
   }
   await page.route(`**/api/v1/transactions/${transaction}/logs*`, async (route) => {
     const response = await route.fetch();

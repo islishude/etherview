@@ -1,3 +1,4 @@
+import { CopyableField } from "@/components/CopyButton";
 import { Card } from "@/components/ui/card";
 import { ArrowLeft } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
@@ -16,8 +17,19 @@ export function BlobPage({ hash, index }: { hash: string; index: string }) {
   const locale = i18n.resolvedLanguage ?? "en";
   const item = query.data?.items.find((blob) => blob.index === index);
   return (
-    <Page title={t("consensus.blobDetails")} description={item?.versioned_hash} mono>
-      <Link to="/blocks/$blockID" params={{ blockID: hash }} search={{ tab: "blobs" }}>
+    <Page
+      title={t("consensus.blobDetails")}
+      description={
+        item && <CopyableField value={item.versioned_hash}>{item.versioned_hash}</CopyableField>
+      }
+      mono
+    >
+      <Link
+        className="inline-flex w-fit items-center gap-2 text-sm"
+        to="/blocks/$blockID"
+        params={{ blockID: hash }}
+        search={{ tab: "blobs" }}
+      >
         <UIIcon icon={ArrowLeft} />
         {t("consensus.blockBlobs")}
       </Link>
@@ -36,6 +48,12 @@ export function BlobPage({ hash, index }: { hash: string; index: string }) {
           )}
           {item && (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <strong className="text-base">Blob #{item.index}</strong>
+                {query.data?.state === "complete" && (
+                  <BlobActions key={`${hash}:${index}`} hash={hash} index={index} />
+                )}
+              </div>
               <dl className="blob-metadata">
                 <Detail
                   label={t("table.block")}
@@ -77,9 +95,6 @@ export function BlobPage({ hash, index }: { hash: string; index: string }) {
                   />
                 )}
               </dl>
-              {query.data?.state === "complete" && (
-                <BlobActions key={`${hash}:${index}`} hash={hash} index={index} />
-              )}
             </>
           )}
         </section>

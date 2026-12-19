@@ -1,50 +1,32 @@
 import { Button } from "@/components/ui/button";
-import { useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ShellIcon } from "./DesignPrimitives";
 import { useTranslation } from "react-i18next";
 import { usePublicConfig } from "@/api/publicConfig";
-import { NavigationDisclosure } from "./NavigationDisclosure";
+import { NavigationDisclosure, useNavigationDisclosure } from "./NavigationDisclosure";
 
 export function AppNavigation() {
   const { t } = useTranslation();
   const config = usePublicConfig();
-  const [expanded, setExpanded] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const disclosure = useNavigationDisclosure();
   return (
-    <div className="navigation-bar shell-width">
-      <nav
-        className="site-nav"
-        aria-label={t("nav.primary")}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && expanded) {
-            setExpanded(false);
-            trigger.current?.focus();
-          }
-        }}
-      >
+    <div className="navigation-bar" {...disclosure.container}>
+      <nav className="site-nav" aria-label={t("nav.primary")}>
         <Button
           variant="ghost"
-          className="control min-[1024px]:hidden"
+          className="control max-[850px]:px-2 min-[1024px]:hidden"
+          aria-label={t("nav.explore")}
           type="button"
-          aria-expanded={expanded}
           aria-controls="explorer-navigation-links"
-          ref={trigger}
-          onClick={() => setExpanded(!expanded)}
+          {...disclosure.trigger}
         >
-          <ShellIcon name={expanded ? "close" : "menu"} />
-          {t("nav.explore")}
+          <ShellIcon name={disclosure.open ? "close" : "menu"} />
+          <span className="max-[850px]:hidden">{t("nav.explore")}</span>
         </Button>
         <div
           className="navigation-links"
           id="explorer-navigation-links"
-          data-expanded={expanded}
-          onClick={(event) => {
-            if (event.target instanceof Element && event.target.closest("a") && expanded) {
-              setExpanded(false);
-              trigger.current?.focus();
-            }
-          }}
+          data-expanded={disclosure.open}
         >
           <Link activeProps={{ className: "active" }} activeOptions={{ exact: true }} to="/">
             {t("nav.home")}

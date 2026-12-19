@@ -1,7 +1,7 @@
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Message } from "@/components/Message";
-import { CircleCheck, CircleDot, LogOut, Unplug, RefreshCw } from "lucide-react";
+import { CircleCheck, Wallet, LogOut, Unplug, RefreshCw } from "lucide-react";
 import { UIIcon } from "@/components/UIIcon";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
@@ -101,8 +101,7 @@ export function WalletMenu() {
           ref={summaryRef}
         >
           <UIIcon
-            icon={wallet.active ? CircleCheck : CircleDot}
-            size={14}
+            icon={wallet.active ? CircleCheck : Wallet}
             className={wallet.active ? "status-icon success" : "status-icon"}
           />
           <span className="wallet-summary-label">
@@ -112,28 +111,26 @@ export function WalletMenu() {
           </span>
         </summary>
         <div className="wallet-popover">
-          <div className="popover-heading">
-            <strong>{t("wallet.title")}</strong>
-            {wallet.active && (
-              <span className="quiet">
-                {t("common.chain")} {wallet.active.chainID}
-              </span>
-            )}
-          </div>
+          <strong className="text-center">{t("wallet.title")}</strong>
           {wallet.active ? (
             <>
               {walletPrimaryName ? (
                 <bdi className="address-primary-name">{walletPrimaryName.name}</bdi>
               ) : null}
-              <Link
-                className="wallet-account"
-                aria-label={wallet.active.account}
-                to="/address/$address"
-                params={{ address: wallet.active.account }}
-                onClick={closeMenu}
-              >
-                <code title={wallet.active.account}>{shorten(wallet.active.account)}</code>
-              </Link>
+              <div className="wallet-identity">
+                <Link
+                  className="wallet-account"
+                  aria-label={wallet.active.account}
+                  to="/address/$address"
+                  params={{ address: wallet.active.account }}
+                  onClick={closeMenu}
+                >
+                  <code title={wallet.active.account}>{shorten(wallet.active.account)}</code>
+                </Link>
+                <span className="quiet">
+                  {t("common.chain")} {wallet.active.chainID}
+                </span>
+              </div>
               <Button
                 variant="ghost"
                 size="sm"
@@ -153,7 +150,7 @@ export function WalletMenu() {
               {wallet.providers.map((provider) => (
                 <Button
                   variant="ghost"
-                  className="wallet-option"
+                  className="wallet-option justify-start only:justify-center"
                   disabled={wallet.connecting}
                   key={provider.uuid}
                   onClick={() => {
@@ -181,7 +178,7 @@ export function WalletMenu() {
               <Button
                 variant="ghost"
                 size="sm"
-                className="justify-start"
+                className="justify-self-center"
                 type="button"
                 onClick={wallet.discover}
               >

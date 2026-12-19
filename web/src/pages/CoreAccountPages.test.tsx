@@ -88,9 +88,7 @@ describe("core account and list pages", () => {
 
     renderExplorer(`/address/${address}?tab=withdrawals`);
 
-    expect(
-      await screen.findByText("This address has no withdrawals in this snapshot."),
-    ).toBeVisible();
+    expect(await screen.findByText("No withdrawals for this address.")).toBeVisible();
     expect(screen.getByRole("link", { name: "Withdrawals" })).toHaveAttribute(
       "aria-current",
       "page",
@@ -610,9 +608,7 @@ describe("core account and list pages", () => {
     expect(screen.queryByRole("link", { name: "Contract" })).not.toBeInTheDocument();
     expect(within(addressTabs).queryByRole("link", { name: "Delegation" })).not.toBeInTheDocument();
     expect(requestedPaths).not.toContain(`/api/v1/addresses/${address}/delegations`);
-    expect(
-      await screen.findByText("No matching address activity is available in this snapshot."),
-    ).toBeVisible();
+    expect(await screen.findByText("No matching activity.")).toBeVisible();
   });
 
   it("waits for a manual refresh after a newly indexed transaction becomes visible", async () => {
@@ -662,9 +658,7 @@ describe("core account and list pages", () => {
 
     renderExplorer("/transactions");
 
-    expect(
-      await screen.findByText("No canonical transactions are available in this snapshot."),
-    ).toBeVisible();
+    expect(await screen.findByText("No transactions found.")).toBeVisible();
     await act(async () => {
       ChainEventSource.latest?.emit("head");
       await Promise.resolve();

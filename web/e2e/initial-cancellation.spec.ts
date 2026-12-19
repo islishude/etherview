@@ -54,7 +54,7 @@ for (const language of ["en", "zh"] as const) {
         );
         await expect(page.locator(".query-loading-spinner")).toHaveCount(0);
         await expect(page.locator(".browsing-refresh-status")).toContainText(
-          language === "en" ? "snapshot may be out of date" : "当前快照可能已失效",
+          language === "en" ? "Refresh to load" : "刷新以加载",
         );
         release.resolve();
         expect(reads).toBe(1);

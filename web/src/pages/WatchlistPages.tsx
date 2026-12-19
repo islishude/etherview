@@ -4,9 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Radio } from "@/components/ui/checkbox";
+import { CopyableField } from "@/components/CopyButton";
 import { Message } from "@/components/Message";
 import { Link } from "@tanstack/react-router";
 import { type SubmitEvent, useState } from "react";
+import { Plus } from "lucide-react";
+import { UIIcon } from "@/components/UIIcon";
 import { BrowserPushPanel } from "./BrowserPushPanel";
 import { useTranslation } from "react-i18next";
 import { useWatches } from "@/api/privateAccount";
@@ -51,31 +54,50 @@ export function WatchlistPanel() {
   return (
     <Card asChild>
       <section className="panel watchlist-panel">
-        <h2>{t("watchlist.title")}</h2>
-        <p>{t("watchlist.hint")}</p>
-        <BrowserPushPanel />
-        {!showForm && (
-          <Button
-            variant="outline"
-            className="button secondary inline-button account-action"
-            disabled={query.isPending || query.isError || (query.data?.length ?? 0) >= 5}
-            onClick={() => setShowForm(true)}
-          >
-            {t("watchlist.add")}
-          </Button>
-        )}
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <h2 className="m-0 text-lg font-semibold">{t("watchlist.title")}</h2>
+            {query.data && (
+              <span className="text-sm text-muted-foreground tabular-nums">
+                {query.data.length} / 5
+              </span>
+            )}
+          </div>
+          {!showForm && (
+            <Button
+              variant="outline"
+              className="button secondary inline-button account-action"
+              disabled={query.isPending || query.isError || (query.data?.length ?? 0) >= 5}
+              onClick={() => setShowForm(true)}
+            >
+              <UIIcon icon={Plus} />
+              {t("watchlist.add")}
+            </Button>
+          )}
+        </header>
         {showForm && (
-          <form className="profile-form account-create-form" onSubmit={submit}>
-            <Label>
-              {t("watchlist.address")}
-              <Input
-                required
-                value={form.address}
-                disabled={Boolean(editing)}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
-              />
-            </Label>
-            <Label>
+          <form className="account-create-form" onSubmit={submit}>
+            <p className="m-0 text-sm text-muted-foreground">{t("watchlist.hint")}</p>
+            {editing ? (
+              <dl className="m-0 grid min-w-0 gap-1.5 text-sm">
+                <dt className="font-medium text-muted-foreground">{t("watchlist.address")}</dt>
+                <dd className="m-0 min-w-0">
+                  <CopyableField value={editing.address}>
+                    <code>{editing.address}</code>
+                  </CopyableField>
+                </dd>
+              </dl>
+            ) : (
+              <Label className="field-control">
+                {t("watchlist.address")}
+                <Input
+                  required
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                />
+              </Label>
+            )}
+            <Label className="field-control">
               {t("watchlist.label")}
               <Input
                 maxLength={64}
@@ -83,7 +105,7 @@ export function WatchlistPanel() {
                 onChange={(e) => setForm({ ...form, label: e.target.value })}
               />
             </Label>
-            <fieldset>
+            <fieldset className="watch-kinds">
               <legend>{t("watchlist.kinds")}</legend>
               {allKinds.map((kind) => (
                 <Label key={kind}>
@@ -109,7 +131,6 @@ export function WatchlistPanel() {
                   <Label key={direction}>
                     <Radio
                       className="sr-only"
-
                       name="watch-direction"
                       value={direction}
                       checked={form.direction === direction}
@@ -120,7 +141,7 @@ export function WatchlistPanel() {
                 ))}
               </div>
             </fieldset>
-            <Label>
+            <Label className="flex w-fit cursor-pointer items-center gap-2">
               <Checkbox
                 checked={form.enabled}
                 onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
@@ -156,7 +177,7 @@ export function WatchlistPanel() {
                   <Link to="/address/$address" params={{ address: item.address }}>
                     {item.label || item.address}
                   </Link>
-                  <code>{item.address}</code>
+                  {item.label && <code>{item.address}</code>}
                   <span>
                     {item.kinds
                       .map((kind) =>
@@ -203,6 +224,7 @@ export function WatchlistPanel() {
             </ul>
           ))}
         {!showForm && query.data?.length === 0 && <p>{t("watchlist.empty")}</p>}
+        <BrowserPushPanel />
       </section>
     </Card>
   );
