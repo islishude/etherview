@@ -29,12 +29,14 @@ type BundleCanonicalizer interface {
 }
 
 type CanonicalBlockSource interface {
+	CanonicalAnchor(context.Context, string, uint64) (store.Anchor, error)
 	CanonicalBlock(context.Context, string, uint64) (store.BlockRef, bool, error)
 }
 
 // ReplayQueue exposes only durable scheduling operations needed by reindex.
 // Requeue is responsible for preserving an active lease.
 type ReplayQueue interface {
+	RefreshHolders(ctx context.Context, chainID string, requestID int64) error
 	Enqueue(context.Context, stagecontract.EnqueueRequest) (enrich.EnqueueResult, error)
 	Requeue(context.Context, enrich.Job) error
 }
@@ -95,6 +97,10 @@ func (executor *Executor) Repair(ctx context.Context, request Request) error {
 		return fmt.Errorf("%w: repair only supports core, got %q", ErrInvalidRequest, request.Stage)
 	}
 	return forBlockRange(ctx, request.FromBlock, request.ToBlock, func(number uint64) error {
+		anchor, err := executor.canonical.CanonicalAnchor(ctx, executor.chainID, number)
+		if err != nil {
+			return fmt.Errorf("pin repair block %d: %w", number, err)
+		}
 		bundle, err := executor.source.BundleByNumber(ctx, ethrpc.PurposeHistory, number)
 		if err != nil {
 			return fmt.Errorf("repair core block %d: fetch history bundle: %w", number, err)
@@ -107,7 +113,7 @@ func (executor *Executor) Repair(ctx context.Context, request Request) error {
 			return fmt.Errorf("repair core block %d: RPC source returned height %d", number, actual)
 		}
 		if _, err := executor.canonicalizer.Refresh(ctx, bundle, store.RefreshOptions{
-			AllowFinalized: request.AllowFinalized,
+			Expected: &anchor, AllowFinalized: request.AllowFinalized,
 		}); err != nil {
 			return fmt.Errorf("repair core block %d: apply canonical bundle: %w", number, err)
 		}
@@ -118,6 +124,9 @@ func (executor *Executor) Repair(ctx context.Context, request Request) error {
 func (executor *Executor) Reindex(ctx context.Context, request Request) error {
 	if err := executor.validate(request, OperationReindex); err != nil {
 		return err
+	}
+	if request.Stage == holderRefresh {
+		return executor.queue.RefreshHolders(ctx, request.ChainID, request.ID)
 	}
 	stage, _ := replayStage(request.Stage) // Validated by the shared admission rule.
 	// Success means that every immutable block/stage job was scheduled,

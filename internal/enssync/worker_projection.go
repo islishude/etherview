@@ -67,7 +67,7 @@ func (w *Worker) tryProjection(ctx context.Context, job dbgen.EnsSyncJob, blockT
 	if len(dependencies) == 0 {
 		return false, nil
 	}
-	now := time.Now()
+	now := previous.SampledAt.Time
 	expiration := dependencyExpiry(dependencies)
 	if !expiration.IsZero() && (!now.Before(expiration) || !blockTime.Before(expiration)) {
 		return false, nil

@@ -405,10 +405,9 @@ func waitFoundryConstructorCreationEvidence(
 			 AND runtime.address = trace.created_address
 			 AND runtime.block_number = trace.block_number
 			 AND runtime.block_hash = trace.block_hash
-			 AND runtime.canonical
 			WHERE trace.chain_id = 1 AND trace.transaction_hash = $1
 			  AND trace.from_address = $2 AND trace.created_address = $3
-			  AND trace.call_type = 'CREATE' AND trace.canonical AND NOT trace.reverted`,
+			  AND trace.call_type = 'CREATE' AND NOT trace.reverted`,
 			common.HexToHash(transactionHash).Bytes(), common.HexToAddress(factory).Bytes(),
 			common.HexToAddress(child).Bytes(),
 		).Scan(&traces)
@@ -732,8 +731,8 @@ func runFoundryGeasVerification(
 		var observed string
 		err := h.db.QueryRow(ctx, `
 			SELECT COALESCE(encode(code, 'hex'), '')
-			FROM contract_code_observations
-			WHERE chain_id = 1 AND address = $1 AND canonical
+			FROM canonical_contract_code_observations
+			WHERE chain_id = 1 AND address = $1
 			ORDER BY block_number DESC, block_hash DESC LIMIT 1`,
 			common.HexToAddress(receipt.ContractAddress).Bytes(),
 		).Scan(&observed)

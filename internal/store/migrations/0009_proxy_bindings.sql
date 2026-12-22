@@ -64,7 +64,7 @@ CREATE FUNCTION enforce_uups_implementation_observation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    IF NEW.canonical IS NOT TRUE OR NOT EXISTS (
+    IF NOT EXISTS (
         SELECT 1
         FROM verified_contract_proxy_artifacts AS artifact
         JOIN verified_contracts AS verified
@@ -94,8 +94,8 @@ BEGIN
           AND artifact.valid_from_block <= NEW.block_number
           AND (verified.valid_to_block IS NULL OR
                verified.valid_to_block >= NEW.block_number)
+          AND verification_deployment_at(verified.verification_job_id, NEW.block_number)
           AND code_observation.code IS NOT NULL
-          AND code_observation.canonical = TRUE
     ) THEN
         RAISE EXCEPTION 'UUPS observation lacks exact canonical artifact and code evidence';
     END IF;
@@ -107,9 +107,7 @@ CREATE FUNCTION enforce_uups_implementation_observation_mutation() RETURNS trigg
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    IF TG_OP = 'DELETE' OR
-       (to_jsonb(NEW) - 'canonical') IS DISTINCT FROM
-       (to_jsonb(OLD) - 'canonical') THEN
+    IF TG_OP = 'DELETE' OR NEW IS DISTINCT FROM OLD THEN
         RAISE EXCEPTION 'UUPS implementation observations are append-only';
     END IF;
     RETURN NEW;
@@ -148,6 +146,8 @@ BEGIN
          AND observation.proxy_address = NEW.proxy_address
          AND observation.block_hash = NEW.observation_block_hash
          AND observation.stage_version = NEW.observation_stage_version
+        JOIN canonical_blocks c ON c.chain_id=observation.chain_id
+         AND c.number=observation.block_number AND c.block_hash=observation.block_hash
         WHERE result.job_id = NEW.verification_job_id
           AND result.request_digest = NEW.request_digest
           AND result.outcome_kind = 'proxy_verification_success'
@@ -168,7 +168,6 @@ BEGIN
                   AND observation.implementation_code_hash = NEW.implementation_code_hash
               )
           )
-          AND observation.canonical = TRUE
           AND observation.confidence IN ('verified', 'high')
           AND result.outcome->>'proxy_address' =
               '0x' || encode(NEW.proxy_address, 'hex')
@@ -295,7 +294,6 @@ BEGIN
         WHERE generation.id = NEW.observation_generation_id
           AND evidence.code_hash = NEW.proxy_code_hash
           AND evidence.candidate_kind = 'proxy'
-          AND evidence.canonical = TRUE
           AND evidence.block_number <= NEW.context_block_number
           AND NOT (
               evidence.reason = 'immutable_args_creation_unverified'
@@ -398,7 +396,6 @@ BEGIN
           AND observation.beacon_code_hash = NEW.beacon_code_hash
           AND observation.implementation_address = NEW.implementation_address
           AND observation.implementation_code_hash = NEW.implementation_code_hash
-          AND observation.canonical = TRUE
           AND observation.confidence IN ('verified', 'high')
           AND observation.block_number <= NEW.context_block_number
           AND NOT EXISTS (
@@ -425,7 +422,6 @@ BEGIN
                 AND newer_observation.beacon_address = observation.beacon_address
                 AND newer_observation.beacon_code_hash = NEW.beacon_code_hash
                 AND newer_observation.stage_version = 2
-                AND newer_observation.canonical = TRUE
                 AND newer_observation.confidence IN ('verified', 'high')
                 AND newer_observation.block_number <= NEW.context_block_number
                 AND (
@@ -466,7 +462,6 @@ BEGIN
         WHERE generation.id = NEW.beacon_generation_id
           AND evidence.code_hash = NEW.beacon_code_hash
           AND evidence.candidate_kind = 'beacon'
-          AND evidence.canonical = TRUE
           AND evidence.block_number <= NEW.context_block_number
           AND (
               evidence.block_number > observation.block_number OR (
@@ -540,7 +535,6 @@ BEGIN
             WHERE change.chain_id = NEW.chain_id
               AND change.address = NEW.implementation_address
               AND change.field_kind = 'code'
-              AND change.canonical = TRUE
               AND change.block_number <= NEW.context_block_number
               AND lower(change.before_value) IS DISTINCT FROM lower(change.after_value)
         ) AS code_epoch
@@ -553,7 +547,6 @@ BEGIN
              AND code_canonical.block_hash = code.block_hash
             WHERE code.chain_id = NEW.chain_id
               AND code.address = NEW.implementation_address
-              AND code.canonical = TRUE
               AND code.block_number <= NEW.context_block_number
             ORDER BY code.block_number DESC, code.observed_at DESC,
                      code.code_hash DESC
@@ -572,13 +565,13 @@ BEGIN
               'hex'
           )
           AND observation.upgrade_interface_version = '5.0.0'
-          AND observation.canonical = TRUE
           AND observation.block_number >= code_epoch.block_number
           AND observation.block_number <= NEW.context_block_number
           AND artifact.valid_from_block >= code_epoch.block_number
           AND artifact.valid_from_block <= NEW.context_block_number
           AND (verified.valid_to_block IS NULL OR
                verified.valid_to_block >= NEW.context_block_number)
+          AND verification_deployment_at(verified.verification_job_id, NEW.context_block_number)
           AND current_code.code_hash = NEW.implementation_code_hash
           AND proxy_interaction_coverage_contains(
               NEW.chain_id,
@@ -610,7 +603,6 @@ BEGIN
                 AND conflict.implementation_address = observation.implementation_address
                 AND conflict.implementation_code_hash = observation.implementation_code_hash
                 AND conflict.stage_version = 2
-                AND conflict.canonical = TRUE
                 AND conflict.block_number <= NEW.context_block_number
                 AND (
                     conflict.block_number > observation.block_number OR (
@@ -652,6 +644,7 @@ BEGIN
           AND artifact.valid_from_block <= NEW.context_block_number
           AND (verified.valid_to_block IS NULL OR
                verified.valid_to_block >= NEW.context_block_number)
+          AND verification_deployment_at(verified.verification_job_id, NEW.context_block_number)
     ) THEN
         RAISE EXCEPTION 'proxy management contract is not authenticated OpenZeppelin 5.6.1';
     END IF;
@@ -744,7 +737,6 @@ CREATE TABLE uups_implementation_observations (
     rejection_reason text,
     proxiable_uuid bytea,
     upgrade_interface_version text,
-    canonical boolean NOT NULL,
     observed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT uups_implementation_observations_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT uups_implementation_observations_block_number_check CHECK ((block_number >= (0)::numeric)),
@@ -857,9 +849,9 @@ CREATE INDEX proxy_artifact_resolutions_current_idx ON proxy_artifact_resolution
 
 CREATE INDEX uups_implementation_observation_generations_job_idx ON uups_implementation_observation_generations USING btree (durable_job_id, job_generation, id);
 
-CREATE INDEX uups_implementation_observations_current_idx ON uups_implementation_observations USING btree (chain_id, implementation_address, implementation_code_hash, block_number DESC, block_hash DESC) WHERE (canonical AND (probe_state = 'compatible'::text));
+CREATE INDEX uups_implementation_observations_current_idx ON uups_implementation_observations USING btree (chain_id, implementation_address, implementation_code_hash, block_number DESC, block_hash DESC) WHERE probe_state = 'compatible'::text;
 
-CREATE INDEX uups_implementation_observations_latest_idx ON uups_implementation_observations USING btree (chain_id, implementation_address, implementation_code_hash, block_number DESC, block_hash DESC) WHERE canonical;
+CREATE INDEX uups_implementation_observations_latest_idx ON uups_implementation_observations USING btree (chain_id, implementation_address, implementation_code_hash, block_number DESC, block_hash DESC);
 
 CREATE INDEX uups_implementation_observations_verification_idx ON uups_implementation_observations USING btree (verification_job_id, chain_id, block_hash);
 

@@ -14,11 +14,14 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chaininput"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/defi"
 	"github.com/islishude/etherview/internal/deficontract"
 	"github.com/islishude/etherview/internal/defiread"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 type defiWorkerRPC struct {
@@ -87,6 +90,108 @@ func (f *defiWorkerRPC) Call(request map[string]json.RawMessage, block rpc.Block
 	}
 	return nil, errors.New("unknown selector")
 }
+
+func TestDeFiWorkerIsolatesMissingOwnerInput(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := testAddress(90)
+	service := &defiWorkerRPC{factory: testAddress(91), pair: testAddress(92), owner: testAddress(93), t0: testAddress(94), t1: testAddress(95), balance: 10, reserve: 1000}
+	block := derivedTokenBundle(t, 0, testHash(907), testHash(0), testHash(908), "defi-owners", service.pair, missing, service.owner, 10)
+	commitCanonical(t, ctx, repo, block)
+	service.hash = block.Block.Hash()
+	execFixture(t, ctx, db, `UPDATE chains SET genesis_hash=$1 WHERE chain_id=1`, service.hash[:])
+	deployment := defi.Deployment{ID: "v2", Protocol: deficontract.UniswapV2, StartHash: service.hash, Contracts: []defi.Contract{{Role: "factory", Address: service.factory, CodeHash: crypto.Keccak256Hash([]byte{1})}}}
+	manifest := defi.Manifest{Version: 1, ChainID: "1", Genesis: service.hash, Deployments: []defi.Deployment{deployment}}
+	source := manifest.Digest() + ":v2"
+	reader := defiread.Reader{DB: db, Digest: manifest.Digest(), Sources: []defiread.Source{{ID: source, Protocol: deployment.Protocol, Deployment: deployment.ID}}}
+	read := func(owner common.Address) deficontract.Page {
+		t.Helper()
+		page, err := reader.Positions(ctx, deficontract.Request{Owner: owner.Hex(), Protocol: deployment.Protocol})
+		if err != nil || len(page.Deployments) != 1 {
+			t.Fatal(page, err)
+		}
+		return page
+	}
+	q := dbgen.New(db)
+	var held dbgen.StageInputFinishParams
+	step := func() {
+		t.Helper()
+		execFixture(t, ctx, db, `UPDATE defi_sources SET next_run_at=now() WHERE id=$1`, source)
+		worker := defi.Worker{DB: db, Manifest: manifest}
+		if err := worker.Step(ctx, deployment); err != nil && !errors.Is(err, chaininput.ErrPending) {
+			t.Fatal(err)
+		}
+		// Answer Sync's exact requests except for the first owner's balance.
+		for {
+			job, err := q.StageInputClaim(ctx, 60000, defiNumeric("1"))
+			if errors.Is(err, pgx.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req chaininput.Request
+			if err := json.Unmarshal(job.Request, &req); err != nil {
+				t.Fatal(err)
+			}
+			pin, err := q.StateInputPin(ctx, job.GroupID, "defi")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := dbgen.StageInputFinishParams{ID: job.ID, LeaseGeneration: job.LeaseGeneration, Endpoint: pin, Outcome: "ready"}
+			selector := rpc.BlockNumberOrHashWithHash(common.BytesToHash(job.BlockHash), true)
+			if req.Kind == "code" {
+				reply.Result, err = service.GetCode(req.Address, selector)
+			} else {
+				data, _ := json.Marshal(req.Data)
+				to, _ := json.Marshal(req.Address)
+				reply.Result, err = service.Call(map[string]json.RawMessage{"data": data, "to": to}, selector)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(req.Data) == 36 && common.BytesToAddress(req.Data[4:]) == missing {
+				held = reply
+				continue
+			}
+			if n, err := q.StageInputFinish(ctx, reply); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+		}
+	}
+	for range 24 {
+		step()
+		if held.ID != 0 && read(service.owner).Summary.Positions == 1 {
+			break
+		}
+	}
+	ready := read(service.owner)
+	if held.ID == 0 || ready.Deployments[0].State != "complete" || len(ready.Positions) != 1 ||
+		len(ready.Positions[0].Assets) == 0 || ready.Positions[0].Assets[0].Amount != "100" {
+		t.Fatalf("unrelated balance blocked publication: %+v", ready)
+	}
+	if page := read(missing); page.Deployments[0].State != "scanning" || len(page.Positions) != 0 {
+		t.Fatalf("missing evidence became a zero balance: %+v", page)
+	}
+	if page := read(testAddress(96)); page.Deployments[0].State != "complete" || page.Summary.Positions != 0 {
+		t.Fatalf("empty discovery: %+v", page)
+	}
+	held.Outcome, held.Result = "failed", nil
+	if n, err := q.StageInputFinish(ctx, held); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	step()
+	if page := read(missing); page.Deployments[0].State != "partial" || page.Summary.Unresolved != 1 {
+		t.Fatalf("owner failure was not explicit: %+v", page)
+	}
+	if page := read(service.owner); page.Deployments[0] != ready.Deployments[0] || page.Summary != ready.Summary {
+		t.Fatalf("late failure changed a published partition: %+v", page)
+	}
+}
+
 func TestDeFiWorkerPublishesBeforeHTTPAndRefreshesIdleHoldings(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()

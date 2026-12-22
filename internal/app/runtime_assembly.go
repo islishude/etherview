@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/ethereum/go-ethereum/common"
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/islishude/etherview/internal/accelerator"
@@ -55,7 +54,7 @@ type runtimeAssembly struct {
 	componentRegistry         *components.Registry
 	databaseHealth            databasePinger
 	chainID                   string
-	boundGenesisHash          common.Hash
+	identity                  store.ChainIdentity
 }
 
 func (assembly runtimeAssembly) registerComponents() error {

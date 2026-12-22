@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -31,7 +32,7 @@ func (h *Handler) handleReaderError(w http.ResponseWriter, r *http.Request, err 
 	case errors.Is(err, ErrNotReady):
 		writeError(w, r, http.StatusServiceUnavailable, "not_ready", "indexed data is not ready", nil)
 	case errors.Is(err, ErrInvalidCursor):
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is invalid or stale after a canonical change", nil)
+		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is invalid or stale", nil)
 	case errors.Is(err, ErrInvalidInput):
 		writeError(w, r, http.StatusUnprocessableEntity, "invalid_query", "query input is invalid", nil)
 	default:
@@ -58,7 +59,7 @@ func (h *Handler) handleCatalogError(w http.ResponseWriter, r *http.Request, err
 	case errors.Is(err, catalog.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "resource not found", nil)
 	case errors.Is(err, catalog.ErrInvalidCursor):
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is invalid or stale after a canonical change", nil)
+		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is invalid or stale", nil)
 	case errors.Is(err, catalog.ErrInvalidInput):
 		writeError(w, r, http.StatusBadRequest, "invalid_query", "catalog query is invalid", nil)
 	case errors.Is(err, catalog.ErrLimitExceeded):
@@ -95,10 +96,7 @@ func (h *Handler) chainID() string {
 }
 
 func (h *Handler) catalogPageMeta(r *http.Request, next string, snapshot catalog.Snapshot) gen.Meta {
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := h.pageMeta(r, next)
 	if snapshot.BlockNumber != "" {
 		meta.CoverageEnd = &snapshot.BlockNumber
 	}
@@ -111,6 +109,7 @@ func (h *Handler) tokenHolderMeta(
 	summary catalog.TokenHolderSummary,
 ) gen.TokenHolderMeta {
 	meta := gen.TokenHolderMeta{
+		ReleaseId: strconv.FormatInt(summary.ReleaseID, 10),
 		RequestId: requestIDFrom(r.Context()), ChainId: summary.ChainID,
 		SnapshotBlockNumber: summary.Snapshot.BlockNumber,
 		SnapshotBlockHash:   summary.Snapshot.BlockHash,
@@ -118,45 +117,67 @@ func (h *Handler) tokenHolderMeta(
 		HolderCount: summary.HolderCount, TotalSupply: summary.TotalSupply,
 		ReconciledBalanceSum: summary.ReconciledBalanceSum,
 	}
-	if next != "" {
-		value := gen.OpaqueCursor(next)
-		meta.NextCursor = &value
-	}
+	meta.NextCursor = h.nextCursor(next)
 	return meta
 }
 
-func parseCatalogPage(w http.ResponseWriter, r *http.Request) (int, string, bool) {
+func (h *Handler) parseCatalogPage(w http.ResponseWriter, r *http.Request) (int, string, bool) {
 	limit, ok := parseLimit(w, r, 25)
 	if !ok {
 		return 0, "", false
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
 		return 0, "", false
 	}
 	return limit, cursor, true
 }
 
-func parseHolderPage(w http.ResponseWriter, r *http.Request) (int, string, bool) {
-	limit := 50
+const (
+	defaultHolderLimit = 50
+	maximumHolderLimit = 200
+)
+
+func holderRelease(query url.Values) (int64, bool) {
+	values, supplied := query["release_id"]
+	if !supplied {
+		return 0, true
+	}
+	if len(values) == 1 && len(values[0]) <= 19 {
+		id, err := strconv.ParseInt(values[0], 10, 64)
+		if err == nil && id > 0 && strconv.FormatInt(id, 10) == values[0] {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
+func parseHolderRelease(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	if id, ok := holderRelease(r.URL.Query()); ok {
+		return id, true
+	}
+	writeError(w, r, http.StatusBadRequest, "invalid_release_id", "release_id must be one positive decimal int64", nil)
+	return 0, false
+}
+
+func (h *Handler) parseHolderPage(w http.ResponseWriter, r *http.Request) (int, string, bool) {
+	limit := defaultHolderLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 200 {
+		if err != nil || parsed < 1 || parsed > maximumHolderLimit {
 			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 200", nil)
 			return 0, "", false
 		}
 		limit = parsed
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
 		return 0, "", false
 	}
 	return limit, cursor, true
 }
 
-func parseCatalogAddressPage(
+func (h *Handler) parseCatalogAddressPage(
 	w http.ResponseWriter,
 	r *http.Request,
 ) (string, int, string, bool) {
@@ -164,7 +185,7 @@ func parseCatalogAddressPage(
 	if !ok {
 		return "", 0, "", false
 	}
-	limit, cursor, ok := parseCatalogPage(w, r)
+	limit, cursor, ok := h.parseCatalogPage(w, r)
 	if !ok {
 		return "", 0, "", false
 	}
@@ -318,7 +339,7 @@ func chartOverviewModel(item analytics.Overview) gen.ChartOverview {
 	for index := range item.Metrics {
 		preview := item.Metrics[index]
 		metrics[index] = gen.ChartPreview{
-			Metric: gen.ChartMetric(preview.Metric), CurrentValue: preview.CurrentValue,
+			ToTime: preview.ToTime, Metric: gen.ChartMetric(preview.Metric), CurrentValue: preview.CurrentValue,
 			PreviousValue: preview.PreviousValue, ChangePercent: preview.ChangePercent,
 			Points: chartPointsModel(preview.Points),
 		}
@@ -638,5 +659,34 @@ func browsingMeta(meta gen.Meta, status *browsing.Status) gen.Meta {
 	if status.State == "complete" {
 		meta.CoverageStart, meta.CoverageEnd = &status.FromBlock, &status.ToBlock
 	}
+	return meta
+}
+
+// The dataset UUID is fixed-width. Readers still validate their own opaque
+// payload, including filters, publication identity and coverage.
+func (h *Handler) pageToken(w http.ResponseWriter, r *http.Request, query url.Values, name string) (string, bool) {
+	values, present := query[name]
+	if !present {
+		return "", true
+	}
+	if len(values) == 1 && len(values[0]) <= maximumOpaqueCursorLength {
+		if token, ok := strings.CutPrefix(values[0], h.cursorPrefix); ok && token != "" {
+			return token, true
+		}
+	}
+	h.handleReaderError(w, r, ErrInvalidCursor)
+	return "", false
+}
+
+func (h *Handler) nextCursor(token string) *gen.OpaqueCursor {
+	if token == "" {
+		return nil
+	}
+	return new(h.cursorPrefix + token)
+}
+
+func (h *Handler) pageMeta(r *http.Request, next string) gen.Meta {
+	meta := h.meta(r)
+	meta.NextCursor = h.nextCursor(next)
 	return meta
 }

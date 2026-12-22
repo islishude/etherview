@@ -95,12 +95,13 @@ func testPreviewConsensus(t *testing.T, full bool) {
 		"blob_sha256": refs[0].SHA256, "lighthouse": lighthouseVersion,
 		"execution": executionVersion,
 		"roles":     []string{"distributed"}, "slot_duration_ms": previewSlotDurationMillis,
-		"finality": false, "restart": false, "archive_permissions": false, "execution_requests": true,
+		"finality": false, "restart": false, "archive_permissions": false, "archive_restore": false, "execution_requests": true,
 	}
 	if full {
-		h.assertArchivePermissions(ctx, refs[0], blob)
-		h.assertPreviewRecovery(ctx, receipt, blob)
+		backup := h.backupArchiveObject(ctx, refs[0], blob)
+		h.assertPreviewRecovery(ctx, receipt, blob, refs[0], backup)
 		h.assertAmsterdamMonolith(ctx)
+		h.assertBlobDownload(ctx, receipt.BlockHash, blob)
 		second, secondBlob := h.sendBlob(ctx, 9)
 		h.assertConsensusBlob(ctx, second, secondBlob)
 		h.assertArchiveOutageRecreate(ctx, second, []string{"api"}, "0x1239")
@@ -115,6 +116,7 @@ func testPreviewConsensus(t *testing.T, full bool) {
 		report["finality"] = true
 		report["restart"] = true
 		report["archive_permissions"] = true
+		report["archive_restore"] = true
 	}
 	raw, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
@@ -251,7 +253,9 @@ func (h *harness) assertConsensusBlob(ctx context.Context, receipt rpcReceipt, b
 		h.t.Fatal("Beacon/execution identity mismatch")
 	}
 	var refsJSON []byte
-	if err := h.db.QueryRow(ctx, "SELECT manifest FROM blob_manifests WHERE block_hash=$1 AND canonical", receipt.BlockHash.Bytes()).Scan(&refsJSON); err != nil {
+	if err := h.db.QueryRow(ctx, `SELECT m.manifest FROM blob_manifests m
+		JOIN canonical_blocks c ON c.chain_id=m.chain_id AND c.number=m.block_number AND c.block_hash=m.block_hash
+		WHERE m.block_hash=$1`, receipt.BlockHash.Bytes()).Scan(&refsJSON); err != nil {
 		h.t.Fatal(err)
 	}
 	var refs []consensus.BlobReference
@@ -291,30 +295,34 @@ func (h *harness) assertConsensusBlob(ctx context.Context, receipt rpcReceipt, b
 
 func (h *harness) assertBlobDownload(ctx context.Context, hash common.Hash, want []byte) {
 	h.t.Helper()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+"/v2/api?chainid=48815&module=blob&action=getblob&blockhash="+hash.Hex()+"&index=0", nil)
+	key := h.createHoldingsOperatorKey(ctx)
+	path := "/api/v1/developer/blocks/" + hash.Hex() + "/blobs/0/content"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+path, nil)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	request.Header.Set("X-API-Key", h.createHoldingsOperatorKey(ctx))
+	request.Header.Set("X-API-Key", key)
 	response, err := h.http.Do(request)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	defer response.Body.Close() //nolint:errcheck
-	got, err := io.ReadAll(io.LimitReader(response.Body, 300000))
-	if err != nil {
-		h.t.Fatal(err)
+	if want == nil {
+		var failure gen.ErrorResponse
+		if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&failure); err != nil ||
+			response.StatusCode != http.StatusServiceUnavailable || failure.Error.Code != "capability_unavailable" ||
+			failure.Error.Details == nil || (*failure.Error.Details)["code"] != "blob_storage_unavailable" {
+			h.t.Fatalf("missing archive response status=%d error=%+v err=%v", response.StatusCode, failure.Error, err)
+		}
+		return
 	}
-	var envelope struct {
-		Status string `json:"status"`
-		Result string `json:"result"`
-	}
-	if json.Unmarshal(got, &envelope) != nil || envelope.Status != "1" || response.StatusCode != 200 || !bytes.Equal(common.FromHex(envelope.Result), want) {
-		h.t.Fatalf("blob download: status=%d length=%d", response.StatusCode, len(got))
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(len(want))+1))
+	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/octet-stream" || !bytes.Equal(body, want) {
+		h.t.Fatalf("native blob download status=%d type=%s length=%d err=%v", response.StatusCode, response.Header.Get("Content-Type"), len(body), err)
 	}
 }
 
-func (h *harness) assertArchivePermissions(ctx context.Context, ref consensus.BlobReference, blob []byte) {
+func (h *harness) backupArchiveObject(ctx context.Context, ref consensus.BlobReference, blob []byte) []byte {
 	h.t.Helper()
 	binding, err := h.project.Port(ctx, "object-storage", 9000)
 	if err != nil {
@@ -330,14 +338,54 @@ func (h *harness) assertArchivePermissions(ctx context.Context, ref consensus.Bl
 	if err != nil || closeErr != nil {
 		h.t.Fatal("independent S3 read failed")
 	}
-	data, err = s2.Decode(nil, data)
-	if err != nil || !bytes.Equal(data, blob) {
+	if n, err := s2.DecodedLen(data); err != nil || n != len(blob) {
+		h.t.Fatal("unexpected archive object size")
+	}
+	decoded, err := s2.Decode(nil, data)
+	if err != nil || !bytes.Equal(decoded, blob) {
 		h.t.Fatal("independent S3 readback differs")
 	}
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("etherview-preview-blobs"), Key: aws.String("must-not-write"), Body: bytes.NewReader(blob)})
 	var remote smithy.APIError
 	if !errors.As(err, &remote) || remote.ErrorCode() != "AccessDenied" {
 		h.t.Fatalf("API credential write was not denied: %v", err)
+	}
+	return data
+}
+
+// The source volume stays detached and Lighthouse remains offline. Only
+// the saved compressed object and the PostgreSQL manifest survive cutover.
+func (h *harness) restoreArchiveObject(ctx context.Context, hash common.Hash, ref consensus.BlobReference, backup []byte) {
+	h.t.Helper()
+	override := filepath.Join(h.artifacts, "restore-archive.yaml")
+	const fresh = `services:
+  object-storage:
+    volumes: ["restored-blobs:/data"]
+volumes:
+  restored-blobs: {}
+`
+	if err := os.WriteFile(override, []byte(fresh), 0600); err != nil {
+		h.t.Fatal(err)
+	}
+	h.project.Files = append(h.project.Files, override)
+	if _, err := h.project.Run(ctx, "up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "90", "object-storage"); err != nil {
+		h.t.Fatal(err)
+	}
+	h.initializeArchive(ctx)
+	h.assertBlobDownload(ctx, hash, nil)
+	binding, err := h.project.Port(ctx, "object-storage", 9000)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	writer := s3.New(s3.Options{
+		Region: "us-east-1", BaseEndpoint: aws.String("http://" + binding), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("preview-writer", h.project.Env["PREVIEW_BLOB_WRITE_SECRET"], ""),
+	})
+	if _, err := writer.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("etherview-preview-blobs"), Key: aws.String(ref.ObjectKey),
+		Body: bytes.NewReader(backup), IfNoneMatch: aws.String("*"), ContentType: aws.String("application/octet-stream"),
+	}); err != nil {
+		h.t.Fatal(err)
 	}
 }
 
@@ -367,7 +415,7 @@ func (h *harness) assertArchiveOutageRecreate(ctx context.Context, receipt rpcRe
 	h.initializeArchive(ctx)
 }
 
-func (h *harness) assertPreviewRecovery(ctx context.Context, receipt rpcReceipt, blob []byte) {
+func (h *harness) assertPreviewRecovery(ctx context.Context, receipt rpcReceipt, blob []byte, ref consensus.BlobReference, backup []byte) {
 	h.t.Helper()
 	manifestPath := filepath.Join(h.project.Env["PREVIEW_NETWORK_DIR"], "manifest.json")
 	before, err := os.ReadFile(manifestPath)
@@ -396,6 +444,8 @@ func (h *harness) assertPreviewRecovery(ctx context.Context, receipt rpcReceipt,
 	if _, err := h.project.Run(ctx, "exec", "-T", "api", "/etherview", "healthcheck"); err != nil {
 		h.t.Fatal(err)
 	}
+	h.assertBlobDownload(ctx, receipt.BlockHash, blob)
+	h.restoreArchiveObject(ctx, receipt.BlockHash, ref, backup)
 	h.assertBlobDownload(ctx, receipt.BlockHash, blob)
 	if _, err := h.project.Run(ctx, "up", "-d", "--no-build", "--force-recreate", "--wait", "--wait-timeout", "180", "execution", "lighthouse", "validator", "object-storage", "api", "enrich", "sync"); err != nil {
 		h.t.Fatal(err)

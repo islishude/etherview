@@ -21,13 +21,13 @@ ON CONFLICT (source_id) DO NOTHING;
 SELECT * FROM ens_sync_progress WHERE source_id = @source_id FOR UPDATE;
 
 -- name: PutENSSyncBlock :execrows
-INSERT INTO ens_sync_block_refs(source_id,chain_id,hash,core_canonical_at)
-SELECT s.id,b.chain_id,b.hash,c.updated_at
+INSERT INTO ens_sync_block_refs(source_id,chain_id,hash,core_attachment,core_bundle_revision)
+SELECT s.id,b.chain_id,b.hash,c.attachment,c.bundle_revision
 FROM ens_sync_sources s JOIN blocks b ON b.chain_id=s.source_chain_id
 JOIN canonical_blocks c ON c.chain_id=b.chain_id AND c.number=b.number AND c.block_hash=b.hash
 WHERE s.id= @source_id AND b.number= @number AND b.hash= @hash AND b.parent_hash= @parent_hash
  AND to_timestamp(b.timestamp::double precision)= @block_time::timestamptz AND @canonical::boolean
-ON CONFLICT(source_id,hash) DO UPDATE SET core_canonical_at=EXCLUDED.core_canonical_at;
+ON CONFLICT(source_id,hash) DO UPDATE SET core_attachment=EXCLUDED.core_attachment,core_bundle_revision=EXCLUDED.core_bundle_revision;
 
 -- name: PutENSSyncDeployment :exec
 INSERT INTO ens_sync_deployments(source_id, address, protocol, block_hash, code_hash, abi_digest, implementation_address, implementation_code_hash)
@@ -129,8 +129,8 @@ WHERE source_id = @source_id AND id = @candidate_id AND requested_generation = @
 RETURNING requested_generation;
 
 -- name: EnqueueENSSyncJob :execrows
-INSERT INTO ens_sync_jobs(source_id, candidate_id, generation, source_revision, target_hash, core_canonical_at, max_attempts, deadline)
-SELECT c.source_id, c.id, c.requested_generation, p.revision, p.target_hash, cb.updated_at, @max_attempts, @deadline
+INSERT INTO ens_sync_jobs(source_id, candidate_id, generation, source_revision, target_hash, core_attachment, core_bundle_revision, max_attempts, deadline)
+SELECT c.source_id, c.id, c.requested_generation, p.revision, p.target_hash, cb.attachment, cb.bundle_revision, @max_attempts, @deadline
 FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id = c.source_id
 JOIN ens_sync_sources s ON s.id = c.source_id
 LEFT JOIN canonical_blocks cb ON cb.chain_id = s.target_chain_id AND cb.block_hash = p.target_hash
@@ -179,11 +179,10 @@ FROM expired WHERE j.id = expired.id;
 -- name: PublishENSSyncObservation :one
 WITH finished AS (
     UPDATE ens_sync_jobs j SET state = 'complete', lease_token = NULL, lease_until = NULL, failure_code = NULL
-    FROM ens_sync_candidates c, ens_sync_progress p, ens_sync_sources s, ens_sync_blocks b
+    FROM ens_sync_candidates c, ens_sync_progress p
     WHERE j.id = @job_id AND j.source_id = @source_id AND j.candidate_id = @candidate_id
       AND c.source_id = j.source_id AND c.id = j.candidate_id
-      AND p.source_id = j.source_id AND s.id = j.source_id
-      AND b.source_id = j.source_id AND b.hash = j.target_hash AND b.canonical
+      AND p.source_id = j.source_id
       AND j.state = 'leased' AND j.lease_token = @lease_token AND j.lease_until > clock_timestamp()
       AND j.deadline > clock_timestamp() AND j.generation = @generation
       AND j.generation = c.requested_generation AND j.source_revision = p.revision
@@ -201,8 +200,6 @@ WITH finished AS (
       AND ((c.direction = 'profile' AND sqlc.narg(profile_data)::jsonb IS NOT NULL AND sqlc.narg(name)::text=c.lookup_key AND @address::bytea IS NULL AND @resolver::bytea IS NULL) OR (c.direction = 'forward' AND sqlc.narg(name)::text = c.lookup_key AND @reverse_resolver::bytea IS NULL)
         OR (c.direction = 'primary' AND '0x' || encode(@address::bytea, 'hex') = c.lookup_key
             AND (@outcome::text = 'not_found' OR @reverse_resolver::bytea IS NOT NULL)))
-      AND (EXISTS (
-          SELECT 1 FROM canonical_blocks cb JOIN chains core ON core.chain_id = cb.chain_id AND core.genesis_hash = s.genesis_hash WHERE cb.chain_id = s.target_chain_id AND cb.number = b.number AND cb.block_hash = b.hash AND cb.updated_at = j.core_canonical_at))
     RETURNING j.*
 ), observation AS (
     INSERT INTO ens_sync_observations(source_id, candidate_id, job_id, lease_token, generation, source_revision,
@@ -254,7 +251,8 @@ WHERE j.source_id= @source_id AND j.id= @job_id AND j.state='leased'
 ON CONFLICT DO NOTHING;
 
 -- name: CheckENSSyncJobCurrent :one
-SELECT ens_sync_job_current(@job_id)::boolean;
+SELECT ens_sync_job_current(@job_id)::boolean AS current_job,
+       clock_timestamp()::timestamptz AS observed_at;
 
 -- name: AwaitENSStateInputs :execrows
 UPDATE ens_sync_jobs SET state='queued', attempts=attempts-1, retry_at=clock_timestamp()+interval '1 second',

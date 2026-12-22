@@ -5,6 +5,9 @@ package integration_test
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,7 +16,11 @@ import (
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/auth"
+	"github.com/islishude/etherview/internal/config"
 	"github.com/islishude/etherview/internal/etherscan"
+	"github.com/islishude/etherview/internal/httpapi"
+	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/verify"
 )
@@ -138,15 +145,31 @@ func exactProxyVerificationSubmission(
 	}
 }
 
-// newProxyVerificationBackend wires the durable verifier and compatibility API
-// together. Each caller retains its own database and publication assertions.
-func newProxyVerificationBackend(t *testing.T, db *pgxpool.Pool) (*verify.PostgresRepository, *etherscan.PostgresBackend) {
+// Native admissions and tool preflights use the same durable verifier.
+type proxyVerificationClient struct {
+	handler http.Handler
+	keys    auth.Manager
+	token   string
+	tools   *etherscan.PostgresBackend
+}
+
+type proxyResponse struct {
+	status int
+	Data   struct {
+		ID, Kind, Status string
+		Outcome          map[string]any
+		ErrorCode        string `json:"error_code"`
+	}
+	Error struct{ Code string }
+}
+
+func newProxyVerificationClient(t *testing.T, db *pgxpool.Pool) (*verify.PostgresRepository, *proxyVerificationClient) {
 	t.Helper()
 	repository, err := verify.NewPostgresRepository(db, verify.RepositoryOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := verify.NewService(repository, 1<<20, nil)
+	service, err := verify.NewService(repository, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +179,72 @@ func newProxyVerificationBackend(t *testing.T, db *pgxpool.Pool) (*verify.Postgr
 	if err != nil {
 		t.Fatal(err)
 	}
-	return repository, backend
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Chain.ID, cfg.Features.Verification, cfg.Security.PublicVerification = 1, true, true
+	handler, err := httpapi.New(httpapi.Options{
+		Config: cfg, Reader: reader, VerificationReader: service, VerificationSubmitter: service,
+		VerificationTargets: verify.TargetResolver{DB: db, ChainID: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := auth.Manager{Repository: auth.NewMemoryRepository(), Pepper: []byte(strings.Repeat("p", 32))}
+	key, err := keys.CreateScoped(t.Context(), "verify", 100, 100, []auth.Scope{auth.ScopeVerification})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repository, &proxyVerificationClient{
+		handler: keys.Middleware(false, handler), keys: keys, token: key.Token, tools: backend,
+	}
+}
+
+func (c *proxyVerificationClient) request(t *testing.T, ctx context.Context, token, path, payload string) proxyResponse {
+	t.Helper()
+	method := http.MethodGet
+	if payload != "" {
+		method = http.MethodPost
+	}
+	req := httptest.NewRequestWithContext(ctx, method, "/api/v1/"+path, strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-API-Key", token)
+	rec := httptest.NewRecorder()
+	c.handler.ServeHTTP(rec, req)
+	var result proxyResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatalf("%s %s returned %d, invalid JSON: %v", method, path, rec.Code, err)
+	}
+	result.status = rec.Code
+	return result
+}
+
+func (c *proxyVerificationClient) submit(t *testing.T, ctx context.Context, proxy common.Address, expected *common.Address) proxyResponse {
+	t.Helper()
+	body := "{}"
+	if expected != nil {
+		body = `{"expected_implementation":"` + expected.Hex() + `"}`
+	}
+	return c.request(t, ctx, c.token, "contracts/"+proxy.Hex()+"/proxy/verification", body)
+}
+
+func (r proxyResponse) jobID(t *testing.T, want int) string {
+	t.Helper()
+	state := "queued"
+	if want == http.StatusOK {
+		state = "succeeded"
+	}
+	if r.status != want || r.Data.ID == "" || r.Data.Kind != "proxy" || r.Data.Status != state {
+		t.Fatalf("want HTTP %d and a %s proxy job, got %+v", want, state, r)
+	}
+	return r.Data.ID
+}
+
+func (r proxyResponse) requireUnavailable(t *testing.T) {
+	t.Helper()
+	if r.status != http.StatusServiceUnavailable || r.Error.Code != "proxy_verification_target_unavailable" {
+		t.Fatalf("want unavailable proxy target, got %+v", r)
+	}
 }

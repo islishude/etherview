@@ -189,7 +189,10 @@ describe("core account and list pages", () => {
         if (url.pathname === `/api/v1/addresses/${delegatedAddress}/delegations`) {
           return url.searchParams.get("cursor") === nextCursor
             ? envelope([olderHistoryItem])
-            : envelope([newestHistoryItem], { next_cursor: nextCursor });
+            : envelope([newestHistoryItem], {
+                next_cursor: nextCursor,
+                browsing: { state: "partial" },
+              });
         }
         if (url.pathname === `/api/v1/contracts/${delegateAddress}/verification`) {
           return envelope(artifact);
@@ -250,11 +253,16 @@ describe("core account and list pages", () => {
     const historyNavigation = await screen.findByRole("navigation", { name: "Delegation history" });
     expect(requestedPaths).toContain(`/api/v1/addresses/${delegatedAddress}/delegations`);
     expect(await screen.findByText("Re-delegated")).toBeVisible();
+    expect(screen.getByText("Partial results")).toBeVisible();
     expect(
       within(historyNavigation).queryByRole("button", { name: "Previous page" }),
     ).not.toBeInTheDocument();
     await user.click(within(historyNavigation).getByRole("button", { name: "Next page" }));
     expect(await screen.findByText("Delegated", { exact: true })).toBeVisible();
+    const lastPage = screen.getByRole("navigation", { name: "Delegation history" });
+    expect(within(lastPage).queryByRole("button", { name: "Next page" })).not.toBeInTheDocument();
+    await user.click(within(lastPage).getByRole("button", { name: "Previous page" }));
+    expect(await screen.findByText("Re-delegated")).toBeVisible();
   });
 
   it("keeps cleared delegation history discoverable without eagerly loading current binding", async () => {

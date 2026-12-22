@@ -271,3 +271,33 @@ func TestStoredENSDeploymentProbesSubmitBothBlockHashes(t *testing.T) {
 		assertRowCount(t, t.Context(), f.db, `SELECT count(*) FROM stage_state_inputs s JOIN state_input_groups g ON g.id=s.group_id WHERE g.block_hash=$1 AND s.outcome=''`, len(f.manifest.Deployments), block.Block.Hash().Bytes())
 	}
 }
+
+func TestENSCollectorCoreCorrectionReplaysFromAffectedBlock(t *testing.T) {
+	f := newENSCollectorFixture(t)
+	ctx := t.Context()
+	tip := testBundle(2, testHash(154030), f.original.Block.Hash(), testHash(154031), "ens-tip")
+	commitCanonical(t, ctx, f.core, tip)
+	for range 3 {
+		if result, err := f.collector.Step(ctx, true); err != nil || result.Scanned != 1 {
+			t.Fatalf("collect %+v %v", result, err)
+		}
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_events`, 5)
+	if err := f.core.RefreshCanonical(ctx, "1", f.original, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// The unchanged head cannot certify coverage across a repaired parent.
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_progress WHERE scanned_number=0`, 1)
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_blocks WHERE canonical AND number=1`, 0)
+	for range 2 {
+		if result, err := f.collector.Step(ctx, true); err != nil || result.Scanned != 1 {
+			t.Fatalf("recover %+v %v", result, err)
+		}
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_progress WHERE scanned_number=2`, 1)
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_events`, 5)
+	execFixture(t, ctx, f.db, `UPDATE canonical_blocks SET updated_at=updated_at+interval '1 second' WHERE number=2`)
+	if result, err := f.collector.Step(ctx, true); err != nil || result.Rewound || result.Scanned != 0 {
+		t.Fatalf("timestamp change rewound %+v %v", result, err)
+	}
+}

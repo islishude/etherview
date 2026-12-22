@@ -15,15 +15,15 @@ SELECT observation FROM consensus_observations
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash);
 
 -- name: ConsensusWriteObservation :execrows
-INSERT INTO consensus_observations (chain_id,block_number,block_hash,slot,observation,canonical,durable_job_id,job_generation)
-VALUES (sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(slot)::numeric,sqlc.arg(observation)::jsonb,true,sqlc.arg(durable_job_id),sqlc.arg(job_generation))
-ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET canonical=true,durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
+INSERT INTO consensus_observations (chain_id,block_number,block_hash,slot,observation,durable_job_id,job_generation)
+VALUES (sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(slot)::numeric,sqlc.arg(observation)::jsonb,sqlc.arg(durable_job_id),sqlc.arg(job_generation))
+ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
 WHERE consensus_observations.observation = EXCLUDED.observation;
 
 -- name: ConsensusWriteManifest :execrows
-INSERT INTO blob_manifests (chain_id,block_number,block_hash,manifest,canonical,durable_job_id,job_generation)
-VALUES (sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(manifest)::jsonb,true,sqlc.arg(durable_job_id),sqlc.arg(job_generation))
-ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET canonical=true,durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
+INSERT INTO blob_manifests (chain_id,block_number,block_hash,manifest,durable_job_id,job_generation)
+VALUES (sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(manifest)::jsonb,sqlc.arg(durable_job_id),sqlc.arg(job_generation))
+ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
 WHERE blob_manifests.manifest = EXCLUDED.manifest;
 
 -- name: ConsensusReadObservation :one

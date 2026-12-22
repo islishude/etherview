@@ -1,14 +1,8 @@
--- name: TrySearchCatalogMaintenanceLock :one
+-- name: TryCatalogMaintenanceLock :one
 SELECT pg_try_advisory_xact_lock(
-    hashtext('etherview:search-catalog-maintenance'),
+    hashtext('etherview:catalog-maintenance'),
     hashtext(sqlc.arg('chain_id')::text)
 );
-
--- name: PruneSearchCatalog :one
-SELECT prune_search_catalog(
-    sqlc.arg('chain_id')::numeric,
-    sqlc.arg('retention_generations')::bigint
-) AS min_generation;
 
 -- name: DeleteExpiredAdapterObservations :one
 WITH expired AS MATERIALIZED (

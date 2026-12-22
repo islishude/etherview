@@ -80,8 +80,9 @@ require explicit reinitialization.
 The default target is a single split-role smoke test: send one real blob
 transaction with cell proofs, wait for publication, and check the exact
 Beacon/execution association, consensus-selected slot, execution requests,
-manifest checksum and KZG commitment, independent Beacon readback and archived
-API download bytes. It has an eight-minute scenario budget and a ten-minute
+manifest checksum and KZG commitment and independent Beacon readback. Compare
+the archived bytes from the authenticated native developer download
+against the submitted blob. It has an eight-minute scenario budget and a ten-minute
 process deadline. It does not wait for finality or exercise outages, restarts,
 permissions or the all-role layout.
 
@@ -89,7 +90,13 @@ Run `make test-preview-consensus-full` on demand for the complete acceptance:
 read-only API credentials and independent S3 readback, client/object-store
 outages, core recreation during archive outages in both role layouts, failed
 and repeated archive initialization, container recreation, monolith publication
-and a nonzero finalized epoch. It retains the 22-minute scenario budget and
+and a nonzero finalized epoch. With Lighthouse and the validator stopped,
+the test mounts a fresh archive volume. The first download must report
+`blob_storage_unavailable`. It restores the compressed object from a
+backup captured with the read-only credential. The test uses the original
+manifest key and checks the downloaded bytes before restarting the clients
+and again after switching layouts.
+It retains the 22-minute scenario budget and
 25-minute process deadline. Use it when changing archive permissions,
 provisioning, outage/recovery behavior, deployment topology or finality handling.
 It is outside ordinary PR, push and scheduled CI. The Go test requires
@@ -104,8 +111,9 @@ Evaluate the pinned image and proposed policy against the
 a passing `make test-rustfs` establishes application conditional-create behavior,
 not writer-policy enforcement.
 Diagnostics and `consensus-report.json` remain in the test's temporary artifacts
-directory. The report identifies `smoke` or `full` mode; false finality, restart
-and permission flags in smoke mode mean those checks were not run. These local
+directory. The report identifies `smoke` or `full` mode. False finality,
+restart, archive permission and restore flags in smoke mode mean those
+checks were not run. These local
 private-network results do not prove public historical retention, production
 backup/restore, or native CI execution.
 
@@ -173,8 +181,10 @@ cloud acceptance milestones.
   signs transactions locally for the real Lighthouse PoS network.
   Both the initial version and no-Transfer `MetadataUpdate(1)` version require
   exactly one successful attempt, exact JSON/content type/hash/size, canonical
-  holdings/inventory, source/document/job history, and restart-stable database
-  persistence. Every connected/resolved IP must belong to the owned gateway;
+  holdings and inventory, source/document/job history, and restart-stable
+  database persistence. Native ERC-721 counts and IDs cost the user key
+  100 units per populated page. The same operator reads leave the account
+  unchanged. Every connected/resolved IP must belong to the owned gateway;
   `policy_bypassed=true` is mandatory. A reused connection may omit new DNS
   results. Reports record application/Kubo/Caddy image identities, offline mode,
   CID, content digest and network evidence. Success and failure artifacts are
@@ -265,6 +275,13 @@ compiler execution or durable publication.
 ## Manual scenario tool acceptance
 
 See [manual tools](tools.md#acceptance) for the journal and real Preview CLI gates.
+`TestPreviewProxyVerification` exercises `proxy.uups` in both layouts
+with native proxy jobs, upgrade, restart and read-only checks. Run
+`IMAGE=etherview:local go test -count=1 -v -timeout=20m -tags=previewmetadatae2e -run '^TestPreviewProxyVerification$' ./e2e/previewmetadata`
+after `make preview-e2e-check`. The tool saves the admitted job ID under
+the proxy and expected implementation. A resumed run polls that ID.
+A stale canonical target requires fresh admission.
+
 The default `make test-preview-tools-e2e` runs a single split-role transactions
 scenario through the real CLI, including reports, read-only checks and resume
 identity checks, without a browser. Use `make test-preview-tools-e2e-full` on

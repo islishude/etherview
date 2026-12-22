@@ -2,126 +2,55 @@
 
 -- Functions
 
-CREATE FUNCTION mark_canonical_chart_rollup_dirty() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    source_chain NUMERIC(78, 0);
-    source_number NUMERIC(78, 0);
-    source_hash BYTEA;
-    source_timestamp NUMERIC(78, 0);
-    hour_start TIMESTAMPTZ;
+-- Rollups share the same hour boundary. An input change only withdraws
+-- the family that uses it. Canonical changes affect both families.
+CREATE FUNCTION mark_chart_rollup_dirty_for_block(
+    source_chain numeric, source_number numeric, source_hash bytea, family text DEFAULT NULL
+) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE hour_start timestamptz;
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        source_chain := OLD.chain_id;
-        source_number := OLD.number;
-        source_hash := OLD.block_hash;
-    ELSE
-        source_chain := NEW.chain_id;
-        source_number := NEW.number;
-        source_hash := NEW.block_hash;
-    END IF;
-    SELECT block.timestamp INTO source_timestamp
-    FROM blocks AS block
-    WHERE block.chain_id = source_chain
-      AND block.number = source_number
-      AND block.hash = source_hash;
-    IF source_timestamp IS NULL OR source_timestamp > 253402300799 THEN
-        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-        RETURN NEW;
-    END IF;
-    hour_start := date_trunc('hour', to_timestamp(source_timestamp::double precision), 'UTC');
-    INSERT INTO chart_rollup_dirty_hours (chain_id, bucket_start)
-    VALUES (source_chain, hour_start)
-    ON CONFLICT (chain_id, bucket_start) DO UPDATE SET
-        generation = chart_rollup_dirty_hours.generation + 1,
-        attempts = 0,
-        next_attempt_at = now(),
-        dirtied_at = now();
-    -- Appended blocks leave the last completed prefix readable. Changes within
-    -- that prefix withdraw it atomically; the worker will publish its replacement.
+    SELECT date_trunc('hour', to_timestamp(b.timestamp::double precision), 'UTC') INTO hour_start
+    FROM blocks b
+    WHERE b.chain_id=source_chain AND b.number=source_number AND b.hash=source_hash
+      AND b.timestamp BETWEEN 0 AND 253402300799;
+    IF hour_start IS NULL THEN RETURN; END IF;
+
+    INSERT INTO chart_rollup_dirty_hours(chain_id,bucket_start)
+    VALUES (source_chain,hour_start)
+    ON CONFLICT (chain_id,bucket_start) DO UPDATE SET
+        generation=chart_rollup_dirty_hours.generation+1,
+        dirtied_at=now();
     DELETE FROM chart_hourly_rollups
-    WHERE chain_id = source_chain AND bucket_start = hour_start
-      AND to_block >= source_number;
-    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-    RETURN NEW;
+    WHERE chain_id=source_chain AND bucket_start=hour_start
+      AND (family IS NULL OR stage=family);
 END
 $$;
 
-CREATE FUNCTION mark_chart_rollup_dirty() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    source_chain NUMERIC(78, 0);
-    source_number NUMERIC(78, 0);
-    source_hash BYTEA;
-    source_timestamp NUMERIC(78, 0);
-    hour_start TIMESTAMPTZ;
+CREATE FUNCTION mark_canonical_chart_rollup_dirty() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        source_chain := OLD.chain_id;
-        source_number := OLD.block_number;
-        source_hash := OLD.block_hash;
-    ELSE
-        source_chain := NEW.chain_id;
-        source_number := NEW.block_number;
-        source_hash := NEW.block_hash;
+    IF TG_OP <> 'INSERT' THEN
+        PERFORM mark_chart_rollup_dirty_for_block(OLD.chain_id,OLD.number,OLD.block_hash);
     END IF;
-    SELECT block.timestamp INTO source_timestamp
-    FROM blocks AS block
-    WHERE block.chain_id = source_chain
-      AND block.number = source_number
-      AND block.hash = source_hash;
-    IF source_timestamp IS NULL OR source_timestamp > 253402300799 THEN
-        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-        RETURN NEW;
+    IF TG_OP <> 'DELETE' THEN
+        PERFORM mark_chart_rollup_dirty_for_block(NEW.chain_id,NEW.number,NEW.block_hash);
     END IF;
-    hour_start := date_trunc('hour', to_timestamp(source_timestamp::double precision), 'UTC');
-    INSERT INTO chart_rollup_dirty_hours (chain_id, bucket_start)
-    VALUES (source_chain, hour_start)
-    ON CONFLICT (chain_id, bucket_start) DO UPDATE SET
-        generation = chart_rollup_dirty_hours.generation + 1,
-        attempts = 0,
-        next_attempt_at = now(),
-        dirtied_at = now();
-    -- Appended blocks leave the last completed prefix readable. Changes within
-    -- that prefix withdraw it atomically; the worker will publish its replacement.
-    DELETE FROM chart_hourly_rollups
-    WHERE chain_id = source_chain AND bucket_start = hour_start
-      AND to_block >= source_number;
-    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-    RETURN NEW;
+    RETURN NULL;
 END
 $$;
 
-CREATE FUNCTION mark_chart_rollup_dirty_for_block(source_chain numeric, source_number numeric, source_hash bytea) RETURNS void
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    source_timestamp NUMERIC(78, 0);
-    hour_start TIMESTAMPTZ;
+CREATE FUNCTION mark_chart_rollup_dirty() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE source record; family text;
 BEGIN
-    SELECT block.timestamp INTO source_timestamp
-    FROM blocks AS block
-    WHERE block.chain_id = source_chain
-      AND block.number = source_number
-      AND block.hash = source_hash;
-    IF source_timestamp IS NULL OR source_timestamp > 253402300799 THEN
-        RETURN;
+    IF TG_OP='DELETE' THEN source:=OLD; ELSE source:=NEW; END IF;
+    CASE TG_TABLE_NAME
+        WHEN 'block_stage_results' THEN family:=source.stage;
+        ELSE family:=TG_ARGV[0];
+    END CASE;
+    IF EXISTS (SELECT FROM canonical_blocks c WHERE c.chain_id=source.chain_id
+              AND c.number=source.block_number AND c.block_hash=source.block_hash) THEN
+        PERFORM mark_chart_rollup_dirty_for_block(source.chain_id,source.block_number,source.block_hash,family);
     END IF;
-    hour_start := date_trunc('hour', to_timestamp(source_timestamp::double precision), 'UTC');
-    INSERT INTO chart_rollup_dirty_hours (chain_id, bucket_start)
-    VALUES (source_chain, hour_start)
-    ON CONFLICT (chain_id, bucket_start) DO UPDATE SET
-        generation = chart_rollup_dirty_hours.generation + 1,
-        attempts = 0,
-        next_attempt_at = now(),
-        dirtied_at = now();
-    -- Appended blocks leave the last completed prefix readable. Changes within
-    -- that prefix withdraw it atomically; the worker will publish its replacement.
-    DELETE FROM chart_hourly_rollups
-    WHERE chain_id = source_chain AND bucket_start = hour_start
-      AND to_block >= source_number;
+    RETURN NULL;
 END
 $$;
 
@@ -143,7 +72,10 @@ BEGIN
     END IF;
     source_number := (NEW.payload->>'block_number')::numeric;
     source_hash := decode(substr(NEW.payload->>'block_hash', 3), 'hex');
-    PERFORM mark_chart_rollup_dirty_for_block(NEW.chain_id, source_number, source_hash);
+    IF EXISTS (SELECT FROM canonical_blocks WHERE chain_id=NEW.chain_id
+               AND number=source_number AND block_hash=source_hash) THEN
+        PERFORM mark_chart_rollup_dirty_for_block(NEW.chain_id, source_number, source_hash, NEW.stage);
+    END IF;
     RETURN NEW;
 END
 $_$;
@@ -160,7 +92,6 @@ CREATE TABLE block_statistics (
     base_fee_per_gas numeric(78,0),
     blob_gas_used numeric(78,0),
     burned_wei numeric(78,0),
-    canonical boolean NOT NULL,
     computed_at timestamp with time zone DEFAULT now() NOT NULL,
     block_timestamp numeric(78,0),
     block_interval_seconds numeric(78,0),
@@ -187,38 +118,52 @@ CREATE TABLE block_statistics (
     CONSTRAINT block_statistics_chain_id_block_number_block_hash_fkey FOREIGN KEY (chain_id, block_number, block_hash) REFERENCES blocks(chain_id, number, hash)
 );
 
+-- Metric rules and stage versions evolve independently. Readers and writers
+-- use the same definition even while a changed rule is being recomputed.
+CREATE VIEW chart_metric_rules AS
+SELECT rule.metric::text AS metric, rule.version::integer AS rule_version,
+       rule.stage::text AS stage, rule.stage_version::integer AS stage_version
+FROM (VALUES
+    ('transactions', 1, 'stats', 4),
+    ('failed-transactions', 1, 'stats', 4),
+    ('average-tps', 1, 'stats', 4),
+    ('erc20-transfers', 1, 'token', 2),
+    ('nft-transfers', 1, 'token', 2),
+    ('contract-creations', 1, 'stats', 4),
+    ('blocks', 1, 'stats', 4),
+    ('average-block-time', 1, 'stats', 4),
+    ('gas-used', 1, 'stats', 4),
+    ('gas-utilization', 1, 'stats', 4),
+    ('average-base-fee', 1, 'stats', 4),
+    ('execution-fees', 1, 'stats', 4),
+    ('average-transaction-fee', 1, 'stats', 4),
+    ('priority-fees', 1, 'stats', 4),
+    ('burned-fees', 1, 'stats', 4),
+    ('blob-gas-used', 1, 'stats', 4),
+    ('average-blob-base-fee', 1, 'stats', 4),
+    ('blob-burned-fees', 1, 'stats', 4)
+) AS rule(metric,version,stage,stage_version);
+
 CREATE TABLE chart_hourly_rollups (
-    chain_id numeric(78,0) NOT NULL,
-    bucket_start timestamp with time zone NOT NULL,
-    source_generation bigint NOT NULL,
-    from_block numeric(78,0) NOT NULL,
-    to_block numeric(78,0) NOT NULL,
-    block_count bigint NOT NULL,
-    transaction_count numeric(78,0) NOT NULL,
-    failed_transaction_count numeric(78,0) NOT NULL,
-    contract_creation_count numeric(78,0) NOT NULL,
-    gas_used numeric(78,0) NOT NULL,
-    gas_limit numeric(78,0) NOT NULL,
-    block_interval_seconds numeric(78,0) NOT NULL,
-    block_interval_samples bigint NOT NULL,
-    base_fee_per_gas_sum numeric(78,0) NOT NULL,
-    base_fee_samples bigint NOT NULL,
-    execution_gas_fee_wei numeric(78,0) NOT NULL,
-    priority_fee_wei numeric(78,0) NOT NULL,
-    burned_wei numeric(78,0) NOT NULL,
-    blob_gas_used numeric(78,0) NOT NULL,
-    blob_base_fee_per_gas_sum numeric(78,0) NOT NULL,
-    blob_base_fee_samples bigint NOT NULL,
-    blob_burned_wei numeric(78,0) NOT NULL,
-    erc20_transfer_count numeric(78,0) NOT NULL,
-    nft_transfer_count numeric(78,0) NOT NULL,
-    computed_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT chart_hourly_rollups_bucket_start_check CHECK ((date_trunc('hour'::text, bucket_start, 'UTC'::text) = bucket_start)),
-    CONSTRAINT chart_hourly_rollups_check CHECK (((from_block >= (0)::numeric) AND (to_block >= from_block))),
-    CONSTRAINT chart_hourly_rollups_check1 CHECK (((block_count > 0) AND (transaction_count >= (0)::numeric) AND (failed_transaction_count >= (0)::numeric) AND (contract_creation_count >= (0)::numeric) AND (gas_used >= (0)::numeric) AND (gas_limit >= (0)::numeric) AND (block_interval_seconds >= (0)::numeric) AND (block_interval_samples >= 0) AND (base_fee_per_gas_sum >= (0)::numeric) AND (base_fee_samples >= 0) AND (execution_gas_fee_wei >= (0)::numeric) AND (priority_fee_wei >= (0)::numeric) AND (burned_wei >= (0)::numeric) AND (blob_gas_used >= (0)::numeric) AND (blob_base_fee_per_gas_sum >= (0)::numeric) AND (blob_base_fee_samples >= 0) AND (blob_burned_wei >= (0)::numeric) AND (erc20_transfer_count >= (0)::numeric) AND (nft_transfer_count >= (0)::numeric))),
-    CONSTRAINT chart_hourly_rollups_source_generation_check CHECK ((source_generation > 0)),
-    CONSTRAINT chart_hourly_rollups_pkey PRIMARY KEY (chain_id, bucket_start),
-    CONSTRAINT chart_hourly_rollups_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
+    chain_id numeric(78,0) NOT NULL REFERENCES chains(chain_id),
+    metric text NOT NULL,
+    rule_version integer NOT NULL CHECK (rule_version>0),
+    bucket_start timestamptz NOT NULL CHECK (date_trunc('hour',bucket_start,'UTC')=bucket_start),
+    stage text NOT NULL,
+    stage_version integer NOT NULL,
+    source_generation bigint GENERATED ALWAYS AS IDENTITY,
+    from_block numeric(78,0) NOT NULL CHECK (from_block>=0),
+    to_block numeric(78,0) NOT NULL CHECK (to_block>=from_block),
+    block_count bigint NOT NULL CHECK (block_count>0 AND block_count=to_block-from_block+1),
+    -- The successor proves the boundary and all intervening blockless hours.
+    successor_hash bytea NOT NULL CHECK (octet_length(successor_hash)=32),
+    successor_attachment bigint NOT NULL CHECK (successor_attachment>0),
+    successor_hour timestamptz NOT NULL CHECK (successor_hour>bucket_start),
+    numerator numeric(100,0) NOT NULL CHECK (numerator>=0),
+    -- Totals have no denominator. Zero denotes an undefined ratio.
+    denominator numeric(100,0) CHECK (denominator>=0),
+    computed_at timestamptz DEFAULT now() NOT NULL,
+    PRIMARY KEY (chain_id,metric,rule_version,bucket_start)
 );
 
 CREATE TABLE chart_rollup_backfill (
@@ -244,11 +189,9 @@ CREATE TABLE chart_rollup_dirty_hours (
     chain_id numeric(78,0) NOT NULL,
     bucket_start timestamp with time zone NOT NULL,
     generation bigint DEFAULT 1 NOT NULL,
-    attempts integer DEFAULT 0 NOT NULL,
-    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
     dirtied_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chart_rollup_dirty_hours_bucket_start_check CHECK ((date_trunc('hour'::text, bucket_start, 'UTC'::text) = bucket_start)),
-    CONSTRAINT chart_rollup_dirty_hours_check CHECK (((generation > 0) AND (attempts >= 0))),
+    CONSTRAINT chart_rollup_dirty_hours_check CHECK ((generation > 0)),
     CONSTRAINT chart_rollup_dirty_hours_pkey PRIMARY KEY (chain_id, bucket_start),
     CONSTRAINT chart_rollup_dirty_hours_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
@@ -258,7 +201,8 @@ CREATE TABLE chart_rollup_dirty_hours (
 
 CREATE INDEX chart_hourly_rollups_range_idx ON chart_hourly_rollups USING btree (chain_id, bucket_start DESC);
 
-CREATE INDEX chart_rollup_dirty_recent_idx ON chart_rollup_dirty_hours USING btree (chain_id, bucket_start DESC);
+CREATE INDEX chart_empty_hours_idx ON chart_hourly_rollups(chain_id,metric,rule_version,successor_hour)
+    WHERE successor_hour-bucket_start>interval '1 hour';
 
 
 -- Triggers
@@ -269,13 +213,13 @@ CREATE TRIGGER block_stage_results_chart_dirty_insert_trigger AFTER INSERT ON bl
 
 CREATE TRIGGER block_stage_results_chart_dirty_update_trigger AFTER UPDATE ON block_stage_results FOR EACH ROW WHEN ((((new.stage = 'stats'::text) AND (new.stage_version = 4)) OR ((new.stage = 'token'::text) AND (new.stage_version = 2)) OR ((old.stage = 'stats'::text) AND (old.stage_version = 4)) OR ((old.stage = 'token'::text) AND (old.stage_version = 2)))) EXECUTE FUNCTION mark_chart_rollup_dirty();
 
-CREATE TRIGGER block_statistics_chart_dirty_trigger AFTER INSERT OR DELETE OR UPDATE ON block_statistics FOR EACH ROW EXECUTE FUNCTION mark_chart_rollup_dirty();
+CREATE TRIGGER block_statistics_chart_dirty_trigger AFTER INSERT OR DELETE OR UPDATE ON block_statistics FOR EACH ROW EXECUTE FUNCTION mark_chart_rollup_dirty('stats');
 
 CREATE TRIGGER canonical_blocks_chart_dirty_trigger AFTER INSERT OR DELETE OR UPDATE ON canonical_blocks FOR EACH ROW EXECUTE FUNCTION mark_canonical_chart_rollup_dirty();
 
 CREATE TRIGGER durable_jobs_chart_dirty_trigger AFTER INSERT OR UPDATE OF status, requested_generation, claimed_generation, completed_generation, leased_generation, result ON durable_jobs FOR EACH ROW EXECUTE FUNCTION mark_chart_rollup_dirty_from_job();
 
-CREATE TRIGGER token_events_chart_dirty_trigger AFTER INSERT OR DELETE OR UPDATE ON token_events FOR EACH ROW EXECUTE FUNCTION mark_chart_rollup_dirty();
+CREATE TRIGGER token_events_chart_dirty_trigger AFTER INSERT OR DELETE OR UPDATE ON token_events FOR EACH ROW EXECUTE FUNCTION mark_chart_rollup_dirty('token');
 
 -- Incremental canonical source completeness. Raw rows never prove readiness;
 -- each refresh reads the exact published stage identities at transaction end.
@@ -331,12 +275,12 @@ BEGIN
     RETURN QUERY SELECT c.block_hash,
         CASE WHEN b.timestamp BETWEEN 0 AND 253402300799
              THEN date_trunc('hour',to_timestamp(b.timestamp::double precision),'UTC') END,
-        COALESCE(s.state='complete' AND t.state='complete' AND st.canonical
+        COALESCE(s.state='complete' AND t.state='complete'
             AND st.execution_gas_fee_wei IS NOT NULL AND st.priority_fee_wei IS NOT NULL
             AND st.failed_transaction_count IS NOT NULL AND st.contract_creation_count IS NOT NULL, false)
     FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
-    LEFT JOIN published_block_stage_results s ON s.chain_id=c.chain_id AND s.block_number=c.number AND s.block_hash=c.block_hash AND s.stage='stats' AND s.stage_version=4
-    LEFT JOIN published_block_stage_results t ON t.chain_id=c.chain_id AND t.block_number=c.number AND t.block_hash=c.block_hash AND t.stage='token' AND t.stage_version=2
+    LEFT JOIN current_block_stage_results s ON s.chain_id=c.chain_id AND s.block_number=c.number AND s.block_hash=c.block_hash AND s.stage='stats' AND s.stage_version=4
+    LEFT JOIN current_block_stage_results t ON t.chain_id=c.chain_id AND t.block_number=c.number AND t.block_hash=c.block_hash AND t.stage='token' AND t.stage_version=2
     LEFT JOIN block_statistics st ON st.chain_id=c.chain_id AND st.block_number=c.number AND st.block_hash=c.block_hash
     WHERE c.chain_id=target_chain AND c.number=target_number;
 END
@@ -411,10 +355,20 @@ BEGIN
     FOR source IN SELECT DISTINCT value FROM jsonb_array_elements(CASE TG_OP
         WHEN 'INSERT' THEN jsonb_build_array(to_jsonb(NEW)) WHEN 'DELETE' THEN jsonb_build_array(to_jsonb(OLD))
         ELSE jsonb_build_array(to_jsonb(OLD),to_jsonb(NEW)) END) LOOP
-        IF TG_TABLE_NAME IN ('durable_jobs','block_stage_results','block_journals') AND
+        IF TG_TABLE_NAME IN ('durable_jobs','block_stage_results') AND
             NOT ((source->>'stage'='stats' AND source->>'stage_version'='4') OR (source->>'stage'='token' AND source->>'stage_version'='2')) THEN CONTINUE; END IF;
         IF TG_TABLE_NAME='durable_jobs' AND source->>'kind'<>'enrichment' THEN CONTINUE; END IF;
-        number := COALESCE(source->>'number',source->>'block_number',source->'payload'->>'block_number')::numeric;
+        IF TG_TABLE_NAME='block_journals' THEN
+            IF source->>'stage' NOT IN ('stats@4','token@2') OR source->>'sequence'<>'1' THEN CONTINUE; END IF;
+            SELECT c.number INTO number FROM canonical_blocks c
+            WHERE c.chain_id=(source->>'chain_id')::numeric AND c.block_hash=(source->>'block_hash')::bytea;
+            IF number IS NOT NULL THEN
+                PERFORM mark_chart_rollup_dirty_for_block((source->>'chain_id')::numeric,number,
+                    (source->>'block_hash')::bytea,split_part(source->>'stage','@',1));
+            END IF;
+        ELSE
+            number := COALESCE(source->>'number',source->>'block_number',source->'payload'->>'block_number')::numeric;
+        END IF;
         IF number IS NULL THEN CONTINUE; END IF;
         INSERT INTO chart_source_refresh_work(chain_id,block_number) VALUES((source->>'chain_id')::numeric,number) ON CONFLICT DO NOTHING;
     END LOOP;
@@ -532,16 +486,15 @@ CREATE TABLE native_balance_observations (
     indexed_generation bigint CHECK (indexed_generation>0),
     rpc_exact boolean NOT NULL DEFAULT false,
     CHECK (indexed_generation IS NOT NULL OR rpc_exact),
-    canonical boolean NOT NULL,
     acquisition_endpoint text CHECK (rpc_exact OR acquisition_endpoint IS NULL),
     PRIMARY KEY(chain_id,block_number,block_hash,address),
     FOREIGN KEY(chain_id,block_number,block_hash) REFERENCES blocks(chain_id,number,hash)
 ) PARTITION BY RANGE(block_number);
 CREATE TABLE native_balance_observations_default PARTITION OF native_balance_observations DEFAULT;
 CREATE TABLE native_balance_observations_p_0_1000000 PARTITION OF native_balance_observations FOR VALUES FROM (0) TO (1000000);
-CREATE INDEX native_balance_observations_address_idx ON native_balance_observations(chain_id,address,block_number DESC) WHERE canonical;
+CREATE INDEX native_balance_observations_address_idx ON native_balance_observations(chain_id,address,block_number DESC);
 
--- Exact evidence may gain canonicality or an independent RPC confirmation,
+-- Exact evidence may gain an independent RPC confirmation,
 -- but its identity and value never change in place.
 CREATE FUNCTION guard_native_balance_evidence() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$

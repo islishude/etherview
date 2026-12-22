@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/config"
 	"github.com/islishude/etherview/internal/verify"
@@ -47,12 +48,14 @@ func (service *verificationV2Service) VerifiedContract(
 }
 
 type verificationTargetResolver struct {
+	verify.TargetResolver
 	target verify.VerificationTarget
 }
 
 func (resolver verificationTargetResolver) ResolveVerificationTarget(
 	context.Context,
 	string,
+	*common.Hash,
 ) (verify.VerificationTarget, error) {
 	return resolver.target, nil
 }
@@ -65,7 +68,7 @@ func TestVerifierV2SourcifyEtherscanCredentials(t *testing.T) {
 	service := &verificationV2Service{job: verify.VerificationJob{
 		ID: "123e4567-e89b-42d3-a456-426614174000", Kind: verify.JobSourcifyFromEtherscan,
 		Status: verify.JobQueued, CreatedAt: time.Now(), UpdatedAt: time.Now(),
-		RequestV2: &verify.SubmissionV2{SourcifyAPIKey: verify.SourcifyAPIKey(secret), SourcifyRequest: json.RawMessage(`{"credential":{"ciphertext":"internal-only"}}`)},
+		RequestV2: &verify.SubmissionV2{SourcifyRequest: json.RawMessage(`{"credential":{"ciphertext":"internal-only"}}`)},
 	}}
 	handler, err := New(Options{Config: config.Default(), Reader: fakeReader{}, VerificationReader: service, VerificationSubmitter: service, Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
 	if err != nil {
@@ -78,16 +81,12 @@ func TestVerifierV2SourcifyEtherscanCredentials(t *testing.T) {
 	}
 	protected := manager.Middleware(false, handler)
 	for _, test := range []struct {
-		name, extra, key string
-		status           int
+		name, extra string
+		status      int
 	}{
-		{"omitted", "", "", http.StatusAccepted},
-		{"provided", `,"etherscan_api_key":"` + secret + `"`, secret, http.StatusAccepted},
-		{"empty", `,"etherscan_api_key":""`, "", http.StatusBadRequest},
-		{"whitespace", `,"etherscan_api_key":"a b"`, "", http.StatusBadRequest},
-		{"oversize", `,"etherscan_api_key":"` + strings.Repeat("x", 257) + `"`, "", http.StatusBadRequest},
-		{"duplicate", `,"etherscan_api_key":"a","etherscan_api_key":"b"`, "", http.StatusBadRequest},
-		{"caller ciphertext", `,"credential":{"ciphertext":"x"}`, "", http.StatusBadRequest},
+		{"omitted", "", http.StatusAccepted},
+		{"provided", `,"etherscan_api_key":"` + secret + `"`, http.StatusBadRequest},
+		{"caller ciphertext", `,"credential":{"ciphertext":"x"}`, http.StatusBadRequest},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service.submission = verify.SubmissionV2{}
@@ -103,8 +102,10 @@ func TestVerifierV2SourcifyEtherscanCredentials(t *testing.T) {
 				t.Fatal("response exposed private request data")
 			}
 			if test.status == http.StatusAccepted {
-				if string(service.submission.SourcifyAPIKey) != test.key || strings.Contains(string(service.submission.SourcifyRequest), "key") || strings.Contains(string(service.submission.SourcifyRequest), secret) {
-					t.Fatal("credential was not separated from durable request")
+				var target map[string]string
+				if json.Unmarshal(service.submission.SourcifyRequest, &target) != nil || len(target) != 2 ||
+					target["chain_id"] != "1" || target["address"] != "0x1111111111111111111111111111111111111111" {
+					t.Fatal("unexpected durable import request")
 				}
 			} else if service.submission.Kind != "" {
 				t.Fatal("invalid key reached service")
@@ -120,7 +121,7 @@ func TestVerifierV2SourcifyEtherscanCredentials(t *testing.T) {
 	}
 	// Even an unexpected dependency error echoing a credential must not leak.
 	service.err = errors.New(secret)
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/verifier/sourcify/from-etherscan", strings.NewReader(`{"chain_id":"1","address":"0x1111111111111111111111111111111111111111","etherscan_api_key":"`+secret+`"}`))
+	request = httptest.NewRequest(http.MethodPost, "/api/v1/verifier/sourcify/from-etherscan", strings.NewReader(`{"chain_id":"1","address":"0x1111111111111111111111111111111111111111"}`))
 	request.Header.Set("X-API-Key", key.Token)
 	response = httptest.NewRecorder()
 	protected.ServeHTTP(response, request)
@@ -200,6 +201,7 @@ func TestVerifierV2RoutesBindAddressAndRemoveV1Surface(t *testing.T) {
 	protected := manager.Middleware(false, handler)
 	body := `{
 		"language":"solidity",
+		"creation_transaction_hash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"compiler_version":"0.8.30+commit.73712a01",
 		"input_kind":"standard_json",
 		"input":{"language":"Solidity","sources":{"Counter.sol":{"content":"contract Counter {}"}},"settings":{}}
@@ -242,6 +244,7 @@ func TestVerifierV2RoutesBindAddressAndRemoveV1Surface(t *testing.T) {
 	}
 
 	for name, invalid := range map[string]string{
+		"invalid creation transaction prefix": strings.Replace(body, "0x", "0X", 1),
 		"duplicate source path": strings.Replace(
 			geasBody,
 			`"system/main.eas":"push 1",`,

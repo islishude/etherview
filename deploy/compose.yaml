@@ -76,8 +76,6 @@ x-app-environment: &app-environment
   OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
 
 x-verification-environment: &verification-environment
-  ETHERVIEW_API_KEY_PEPPER: ${ETHERVIEW_API_KEY_PEPPER:-}
-  ETHERVIEW_API_KEY_PEPPER_FILE:
   <<: *app-environment
   ETHERVIEW_VERIFICATION_WORKER_COUNT:
   # Trusted runtime path overrides are scoped to the compiler-owning process.
@@ -236,7 +234,6 @@ services:
     environment:
       <<: *verification-environment
       ETHERVIEW_ROLES: verification
-      ETHERVIEW_API_KEY_PEPPER: ${ETHERVIEW_API_KEY_PEPPER:-}
     healthcheck: *app-healthcheck
     profiles: ["distributed"]
     tmpfs:

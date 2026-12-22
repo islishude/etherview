@@ -263,11 +263,6 @@ func (w *Worker) Step(ctx context.Context) (worked bool, failure error) {
 		return true, w.retry(ctx, job, code)
 	}
 	outcome = observation.Outcome
-	now := time.Now()
-	observation.ObservedAt = stamp(now)
-	observation.ValidUntil = stamp(now.Add(w.options.Freshness))
-	observation.RetainUntil = stamp(now.Add(w.options.Retention))
-	observation.RefreshAt = stamp(now.Add(w.options.Freshness / 2))
 	if e = w.bindResultDependencies(ctx, job, data.LookupKey, &observation); e != nil {
 		return true, e
 	}

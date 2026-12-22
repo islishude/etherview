@@ -660,6 +660,7 @@ func (e BrowserAddressVerificationSubmissionOptimizationMode) Valid() bool {
 // Defines values for BrowserVerificationJobKind.
 const (
 	BrowserVerificationJobKindAddress                   BrowserVerificationJobKind = "address"
+	BrowserVerificationJobKindProxy                     BrowserVerificationJobKind = "proxy"
 	BrowserVerificationJobKindSolidityBatchMultipart    BrowserVerificationJobKind = "solidity_batch_multipart"
 	BrowserVerificationJobKindSolidityBatchStandardJson BrowserVerificationJobKind = "solidity_batch_standard_json"
 	BrowserVerificationJobKindSolidityMultipart         BrowserVerificationJobKind = "solidity_multipart"
@@ -675,6 +676,8 @@ const (
 func (e BrowserVerificationJobKind) Valid() bool {
 	switch e {
 	case BrowserVerificationJobKindAddress:
+		return true
+	case BrowserVerificationJobKindProxy:
 		return true
 	case BrowserVerificationJobKindSolidityBatchMultipart:
 		return true
@@ -728,11 +731,12 @@ func (e BrowserVerificationJobStatus) Valid() bool {
 
 // Defines values for BrowserVerificationOutcomeKind.
 const (
-	BrowserVerificationOutcomeKindBatchResults        BrowserVerificationOutcomeKind = "batch_results"
-	BrowserVerificationOutcomeKindCompilationFailure  BrowserVerificationOutcomeKind = "compilation_failure"
-	BrowserVerificationOutcomeKindSourcifySuccess     BrowserVerificationOutcomeKind = "sourcify_success"
-	BrowserVerificationOutcomeKindVerificationFailure BrowserVerificationOutcomeKind = "verification_failure"
-	BrowserVerificationOutcomeKindVerificationSuccess BrowserVerificationOutcomeKind = "verification_success"
+	BrowserVerificationOutcomeKindBatchResults             BrowserVerificationOutcomeKind = "batch_results"
+	BrowserVerificationOutcomeKindCompilationFailure       BrowserVerificationOutcomeKind = "compilation_failure"
+	BrowserVerificationOutcomeKindProxyVerificationSuccess BrowserVerificationOutcomeKind = "proxy_verification_success"
+	BrowserVerificationOutcomeKindSourcifySuccess          BrowserVerificationOutcomeKind = "sourcify_success"
+	BrowserVerificationOutcomeKindVerificationFailure      BrowserVerificationOutcomeKind = "verification_failure"
+	BrowserVerificationOutcomeKindVerificationSuccess      BrowserVerificationOutcomeKind = "verification_success"
 )
 
 // Valid indicates whether the value is a known member of the BrowserVerificationOutcomeKind enum.
@@ -741,6 +745,8 @@ func (e BrowserVerificationOutcomeKind) Valid() bool {
 	case BrowserVerificationOutcomeKindBatchResults:
 		return true
 	case BrowserVerificationOutcomeKindCompilationFailure:
+		return true
+	case BrowserVerificationOutcomeKindProxyVerificationSuccess:
 		return true
 	case BrowserVerificationOutcomeKindSourcifySuccess:
 		return true
@@ -890,16 +896,16 @@ func (e CWIAImmutableArgSizeKind) Valid() bool {
 
 // Defines values for CWIAImmutableArgSizeMultiplier.
 const (
-	N1  CWIAImmutableArgSizeMultiplier = 1
-	N32 CWIAImmutableArgSizeMultiplier = 32
+	CWIAImmutableArgSizeMultiplierN1  CWIAImmutableArgSizeMultiplier = 1
+	CWIAImmutableArgSizeMultiplierN32 CWIAImmutableArgSizeMultiplier = 32
 )
 
 // Valid indicates whether the value is a known member of the CWIAImmutableArgSizeMultiplier enum.
 func (e CWIAImmutableArgSizeMultiplier) Valid() bool {
 	switch e {
-	case N1:
+	case CWIAImmutableArgSizeMultiplierN1:
 		return true
-	case N32:
+	case CWIAImmutableArgSizeMultiplierN32:
 		return true
 	default:
 		return false
@@ -1302,6 +1308,42 @@ func (e ContractArtifactResolution) Valid() bool {
 	}
 }
 
+// Defines values for CurrentBalanceItemStatus.
+const (
+	CurrentBalanceItemStatusAvailable                CurrentBalanceItemStatus = "available"
+	CurrentBalanceItemStatusBalanceIntegrityConflict CurrentBalanceItemStatus = "balance_integrity_conflict"
+	CurrentBalanceItemStatusUnavailable              CurrentBalanceItemStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the CurrentBalanceItemStatus enum.
+func (e CurrentBalanceItemStatus) Valid() bool {
+	switch e {
+	case CurrentBalanceItemStatusAvailable:
+		return true
+	case CurrentBalanceItemStatusBalanceIntegrityConflict:
+		return true
+	case CurrentBalanceItemStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CurrentBalancesSource.
+const (
+	NativeBalance CurrentBalancesSource = "native_balance"
+)
+
+// Valid indicates whether the value is a known member of the CurrentBalancesSource enum.
+func (e CurrentBalancesSource) Valid() bool {
+	switch e {
+	case NativeBalance:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DeFiAssetKind.
 const (
 	DeFiAssetKindErc20  DeFiAssetKind = "erc20"
@@ -1605,6 +1647,123 @@ func (e DerivedVerificationProvenanceCallType) Valid() bool {
 	}
 }
 
+// Defines values for DeveloperCreationKind.
+const (
+	DeveloperCreationKindCREATE   DeveloperCreationKind = "CREATE"
+	DeveloperCreationKindCREATE2  DeveloperCreationKind = "CREATE2"
+	DeveloperCreationKindTopLevel DeveloperCreationKind = "top_level"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperCreationKind enum.
+func (e DeveloperCreationKind) Valid() bool {
+	switch e {
+	case DeveloperCreationKindCREATE:
+		return true
+	case DeveloperCreationKindCREATE2:
+		return true
+	case DeveloperCreationKindTopLevel:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperCreationStatus.
+const (
+	DeveloperCreationStatusFound       DeveloperCreationStatus = "found"
+	DeveloperCreationStatusNotFound    DeveloperCreationStatus = "not_found"
+	DeveloperCreationStatusUnavailable DeveloperCreationStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperCreationStatus enum.
+func (e DeveloperCreationStatus) Valid() bool {
+	switch e {
+	case DeveloperCreationStatusFound:
+		return true
+	case DeveloperCreationStatusNotFound:
+		return true
+	case DeveloperCreationStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperDeploymentMatchType.
+const (
+	DeveloperDeploymentMatchTypeFull    DeveloperDeploymentMatchType = "full"
+	DeveloperDeploymentMatchTypePartial DeveloperDeploymentMatchType = "partial"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperDeploymentMatchType enum.
+func (e DeveloperDeploymentMatchType) Valid() bool {
+	switch e {
+	case DeveloperDeploymentMatchTypeFull:
+		return true
+	case DeveloperDeploymentMatchTypePartial:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperReceiptStatusStatus.
+const (
+	DeveloperReceiptStatusStatusN0 DeveloperReceiptStatusStatus = "0"
+	DeveloperReceiptStatusStatusN1 DeveloperReceiptStatusStatus = "1"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperReceiptStatusStatus enum.
+func (e DeveloperReceiptStatusStatus) Valid() bool {
+	switch e {
+	case DeveloperReceiptStatusStatusN0:
+		return true
+	case DeveloperReceiptStatusStatusN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTransactionStatusStatus.
+const (
+	DeveloperTransactionStatusStatusFailure DeveloperTransactionStatusStatus = "failure"
+	DeveloperTransactionStatusStatusSuccess DeveloperTransactionStatusStatus = "success"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTransactionStatusStatus enum.
+func (e DeveloperTransactionStatusStatus) Valid() bool {
+	switch e {
+	case DeveloperTransactionStatusStatusFailure:
+		return true
+	case DeveloperTransactionStatusStatusSuccess:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTransferReceiptStatus.
+const (
+	DeveloperTransferReceiptStatusFailure   DeveloperTransferReceiptStatus = "failure"
+	DeveloperTransferReceiptStatusPreStatus DeveloperTransferReceiptStatus = "pre_status"
+	DeveloperTransferReceiptStatusSuccess   DeveloperTransferReceiptStatus = "success"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTransferReceiptStatus enum.
+func (e DeveloperTransferReceiptStatus) Valid() bool {
+	switch e {
+	case DeveloperTransferReceiptStatusFailure:
+		return true
+	case DeveloperTransferReceiptStatusPreStatus:
+		return true
+	case DeveloperTransferReceiptStatusSuccess:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DiamondCompleteness.
 const (
 	DiamondCompletenessComplete DiamondCompleteness = "complete"
@@ -1809,6 +1968,24 @@ func (e Finality) Valid() bool {
 	case FinalityPending:
 		return true
 	case FinalitySafe:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FirstFundingAccountType.
+const (
+	FirstFundingAccountTypeDelegatedEoa FirstFundingAccountType = "delegated_eoa"
+	FirstFundingAccountTypeEoa          FirstFundingAccountType = "eoa"
+)
+
+// Valid indicates whether the value is a known member of the FirstFundingAccountType enum.
+func (e FirstFundingAccountType) Valid() bool {
+	switch e {
+	case FirstFundingAccountTypeDelegatedEoa:
+		return true
+	case FirstFundingAccountTypeEoa:
 		return true
 	default:
 		return false
@@ -2778,6 +2955,21 @@ func (e ProxyVerificationState) Valid() bool {
 	}
 }
 
+// Defines values for ProxyVerificationSuccessKind.
+const (
+	ProxyVerificationSuccessKindProxyVerificationSuccess ProxyVerificationSuccessKind = "proxy_verification_success"
+)
+
+// Valid indicates whether the value is a known member of the ProxyVerificationSuccessKind enum.
+func (e ProxyVerificationSuccessKind) Valid() bool {
+	switch e {
+	case ProxyVerificationSuccessKindProxyVerificationSuccess:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PushSubscriptionInputLanguage.
 const (
 	En PushSubscriptionInputLanguage = "en"
@@ -2816,7 +3008,6 @@ const (
 	SearchResultKindAddress       SearchResultKind = "address"
 	SearchResultKindBlock         SearchResultKind = "block"
 	SearchResultKindContract      SearchResultKind = "contract"
-	SearchResultKindLabel         SearchResultKind = "label"
 	SearchResultKindName          SearchResultKind = "name"
 	SearchResultKindNft           SearchResultKind = "nft"
 	SearchResultKindToken         SearchResultKind = "token"
@@ -2833,8 +3024,6 @@ func (e SearchResultKind) Valid() bool {
 		return true
 	case SearchResultKindContract:
 		return true
-	case SearchResultKindLabel:
-		return true
 	case SearchResultKindName:
 		return true
 	case SearchResultKindNft:
@@ -2844,6 +3033,39 @@ func (e SearchResultKind) Valid() bool {
 	case SearchResultKindTransaction:
 		return true
 	case SearchResultKindUserOperation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SearchResultSource.
+const (
+	SearchResultSourceAddress          SearchResultSource = "address"
+	SearchResultSourceCore             SearchResultSource = "core"
+	SearchResultSourceEns              SearchResultSource = "ens"
+	SearchResultSourceOperatorLabel    SearchResultSource = "operator_label"
+	SearchResultSourceTokenMetadata    SearchResultSource = "token_metadata"
+	SearchResultSourceUserOperation    SearchResultSource = "user_operation"
+	SearchResultSourceVerifiedContract SearchResultSource = "verified_contract"
+)
+
+// Valid indicates whether the value is a known member of the SearchResultSource enum.
+func (e SearchResultSource) Valid() bool {
+	switch e {
+	case SearchResultSourceAddress:
+		return true
+	case SearchResultSourceCore:
+		return true
+	case SearchResultSourceEns:
+		return true
+	case SearchResultSourceOperatorLabel:
+		return true
+	case SearchResultSourceTokenMetadata:
+		return true
+	case SearchResultSourceUserOperation:
+		return true
+	case SearchResultSourceVerifiedContract:
 		return true
 	default:
 		return false
@@ -2916,6 +3138,21 @@ const (
 func (e StateConfidence) Valid() bool {
 	switch e {
 	case RpcExact:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TokenAmountSource.
+const (
+	EthCall TokenAmountSource = "eth_call"
+)
+
+// Valid indicates whether the value is a known member of the TokenAmountSource enum.
+func (e TokenAmountSource) Valid() bool {
+	switch e {
+	case EthCall:
 		return true
 	default:
 		return false
@@ -3819,6 +4056,7 @@ func (e VerificationFailureOutcomeKind) Valid() bool {
 // Defines values for VerificationJobKind.
 const (
 	VerificationJobKindAddress                   VerificationJobKind = "address"
+	VerificationJobKindProxy                     VerificationJobKind = "proxy"
 	VerificationJobKindSolidityBatchMultipart    VerificationJobKind = "solidity_batch_multipart"
 	VerificationJobKindSolidityBatchStandardJson VerificationJobKind = "solidity_batch_standard_json"
 	VerificationJobKindSolidityMultipart         VerificationJobKind = "solidity_multipart"
@@ -3834,6 +4072,8 @@ const (
 func (e VerificationJobKind) Valid() bool {
 	switch e {
 	case VerificationJobKindAddress:
+		return true
+	case VerificationJobKindProxy:
 		return true
 	case VerificationJobKindSolidityBatchMultipart:
 		return true
@@ -4125,6 +4365,510 @@ func (e WithdrawalRequestRequestType) Valid() bool {
 	}
 }
 
+// Defines values for DeveloperOperator.
+const (
+	DeveloperOperatorAnd DeveloperOperator = "and"
+	DeveloperOperatorOr  DeveloperOperator = "or"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperOperator enum.
+func (e DeveloperOperator) Valid() bool {
+	switch e {
+	case DeveloperOperatorAnd:
+		return true
+	case DeveloperOperatorOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperSort.
+const (
+	DeveloperSortAsc  DeveloperSort = "asc"
+	DeveloperSortDesc DeveloperSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperSort enum.
+func (e DeveloperSort) Valid() bool {
+	switch e {
+	case DeveloperSortAsc:
+		return true
+	case DeveloperSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTopic01Opr.
+const (
+	DeveloperTopic01OprAnd DeveloperTopic01Opr = "and"
+	DeveloperTopic01OprOr  DeveloperTopic01Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTopic01Opr enum.
+func (e DeveloperTopic01Opr) Valid() bool {
+	switch e {
+	case DeveloperTopic01OprAnd:
+		return true
+	case DeveloperTopic01OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTopic02Opr.
+const (
+	DeveloperTopic02OprAnd DeveloperTopic02Opr = "and"
+	DeveloperTopic02OprOr  DeveloperTopic02Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTopic02Opr enum.
+func (e DeveloperTopic02Opr) Valid() bool {
+	switch e {
+	case DeveloperTopic02OprAnd:
+		return true
+	case DeveloperTopic02OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTopic03Opr.
+const (
+	DeveloperTopic03OprAnd DeveloperTopic03Opr = "and"
+	DeveloperTopic03OprOr  DeveloperTopic03Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTopic03Opr enum.
+func (e DeveloperTopic03Opr) Valid() bool {
+	switch e {
+	case DeveloperTopic03OprAnd:
+		return true
+	case DeveloperTopic03OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTopic12Opr.
+const (
+	DeveloperTopic12OprAnd DeveloperTopic12Opr = "and"
+	DeveloperTopic12OprOr  DeveloperTopic12Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTopic12Opr enum.
+func (e DeveloperTopic12Opr) Valid() bool {
+	switch e {
+	case DeveloperTopic12OprAnd:
+		return true
+	case DeveloperTopic12OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTopic13Opr.
+const (
+	DeveloperTopic13OprAnd DeveloperTopic13Opr = "and"
+	DeveloperTopic13OprOr  DeveloperTopic13Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTopic13Opr enum.
+func (e DeveloperTopic13Opr) Valid() bool {
+	switch e {
+	case DeveloperTopic13OprAnd:
+		return true
+	case DeveloperTopic13OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeveloperTopic23Opr.
+const (
+	DeveloperTopic23OprAnd DeveloperTopic23Opr = "and"
+	DeveloperTopic23OprOr  DeveloperTopic23Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the DeveloperTopic23Opr enum.
+func (e DeveloperTopic23Opr) Valid() bool {
+	switch e {
+	case DeveloperTopic23OprAnd:
+		return true
+	case DeveloperTopic23OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperBeneficiaryBlocksParamsSort.
+const (
+	ListDeveloperBeneficiaryBlocksParamsSortAsc  ListDeveloperBeneficiaryBlocksParamsSort = "asc"
+	ListDeveloperBeneficiaryBlocksParamsSortDesc ListDeveloperBeneficiaryBlocksParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperBeneficiaryBlocksParamsSort enum.
+func (e ListDeveloperBeneficiaryBlocksParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperBeneficiaryBlocksParamsSortAsc:
+		return true
+	case ListDeveloperBeneficiaryBlocksParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetDeveloperBlockByTimeParamsClosest.
+const (
+	After  GetDeveloperBlockByTimeParamsClosest = "after"
+	Before GetDeveloperBlockByTimeParamsClosest = "before"
+)
+
+// Valid indicates whether the value is a known member of the GetDeveloperBlockByTimeParamsClosest enum.
+func (e GetDeveloperBlockByTimeParamsClosest) Valid() bool {
+	switch e {
+	case After:
+		return true
+	case Before:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperERC1155TransfersParamsOperator.
+const (
+	ListDeveloperERC1155TransfersParamsOperatorAnd ListDeveloperERC1155TransfersParamsOperator = "and"
+	ListDeveloperERC1155TransfersParamsOperatorOr  ListDeveloperERC1155TransfersParamsOperator = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperERC1155TransfersParamsOperator enum.
+func (e ListDeveloperERC1155TransfersParamsOperator) Valid() bool {
+	switch e {
+	case ListDeveloperERC1155TransfersParamsOperatorAnd:
+		return true
+	case ListDeveloperERC1155TransfersParamsOperatorOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperERC1155TransfersParamsSort.
+const (
+	ListDeveloperERC1155TransfersParamsSortAsc  ListDeveloperERC1155TransfersParamsSort = "asc"
+	ListDeveloperERC1155TransfersParamsSortDesc ListDeveloperERC1155TransfersParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperERC1155TransfersParamsSort enum.
+func (e ListDeveloperERC1155TransfersParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperERC1155TransfersParamsSortAsc:
+		return true
+	case ListDeveloperERC1155TransfersParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperERC20TransfersParamsOperator.
+const (
+	ListDeveloperERC20TransfersParamsOperatorAnd ListDeveloperERC20TransfersParamsOperator = "and"
+	ListDeveloperERC20TransfersParamsOperatorOr  ListDeveloperERC20TransfersParamsOperator = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperERC20TransfersParamsOperator enum.
+func (e ListDeveloperERC20TransfersParamsOperator) Valid() bool {
+	switch e {
+	case ListDeveloperERC20TransfersParamsOperatorAnd:
+		return true
+	case ListDeveloperERC20TransfersParamsOperatorOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperERC20TransfersParamsSort.
+const (
+	ListDeveloperERC20TransfersParamsSortAsc  ListDeveloperERC20TransfersParamsSort = "asc"
+	ListDeveloperERC20TransfersParamsSortDesc ListDeveloperERC20TransfersParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperERC20TransfersParamsSort enum.
+func (e ListDeveloperERC20TransfersParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperERC20TransfersParamsSortAsc:
+		return true
+	case ListDeveloperERC20TransfersParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperERC721TransfersParamsOperator.
+const (
+	ListDeveloperERC721TransfersParamsOperatorAnd ListDeveloperERC721TransfersParamsOperator = "and"
+	ListDeveloperERC721TransfersParamsOperatorOr  ListDeveloperERC721TransfersParamsOperator = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperERC721TransfersParamsOperator enum.
+func (e ListDeveloperERC721TransfersParamsOperator) Valid() bool {
+	switch e {
+	case ListDeveloperERC721TransfersParamsOperatorAnd:
+		return true
+	case ListDeveloperERC721TransfersParamsOperatorOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperERC721TransfersParamsSort.
+const (
+	ListDeveloperERC721TransfersParamsSortAsc  ListDeveloperERC721TransfersParamsSort = "asc"
+	ListDeveloperERC721TransfersParamsSortDesc ListDeveloperERC721TransfersParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperERC721TransfersParamsSort enum.
+func (e ListDeveloperERC721TransfersParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperERC721TransfersParamsSortAsc:
+		return true
+	case ListDeveloperERC721TransfersParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperInternalTransactionsParamsOperator.
+const (
+	ListDeveloperInternalTransactionsParamsOperatorAnd ListDeveloperInternalTransactionsParamsOperator = "and"
+	ListDeveloperInternalTransactionsParamsOperatorOr  ListDeveloperInternalTransactionsParamsOperator = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperInternalTransactionsParamsOperator enum.
+func (e ListDeveloperInternalTransactionsParamsOperator) Valid() bool {
+	switch e {
+	case ListDeveloperInternalTransactionsParamsOperatorAnd:
+		return true
+	case ListDeveloperInternalTransactionsParamsOperatorOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperInternalTransactionsParamsSort.
+const (
+	ListDeveloperInternalTransactionsParamsSortAsc  ListDeveloperInternalTransactionsParamsSort = "asc"
+	ListDeveloperInternalTransactionsParamsSortDesc ListDeveloperInternalTransactionsParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperInternalTransactionsParamsSort enum.
+func (e ListDeveloperInternalTransactionsParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperInternalTransactionsParamsSortAsc:
+		return true
+	case ListDeveloperInternalTransactionsParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperLogsParamsTopic01Opr.
+const (
+	ListDeveloperLogsParamsTopic01OprAnd ListDeveloperLogsParamsTopic01Opr = "and"
+	ListDeveloperLogsParamsTopic01OprOr  ListDeveloperLogsParamsTopic01Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperLogsParamsTopic01Opr enum.
+func (e ListDeveloperLogsParamsTopic01Opr) Valid() bool {
+	switch e {
+	case ListDeveloperLogsParamsTopic01OprAnd:
+		return true
+	case ListDeveloperLogsParamsTopic01OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperLogsParamsTopic02Opr.
+const (
+	ListDeveloperLogsParamsTopic02OprAnd ListDeveloperLogsParamsTopic02Opr = "and"
+	ListDeveloperLogsParamsTopic02OprOr  ListDeveloperLogsParamsTopic02Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperLogsParamsTopic02Opr enum.
+func (e ListDeveloperLogsParamsTopic02Opr) Valid() bool {
+	switch e {
+	case ListDeveloperLogsParamsTopic02OprAnd:
+		return true
+	case ListDeveloperLogsParamsTopic02OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperLogsParamsTopic03Opr.
+const (
+	ListDeveloperLogsParamsTopic03OprAnd ListDeveloperLogsParamsTopic03Opr = "and"
+	ListDeveloperLogsParamsTopic03OprOr  ListDeveloperLogsParamsTopic03Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperLogsParamsTopic03Opr enum.
+func (e ListDeveloperLogsParamsTopic03Opr) Valid() bool {
+	switch e {
+	case ListDeveloperLogsParamsTopic03OprAnd:
+		return true
+	case ListDeveloperLogsParamsTopic03OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperLogsParamsTopic12Opr.
+const (
+	ListDeveloperLogsParamsTopic12OprAnd ListDeveloperLogsParamsTopic12Opr = "and"
+	ListDeveloperLogsParamsTopic12OprOr  ListDeveloperLogsParamsTopic12Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperLogsParamsTopic12Opr enum.
+func (e ListDeveloperLogsParamsTopic12Opr) Valid() bool {
+	switch e {
+	case ListDeveloperLogsParamsTopic12OprAnd:
+		return true
+	case ListDeveloperLogsParamsTopic12OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperLogsParamsTopic13Opr.
+const (
+	ListDeveloperLogsParamsTopic13OprAnd ListDeveloperLogsParamsTopic13Opr = "and"
+	ListDeveloperLogsParamsTopic13OprOr  ListDeveloperLogsParamsTopic13Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperLogsParamsTopic13Opr enum.
+func (e ListDeveloperLogsParamsTopic13Opr) Valid() bool {
+	switch e {
+	case ListDeveloperLogsParamsTopic13OprAnd:
+		return true
+	case ListDeveloperLogsParamsTopic13OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperLogsParamsTopic23Opr.
+const (
+	ListDeveloperLogsParamsTopic23OprAnd ListDeveloperLogsParamsTopic23Opr = "and"
+	ListDeveloperLogsParamsTopic23OprOr  ListDeveloperLogsParamsTopic23Opr = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperLogsParamsTopic23Opr enum.
+func (e ListDeveloperLogsParamsTopic23Opr) Valid() bool {
+	switch e {
+	case ListDeveloperLogsParamsTopic23OprAnd:
+		return true
+	case ListDeveloperLogsParamsTopic23OprOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperLogsParamsSort.
+const (
+	ListDeveloperLogsParamsSortAsc  ListDeveloperLogsParamsSort = "asc"
+	ListDeveloperLogsParamsSortDesc ListDeveloperLogsParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperLogsParamsSort enum.
+func (e ListDeveloperLogsParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperLogsParamsSortAsc:
+		return true
+	case ListDeveloperLogsParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperTransactionsParamsOperator.
+const (
+	ListDeveloperTransactionsParamsOperatorAnd ListDeveloperTransactionsParamsOperator = "and"
+	ListDeveloperTransactionsParamsOperatorOr  ListDeveloperTransactionsParamsOperator = "or"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperTransactionsParamsOperator enum.
+func (e ListDeveloperTransactionsParamsOperator) Valid() bool {
+	switch e {
+	case ListDeveloperTransactionsParamsOperatorAnd:
+		return true
+	case ListDeveloperTransactionsParamsOperatorOr:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperTransactionsParamsSort.
+const (
+	ListDeveloperTransactionsParamsSortAsc  ListDeveloperTransactionsParamsSort = "asc"
+	ListDeveloperTransactionsParamsSortDesc ListDeveloperTransactionsParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperTransactionsParamsSort enum.
+func (e ListDeveloperTransactionsParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperTransactionsParamsSortAsc:
+		return true
+	case ListDeveloperTransactionsParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDeveloperWithdrawalsParamsSort.
+const (
+	ListDeveloperWithdrawalsParamsSortAsc  ListDeveloperWithdrawalsParamsSort = "asc"
+	ListDeveloperWithdrawalsParamsSortDesc ListDeveloperWithdrawalsParamsSort = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListDeveloperWithdrawalsParamsSort enum.
+func (e ListDeveloperWithdrawalsParamsSort) Valid() bool {
+	switch e {
+	case ListDeveloperWithdrawalsParamsSortAsc:
+		return true
+	case ListDeveloperWithdrawalsParamsSortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetChartMetricParamsInterval.
 const (
 	GetChartMetricParamsIntervalAuto  GetChartMetricParamsInterval = "auto"
@@ -4311,7 +5055,7 @@ type AddressNamePage struct {
 	// Publication A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	Publication Quantity `json:"publication"`
 
-	// Snapshot A bounded server-issued traversal token that clients must not decode or construct.
+	// Snapshot A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
 	Snapshot OpaqueCursor `json:"snapshot"`
 }
 
@@ -4369,7 +5113,7 @@ type AddressSummary struct {
 	Completeness Completeness       `json:"completeness"`
 	Delegation   *DelegationBinding `json:"delegation,omitempty"`
 
-	// HasDelegationHistory Whether canonical applied EIP-7702 delegation history exists at this address snapshot.
+	// HasDelegationHistory Whether any applied EIP-7702 authorization is published at or before this canonical snapshot. False does not exclude unpublished history.
 	HasDelegationHistory bool `json:"has_delegation_history"`
 
 	// Nonce A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
@@ -4439,12 +5183,15 @@ type AddressTokenTransferListResponse struct {
 
 // AddressVerificationSubmission defines model for AddressVerificationSubmission.
 type AddressVerificationSubmission struct {
-	CompilerVersion    string                                 `json:"compiler_version"`
-	ContractNameHint   *string                                `json:"contract_name_hint,omitempty"`
-	CreationEntrypoint *string                                `json:"creation_entrypoint,omitempty"`
-	EvmVersion         *string                                `json:"evm_version,omitempty"`
-	Input              *map[string]interface{}                `json:"input,omitempty"`
-	InputKind          AddressVerificationSubmissionInputKind `json:"input_kind"`
+	CompilerVersion    string  `json:"compiler_version"`
+	ContractNameHint   *string `json:"contract_name_hint,omitempty"`
+	CreationEntrypoint *string `json:"creation_entrypoint,omitempty"`
+
+	// CreationTransactionHash Optional transaction that created the target, directly or through a factory. The server checks its inclusion at the current deployment's exact block and transaction position. Missing or conflicting evidence returns 503 verification_target_unavailable. Omit for Genesis accounts.
+	CreationTransactionHash *CreationTransactionHint               `json:"creation_transaction_hash,omitempty"`
+	EvmVersion              *string                                `json:"evm_version,omitempty"`
+	Input                   *map[string]interface{}                `json:"input,omitempty"`
+	InputKind               AddressVerificationSubmissionInputKind `json:"input_kind"`
 
 	// Interfaces Vyper multipart inline interfaces containing content or an ABI array.
 	Interfaces *map[string]map[string]interface{} `json:"interfaces,omitempty"`
@@ -4467,7 +5214,7 @@ type AddressVerificationSubmissionInputKind string
 // AddressVerificationSubmissionOptimizationMode Vyper multipart optimization mode; omit to use the selected compiler default.
 type AddressVerificationSubmissionOptimizationMode string
 
-// AddressWatch defines model for AddressWatch.
+// AddressWatch The exclusive enrollment block and hash are absent while waiting for a reliable live tip.
 type AddressWatch struct {
 	// Address A 20-byte address; responses use the EIP-55 checksum form.
 	Address   Address               `json:"address"`
@@ -4478,10 +5225,10 @@ type AddressWatch struct {
 	Label     string                `json:"label"`
 
 	// StartHash A 32-byte hash; responses use normalized lowercase hexadecimal.
-	StartHash Hash `json:"start_hash"`
+	StartHash *Hash `json:"start_hash,omitempty"`
 
 	// StartNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	StartNumber Quantity `json:"start_number"`
+	StartNumber *Quantity `json:"start_number,omitempty"`
 }
 
 // AddressWatchDirection defines model for AddressWatch.Direction.
@@ -4561,17 +5308,17 @@ type AggregateStats struct {
 	GasUsed Quantity `json:"gas_used"`
 
 	// NftTransferCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	NftTransferCount Quantity        `json:"nft_transfer_count"`
+	NftTransferCount *Quantity       `json:"nft_transfer_count,omitempty"`
 	Snapshot         CatalogSnapshot `json:"snapshot"`
 
 	// ToBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	ToBlock Quantity `json:"to_block"`
 
 	// TokenEventCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	TokenEventCount Quantity `json:"token_event_count"`
+	TokenEventCount *Quantity `json:"token_event_count,omitempty"`
 
 	// TokenTransferCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	TokenTransferCount Quantity `json:"token_transfer_count"`
+	TokenTransferCount *Quantity `json:"token_transfer_count,omitempty"`
 
 	// TransactionCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	TransactionCount Quantity `json:"transaction_count"`
@@ -4641,6 +5388,12 @@ type BatchResultsOutcomeKind string
 // BatchResultsOutcome_Results_Item defines model for BatchResultsOutcome.results.Item.
 type BatchResultsOutcome_Results_Item struct {
 	union json.RawMessage
+}
+
+// BeneficiaryBlocksResponse defines model for BeneficiaryBlocksResponse.
+type BeneficiaryBlocksResponse struct {
+	Data []TimedBlock `json:"data"`
+	Meta Meta         `json:"meta"`
 }
 
 // BillingAccount defines model for BillingAccount.
@@ -4958,6 +5711,7 @@ type BillingUsage struct {
 
 	// Operation Etherview operation ID in the etherview.<module>.<action> namespace.
 	Operation string             `json:"operation"`
+	RequestId string             `json:"request_id"`
 	State     BillingUsageState  `json:"state"`
 	UpdatedAt time.Time          `json:"updated_at"`
 	UserId    openapi_types.UUID `json:"user_id"`
@@ -5053,6 +5807,66 @@ type BlockBlobsResponse struct {
 	Meta Meta       `json:"meta"`
 }
 
+// BlockByTimeResponse defines model for BlockByTimeResponse.
+type BlockByTimeResponse struct {
+	Data TimedBlock `json:"data"`
+	Meta Meta       `json:"meta"`
+}
+
+// BlockCountdown defines model for BlockCountdown.
+type BlockCountdown struct {
+	Anchor TimedBlock `json:"anchor"`
+
+	// EstimatedSeconds Rounded up from the observed mean cadence. Future cadence may differ.
+	EstimatedSeconds string `json:"estimated_seconds"`
+
+	// RemainingBlocks A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	RemainingBlocks Quantity `json:"remaining_blocks"`
+	SampleCount     int      `json:"sample_count"`
+
+	// Target A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Target Quantity   `json:"target"`
+	Tip    TimedBlock `json:"tip"`
+}
+
+// BlockCountdownResponse defines model for BlockCountdownResponse.
+type BlockCountdownResponse struct {
+	Data BlockCountdown `json:"data"`
+	Meta Meta           `json:"meta"`
+}
+
+// BlockCounts defines model for BlockCounts.
+type BlockCounts struct {
+	// Erc1155Transfers A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Erc1155Transfers *Quantity `json:"erc1155_transfers,omitempty"`
+
+	// Erc20Transfers A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Erc20Transfers *Quantity `json:"erc20_transfers,omitempty"`
+
+	// Erc721Transfers A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Erc721Transfers *Quantity `json:"erc721_transfers,omitempty"`
+
+	// Hash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	Hash Hash `json:"hash"`
+
+	// InternalTransactions A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	InternalTransactions *Quantity `json:"internal_transactions,omitempty"`
+
+	// Number A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Number     Quantity   `json:"number"`
+	TokenState StageState `json:"token_state"`
+	TraceState StageState `json:"trace_state"`
+
+	// Transactions A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Transactions Quantity `json:"transactions"`
+}
+
+// BlockCountsResponse defines model for BlockCountsResponse.
+type BlockCountsResponse struct {
+	Data BlockCounts `json:"data"`
+	Meta Meta        `json:"meta"`
+}
+
 // BlockListResponse defines model for BlockListResponse.
 type BlockListResponse struct {
 	Data []Block `json:"data"`
@@ -5133,13 +5947,13 @@ type BlockStat struct {
 	GasUsed Quantity `json:"gas_used"`
 
 	// NftTransferCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	NftTransferCount Quantity `json:"nft_transfer_count"`
+	NftTransferCount *Quantity `json:"nft_transfer_count,omitempty"`
 
 	// TokenEventCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	TokenEventCount Quantity `json:"token_event_count"`
+	TokenEventCount *Quantity `json:"token_event_count,omitempty"`
 
 	// TokenTransferCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	TokenTransferCount Quantity `json:"token_transfer_count"`
+	TokenTransferCount *Quantity `json:"token_transfer_count,omitempty"`
 
 	// TransactionCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	TransactionCount Quantity `json:"transaction_count"`
@@ -5172,13 +5986,16 @@ type BlockWithdrawal struct {
 // BrowserAddressVerificationSubmission defines model for BrowserAddressVerificationSubmission.
 type BrowserAddressVerificationSubmission struct {
 	// Address A 20-byte address; responses use the EIP-55 checksum form.
-	Address            Address                                       `json:"address"`
-	CompilerVersion    string                                        `json:"compiler_version"`
-	ContractNameHint   *string                                       `json:"contract_name_hint,omitempty"`
-	CreationEntrypoint *string                                       `json:"creation_entrypoint,omitempty"`
-	EvmVersion         *string                                       `json:"evm_version,omitempty"`
-	Input              *map[string]interface{}                       `json:"input,omitempty"`
-	InputKind          BrowserAddressVerificationSubmissionInputKind `json:"input_kind"`
+	Address            Address `json:"address"`
+	CompilerVersion    string  `json:"compiler_version"`
+	ContractNameHint   *string `json:"contract_name_hint,omitempty"`
+	CreationEntrypoint *string `json:"creation_entrypoint,omitempty"`
+
+	// CreationTransactionHash Optional transaction that created the target, directly or through a factory. The server checks its inclusion at the current deployment's exact block and transaction position. Missing or conflicting evidence returns 503 verification_target_unavailable. Omit for Genesis accounts.
+	CreationTransactionHash *CreationTransactionHint                      `json:"creation_transaction_hash,omitempty"`
+	EvmVersion              *string                                       `json:"evm_version,omitempty"`
+	Input                   *map[string]interface{}                       `json:"input,omitempty"`
+	InputKind               BrowserAddressVerificationSubmissionInputKind `json:"input_kind"`
 
 	// Interfaces Vyper multipart inline interfaces containing content or an ABI array.
 	Interfaces *map[string]map[string]interface{} `json:"interfaces,omitempty"`
@@ -5207,6 +6024,9 @@ type BrowserPushSubscription struct {
 	ExpiresAt    time.Time `json:"expires_at"`
 	Id           string    `json:"id"`
 	Language     string    `json:"language"`
+
+	// StartNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	StartNumber *Quantity `json:"start_number,omitempty"`
 }
 
 // BrowserSourcifySourceImportRequest defines model for BrowserSourcifySourceImportRequest.
@@ -5270,14 +6090,14 @@ type BrowsingStatus struct {
 	Revision Quantity        `json:"revision"`
 	Snapshot CatalogSnapshot `json:"snapshot"`
 
-	// State Completeness of the requested range, independent of matching row count. Pending means no published blocks in the range.
+	// State Completeness of the requested history, independent of matching row count. Pending means no published blocks in the range. Unfiltered activity stays partial when the frozen range omits earlier configured history.
 	State BrowsingStatusState `json:"state"`
 
 	// ToBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	ToBlock Quantity `json:"to_block"`
 }
 
-// BrowsingStatusState Completeness of the requested range, independent of matching row count. Pending means no published blocks in the range.
+// BrowsingStatusState Completeness of the requested history, independent of matching row count. Pending means no published blocks in the range. Unfiltered activity stays partial when the frozen range omits earlier configured history.
 type BrowsingStatusState string
 
 // BuilderDepositRequest defines model for BuilderDepositRequest.
@@ -5408,7 +6228,7 @@ type ChartCoverage struct {
 	AvailableFrom *time.Time `json:"available_from,omitempty"`
 	AvailableTo   *time.Time `json:"available_to,omitempty"`
 
-	// BackfillProgress Exact percentage of canonical blocks whose stats@3 and token@1 sources are published.
+	// BackfillProgress Exact percentage of selected blocks with both stats@4 and token@2 published. This tracks source backfill independently of finalized chart cutoffs.
 	BackfillProgress Decimal                    `json:"backfill_progress"`
 	BackfillState    ChartCoverageBackfillState `json:"backfill_state"`
 	Complete         bool                       `json:"complete"`
@@ -5487,6 +6307,9 @@ type ChartPreview struct {
 
 	// PreviousValue A canonical non-negative fixed-point decimal with at most 18 fractional digits.
 	PreviousValue *Decimal `json:"previous_value,omitempty"`
+
+	// ToTime Exclusive UTC cutoff for this metric, including proven hours without blocks.
+	ToTime time.Time `json:"to_time"`
 }
 
 // ChartSummary defines model for ChartSummary.
@@ -5670,6 +6493,42 @@ type ContractArtifactTarget struct {
 
 	// CodeHash A 32-byte hash; responses use normalized lowercase hexadecimal.
 	CodeHash Hash `json:"code_hash"`
+}
+
+// CreationTransactionHint Optional transaction that created the target, directly or through a factory. The server checks its inclusion at the current deployment's exact block and transaction position. Missing or conflicting evidence returns 503 verification_target_unavailable. Omit for Genesis accounts.
+type CreationTransactionHint = Hash
+
+// CurrentBalanceItem defines model for CurrentBalanceItem.
+type CurrentBalanceItem struct {
+	// Address A 20-byte address; responses use the EIP-55 checksum form.
+	Address Address `json:"address"`
+
+	// Balance Wei. Present for every item on success and omitted for all items on batch failure.
+	Balance *Quantity                `json:"balance,omitempty"`
+	Status  CurrentBalanceItemStatus `json:"status"`
+}
+
+// CurrentBalanceItemStatus defines model for CurrentBalanceItem.Status.
+type CurrentBalanceItemStatus string
+
+// CurrentBalances defines model for CurrentBalances.
+type CurrentBalances struct {
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber Quantity              `json:"block_number"`
+	Items       []CurrentBalanceItem  `json:"items"`
+	Source      CurrentBalancesSource `json:"source"`
+}
+
+// CurrentBalancesSource defines model for CurrentBalances.Source.
+type CurrentBalancesSource string
+
+// CurrentBalancesResponse defines model for CurrentBalancesResponse.
+type CurrentBalancesResponse struct {
+	Data CurrentBalances `json:"data"`
+	Meta Meta            `json:"meta"`
 }
 
 // DeFiAsset defines model for DeFiAsset.
@@ -5884,7 +6743,7 @@ type DelegationHistoryItem struct {
 	Delegate Address                   `json:"delegate"`
 	Kind     DelegationHistoryItemKind `json:"kind"`
 
-	// PreviousDelegate A 20-byte address; responses use the EIP-55 checksum form.
+	// PreviousDelegate Delegate immediately before a redelegation, as established by ordered execution.
 	PreviousDelegate *Address `json:"previous_delegate,omitempty"`
 
 	// TransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
@@ -5973,6 +6832,250 @@ type DerivedVerificationProvenance struct {
 
 // DerivedVerificationProvenanceCallType defines model for DerivedVerificationProvenance.CallType.
 type DerivedVerificationProvenanceCallType string
+
+// DeveloperABI defines model for DeveloperABI.
+type DeveloperABI struct {
+	// Abi JSON encoded ABI.
+	Abi        string              `json:"abi"`
+	Deployment DeveloperDeployment `json:"deployment"`
+}
+
+// DeveloperABIResponse defines model for DeveloperABIResponse.
+type DeveloperABIResponse struct {
+	Data DeveloperABI `json:"data"`
+	Meta Meta         `json:"meta"`
+}
+
+// DeveloperCreation defines model for DeveloperCreation.
+type DeveloperCreation struct {
+	// Address A 20-byte address; responses use the EIP-55 checksum form.
+	Address Address `json:"address"`
+
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash *Hash `json:"block_hash,omitempty"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber      *Quantity `json:"block_number,omitempty"`
+	CreationBytecode *string   `json:"creation_bytecode,omitempty"`
+
+	// Creator A 20-byte address; responses use the EIP-55 checksum form.
+	Creator *Address `json:"creator,omitempty"`
+
+	// Factory A 20-byte address; responses use the EIP-55 checksum form.
+	Factory *Address                `json:"factory,omitempty"`
+	Kind    *DeveloperCreationKind  `json:"kind,omitempty"`
+	Status  DeveloperCreationStatus `json:"status"`
+
+	// Timestamp A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Timestamp *Quantity `json:"timestamp,omitempty"`
+	TracePath *string   `json:"trace_path,omitempty"`
+
+	// TransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	TransactionHash *Hash `json:"transaction_hash,omitempty"`
+
+	// TransactionIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TransactionIndex *Quantity `json:"transaction_index,omitempty"`
+}
+
+// DeveloperCreationKind defines model for DeveloperCreation.Kind.
+type DeveloperCreationKind string
+
+// DeveloperCreationStatus defines model for DeveloperCreation.Status.
+type DeveloperCreationStatus string
+
+// DeveloperCreations defines model for DeveloperCreations.
+type DeveloperCreations struct {
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber     Quantity            `json:"block_number"`
+	HistoryComplete bool                `json:"history_complete"`
+	Items           []DeveloperCreation `json:"items"`
+}
+
+// DeveloperCreationsResponse defines model for DeveloperCreationsResponse.
+type DeveloperCreationsResponse struct {
+	Data DeveloperCreations `json:"data"`
+	Meta Meta               `json:"meta"`
+}
+
+// DeveloperDeployment defines model for DeveloperDeployment.
+type DeveloperDeployment struct {
+	// CreationBlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	CreationBlockHash *Hash `json:"creation_block_hash,omitempty"`
+
+	// Implementation A 20-byte address; responses use the EIP-55 checksum form.
+	Implementation *Address                     `json:"implementation,omitempty"`
+	MatchType      DeveloperDeploymentMatchType `json:"match_type"`
+	Target         ContractArtifactTarget       `json:"target"`
+	TracePath      *string                      `json:"trace_path,omitempty"`
+
+	// TransactionIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TransactionIndex *Quantity `json:"transaction_index,omitempty"`
+
+	// VerifiedFrom A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	VerifiedFrom Quantity `json:"verified_from"`
+}
+
+// DeveloperDeploymentMatchType defines model for DeveloperDeployment.MatchType.
+type DeveloperDeploymentMatchType string
+
+// DeveloperHolding defines model for DeveloperHolding.
+type DeveloperHolding struct {
+	// Balance A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Balance  Quantity `json:"balance"`
+	Decimals *int     `json:"decimals,omitempty"`
+	Name     *string  `json:"name,omitempty"`
+	Symbol   *string  `json:"symbol,omitempty"`
+
+	// TokenAddress A 20-byte address; responses use the EIP-55 checksum form.
+	TokenAddress Address `json:"token_address"`
+}
+
+// DeveloperHoldingResponse defines model for DeveloperHoldingResponse.
+type DeveloperHoldingResponse struct {
+	Data []DeveloperHolding `json:"data"`
+	Meta Meta               `json:"meta"`
+}
+
+// DeveloperInventoryItem defines model for DeveloperInventoryItem.
+type DeveloperInventoryItem struct {
+	// TokenAddress A 20-byte address; responses use the EIP-55 checksum form.
+	TokenAddress Address `json:"token_address"`
+
+	// TokenId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TokenId Quantity `json:"token_id"`
+}
+
+// DeveloperInventoryItemResponse defines model for DeveloperInventoryItemResponse.
+type DeveloperInventoryItemResponse struct {
+	Data []DeveloperInventoryItem `json:"data"`
+	Meta Meta                     `json:"meta"`
+}
+
+// DeveloperLog defines model for DeveloperLog.
+type DeveloperLog struct {
+	// Address A 20-byte address; responses use the EIP-55 checksum form.
+	Address Address `json:"address"`
+
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber Quantity `json:"block_number"`
+	Data        string   `json:"data"`
+
+	// LogIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	LogIndex Quantity `json:"log_index"`
+
+	// Timestamp A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Timestamp Quantity `json:"timestamp"`
+	Topics    []Hash   `json:"topics"`
+
+	// TransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	TransactionHash Hash `json:"transaction_hash"`
+
+	// TransactionIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TransactionIndex Quantity `json:"transaction_index"`
+}
+
+// DeveloperLogsResponse defines model for DeveloperLogsResponse.
+type DeveloperLogsResponse struct {
+	Data []DeveloperLog `json:"data"`
+	Meta Meta           `json:"meta"`
+}
+
+// DeveloperReceiptStatus defines model for DeveloperReceiptStatus.
+type DeveloperReceiptStatus struct {
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber Quantity                     `json:"block_number"`
+	Status      DeveloperReceiptStatusStatus `json:"status"`
+
+	// TransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	TransactionHash Hash `json:"transaction_hash"`
+
+	// TransactionIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TransactionIndex Quantity `json:"transaction_index"`
+}
+
+// DeveloperReceiptStatusStatus defines model for DeveloperReceiptStatus.Status.
+type DeveloperReceiptStatusStatus string
+
+// DeveloperReceiptStatusResponse defines model for DeveloperReceiptStatusResponse.
+type DeveloperReceiptStatusResponse struct {
+	Data DeveloperReceiptStatus `json:"data"`
+	Meta Meta                   `json:"meta"`
+}
+
+// DeveloperSource defines model for DeveloperSource.
+type DeveloperSource struct {
+	// Abi JSON encoded ABI when published.
+	Abi             *string             `json:"abi,omitempty"`
+	CompilerVersion string              `json:"compiler_version"`
+	ContractName    string              `json:"contract_name"`
+	Deployment      DeveloperDeployment `json:"deployment"`
+	FileName        string              `json:"file_name"`
+	Language        VerifierLanguage    `json:"language"`
+
+	// Settings JSON encoded compiler settings.
+	Settings string `json:"settings"`
+
+	// Sources JSON encoded source files.
+	Sources string `json:"sources"`
+}
+
+// DeveloperSourceResponse defines model for DeveloperSourceResponse.
+type DeveloperSourceResponse struct {
+	Data DeveloperSource `json:"data"`
+	Meta Meta            `json:"meta"`
+}
+
+// DeveloperTransactionStatus defines model for DeveloperTransactionStatus.
+type DeveloperTransactionStatus struct {
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber Quantity `json:"block_number"`
+
+	// FailureReason Decoded from a published reverted root frame on the same inclusion.
+	FailureReason *string                          `json:"failure_reason,omitempty"`
+	Status        DeveloperTransactionStatusStatus `json:"status"`
+
+	// TransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	TransactionHash Hash `json:"transaction_hash"`
+
+	// TransactionIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TransactionIndex Quantity `json:"transaction_index"`
+}
+
+// DeveloperTransactionStatusStatus defines model for DeveloperTransactionStatus.Status.
+type DeveloperTransactionStatusStatus string
+
+// DeveloperTransactionStatusResponse defines model for DeveloperTransactionStatusResponse.
+type DeveloperTransactionStatusResponse struct {
+	Data DeveloperTransactionStatus `json:"data"`
+	Meta Meta                       `json:"meta"`
+}
+
+// DeveloperTransfer defines model for DeveloperTransfer.
+type DeveloperTransfer struct {
+	ReceiptStatus DeveloperTransferReceiptStatus `json:"receipt_status"`
+	Transfer      AddressTokenTransfer           `json:"transfer"`
+}
+
+// DeveloperTransferReceiptStatus defines model for DeveloperTransfer.ReceiptStatus.
+type DeveloperTransferReceiptStatus string
+
+// DeveloperTransfersResponse defines model for DeveloperTransfersResponse.
+type DeveloperTransfersResponse struct {
+	Data []DeveloperTransfer `json:"data"`
+	Meta Meta                `json:"meta"`
+}
 
 // DiamondCompleteness defines model for DiamondCompleteness.
 type DiamondCompleteness string
@@ -6119,6 +7222,9 @@ type ERC20Balance struct {
 type ERC20BalanceListResponse struct {
 	Data []ERC20Balance `json:"data"`
 	Meta Meta           `json:"meta"`
+
+	// Unverified Candidates on this page without a verified balance. Exact zeroes are omitted from both arrays.
+	Unverified []UnverifiedAsset `json:"unverified"`
 }
 
 // ErrorResponse defines model for ErrorResponse.
@@ -6153,6 +7259,53 @@ type ExecutionRequestType string
 
 // Finality defines model for Finality.
 type Finality string
+
+// FirstFunding defines model for FirstFunding.
+type FirstFunding struct {
+	AccountType FirstFundingAccountType `json:"account_type"`
+
+	// Address A 20-byte address; responses use the EIP-55 checksum form.
+	Address Address `json:"address"`
+
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber Quantity `json:"block_number"`
+
+	// ObservedBlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	ObservedBlockHash Hash `json:"observed_block_hash"`
+
+	// ObservedBlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	ObservedBlockNumber Quantity `json:"observed_block_number"`
+
+	// SourceAddress A 20-byte address; responses use the EIP-55 checksum form.
+	SourceAddress Address `json:"source_address"`
+
+	// Timestamp A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Timestamp Quantity `json:"timestamp"`
+
+	// TracePath Dot-separated child indices. Empty for the top-level transfer.
+	TracePath string `json:"trace_path"`
+
+	// TransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	TransactionHash Hash `json:"transaction_hash"`
+
+	// TransactionIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TransactionIndex Quantity `json:"transaction_index"`
+
+	// ValueWei A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	ValueWei Quantity `json:"value_wei"`
+}
+
+// FirstFundingAccountType defines model for FirstFunding.AccountType.
+type FirstFundingAccountType string
+
+// FirstFundingResponse defines model for FirstFundingResponse.
+type FirstFundingResponse struct {
+	Data FirstFunding `json:"data"`
+	Meta Meta         `json:"meta"`
+}
 
 // FunctionSelector defines model for FunctionSelector.
 type FunctionSelector = string
@@ -6215,6 +7368,9 @@ type HistoricalBalanceResponse struct {
 	Meta Meta              `json:"meta"`
 }
 
+// HolderReleaseId Positive signed 64-bit release identifier in decimal.
+type HolderReleaseId = string
+
 // HomeSnapshot defines model for HomeSnapshot.
 type HomeSnapshot struct {
 	Blocks       []Block       `json:"blocks"`
@@ -6226,7 +7382,7 @@ type HomeSnapshot struct {
 type HomeSnapshotResponse struct {
 	Data HomeSnapshot `json:"data"`
 
-	// EventId Canonical decimal durable event ID from 0 through 9223372036854775807.
+	// EventId Dataset UUID and decimal event number through 9223372036854775807 separated by a dot. Compare numbers only within a dataset. The bare value 0 requests an initial read.
 	EventId RuntimeEventID `json:"event_id"`
 	Meta    Meta           `json:"meta"`
 }
@@ -6272,7 +7428,7 @@ type Meta struct {
 	// CoverageStart A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	CoverageStart *Quantity `json:"coverage_start,omitempty"`
 
-	// NextCursor A bounded server-issued traversal token that clients must not decode or construct.
+	// NextCursor A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
 	RequestId  string        `json:"request_id"`
 }
@@ -6311,6 +7467,9 @@ type NFTBalance struct {
 type NFTBalanceListResponse struct {
 	Data []NFTBalance `json:"data"`
 	Meta Meta         `json:"meta"`
+
+	// Unverified Candidates on this page without a verified balance. Exact zeroes are omitted from both arrays.
+	Unverified []UnverifiedAsset `json:"unverified"`
 }
 
 // NFTMetadata defines model for NFTMetadata.
@@ -6606,7 +7765,7 @@ type NativeBalanceCoverage struct {
 	IndexedThrough *Quantity `json:"indexed_through"`
 }
 
-// OpaqueCursor A bounded server-issued traversal token that clients must not decode or construct.
+// OpaqueCursor A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
 type OpaqueCursor = string
 
 // PendingMeta defines model for PendingMeta.
@@ -6618,7 +7777,7 @@ type PendingMeta struct {
 	Endpoint  string    `json:"endpoint"`
 	ExpiresAt time.Time `json:"expires_at"`
 
-	// NextCursor A bounded server-issued traversal token that clients must not decode or construct.
+	// NextCursor A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
 	RequestId  string        `json:"request_id"`
 	SnapshotAt time.Time     `json:"snapshot_at"`
@@ -7036,6 +8195,36 @@ type ProxyUpgradeHistoryResponse struct {
 // ProxyVerificationState defines model for ProxyVerificationState.
 type ProxyVerificationState string
 
+// ProxyVerificationSuccess Immutable verification evidence at the observation and publication blocks.
+type ProxyVerificationSuccess struct {
+	// ContextBlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	ContextBlockHash Hash `json:"context_block_hash"`
+
+	// ContextBlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	ContextBlockNumber Quantity `json:"context_block_number"`
+
+	// ImplementationAddress A 20-byte address; responses use the EIP-55 checksum form.
+	ImplementationAddress Address `json:"implementation_address"`
+
+	// ImplementationCodeHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	ImplementationCodeHash Hash                         `json:"implementation_code_hash"`
+	Kind                   ProxyVerificationSuccessKind `json:"kind"`
+
+	// ObservationBlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	ObservationBlockHash Hash `json:"observation_block_hash"`
+
+	// ProxyAddress A 20-byte address; responses use the EIP-55 checksum form.
+	ProxyAddress Address `json:"proxy_address"`
+
+	// ProxyCodeHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	ProxyCodeHash Hash           `json:"proxy_code_hash"`
+	ProxyKind     ProxyMechanism `json:"proxy_kind"`
+	ProxyPattern  ProxyPattern   `json:"proxy_pattern"`
+}
+
+// ProxyVerificationSuccessKind defines model for ProxyVerificationSuccess.Kind.
+type ProxyVerificationSuccessKind string
+
 // PublicConfig defines model for PublicConfig.
 type PublicConfig struct {
 	// ChainId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
@@ -7110,7 +8299,7 @@ type ReplacedTransactionDetail struct {
 // ReplacedTransactionDetailKind defines model for ReplacedTransactionDetail.Kind.
 type ReplacedTransactionDetailKind string
 
-// RuntimeEventID Canonical decimal durable event ID from 0 through 9223372036854775807.
+// RuntimeEventID Dataset UUID and decimal event number through 9223372036854775807 separated by a dot. Compare numbers only within a dataset. The bare value 0 requests an initial read.
 type RuntimeEventID = string
 
 // SearchResponse defines model for SearchResponse.
@@ -7121,16 +8310,24 @@ type SearchResponse struct {
 
 // SearchResult defines model for SearchResult.
 type SearchResult struct {
-	Canonical   *bool            `json:"canonical,omitempty"`
+	Canonical *bool `json:"canonical,omitempty"`
+
+	// Key Address for accounts, tokens, NFT collections and contracts. Other results use a hash, height or ENS name.
 	Key         string           `json:"key"`
 	Kind        SearchResultKind `json:"kind"`
 	Label       string           `json:"label"`
 	NameDetails *NameDetail      `json:"name_details,omitempty"`
 	Rank        int              `json:"rank"`
+
+	// Source Origin of the displayed label. An operator label is independent of verification.
+	Source SearchResultSource `json:"source"`
 }
 
 // SearchResultKind defines model for SearchResult.Kind.
 type SearchResultKind string
+
+// SearchResultSource Origin of the displayed label. An operator label is independent of verification.
+type SearchResultSource string
 
 // SessionRevocation defines model for SessionRevocation.
 type SessionRevocation struct {
@@ -7150,16 +8347,13 @@ type SignedDecimal = string
 // SolcVerifierLanguage defines model for SolcVerifierLanguage.
 type SolcVerifierLanguage string
 
-// SourcifyFromEtherscanSubmission defines model for SourcifyFromEtherscanSubmission.
+// SourcifyFromEtherscanSubmission Request publication using the configured Sourcify service without a caller-supplied upstream key.
 type SourcifyFromEtherscanSubmission struct {
 	// Address A 20-byte address; responses use the EIP-55 checksum form.
 	Address Address `json:"address"`
 
 	// ChainId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	ChainId Quantity `json:"chain_id"`
-
-	// EtherscanApiKey Optional Etherscan API key, separate from the Etherview X-API-Key. Sent to the configured Sourcify service only for this import. Encrypted before durable enqueue and never returned in job responses.
-	EtherscanApiKey *string `json:"etherscan_api_key,omitempty"`
 }
 
 // SourcifySourceImportRequest defines model for SourcifySourceImportRequest.
@@ -7202,7 +8396,9 @@ type Status struct {
 	ChainId      Quantity           `json:"chain_id"`
 	Completeness Completeness       `json:"completeness"`
 	Consensus    *ConsensusOverview `json:"consensus,omitempty"`
-	CoreReady    bool               `json:"core_ready"`
+
+	// CoreReady The published window has caught up to the observed head and live synchronization is healthy. Older history may still be loading.
+	CoreReady bool `json:"core_ready"`
 
 	// FinalizedBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	FinalizedBlock *Quantity `json:"finalized_block,omitempty"`
@@ -7229,6 +8425,46 @@ type Status struct {
 type StatusResponse struct {
 	Data Status `json:"data"`
 	Meta Meta   `json:"meta"`
+}
+
+// TimedBlock defines model for TimedBlock.
+type TimedBlock struct {
+	// Hash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	Hash Hash `json:"hash"`
+
+	// Number A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Number Quantity `json:"number"`
+
+	// Timestamp A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Timestamp Quantity `json:"timestamp"`
+}
+
+// TokenAmount defines model for TokenAmount.
+type TokenAmount struct {
+	// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	BlockHash Hash `json:"block_hash"`
+
+	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	BlockNumber Quantity `json:"block_number"`
+
+	// Owner A 20-byte address; responses use the EIP-55 checksum form.
+	Owner  *Address          `json:"owner,omitempty"`
+	Source TokenAmountSource `json:"source"`
+
+	// TokenAddress A 20-byte address; responses use the EIP-55 checksum form.
+	TokenAddress Address `json:"token_address"`
+
+	// Value A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	Value Quantity `json:"value"`
+}
+
+// TokenAmountSource defines model for TokenAmount.Source.
+type TokenAmountSource string
+
+// TokenAmountResponse defines model for TokenAmountResponse.
+type TokenAmountResponse struct {
+	Data TokenAmount `json:"data"`
+	Meta Meta        `json:"meta"`
 }
 
 // TokenContract defines model for TokenContract.
@@ -7378,12 +8614,15 @@ type TokenHolderMeta struct {
 	// HolderCount A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	HolderCount Quantity `json:"holder_count"`
 
-	// NextCursor A bounded server-issued traversal token that clients must not decode or construct.
+	// NextCursor A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
 
 	// ReconciledBalanceSum A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	ReconciledBalanceSum Quantity `json:"reconciled_balance_sum"`
-	RequestId            string   `json:"request_id"`
+
+	// ReleaseId Positive signed 64-bit release identifier in decimal.
+	ReleaseId HolderReleaseId `json:"release_id"`
+	RequestId string          `json:"request_id"`
 
 	// SnapshotBlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
 	SnapshotBlockHash Hash `json:"snapshot_block_hash"`
@@ -8033,6 +9272,15 @@ type TransactionTraceResponse struct {
 	Meta Meta             `json:"meta"`
 }
 
+// UnverifiedAsset defines model for UnverifiedAsset.
+type UnverifiedAsset struct {
+	// TokenAddress A 20-byte address; responses use the EIP-55 checksum form.
+	TokenAddress Address `json:"token_address"`
+
+	// TokenId A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	TokenId *Quantity `json:"token_id,omitempty"`
+}
+
 // User defines model for User.
 type User struct {
 	// Address A 20-byte address; responses use the EIP-55 checksum form.
@@ -8615,6 +9863,7 @@ type WatchListResponse struct {
 
 // WatchResponse defines model for WatchResponse.
 type WatchResponse struct {
+	// Data The exclusive enrollment block and hash are absent while waiting for a reliable live tip.
 	Data AddressWatch `json:"data"`
 	Meta Meta         `json:"meta"`
 }
@@ -8651,6 +9900,9 @@ type BillingNetworkFilter = string
 // BillingOperationFilter defines model for BillingOperationFilter.
 type BillingOperationFilter = string
 
+// BillingRequestID defines model for BillingRequestID.
+type BillingRequestID = string
+
 // BillingStateFilter defines model for BillingStateFilter.
 type BillingStateFilter = BillingPaymentState
 
@@ -8663,11 +9915,71 @@ type BillingTopupIntentID = openapi_types.UUID
 // CSRFToken defines model for CSRFToken.
 type CSRFToken = string
 
-// Cursor A bounded server-issued traversal token that clients must not decode or construct.
+// Cursor A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
 type Cursor = OpaqueCursor
+
+// DeveloperAddress A 20-byte address; responses use the EIP-55 checksum form.
+type DeveloperAddress = Address
+
+// DeveloperContract A 20-byte address; responses use the EIP-55 checksum form.
+type DeveloperContract = Address
+
+// DeveloperFrom A 20-byte address; responses use the EIP-55 checksum form.
+type DeveloperFrom = Address
+
+// DeveloperFromBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+type DeveloperFromBlock = Quantity
+
+// DeveloperOperator defines model for DeveloperOperator.
+type DeveloperOperator string
+
+// DeveloperSort defines model for DeveloperSort.
+type DeveloperSort string
+
+// DeveloperTo A 20-byte address; responses use the EIP-55 checksum form.
+type DeveloperTo = Address
+
+// DeveloperToBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+type DeveloperToBlock = Quantity
+
+// DeveloperTopic0 A 32-byte hash; responses use normalized lowercase hexadecimal.
+type DeveloperTopic0 = Hash
+
+// DeveloperTopic01Opr defines model for DeveloperTopic01Opr.
+type DeveloperTopic01Opr string
+
+// DeveloperTopic02Opr defines model for DeveloperTopic02Opr.
+type DeveloperTopic02Opr string
+
+// DeveloperTopic03Opr defines model for DeveloperTopic03Opr.
+type DeveloperTopic03Opr string
+
+// DeveloperTopic1 A 32-byte hash; responses use normalized lowercase hexadecimal.
+type DeveloperTopic1 = Hash
+
+// DeveloperTopic12Opr defines model for DeveloperTopic12Opr.
+type DeveloperTopic12Opr string
+
+// DeveloperTopic13Opr defines model for DeveloperTopic13Opr.
+type DeveloperTopic13Opr string
+
+// DeveloperTopic2 A 32-byte hash; responses use normalized lowercase hexadecimal.
+type DeveloperTopic2 = Hash
+
+// DeveloperTopic23Opr defines model for DeveloperTopic23Opr.
+type DeveloperTopic23Opr string
+
+// DeveloperTopic3 A 32-byte hash; responses use normalized lowercase hexadecimal.
+type DeveloperTopic3 = Hash
+
+// DeveloperTransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+type DeveloperTransactionHash = Hash
 
 // HolderLimit defines model for HolderLimit.
 type HolderLimit = int
+
+// HolderRelease Positive signed 64-bit release identifier in decimal.
+type HolderRelease = HolderReleaseId
 
 // Limit defines model for Limit.
 type Limit = int
@@ -8835,7 +10147,13 @@ type ListAdminBillingAccountsParams struct {
 
 // AdjustAdminBillingAccountParams defines parameters for AdjustAdminBillingAccount.
 type AdjustAdminBillingAccountParams struct {
-	XCSRFToken CSRFToken `json:"X-CSRF-Token"`
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+	XCSRFToken CSRFToken         `json:"X-CSRF-Token"`
 }
 
 // ListAdminBillingPaymentsParams defines parameters for ListAdminBillingPayments.
@@ -8976,9 +10294,461 @@ type ListContractProxyUpgradesParams struct {
 	Limit  *ProxyHistoryLimit `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// SubmitProxyVerificationJSONBody defines parameters for SubmitProxyVerification.
+type SubmitProxyVerificationJSONBody struct {
+	// ExpectedImplementation A 20-byte address; responses use the EIP-55 checksum form.
+	ExpectedImplementation *Address `json:"expected_implementation,omitempty"`
+}
+
+// GetDeveloperBalanceParams defines parameters for GetDeveloperBalance.
+type GetDeveloperBalanceParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperBeneficiaryBlocksParams defines parameters for ListDeveloperBeneficiaryBlocks.
+type ListDeveloperBeneficiaryBlocksParams struct {
+	Cursor *Cursor                                   `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit                                    `form:"limit,omitempty" json:"limit,omitempty"`
+	Sort   *ListDeveloperBeneficiaryBlocksParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperBeneficiaryBlocksParamsSort defines parameters for ListDeveloperBeneficiaryBlocks.
+type ListDeveloperBeneficiaryBlocksParamsSort string
+
+// ListDeveloperERC20HoldingsParams defines parameters for ListDeveloperERC20Holdings.
+type ListDeveloperERC20HoldingsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperERC721HoldingsParams defines parameters for ListDeveloperERC721Holdings.
+type ListDeveloperERC721HoldingsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperERC721InventoryParams defines parameters for ListDeveloperERC721Inventory.
+type ListDeveloperERC721InventoryParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperFirstFundingParams defines parameters for GetDeveloperFirstFunding.
+type GetDeveloperFirstFundingParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperBalancesParams defines parameters for GetDeveloperBalances.
+type GetDeveloperBalancesParams struct {
+	Addresses string `form:"addresses" json:"addresses"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperBlockByTimeParams defines parameters for GetDeveloperBlockByTime.
+type GetDeveloperBlockByTimeParams struct {
+	Timestamp Quantity                             `form:"timestamp" json:"timestamp"`
+	Closest   GetDeveloperBlockByTimeParamsClosest `form:"closest" json:"closest"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperBlockByTimeParamsClosest defines parameters for GetDeveloperBlockByTime.
+type GetDeveloperBlockByTimeParamsClosest string
+
+// GetDeveloperBlobContentParams defines parameters for GetDeveloperBlobContent.
+type GetDeveloperBlobContentParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperContractCreationsParams defines parameters for GetDeveloperContractCreations.
+type GetDeveloperContractCreationsParams struct {
+	Addresses string `form:"addresses" json:"addresses"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperContractABIParams defines parameters for GetDeveloperContractABI.
+type GetDeveloperContractABIParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperContractSourceParams defines parameters for GetDeveloperContractSource.
+type GetDeveloperContractSourceParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperERC1155TransfersParams defines parameters for ListDeveloperERC1155Transfers.
+type ListDeveloperERC1155TransfersParams struct {
+	FromBlock *DeveloperFromBlock                          `form:"from_block,omitempty" json:"from_block,omitempty"`
+	ToBlock   *DeveloperToBlock                            `form:"to_block,omitempty" json:"to_block,omitempty"`
+	Address   *DeveloperAddress                            `form:"address,omitempty" json:"address,omitempty"`
+	From      *DeveloperFrom                               `form:"from,omitempty" json:"from,omitempty"`
+	To        *DeveloperTo                                 `form:"to,omitempty" json:"to,omitempty"`
+	Operator  *ListDeveloperERC1155TransfersParamsOperator `form:"operator,omitempty" json:"operator,omitempty"`
+	Contract  *DeveloperContract                           `form:"contract,omitempty" json:"contract,omitempty"`
+	Sort      *ListDeveloperERC1155TransfersParamsSort     `form:"sort,omitempty" json:"sort,omitempty"`
+	Cursor    *Cursor                                      `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *Limit                                       `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperERC1155TransfersParamsOperator defines parameters for ListDeveloperERC1155Transfers.
+type ListDeveloperERC1155TransfersParamsOperator string
+
+// ListDeveloperERC1155TransfersParamsSort defines parameters for ListDeveloperERC1155Transfers.
+type ListDeveloperERC1155TransfersParamsSort string
+
+// ListDeveloperERC20TransfersParams defines parameters for ListDeveloperERC20Transfers.
+type ListDeveloperERC20TransfersParams struct {
+	FromBlock *DeveloperFromBlock                        `form:"from_block,omitempty" json:"from_block,omitempty"`
+	ToBlock   *DeveloperToBlock                          `form:"to_block,omitempty" json:"to_block,omitempty"`
+	Address   *DeveloperAddress                          `form:"address,omitempty" json:"address,omitempty"`
+	From      *DeveloperFrom                             `form:"from,omitempty" json:"from,omitempty"`
+	To        *DeveloperTo                               `form:"to,omitempty" json:"to,omitempty"`
+	Operator  *ListDeveloperERC20TransfersParamsOperator `form:"operator,omitempty" json:"operator,omitempty"`
+	Contract  *DeveloperContract                         `form:"contract,omitempty" json:"contract,omitempty"`
+	Sort      *ListDeveloperERC20TransfersParamsSort     `form:"sort,omitempty" json:"sort,omitempty"`
+	Cursor    *Cursor                                    `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *Limit                                     `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperERC20TransfersParamsOperator defines parameters for ListDeveloperERC20Transfers.
+type ListDeveloperERC20TransfersParamsOperator string
+
+// ListDeveloperERC20TransfersParamsSort defines parameters for ListDeveloperERC20Transfers.
+type ListDeveloperERC20TransfersParamsSort string
+
+// ListDeveloperERC721TransfersParams defines parameters for ListDeveloperERC721Transfers.
+type ListDeveloperERC721TransfersParams struct {
+	FromBlock *DeveloperFromBlock                         `form:"from_block,omitempty" json:"from_block,omitempty"`
+	ToBlock   *DeveloperToBlock                           `form:"to_block,omitempty" json:"to_block,omitempty"`
+	Address   *DeveloperAddress                           `form:"address,omitempty" json:"address,omitempty"`
+	From      *DeveloperFrom                              `form:"from,omitempty" json:"from,omitempty"`
+	To        *DeveloperTo                                `form:"to,omitempty" json:"to,omitempty"`
+	Operator  *ListDeveloperERC721TransfersParamsOperator `form:"operator,omitempty" json:"operator,omitempty"`
+	Contract  *DeveloperContract                          `form:"contract,omitempty" json:"contract,omitempty"`
+	Sort      *ListDeveloperERC721TransfersParamsSort     `form:"sort,omitempty" json:"sort,omitempty"`
+	Cursor    *Cursor                                     `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *Limit                                      `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperERC721TransfersParamsOperator defines parameters for ListDeveloperERC721Transfers.
+type ListDeveloperERC721TransfersParamsOperator string
+
+// ListDeveloperERC721TransfersParamsSort defines parameters for ListDeveloperERC721Transfers.
+type ListDeveloperERC721TransfersParamsSort string
+
+// ListDeveloperInternalTransactionsParams defines parameters for ListDeveloperInternalTransactions.
+type ListDeveloperInternalTransactionsParams struct {
+	FromBlock       *DeveloperFromBlock                              `form:"from_block,omitempty" json:"from_block,omitempty"`
+	ToBlock         *DeveloperToBlock                                `form:"to_block,omitempty" json:"to_block,omitempty"`
+	Address         *DeveloperAddress                                `form:"address,omitempty" json:"address,omitempty"`
+	From            *DeveloperFrom                                   `form:"from,omitempty" json:"from,omitempty"`
+	To              *DeveloperTo                                     `form:"to,omitempty" json:"to,omitempty"`
+	Operator        *ListDeveloperInternalTransactionsParamsOperator `form:"operator,omitempty" json:"operator,omitempty"`
+	TransactionHash *DeveloperTransactionHash                        `form:"transaction_hash,omitempty" json:"transaction_hash,omitempty"`
+	Sort            *ListDeveloperInternalTransactionsParamsSort     `form:"sort,omitempty" json:"sort,omitempty"`
+	Cursor          *Cursor                                          `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit           *Limit                                           `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperInternalTransactionsParamsOperator defines parameters for ListDeveloperInternalTransactions.
+type ListDeveloperInternalTransactionsParamsOperator string
+
+// ListDeveloperInternalTransactionsParamsSort defines parameters for ListDeveloperInternalTransactions.
+type ListDeveloperInternalTransactionsParamsSort string
+
+// ListDeveloperLogsParams defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParams struct {
+	FromBlock  *DeveloperFromBlock                `form:"from_block,omitempty" json:"from_block,omitempty"`
+	ToBlock    *DeveloperToBlock                  `form:"to_block,omitempty" json:"to_block,omitempty"`
+	Address    *DeveloperAddress                  `form:"address,omitempty" json:"address,omitempty"`
+	Topic0     *DeveloperTopic0                   `form:"topic0,omitempty" json:"topic0,omitempty"`
+	Topic01Opr *ListDeveloperLogsParamsTopic01Opr `form:"topic0_1_opr,omitempty" json:"topic0_1_opr,omitempty"`
+	Topic02Opr *ListDeveloperLogsParamsTopic02Opr `form:"topic0_2_opr,omitempty" json:"topic0_2_opr,omitempty"`
+	Topic03Opr *ListDeveloperLogsParamsTopic03Opr `form:"topic0_3_opr,omitempty" json:"topic0_3_opr,omitempty"`
+	Topic1     *DeveloperTopic1                   `form:"topic1,omitempty" json:"topic1,omitempty"`
+	Topic12Opr *ListDeveloperLogsParamsTopic12Opr `form:"topic1_2_opr,omitempty" json:"topic1_2_opr,omitempty"`
+	Topic13Opr *ListDeveloperLogsParamsTopic13Opr `form:"topic1_3_opr,omitempty" json:"topic1_3_opr,omitempty"`
+	Topic2     *DeveloperTopic2                   `form:"topic2,omitempty" json:"topic2,omitempty"`
+	Topic23Opr *ListDeveloperLogsParamsTopic23Opr `form:"topic2_3_opr,omitempty" json:"topic2_3_opr,omitempty"`
+	Topic3     *DeveloperTopic3                   `form:"topic3,omitempty" json:"topic3,omitempty"`
+	Sort       *ListDeveloperLogsParamsSort       `form:"sort,omitempty" json:"sort,omitempty"`
+	Cursor     *Cursor                            `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit      *Limit                             `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperLogsParamsTopic01Opr defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParamsTopic01Opr string
+
+// ListDeveloperLogsParamsTopic02Opr defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParamsTopic02Opr string
+
+// ListDeveloperLogsParamsTopic03Opr defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParamsTopic03Opr string
+
+// ListDeveloperLogsParamsTopic12Opr defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParamsTopic12Opr string
+
+// ListDeveloperLogsParamsTopic13Opr defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParamsTopic13Opr string
+
+// ListDeveloperLogsParamsTopic23Opr defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParamsTopic23Opr string
+
+// ListDeveloperLogsParamsSort defines parameters for ListDeveloperLogs.
+type ListDeveloperLogsParamsSort string
+
+// GetDeveloperBlockCountsParams defines parameters for GetDeveloperBlockCounts.
+type GetDeveloperBlockCountsParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperBlockCountdownParams defines parameters for GetDeveloperBlockCountdown.
+type GetDeveloperBlockCountdownParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperTokenInfoParams defines parameters for GetDeveloperTokenInfo.
+type GetDeveloperTokenInfoParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperTokenBalanceParams defines parameters for GetDeveloperTokenBalance.
+type GetDeveloperTokenBalanceParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperTokenHoldersParams defines parameters for ListDeveloperTokenHolders.
+type ListDeveloperTokenHoldersParams struct {
+	// ReleaseId Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+	ReleaseId *HolderRelease `form:"release_id,omitempty" json:"release_id,omitempty"`
+	Cursor    *Cursor        `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *HolderLimit   `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperTokenHolderCountParams defines parameters for GetDeveloperTokenHolderCount.
+type GetDeveloperTokenHolderCountParams struct {
+	// ReleaseId Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+	ReleaseId *HolderRelease `form:"release_id,omitempty" json:"release_id,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperTokenSupplyParams defines parameters for GetDeveloperTokenSupply.
+type GetDeveloperTokenSupplyParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperTransactionsParams defines parameters for ListDeveloperTransactions.
+type ListDeveloperTransactionsParams struct {
+	FromBlock *DeveloperFromBlock                      `form:"from_block,omitempty" json:"from_block,omitempty"`
+	ToBlock   *DeveloperToBlock                        `form:"to_block,omitempty" json:"to_block,omitempty"`
+	Address   *DeveloperAddress                        `form:"address,omitempty" json:"address,omitempty"`
+	From      *DeveloperFrom                           `form:"from,omitempty" json:"from,omitempty"`
+	To        *DeveloperTo                             `form:"to,omitempty" json:"to,omitempty"`
+	Operator  *ListDeveloperTransactionsParamsOperator `form:"operator,omitempty" json:"operator,omitempty"`
+	Sort      *ListDeveloperTransactionsParamsSort     `form:"sort,omitempty" json:"sort,omitempty"`
+	Cursor    *Cursor                                  `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *Limit                                   `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperTransactionsParamsOperator defines parameters for ListDeveloperTransactions.
+type ListDeveloperTransactionsParamsOperator string
+
+// ListDeveloperTransactionsParamsSort defines parameters for ListDeveloperTransactions.
+type ListDeveloperTransactionsParamsSort string
+
+// GetDeveloperReceiptStatusParams defines parameters for GetDeveloperReceiptStatus.
+type GetDeveloperReceiptStatusParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// GetDeveloperTransactionStatusParams defines parameters for GetDeveloperTransactionStatus.
+type GetDeveloperTransactionStatusParams struct {
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperWithdrawalsParams defines parameters for ListDeveloperWithdrawals.
+type ListDeveloperWithdrawalsParams struct {
+	FromBlock *DeveloperFromBlock                 `form:"from_block,omitempty" json:"from_block,omitempty"`
+	ToBlock   *DeveloperToBlock                   `form:"to_block,omitempty" json:"to_block,omitempty"`
+	Address   *DeveloperAddress                   `form:"address,omitempty" json:"address,omitempty"`
+	Sort      *ListDeveloperWithdrawalsParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
+	Cursor    *Cursor                             `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *Limit                              `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
+	// Retrying a priced read returns 409 with the existing charge ID, state
+	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+	// without executing another query. Changed inputs return 409 conflict.
+	// An identical administrator adjustment returns the current account.
+	XRequestID *BillingRequestID `json:"X-Request-ID,omitempty"`
+}
+
+// ListDeveloperWithdrawalsParamsSort defines parameters for ListDeveloperWithdrawals.
+type ListDeveloperWithdrawalsParamsSort string
+
 // StreamHeadEventsParams defines parameters for StreamHeadEvents.
 type StreamHeadEventsParams struct {
-	LastEventID *string `json:"Last-Event-ID,omitempty"`
+	LastEventID *RuntimeEventID `json:"Last-Event-ID,omitempty"`
 }
 
 // ListGenesisAccountsParams defines parameters for ListGenesisAccounts.
@@ -8989,7 +10759,7 @@ type ListGenesisAccountsParams struct {
 
 // GetHomeSnapshotParams defines parameters for GetHomeSnapshot.
 type GetHomeSnapshotParams struct {
-	// MinEventId Minimum durable event version; waits at most two seconds for the local snapshot.
+	// MinEventId Minimum committed event ID. Use 0 for the first read. A different dataset returns 400 invalid_event_id. Waits up to two seconds for a qualifying snapshot.
 	MinEventId *RuntimeEventID `form:"min_event_id,omitempty" json:"min_event_id,omitempty"`
 }
 
@@ -9015,9 +10785,10 @@ type ListPendingTransactionsParams struct {
 
 // SearchParams defines parameters for Search.
 type SearchParams struct {
-	Q      string       `form:"q" json:"q"`
-	Limit  *SearchLimit `form:"limit,omitempty" json:"limit,omitempty"`
-	Cursor *Cursor      `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Q string `form:"q" json:"q"`
+
+	// Limit Maximum suggestions for text queries. Exact identifiers retain all matching types.
+	Limit *SearchLimit `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // GetBlockStatsParams defines parameters for GetBlockStats.
@@ -9050,8 +10821,16 @@ type ListTokensParams struct {
 
 // ListTokenHoldersParams defines parameters for ListTokenHolders.
 type ListTokenHoldersParams struct {
-	Cursor *Cursor      `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit  *HolderLimit `form:"limit,omitempty" json:"limit,omitempty"`
+	// ReleaseId Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+	ReleaseId *HolderRelease `form:"release_id,omitempty" json:"release_id,omitempty"`
+	Cursor    *Cursor        `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *HolderLimit   `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetTokenHolderCountParams defines parameters for GetTokenHolderCount.
+type GetTokenHolderCountParams struct {
+	// ReleaseId Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+	ReleaseId *HolderRelease `form:"release_id,omitempty" json:"release_id,omitempty"`
 }
 
 // ListTokenTransfersParams defines parameters for ListTokenTransfers.
@@ -9218,6 +10997,9 @@ type VerifyAuthChallengeJSONRequestBody = AuthVerifyRequest
 
 // CreateBillingTopupIntentJSONRequestBody defines body for CreateBillingTopupIntent for application/json ContentType.
 type CreateBillingTopupIntentJSONRequestBody = BillingTopupIntentCreateRequest
+
+// SubmitProxyVerificationJSONRequestBody defines body for SubmitProxyVerification for application/json ContentType.
+type SubmitProxyVerificationJSONRequestBody SubmitProxyVerificationJSONBody
 
 // SubmitAddressVerificationJSONRequestBody defines body for SubmitAddressVerification for application/json ContentType.
 type SubmitAddressVerificationJSONRequestBody = AddressVerificationSubmission
@@ -9738,6 +11520,32 @@ func (t *VerificationOutcome) FromSourcifySuccessOutcome(v SourcifySuccessOutcom
 
 // MergeSourcifySuccessOutcome performs a merge with any union data inside the VerificationOutcome, using the provided SourcifySuccessOutcome
 func (t *VerificationOutcome) MergeSourcifySuccessOutcome(v SourcifySuccessOutcome) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsProxyVerificationSuccess returns the union data inside the VerificationOutcome as a ProxyVerificationSuccess
+func (t VerificationOutcome) AsProxyVerificationSuccess() (ProxyVerificationSuccess, error) {
+	var body ProxyVerificationSuccess
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromProxyVerificationSuccess overwrites any union data inside the VerificationOutcome as the provided ProxyVerificationSuccess
+func (t *VerificationOutcome) FromProxyVerificationSuccess(v ProxyVerificationSuccess) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeProxyVerificationSuccess performs a merge with any union data inside the VerificationOutcome, using the provided ProxyVerificationSuccess
+func (t *VerificationOutcome) MergeProxyVerificationSuccess(v ProxyVerificationSuccess) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err

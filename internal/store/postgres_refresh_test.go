@@ -120,6 +120,7 @@ func refreshHappyPathSteps(number uint64, hash, parentHash common.Hash) []refres
 	}
 	steps = append(steps, refreshStep{kind: "query", contains: "FROM chain_finality", columns: 5})
 	steps = append(steps,
+		refreshStep{kind: "query", contains: "-- name: StoreArchiveBundle", columns: 1, rows: [][]any{{int64(1)}}},
 		refreshStep{kind: "exec", contains: "-- name: StoreDeleteDerivedBlockFacts :exec", affected: 0},
 		refreshStep{kind: "exec", contains: "DELETE FROM block_journals", affected: 0},
 		refreshStep{kind: "exec", contains: "-- name: StoreDeleteCoreBlockFacts :exec", affected: 0},

@@ -3,6 +3,60 @@
 [Operations index](../operations.md) · Commands run from the repository root.
 
 - [Repair and reindex](#repair-and-reindex)
+- [Restore a backup](#restore-a-backup)
+
+## Restore a backup
+
+1. Isolate old writers, workers and their credentials before switching
+   traffic. Keep a separate record of the last trusted finalized height
+   and hash. Preserve the original database, payment ledger, signing and
+   delivery records, audit history, verification inputs and archive objects.
+2. Restore a consistent backup into an isolated empty database matching
+   the schema revision. For a custom-format dump use
+   `pg_restore --exit-on-error -d restored history.dump` against a newly
+   created disposable database. Disable external sends and payment execution.
+   Check `etherview migrate status`, the chain ID and Genesis hash, both
+   selected endpoints, attachment history and finalized hash. Verify
+   [archive manifests and bodies](chain-data.md#optional-consensus-and-blob-archives)
+   independently. A database dump does not contain the object archive.
+3. Check the restored branch against the independently recorded finalized
+   anchor. If the backup predates the anchor, recover the intervening history
+   in isolation and verify the exact hash before serving. Stop on conflict.
+   Never replace the trusted anchor with an earlier backup value.
+4. Stop all serving roles and administrative writers on the isolated copy.
+   Use a direct connection to the restored writer. Set `chain.id` and
+   `chain.genesis_hash` in the recovery configuration. Compare the single
+   row below with the identity saved alongside the backup. Stop if any field
+   differs or more than one chain is present.
+
+   ```sql
+   SELECT chain_id, encode(genesis_hash, 'hex'), dataset_id FROM chains;
+   ```
+
+   Rotate once, using the backup UUID and the independently trusted
+   finalized height and full 0x-prefixed hash from step 3.
+
+   ```sh
+   etherview admin dataset rotate --config /etc/etherview/config.yaml \
+     --expected-id "$BACKUP_DATASET_ID" \
+     --finalized-number "$FINALIZED_NUMBER" --finalized-hash "$FINALIZED_HASH"
+   ```
+
+   Record the returned identities and anchor. The transaction checks the
+   canonical hash, preserves later safe progress, expires copied work leases,
+   clears live readiness and assigns a fresh UUID. If the outcome is
+   unclear, reread the row and finality before retrying with the original
+   expected ID. Never rotate on ordinary restart. Keep the original cluster
+   and its credentials isolated.
+
+5. Reconcile payment reservations, settlement and delivery attempts against
+   independent receipts and delivery records. Rotation retains business
+   identities and cannot resolve uncertain external outcomes. Leave sends
+   and payments disabled if the latest records are unavailable.
+6. Compare historical answers, orphan lookups and per-stage coverage with
+   the backup manifest. Resume durable work from PostgreSQL. Start with
+   empty disposable caches and verify readiness and live progress before
+   routing traffic.
 
 ## Repair and reindex
 
@@ -46,24 +100,25 @@ The sync role claims `repair --stage core` and re-fetches through the history-pu
 database rechecks chain, height, canonical hash, parent, and finality while
 holding the chain lock. It cannot move canonicality or checkpoints. A range at
 or below finalized height requires `--allow-finalized` plus the recorded
-reason; this permits only a same-identity refresh.
+reason. This permits only a same-identity refresh.
+
+A Core repair changes the bundle revision and invalidates prior execution
+work at that hash. Sync schedules fresh enabled Trace and State Diff inputs
+and checks the header for a BAL commitment. Inspect `block_inputs` for the
+current requests and `execution_input_history` for retired responses. A saved
+response alone does not restore coverage. Check `published_block_stage_results`
+after reindexing. An earlier gap in Trace also prevents a first-funding
+conclusion through a later account observation.
 
 The maintenance role executes
-`reindex --stage requests|consensus|blob|native_balance|proxy|abi|token|stats|trace|state_diff|userop|holder` and queues work for
+`reindex --stage requests|consensus|blob|native_balance|proxy|abi|token|stats|trace|state_diff|userop` and queues work for
 the currently canonical block hash. It does not steal queued work or an active
 lease. Repair deliberately does not infer a downstream rebuild range; schedule
 each required derived stage explicitly and wait for its durable publication
 result. After the
 OpenZeppelin proxy cutover, schedule `proxy` before `abi`; the ABI worker also
 refuses to claim a block until the current `proxy@2` result is published.
-`holder@1` also waits for the exact block's `token@2` result and terminal
-`proxy@2` result. Authoritative holder reads require a bounded sequence of
-Holder reindex requests starting at block zero and continuing through the
-current canonical tip; neither migration nor startup schedules this history.
-Each request must retain its operator reason. The enrich role uses its
-state-purpose endpoint for exact EIP-1898 `balanceOf` and `totalSupply` calls;
-missing historical state leaves the affected Holder block unavailable rather
-than publishing event-derived balances.
+
 The `trace@4` cutover is an explicit bounded reindex, never a migration-time
 historical enqueue. Each completed Trace generation requests the existing
 `proxy@2` replay and then `abi@5`; wait for those publications before treating
@@ -87,6 +142,55 @@ For a bounded historical or Preview range, first ensure its canonical
 `reindex --stage abi` and wait for `abi@5`. The replay uses only stored exact
 block evidence. Do not derive an identity from block-end state, `latest`, or
 the last delegation observed for an address in the block.
+
+### Holder reconciliation
+
+Leave the top-level `holders` list empty until a review establishes the
+[discovery and accounting assumptions](../architecture/tokens.md#confirmed-holder-releases).
+Use [the example configuration](../../deploy/config.example.yaml) to record
+the chain, token, Keccak-256 hash of the deployed runtime code, review ID and
+any initial addresses absent from logs. Do not register a proxy by its shell
+hash. Register at most 1,024 distinct assets and 4,096 distinct nonzero
+initial addresses per rule. Keep the review reference within 256 bytes.
+
+Roll out the same list to all Enrich instances. Stop instances with the old
+list before starting replacements. Each startup reconciles the entire list.
+Removing a rule or changing its evidence withdraws its published and pending
+releases. Reordering addresses preserves the review. Removing the last rule
+does not disable token browsing or individual balance lookups.
+
+Sync needs historical state at the finalized hash. Check that Core covers
+genesis through finality, then inspect the latest work for each asset.
+
+```sql
+SELECT encode(r.token_address, 'hex') AS token, r.review, s.id AS release_id,
+       s.block_number, s.state, s.last_error, s.updated_at
+FROM erc20_holder_rules r
+LEFT JOIN LATERAL (
+    SELECT * FROM erc20_holder_snapshots
+    WHERE rule_id = r.id ORDER BY id DESC LIMIT 1
+) s ON true
+WHERE r.chain_id = 1 AND r.active;
+```
+
+Restore missing historical state before retrying `holder_state_unavailable`.
+Investigate the review, initial distribution and canonical logs after a code,
+event or supply mismatch. Correct the source or withdraw the rule before
+requesting a refresh. The latest valid published version remains readable
+until withdrawn. A count is authoritative only on a published version.
+
+```sh
+etherview reindex --config /etc/etherview/config.yaml \
+  --from 12000000 --to 12000010 --stage holder --allow-finalized \
+  --reason "reconcile reviewed assets after correcting transfer history"
+```
+
+The audited range must already be finalized. One request schedules all active
+rules at the next eligible finalized hash, even for a same-height correction.
+Concurrent requests can share a release. `repair_requests.holder_refresh_at`
+records scheduling and protects against duplicate execution. Completion of
+the request confirms scheduling. Check the release separately and compare
+the native list and count using the same `release_id`.
 
 ### Proxy detection deployment acceptance
 

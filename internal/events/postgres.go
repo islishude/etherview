@@ -18,11 +18,6 @@ import (
 
 const DefaultReplayLimit = 256
 
-const (
-	defaultStatusReporterLease = 10 * time.Second
-	maximumStatusReporterLease = time.Hour
-)
-
 var errorCodePattern = regexp.MustCompile(`^[a-z0-9_]*$`)
 
 type PostgresOptions struct {
@@ -47,11 +42,9 @@ type SyncStatus struct {
 	Ready               bool
 	PolledAt            time.Time
 	ErrorCode           string
-	ReporterID          string
-	ReporterLease       time.Duration
-	// SafetyHalt protects the observation for the active reporter lease. It is
-	// not a permanent cluster fence; an expired reporter can be replaced.
-	SafetyHalt bool
+	WriterOwner         string
+	WriterTerm          int64
+	SafetyHalt          bool
 }
 
 type statusEventPayload struct {
@@ -86,17 +79,9 @@ func NewPostgresStore(db dbaccess.Database, chainID string, options PostgresOpti
 	}, nil
 }
 
-// RecordStatus elects one reporter per chain, then atomically updates the
-// split-role status snapshot and appends a replayable status event. A lagging
-// non-writer returns a zero Event without changing either durable surface.
-// Only a bounded, non-sensitive error code is stored.
+// RecordStatus publishes a snapshot and a replayable hint under the same
+// term as fork choice. A displaced writer cannot renew readiness.
 func (s *PostgresStore) RecordStatus(ctx context.Context, status SyncStatus) (Event, error) {
-	if status.ReporterID == "" {
-		status.ReporterID = "legacy"
-	}
-	if status.ReporterLease <= 0 {
-		status.ReporterLease = defaultStatusReporterLease
-	}
 	if err := validateSyncStatus(status); err != nil {
 		return Event{}, err
 	}
@@ -125,26 +110,17 @@ func (s *PostgresStore) RecordStatus(ctx context.Context, status SyncStatus) (Ev
 	}
 	defer dbaccess.Rollback(ctx, tx)
 	queries := dbgen.New(tx)
-	if err := queries.EventsWriteRecordStatusStatement1(ctx, new(s.chainID)); err != nil {
-		return Event{}, fmt.Errorf("lock sync status writer election: %w", err)
+	if status.WriterTerm <= 0 {
+		return Event{}, errors.New("sync status requires the chain writer")
+	}
+	if _, err := queries.StoreWriterCurrent(ctx, s.chainID, status.WriterOwner, status.WriterTerm); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Event{}, nil
+		}
+		return Event{}, err
 	}
 	latest := nullableNumber(status.Latest, status.LatestKnown)
-	reporter, err := queries.EventsWriteRecordStatusStatement2(ctx, dbgen.EventsWriteRecordStatusStatement2Params{
-		ChainID: s.chainNumeric, ReporterID: status.ReporterID,
-		ObservedLatestNumber: latest, ObservedLatestKnown: status.LatestKnown,
-		SafetyHalt: status.SafetyHalt, LastError: status.ErrorCode,
-		LeaseMilliseconds: status.ReporterLease.Milliseconds(),
-	})
-	if err == pgx.ErrNoRows {
-		return Event{}, nil
-	}
-	if err != nil {
-		return Event{}, fmt.Errorf("acquire sync status writer lease: %w", err)
-	}
-	if reporter != status.ReporterID {
-		return Event{}, errors.New("sync status writer lease returned an unexpected reporter")
-	}
-	if err := queries.EventsWriteRecordStatusStatement3(ctx, dbgen.EventsWriteRecordStatusStatement3Params{
+	if err := queries.EventsWriteStatusSnapshot(ctx, dbgen.EventsWriteStatusSnapshotParams{
 		ChainID: s.chainNumeric, LatestNumber: latest,
 		IndexedNumber:        nullableNumber(status.Indexed, status.IndexedKnown),
 		HighestCoveredNumber: nullableNumber(status.HighestCovered, status.HighestCoveredKnown),
@@ -153,15 +129,21 @@ func (s *PostgresStore) RecordStatus(ctx context.Context, status SyncStatus) (Ev
 	}); err != nil {
 		return Event{}, fmt.Errorf("upsert sync runtime status: %w", err)
 	}
-	event, err := queries.EventsWriteRecordStatusStatement4(ctx, s.chainNumeric, encoded)
+	event, err := queries.EventsWriteStatusEvent(ctx, s.chainNumeric, encoded)
 	if err != nil {
 		return Event{}, fmt.Errorf("insert sync status event: %w", err)
 	}
 	if !event.CreatedAt.Valid || event.CreatedAt.InfinityModifier != pgtype.Finite {
 		return Event{}, errors.New("insert sync status event: invalid stored query value")
 	}
-	if err := queries.EventsWriteRecordStatusStatement5(ctx, s.chainNumeric, int32(s.replayLimit-1)); err != nil {
+	if err := queries.EventsWriteStatusPrune(ctx, s.chainNumeric, int32(s.replayLimit-1)); err != nil {
 		return Event{}, fmt.Errorf("prune runtime event replay window: %w", err)
+	}
+	if _, err := queries.StoreFenceWriter(ctx, s.chainID, status.WriterOwner, status.WriterTerm); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Event{}, nil
+		}
+		return Event{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Event{}, fmt.Errorf("commit sync status update: %w", err)
@@ -310,21 +292,12 @@ func validateSyncStatus(status SyncStatus) error {
 	if status.IndexedKnown && (!status.HighestCoveredKnown || status.Indexed > status.HighestCovered) {
 		return errors.New("contiguous indexed status cannot exceed highest covered block")
 	}
-	if status.BackfillComplete && (!status.LatestKnown || !status.IndexedKnown ||
-		!status.HighestCoveredKnown || status.Indexed < status.Latest) {
-		return errors.New("complete backfill status must cover the known latest block")
-	}
-	if status.Ready && !status.BackfillComplete {
-		return errors.New("ready sync status requires complete historical backfill")
+	if (status.Ready || status.BackfillComplete) &&
+		(!status.LatestKnown || !status.IndexedKnown || status.Indexed != status.Latest) {
+		return errors.New("ready or complete sync status requires a matching known head")
 	}
 	if len(status.ErrorCode) > 64 || !errorCodePattern.MatchString(status.ErrorCode) {
 		return errors.New("sync error code must be a bounded lowercase identifier")
-	}
-	if len(status.ReporterID) > 128 {
-		return errors.New("sync status reporter ID exceeds 128 bytes")
-	}
-	if status.ReporterLease > maximumStatusReporterLease {
-		return errors.New("sync status reporter lease exceeds one hour")
 	}
 	if status.SafetyHalt != IsSafetyHaltCode(status.ErrorCode) {
 		return errors.New("sync safety halt must match a stable safety error code")

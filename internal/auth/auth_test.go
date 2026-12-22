@@ -270,7 +270,7 @@ func TestMiddlewareLimitsQueryAPIKeysToEtherscanBoundary(t *testing.T) {
 
 	compatibility := httptest.NewRecorder()
 	handler.ServeHTTP(compatibility, httptest.NewRequest(http.MethodGet,
-		"/v2/api?module=account&action=balance&apikey="+url.QueryEscape(issued.Token), nil))
+		"/v2/api?chainid=1&module=contract&action=getabi&address=0x1111111111111111111111111111111111111111&apikey="+url.QueryEscape(issued.Token), nil))
 	if compatibility.Code != http.StatusNoContent {
 		t.Fatalf("Etherscan query credential status=%d body=%s", compatibility.Code, compatibility.Body.String())
 	}

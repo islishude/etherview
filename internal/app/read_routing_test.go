@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/islishude/etherview/internal/api/gen"
-	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/httpapi"
+	"github.com/islishude/etherview/internal/publicquery"
 )
 
 type transactionRoutingReader struct{ hash string }
@@ -34,6 +34,19 @@ type routingTestReader struct {
 	httpapi.Reader
 	statusCalls int
 	searchCalls int
+	revision    string
+}
+
+func (reader *routingTestReader) Blocks(context.Context, string, int) ([]gen.Block, publicquery.PageInfo, error) {
+	return nil, publicquery.PageInfo{NextCursor: reader.revision}, nil
+}
+
+func (reader *routingTestReader) Transactions(context.Context, string, int) ([]gen.Transaction, publicquery.PageInfo, error) {
+	return nil, publicquery.PageInfo{NextCursor: reader.revision}, nil
+}
+
+func (reader *routingTestReader) BlockTransactions(context.Context, string, string, int) ([]gen.Transaction, string, error) {
+	return nil, reader.revision, nil
 }
 
 func (reader *routingTestReader) Status(context.Context) (httpapi.StatusSnapshot, error) {
@@ -41,25 +54,31 @@ func (reader *routingTestReader) Status(context.Context) (httpapi.StatusSnapshot
 	return httpapi.StatusSnapshot{}, nil
 }
 
-func (reader *routingTestReader) Search(
-	context.Context,
-	string,
-	string,
-	int,
-) ([]gen.SearchResult, string, error) {
+func (reader *routingTestReader) Search(context.Context, string, int) ([]gen.SearchResult, error) {
 	reader.searchCalls++
-	return nil, "", nil
+	return nil, nil
 }
 
-func TestSearchRoutingReaderKeepsNameSearchOnWriter(t *testing.T) {
+func TestRoutingKeepsPositionPagesAndNameSearchOnWriter(t *testing.T) {
 	t.Parallel()
-	replica := &routingTestReader{}
-	writer := &routingTestReader{}
-	reader := searchRoutingReader{Reader: replica, search: writer}
+	replica := &routingTestReader{revision: "before-repair"}
+	writer := &routingTestReader{revision: "after-repair"}
+	reader := snapshotRoutingReader{Reader: replica, writer: writer}
+	for _, cursor := range []string{"", "next"} {
+		if _, info, err := reader.Blocks(t.Context(), cursor, 10); err != nil || info.NextCursor != writer.revision {
+			t.Errorf("blocks cursor=%q revision=%q err=%v", cursor, info.NextCursor, err)
+		}
+		if _, info, err := reader.Transactions(t.Context(), cursor, 10); err != nil || info.NextCursor != writer.revision {
+			t.Errorf("transactions cursor=%q revision=%q err=%v", cursor, info.NextCursor, err)
+		}
+		if _, revision, err := reader.BlockTransactions(t.Context(), "1", cursor, 10); err != nil || revision != writer.revision {
+			t.Errorf("block transactions cursor=%q revision=%q err=%v", cursor, revision, err)
+		}
+	}
 	if _, err := reader.Status(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := reader.Search(context.Background(), "alice.eth", "", 10); err != nil {
+	if _, err := reader.Search(context.Background(), "alice.eth", 10); err != nil {
 		t.Fatal(err)
 	}
 	if replica.statusCalls != 1 || replica.searchCalls != 0 || writer.searchCalls != 1 {
@@ -67,107 +86,5 @@ func TestSearchRoutingReaderKeepsNameSearchOnWriter(t *testing.T) {
 			"calls replica status=%d search=%d writer search=%d",
 			replica.statusCalls, replica.searchCalls, writer.searchCalls,
 		)
-	}
-}
-
-type routingTestBackend struct {
-	requests []etherscan.Request
-}
-
-func (backend *routingTestBackend) Execute(
-	_ context.Context,
-	request etherscan.Request,
-) (any, error) {
-	backend.requests = append(backend.requests, request)
-	return "ok", nil
-}
-
-func TestReplicaAwareEtherscanBackendRoutesAuthoritativeActions(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name        string
-		request     etherscan.Request
-		writerCalls int
-		readerCalls int
-	}{
-		{
-			name:        "ordinary compatibility read",
-			request:     etherscan.Request{Module: "account", Action: "txlist"},
-			readerCalls: 1,
-		},
-		{
-			name:        "exact holding candidate read",
-			request:     etherscan.Request{Module: "account", Action: "addresstokenbalance"},
-			readerCalls: 1,
-		},
-		{
-			name:        "funding origin read",
-			request:     etherscan.Request{Module: "account", Action: "fundedby"},
-			readerCalls: 1,
-		},
-		{
-			name:        "beacon withdrawal read",
-			request:     etherscan.Request{Module: "account", Action: "txsBeaconWithdrawal"},
-			readerCalls: 1,
-		},
-		{
-			name:        "block count read",
-			request:     etherscan.Request{Module: "block", Action: "getblocktxnscount"},
-			readerCalls: 1,
-		},
-		{
-			name:        "contract source read",
-			request:     etherscan.Request{Module: "contract", Action: "getsourcecode"},
-			readerCalls: 1,
-		},
-		{
-			name:        "verification submission",
-			request:     etherscan.Request{Module: "contract", Action: "verifysourcecode"},
-			writerCalls: 1,
-		},
-		{
-			name:        "price observation remains authoritative",
-			request:     etherscan.Request{Module: "stats", Action: "ethprice"},
-			writerCalls: 1,
-		},
-		{
-			name:        "verification status remains authoritative",
-			request:     etherscan.Request{Module: "contract", Action: "checkverifystatus"},
-			writerCalls: 1,
-		},
-		{
-			name:        "proxy verification submission",
-			request:     etherscan.Request{Module: "contract", Action: "verifyproxycontract"},
-			writerCalls: 1,
-		},
-		{
-			name:        "proxy verification status remains authoritative",
-			request:     etherscan.Request{Module: "contract", Action: "checkproxyverification"},
-			writerCalls: 1,
-		},
-		{
-			name:        "future contract action fails closed to writer",
-			request:     etherscan.Request{Module: "contract", Action: "future-action"},
-			writerCalls: 1,
-		},
-		{
-			name:        "future non-contract action also fails closed to writer",
-			request:     etherscan.Request{Module: "future", Action: "mutation"},
-			writerCalls: 1,
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			reader := &routingTestBackend{}
-			writer := &routingTestBackend{}
-			backend := replicaAwareEtherscanBackend{reader: reader, authoritative: writer}
-			if _, err := backend.Execute(context.Background(), test.request); err != nil {
-				t.Fatal(err)
-			}
-			if len(reader.requests) != test.readerCalls || len(writer.requests) != test.writerCalls {
-				t.Fatalf("reader calls=%d writer calls=%d", len(reader.requests), len(writer.requests))
-			}
-		})
 	}
 }

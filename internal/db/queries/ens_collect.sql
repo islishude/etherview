@@ -8,14 +8,14 @@ SELECT * FROM ens_sync_progress WHERE source_id = @source_id;
 SELECT * FROM ens_sync_blocks WHERE source_id = @source_id AND hash = @hash;
 
 -- name: GetENSSyncCoreTip :one
-SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.updated_at
+SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.bundle_revision
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= @chain_id AND ch.genesis_hash= @genesis_hash
 ORDER BY c.number DESC LIMIT 1;
 
 -- name: GetENSSyncCoreBlock :one
-SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.updated_at
+SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.bundle_revision
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= @chain_id AND ch.genesis_hash= @genesis_hash AND c.number= @number
@@ -35,13 +35,13 @@ SELECT code,code_hash,document_digest FROM (
  UNION ALL
  SELECT o.code,o.code_hash,NULL::bytea AS document_digest FROM contract_code_observations o
  JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
- WHERE o.chain_id= @chain_id AND o.address= @address AND o.block_hash= @block_hash AND o.canonical AND o.block_number > 0 AND o.code IS NOT NULL
+ WHERE o.chain_id= @chain_id AND o.address= @address AND o.block_hash= @block_hash AND o.block_number > 0 AND o.code IS NOT NULL
 ) evidence ORDER BY document_digest NULLS LAST LIMIT 1;
 
 -- name: SaveENSSyncScan :exec
-INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_canonical_at)
-VALUES (@source_id,@block_number,@block_hash,@core_canonical_at)
-ON CONFLICT(source_id,block_hash) DO UPDATE SET core_canonical_at=EXCLUDED.core_canonical_at;
+INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_attachment,core_bundle_revision)
+VALUES (@source_id,@block_number,@block_hash,@core_attachment,@core_bundle_revision)
+ON CONFLICT(source_id,block_hash) DO UPDATE SET core_attachment=EXCLUDED.core_attachment,core_bundle_revision=EXCLUDED.core_bundle_revision;
 
 -- name: GetENSSyncScan :one
 SELECT * FROM ens_sync_scans WHERE source_id= @source_id AND block_hash= @block_hash;
@@ -54,8 +54,9 @@ WITH RECURSIVE lineage AS (
  ON parent.source_id=child.source_id AND parent.hash=child.parent_hash AND parent.number=child.number-1
  WHERE child.depth+1 < @row_limit
 )
-SELECT b.number,b.hash,s.core_canonical_at,c.updated_at AS current_attachment,
-       COALESCE(c.block_hash=b.hash,false)::boolean AS current_canonical
+SELECT b.number,b.hash,
+       COALESCE(c.block_hash=b.hash AND c.attachment=s.core_attachment
+           AND c.bundle_revision=s.core_bundle_revision,false)::boolean AS current_canonical
 FROM lineage b JOIN ens_sync_scans s ON b.source_id=s.source_id AND b.hash=s.block_hash
 LEFT JOIN canonical_blocks c ON c.chain_id= @chain_id AND c.number=b.number
 ORDER BY b.depth LIMIT @row_limit;

@@ -73,15 +73,16 @@ func (assembly runtimeAssembly) registerEnrichComponents() error {
 		if err != nil {
 			return err
 		}
-		holderProcessor, err := enrich.NewPostgresHolderProcessor(db, nil)
-		if err != nil {
+		if err := componentRegistry.Register(components.RoleEnrich, "34-holder-releases", func() (components.Service, error) {
+			return &enrich.HolderPublisher{DB: db, ChainID: cfg.Chain.ID, Rules: cfg.Holders, LeaseDuration: cfg.Runtime.LeaseDuration, PollInterval: cfg.Runtime.PollInterval, Logger: assembly.logger}, nil
+		}); err != nil {
 			return err
 		}
 		balanceProcessor, err := enrich.NewPostgresNativeBalanceProcessor(db, cfg.Features.StateDiff)
 		if err != nil {
 			return err
 		}
-		processors := []enrich.Processor{balanceProcessor, proxyProcessor, abiProcessor, tokenProcessor, holderProcessor, statsProcessor}
+		processors := []enrich.Processor{balanceProcessor, proxyProcessor, abiProcessor, tokenProcessor, statsProcessor}
 		if cfg.Features.UserOperations {
 			userRegistry, registryErr := erc4337.NewRegistry(cfg.ERC4337)
 			if registryErr != nil {

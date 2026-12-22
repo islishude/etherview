@@ -23,6 +23,31 @@ projections. Reader startup verifies schema and chain identity; readiness fails
 closed if either configured pool is unavailable. Correctness fences remain
 writer-authoritative.
 
+Each chain gets a persistent dataset UUID at creation. All serving roles
+hold shared PostgreSQL advisory locks on their physical writer sessions
+and pin chain ID, Genesis hash and dataset UUID for reconnects. A reader
+must match the writer on all three. Ordinary restarts keep the same UUID.
+The [offline restore command](../operations/recovery.md#restore-a-backup)
+takes the exclusive lock and compares the expected identity. It requires
+one chain because compilation and bytecode claims can span chains.
+Canonical finality validation, UUID replacement and expiration of copied
+work leases commit together. The copy drops the source's live head and
+readiness until sync observes the head again. Claimants resume through
+normal retry rules.
+Payment and notification records retain their original identities. Operators
+must isolate the source cluster and reconcile external effects separately.
+
+The home snapshot, search, tool verification preflight and Core position
+lists use the writer even when a separate reader is available. A lagging
+replica can still show the same tip and boundary hashes after a repair.
+Block, transaction, address transaction and address withdrawal pages
+therefore read their range revision and rows in one writer snapshot.
+The same routing applies to native developer block queries, transaction
+subresources, address logs and event directories, UserOperations, token
+directories, asset candidates and Holder summaries and pages. Candidate
+selection ends before external balance reconciliation. A release selector
+is checked against current withdrawal state even for historical pages.
+
 Repositories use generated parameters and rows, native pgx
 transactions, bounded cancellation-independent rollback, and exact decimal
 values. Dedicated session locks retain their physical connection until unlock;
@@ -57,8 +82,7 @@ numbers. The partition manager covers `transaction_inclusions`, `receipts`,
 `transaction_effective_execution_identities`, `transaction_state_changes`,
 `eip7702_authorizations`, `transaction_execution_code_resolutions`,
 `erc4337_user_operations`, `erc4337_user_operation_events`,
-`erc4337_user_operation_participants`, `erc20_holder_snapshots`,
-`erc20_holder_balances`, `native_balance_publications`,
+`erc4337_user_operation_participants`, `native_balance_publications`,
 `native_balance_observations`, and `address_activities`. Before a
 core bundle can write facts in a new range, its chain-locked database transaction takes the global
 partition lifecycle lock, rechecks the PostgreSQL catalog, creates every table
@@ -67,6 +91,10 @@ and attaches the new partitions parent-first. That catalog recheck uses READ
 COMMITTED statement snapshots so a process that waited for another process's
 DDL sees the committed relations. The DEFAULT partitions are a recoverable
 upgrade buffer, not steady-state storage.
+
+Holder candidates and summaries are keyed by release. They have independent
+indexes for pending work, the latest valid release and positive members.
+Creating a new block range takes no locks on those tables.
 
 A fully attached range is checked through the catalog without taking fact-table
 locks. When DDL is needed, the manager acquires the full table-lock set with

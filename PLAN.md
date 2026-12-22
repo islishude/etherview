@@ -29,11 +29,16 @@ Validator browsing, MEV accounting and L2-specific batch semantics are not core 
 | P60 | [User Accounts, Billing & Personal Tools](docs/plans/P60-user-auth-billing.md)    | done        | P10, P20, P30, P40, P50      | SIWE sessions, profiles, administration, scoped user API keys, prepaid API credit, x402 top-ups and standalone multi-chain facilitator with automatic payment reconciliation and verification retry (Rustack KMS and dual-Anvil local acceptance complete), private watches, and one-shot browser push                                       |
 | P70 | [Release](docs/plans/P70-release.md)                                              | blocked     | P10, P20, P30, P40, P50, P60 | Security, conformance, performance, E2E, documentation, and v1 release                                                                                                                                                                                                                                                                       |
 | P80 | [Architecture consolidation](docs/plans/P80-architecture.md)                      | done        | P00                          | Consolidate duplicated contracts and verify dependency direction across runtime and browser modules                                                                                                                                                                                                                                          |
+| P81 | [Backend rewrite](docs/plans/P81-backend.md)                                      | in_progress | P00                          | One continuous public chain, independent evidence and publication, native reads and durable user operations                                                                                                                                                                                                                                  |
 
 Allowed plan states are `planned`, `in_progress`, `blocked`, `done`, and
 `superseded`.
 
 ## Current Work
+
+[P81](docs/plans/P81-backend.md) owns the fresh-database backend rewrite.
+Its acceptance is independent of historical delivery evidence. Existing
+external acceptance and release blockers remain open.
 
 [Native Balance Index V2](docs/architecture/native-balances.md) provides
 PostgreSQL-only historical ETH balances at fully covered canonical blocks,

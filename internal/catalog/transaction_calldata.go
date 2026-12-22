@@ -377,7 +377,7 @@ func (catalog *Postgres) decodeTransactionCalldata(
 		return err
 	}
 	var persistedCall *TraceCallDecoding
-	if persisted != nil {
+	if persisted != nil && persisted.source.String != string(abicontract.SourceProxyImplementation) {
 		if len(persisted.targetAddress) != common.AddressLength ||
 			common.BytesToAddress(persisted.targetAddress) != executionAddress ||
 			len(persisted.targetCodeHash) != common.HashLength ||
@@ -390,9 +390,9 @@ func (catalog *Postgres) decodeTransactionCalldata(
 		}
 	}
 
-	registryResult, err := loadTraceRegistryForCodeHash(
+	registryResult, err := loadTraceRegistry(
 		ctx, tx, result.Identity.ChainID, blockNumber, blockHash,
-		executionAddress, executionCodeHash,
+		executionAddress, &executionCodeHash,
 	)
 	if err != nil {
 		return err
@@ -420,6 +420,12 @@ func (catalog *Postgres) decodeTransactionCalldata(
 		}
 	}
 	decoded := registryResult.registry.DecodeCalldata(registryResult.identity, input)
+	if decoded.NeedsDelegate() && registryResult.mutableProxy() {
+		decoded, err = decodeTransactionProxy(ctx, tx, transactionHash, registryResult.identity, input)
+		if err != nil {
+			return err
+		}
+	}
 	if persistedCall != nil && persistedCall.Status == string(abidecode.DecodeDecoded) {
 		if decoded.Status != abidecode.DecodeDecoded && decoded.Status != abidecode.DecodeAmbiguous {
 			return ErrCorruptData
@@ -427,6 +433,31 @@ func (catalog *Postgres) decodeTransactionCalldata(
 	}
 	result.Decoding = transactionCalldataDecoding(decoded)
 	return nil
+}
+
+func decodeTransactionProxy(ctx context.Context, tx pgx.Tx, transactionHash []byte, identity abidecode.Identity, input []byte) (abidecode.DecodeResult, error) {
+	var chain pgtype.Numeric
+	if err := chain.Scan(identity.ChainID); err != nil {
+		return abidecode.DecodeResult{}, err
+	}
+	row, err := dbgen.New(tx).CatalogTransactionProxyRoute(ctx, dbgen.CatalogTransactionProxyRouteParams{
+		ChainID: chain, BlockNumber: dbaccess.NumericFromUint64(identity.BlockNumber),
+		BlockHash: identity.BlockHash[:], TransactionHash: transactionHash,
+		Address: identity.Address[:], CodeHash: identity.CodeHash[:],
+	})
+	var route abidecode.DelegateRoute
+	if errors.Is(err, pgx.ErrNoRows) {
+		return route.Decode(nil, identity, input, nil).Input, nil
+	}
+	if err != nil {
+		return abidecode.DecodeResult{}, err
+	}
+	route.Observe(common.BytesToAddress(row.ImplementationAddress), common.BytesToHash(row.ImplementationCodeHash), true)
+	delegate, err := loadTraceRegistry(ctx, tx, identity.ChainID, identity.BlockNumber, identity.BlockHash[:], route.Address, &route.CodeHash)
+	if err != nil {
+		return abidecode.DecodeResult{}, err
+	}
+	return route.Decode(delegate.registry, identity, input, nil).Input, nil
 }
 
 func loadPersistedTransactionCalldata(

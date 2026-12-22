@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -81,23 +82,39 @@ func validateInput(input gen.WatchInput) (common.Address, []string, error) {
 	return address, kinds, nil
 }
 func validDirection(s string) bool { return s == "in" || s == "out" || s == "both" }
+func enrollmentHeight(value pgtype.Numeric) (*string, error) {
+	n, err := dbaccess.NumericText(value)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if !n.Valid {
+		return nil, nil
+	}
+	return &n.String, nil
+}
+
 func watchModel(row dbgen.AddressWatch) (gen.AddressWatch, error) {
-	n, err := dbaccess.NumericText(row.StartNumber)
-	if err != nil || !n.Valid || len(row.Address) != 20 || len(row.StartHash) != 32 {
-		return gen.AddressWatch{}, ErrUnavailable
+	n, err := enrollmentHeight(row.StartNumber)
+	if err != nil {
+		return gen.AddressWatch{}, err
+	}
+	var hash *string
+	if n != nil {
+		hash = new("0x" + hex.EncodeToString(row.StartHash))
 	}
 	kinds := make([]gen.AddressWatchKinds, len(row.Kinds))
 	for i, k := range row.Kinds {
 		kinds[i] = gen.AddressWatchKinds(k)
 	}
-	return gen.AddressWatch{Id: uuidText(row.ID), Address: common.BytesToAddress(row.Address).Hex(), Label: row.Label, Kinds: kinds, Direction: gen.AddressWatchDirection(row.Direction), Enabled: row.Enabled, StartNumber: n.String, StartHash: "0x" + hex.EncodeToString(row.StartHash)}, nil
+	return gen.AddressWatch{Id: uuidText(row.ID), Address: common.BytesToAddress(row.Address).Hex(), Label: row.Label, Kinds: kinds, Direction: gen.AddressWatchDirection(row.Direction), Enabled: row.Enabled, StartNumber: n, StartHash: hash}, nil
 }
 func (s *Service) List(ctx context.Context, user string) ([]gen.AddressWatch, error) {
 	id, err := uid(user)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbgen.New(s.db).WatchList(ctx, id, s.numeric)
+	q := dbgen.New(s.db)
+	rows, err := q.WatchList(ctx, id, s.numeric)
 	if err != nil {
 		return nil, err
 	}
@@ -135,13 +152,12 @@ func (s *Service) Save(ctx context.Context, user, id string, input gen.WatchInpu
 		if _, e := q.WatchLockOwner(ctx, owner, s.numeric); e != nil {
 			return e
 		}
+		// An unobserved or lagging head leaves a pending enrollment.
 		tip, e := q.WatchTip(ctx, s.numeric)
-		if errors.Is(e, pgx.ErrNoRows) {
-			return ErrUnavailable
-		}
-		if e != nil {
+		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
 			return e
 		}
+		slices.Sort(kinds)
 		if id == "" {
 			count, e := q.WatchCount(ctx, owner)
 			if e != nil {
@@ -150,26 +166,27 @@ func (s *Service) Save(ctx context.Context, user, id string, input gen.WatchInpu
 			if count >= 5 {
 				return ErrLimit
 			}
-			row, e = q.WatchCreate(ctx, dbgen.WatchCreateParams{ID: identifier, UserID: owner, ChainID: s.numeric, Address: address.Bytes(), Label: input.Label, Kinds: kinds, Direction: string(input.Direction), Enabled: input.Enabled, StartNumber: number(tip.BlockNumber), StartHash: tip.BlockHash})
-			return e
-		}
-		// Address identity is immutable; editing preferences cannot retarget history.
-		existing, e := q.WatchList(ctx, owner, s.numeric)
-		if e != nil {
-			return e
-		}
-		found := false
-		for _, w := range existing {
-			if w.ID == identifier {
-				found = common.BytesToAddress(w.Address) == address
-				break
+			row, err = q.WatchCreate(ctx, dbgen.WatchCreateParams{ID: identifier, UserID: owner, ChainID: s.numeric, Address: address.Bytes(), Label: input.Label, Kinds: kinds, Direction: string(input.Direction), Enabled: input.Enabled, StartNumber: tip.Number, StartHash: tip.BlockHash})
+		} else {
+			existing, e := q.WatchList(ctx, owner, s.numeric)
+			if e != nil {
+				return e
 			}
+			i := slices.IndexFunc(existing, func(w dbgen.AddressWatch) bool {
+				return w.ID == identifier && common.BytesToAddress(w.Address) == address
+			})
+			if i < 0 {
+				return ErrNotFound
+			}
+			old := existing[i]
+			// Label edits do not change the set of eligible events.
+			reset := old.Enabled != input.Enabled || old.Direction != string(input.Direction) || !slices.Equal(old.Kinds, kinds)
+			row, err = q.WatchUpdate(ctx, dbgen.WatchUpdateParams{ID: identifier, UserID: owner, Label: input.Label, Kinds: kinds, Direction: string(input.Direction), Enabled: input.Enabled, ResetStart: reset, StartNumber: tip.Number, StartHash: tip.BlockHash})
 		}
-		if !found {
-			return ErrNotFound
+		if err != nil {
+			return err
 		}
-		row, e = q.WatchUpdate(ctx, dbgen.WatchUpdateParams{ID: identifier, UserID: owner, Label: input.Label, Kinds: kinds, Direction: string(input.Direction), Enabled: input.Enabled, StartNumber: number(tip.BlockNumber), StartHash: tip.BlockHash})
-		return e
+		return q.PushEnroll(ctx, owner)
 	})
 	if err != nil {
 		return gen.AddressWatch{}, classify(err)

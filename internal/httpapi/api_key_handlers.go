@@ -52,7 +52,7 @@ func (h *Handler) listCurrentUserAPIKeys(w http.ResponseWriter, r *http.Request)
 			h.handleUserAPIKeyError(w, r, err)
 			return
 		}
-		meta.NextCursor = &cursor
+		meta.NextCursor = h.nextCursor(cursor)
 		page.Items = page.Items[:limit]
 	}
 	items := make([]gen.UserAPIKey, len(page.Items))
@@ -261,7 +261,10 @@ func (h *Handler) decodeUserAPIKeyCursor(
 	r *http.Request,
 	userID string,
 ) (*auth.UserKeyPageAfter, bool) {
-	raw := r.URL.Query().Get("cursor")
+	raw, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
+		return nil, false
+	}
 	if raw == "" {
 		return nil, true
 	}

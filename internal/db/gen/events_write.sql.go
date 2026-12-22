@@ -11,83 +11,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const eventsWriteRecordStatusStatement1 = `-- name: EventsWriteRecordStatusStatement1 :exec
-SELECT pg_advisory_xact_lock(hashtext('etherview:sync-status:' || $1))
+const eventsWriteStatusEvent = `-- name: EventsWriteStatusEvent :one
+INSERT INTO runtime_events (chain_id, event_type, payload)
+		VALUES ($1::numeric, 'status', $2::jsonb)
+		RETURNING id, created_at
 `
 
-func (q *Queries) EventsWriteRecordStatusStatement1(ctx context.Context, chainID *string) error {
-	_, err := q.db.Exec(ctx, eventsWriteRecordStatusStatement1, chainID)
+type EventsWriteStatusEventRow struct {
+	ID        int64              `db:"id" json:"id"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+func (q *Queries) EventsWriteStatusEvent(ctx context.Context, chainID pgtype.Numeric, payload []byte) (EventsWriteStatusEventRow, error) {
+	row := q.db.QueryRow(ctx, eventsWriteStatusEvent, chainID, payload)
+	var i EventsWriteStatusEventRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
+}
+
+const eventsWriteStatusPrune = `-- name: EventsWriteStatusPrune :exec
+DELETE FROM runtime_events
+		WHERE chain_id = $1::numeric
+		  AND id < COALESCE((
+			SELECT id
+			FROM runtime_events
+			WHERE chain_id = $1::numeric
+			ORDER BY id DESC
+			OFFSET $2 LIMIT 1
+			  ), 0)
+`
+
+func (q *Queries) EventsWriteStatusPrune(ctx context.Context, chainID pgtype.Numeric, offset int32) error {
+	_, err := q.db.Exec(ctx, eventsWriteStatusPrune, chainID, offset)
 	return err
 }
 
-const eventsWriteRecordStatusStatement2 = `-- name: EventsWriteRecordStatusStatement2 :one
-INSERT INTO sync_runtime_status_writer_leases (
-			chain_id, reporter_id,
-			observed_latest_number, observed_latest_known, safety_halt,
-			expires_at, updated_at
-		) VALUES (
-			$1::numeric, $2,
-			$3::numeric, $4, $5,
-			CASE
-				WHEN $6::text <> '' AND NOT $5 THEN clock_timestamp()
-				ELSE clock_timestamp() + ($7::bigint * interval '1 millisecond')
-			END,
-			clock_timestamp()
-		)
-		ON CONFLICT (chain_id) DO UPDATE SET
-			reporter_id = EXCLUDED.reporter_id,
-			observed_latest_number = EXCLUDED.observed_latest_number,
-			observed_latest_known = EXCLUDED.observed_latest_known,
-			safety_halt = EXCLUDED.safety_halt,
-			expires_at = EXCLUDED.expires_at,
-			updated_at = clock_timestamp()
-		WHERE (
-				sync_runtime_status_writer_leases.reporter_id = EXCLUDED.reporter_id
-				AND (
-					NOT sync_runtime_status_writer_leases.safety_halt
-					OR $5
-				)
-		   )
-		   OR sync_runtime_status_writer_leases.expires_at <= clock_timestamp()
-		   OR ($5 AND NOT sync_runtime_status_writer_leases.safety_halt)
-		   OR (
-				NOT sync_runtime_status_writer_leases.safety_halt
-				AND $6::text = ''
-				AND $4
-				AND (
-					NOT sync_runtime_status_writer_leases.observed_latest_known
-					OR sync_runtime_status_writer_leases.observed_latest_number < $3::numeric
-				)
-		   )
-		RETURNING reporter_id
-`
-
-type EventsWriteRecordStatusStatement2Params struct {
-	ChainID              pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	ReporterID           string         `db:"reporter_id" json:"reporter_id"`
-	ObservedLatestNumber pgtype.Numeric `db:"observed_latest_number" json:"observed_latest_number"`
-	ObservedLatestKnown  bool           `db:"observed_latest_known" json:"observed_latest_known"`
-	SafetyHalt           bool           `db:"safety_halt" json:"safety_halt"`
-	LastError            string         `db:"last_error" json:"last_error"`
-	LeaseMilliseconds    int64          `db:"lease_milliseconds" json:"lease_milliseconds"`
-}
-
-func (q *Queries) EventsWriteRecordStatusStatement2(ctx context.Context, arg EventsWriteRecordStatusStatement2Params) (string, error) {
-	row := q.db.QueryRow(ctx, eventsWriteRecordStatusStatement2,
-		arg.ChainID,
-		arg.ReporterID,
-		arg.ObservedLatestNumber,
-		arg.ObservedLatestKnown,
-		arg.SafetyHalt,
-		arg.LastError,
-		arg.LeaseMilliseconds,
-	)
-	var reporter_id string
-	err := row.Scan(&reporter_id)
-	return reporter_id, err
-}
-
-const eventsWriteRecordStatusStatement3 = `-- name: EventsWriteRecordStatusStatement3 :exec
+const eventsWriteStatusSnapshot = `-- name: EventsWriteStatusSnapshot :exec
 INSERT INTO sync_runtime_status (
 			chain_id, latest_number, indexed_number, highest_covered_number,
 			backfill_complete, ready,
@@ -104,7 +63,7 @@ INSERT INTO sync_runtime_status (
 			updated_at = clock_timestamp()
 `
 
-type EventsWriteRecordStatusStatement3Params struct {
+type EventsWriteStatusSnapshotParams struct {
 	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
 	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
@@ -115,8 +74,8 @@ type EventsWriteRecordStatusStatement3Params struct {
 	LastErrorCode        string             `db:"last_error_code" json:"last_error_code"`
 }
 
-func (q *Queries) EventsWriteRecordStatusStatement3(ctx context.Context, arg EventsWriteRecordStatusStatement3Params) error {
-	_, err := q.db.Exec(ctx, eventsWriteRecordStatusStatement3,
+func (q *Queries) EventsWriteStatusSnapshot(ctx context.Context, arg EventsWriteStatusSnapshotParams) error {
+	_, err := q.db.Exec(ctx, eventsWriteStatusSnapshot,
 		arg.ChainID,
 		arg.LatestNumber,
 		arg.IndexedNumber,
@@ -126,40 +85,5 @@ func (q *Queries) EventsWriteRecordStatusStatement3(ctx context.Context, arg Eve
 		arg.LastPollAt,
 		arg.LastErrorCode,
 	)
-	return err
-}
-
-const eventsWriteRecordStatusStatement4 = `-- name: EventsWriteRecordStatusStatement4 :one
-INSERT INTO runtime_events (chain_id, event_type, payload)
-		VALUES ($1::numeric, 'status', $2::jsonb)
-		RETURNING id, created_at
-`
-
-type EventsWriteRecordStatusStatement4Row struct {
-	ID        int64              `db:"id" json:"id"`
-	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
-}
-
-func (q *Queries) EventsWriteRecordStatusStatement4(ctx context.Context, chainID pgtype.Numeric, payload []byte) (EventsWriteRecordStatusStatement4Row, error) {
-	row := q.db.QueryRow(ctx, eventsWriteRecordStatusStatement4, chainID, payload)
-	var i EventsWriteRecordStatusStatement4Row
-	err := row.Scan(&i.ID, &i.CreatedAt)
-	return i, err
-}
-
-const eventsWriteRecordStatusStatement5 = `-- name: EventsWriteRecordStatusStatement5 :exec
-DELETE FROM runtime_events
-		WHERE chain_id = $1::numeric
-		  AND id < COALESCE((
-			SELECT id
-			FROM runtime_events
-			WHERE chain_id = $1::numeric
-			ORDER BY id DESC
-			OFFSET $2 LIMIT 1
-			  ), 0)
-`
-
-func (q *Queries) EventsWriteRecordStatusStatement5(ctx context.Context, chainID pgtype.Numeric, offset int32) error {
-	_, err := q.db.Exec(ctx, eventsWriteRecordStatusStatement5, chainID, offset)
 	return err
 }

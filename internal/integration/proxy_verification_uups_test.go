@@ -5,7 +5,7 @@ package integration_test
 import (
 	"context"
 	"encoding/hex"
-	"net/url"
+	"net/http"
 	"testing"
 	"time"
 
@@ -14,7 +14,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/enrich"
-	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/store"
 )
 
@@ -161,19 +160,9 @@ func TestCompatibleSharedUUPSProbePromotesQuietERC1967Bindings(t *testing.T) {
 		1, implementation.Bytes(), implementationCodeHash.Bytes(), uupsArtifactJob,
 	)
 
-	repository, backend := newProxyVerificationBackend(t, db)
+	repository, client := newProxyVerificationClient(t, db)
 	for _, proxy := range proxies {
-		result, executeErr := backend.Execute(ctx, etherscan.Request{
-			Module: "contract", Action: "verifyproxycontract",
-			Values: url.Values{
-				"address":                {proxy.Hex()},
-				"expectedimplementation": {implementation.Hex()},
-			},
-		})
-		if executeErr != nil {
-			t.Fatalf("submit dynamically promoted UUPS proxy %s: %v", proxy, executeErr)
-		}
-		guid, _ := result.(string)
+		guid := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 		completeProxyVerification(t, ctx, repository, guid)
 		assertRowCount(t, ctx, db, `
 			SELECT count(*)
@@ -207,7 +196,7 @@ func insertProxyVerificationCode(
 	t.Helper()
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, $2::numeric, $3, $4, $5, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, $2::numeric, $3, $4, $5)`,
 		address.Bytes(), block.Number, block.Hash.Bytes(), codeHash.Bytes(), code)
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
+	"github.com/islishude/etherview/internal/catalog"
 )
 
 // HistoricalBalanceRequest selects a canonical hash when supplied, otherwise
@@ -17,4 +18,14 @@ type HistoricalBalanceRequest struct {
 
 type HistoricalBalanceReader interface {
 	HistoricalBalance(context.Context, HistoricalBalanceRequest) (gen.HistoricalBalance, error)
+}
+
+// MaxBalanceAddresses bounds the current balance operation in both protocols.
+const MaxBalanceAddresses = 20
+
+type CurrentStateReader interface {
+	catalog.AccountClassifier
+	catalog.TokenSupplyReader
+	CurrentBalances(context.Context, []common.Address) (gen.CurrentBalances, error)
+	TokenAmount(context.Context, common.Address, *common.Address) (gen.TokenAmount, error)
 }

@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -76,7 +77,7 @@ func (source *PostgresImageSource) SelectNFTImage(ctx context.Context, address c
 		return NFTImageSelection{}, err
 	}
 	queries := dbgen.New(source.db)
-	row, err := queries.MetadataSelectCanonicalNFTImage(ctx, source.chainID, address.Bytes(), token)
+	row, err := queries.MetadataSelectCanonicalNFTMetadata(ctx, source.chainID, address.Bytes(), token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		exists, queryErr := queries.MetadataAnyNFTMetadata(ctx, source.chainID, address.Bytes(), token)
 		if queryErr != nil {
@@ -104,21 +105,28 @@ func (source *PostgresImageSource) SelectNFTImage(ctx context.Context, address c
 	case StateError:
 		return NFTImageSelection{}, ErrMediaSourceError
 	case StateAvailable:
-		uri := strings.TrimSpace(row.Image)
-		if !row.ImagePresent || uri == "" {
+		// The display reader may retain older content while an update is pending.
+		// Only an available latest signal authorizes a media fetch.
+		var document map[string]json.RawMessage
+		var image string
+		if json.Unmarshal(row.Document, &document) != nil || json.Unmarshal(document["image"], &image) != nil {
+			return NFTImageSelection{}, ErrMediaImageNotFound
+		}
+		uri := strings.TrimSpace(image)
+		if uri == "" {
 			return NFTImageSelection{}, ErrMediaImageNotFound
 		}
 		if len(uri) > MaxSourceURIBytes || strings.IndexFunc(uri, unicode.IsControl) >= 0 {
 			return NFTImageSelection{}, ErrMediaSourceUnsafe
 		}
-		height, err := decimal.ParseUint64(row.MetadataObservedBlockNumber)
+		height, err := decimal.ParseUint64(row.LatestSignalBlockNumber)
 		if err != nil {
 			return NFTImageSelection{}, errors.New("select canonical NFT media: invalid block number")
 		}
-		if len(row.ObservedBlockHash) != common.HashLength {
+		if len(row.BlockHash) != common.HashLength {
 			return NFTImageSelection{}, errors.New("select canonical NFT media: invalid block hash")
 		}
-		hash := common.BytesToHash(row.ObservedBlockHash)
+		hash := common.BytesToHash(row.BlockHash)
 		return NFTImageSelection{URI: uri, BlockNumber: height, BlockHash: hash}, nil
 	default:
 		return NFTImageSelection{}, fmt.Errorf("select canonical NFT media: unsupported metadata state")
@@ -131,23 +139,17 @@ func (source *PostgresImageSource) NFTImageCurrent(
 	tokenID string,
 	selection NFTImageSelection,
 ) (bool, error) {
-	if err := validateDecimal(tokenID, "media token ID"); err != nil {
-		return false, err
-	}
 	if strings.TrimSpace(selection.URI) == "" || len(selection.URI) > MaxSourceURIBytes {
 		return false, errors.New("validate NFT media: invalid selection")
 	}
-	var token pgtype.Numeric
-	if err := token.Scan(tokenID); err != nil {
-		return false, err
-	}
-	current, err := dbgen.New(source.db).MetadataCurrentNFTImage(ctx, dbgen.MetadataCurrentNFTImageParams{
-		ChainID: source.chainID, TokenAddress: address.Bytes(), TokenID: token,
-		ObservedBlockNumber: dbaccess.NumericFromUint64(selection.BlockNumber), ObservedBlockHash: selection.BlockHash.Bytes(),
-		Document: []byte(selection.URI),
-	})
-	if err != nil {
+	current, err := source.SelectNFTImage(ctx, address, tokenID)
+	switch err {
+	case nil:
+		return current == selection, nil
+	case ErrMediaSourceNotFound, ErrMediaImageNotFound, ErrMediaSourcePending, ErrMediaSourceUnavailable,
+		ErrMediaSourceUnsafe, ErrMediaSourceError, ErrMediaSourceNoncanonical:
+		return false, nil
+	default:
 		return false, fmt.Errorf("validate canonical NFT media selection: %w", err)
 	}
-	return current, nil
 }

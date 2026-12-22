@@ -119,7 +119,7 @@ func (h *harness) waitBalanceSource(ctx context.Context, block *types.Header, ad
 			FROM effective_native_balances p
 			JOIN native_balance_observations o ON o.chain_id=p.chain_id AND o.block_hash=p.block_hash
 			    AND o.block_number=p.block_number AND o.indexed_generation=p.job_generation
-			WHERE p.chain_id=48815 AND p.block_hash=$1 AND o.address=$2 AND o.canonical`,
+			WHERE p.chain_id=48815 AND p.block_hash=$1 AND o.address=$2`,
 			block.Hash().Bytes(), address.Bytes()).Scan(&generation, &actual, &balance)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, "awaiting effective generation", nil

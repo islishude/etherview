@@ -13,7 +13,7 @@ export function useAccountAction() {
   const client = useQueryClient();
   const running = useRef(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ code: string; details?: unknown }>();
   const [success, setSuccess] = useState("");
   async function run(
     action: (csrf: string, signal: AbortSignal) => Promise<unknown>,
@@ -24,7 +24,7 @@ export function useAccountAction() {
     if (!csrf || running.current || signal.aborted) return false;
     running.current = true;
     setPending(true);
-    setError("");
+    setFailure(undefined);
     setSuccess("");
     try {
       await action(csrf, signal);
@@ -35,14 +35,19 @@ export function useAccountAction() {
       if (!signal.aborted) setSuccess(message);
       return !signal.aborted;
     } catch (err) {
-      if (!signal.aborted) setError(err instanceof ApiError ? err.code : "activity_unavailable");
+      if (!signal.aborted)
+        setFailure(
+          err instanceof ApiError
+            ? { code: err.code, details: err.details }
+            : { code: "activity_unavailable" },
+        );
       return false;
     } finally {
       running.current = false;
       if (!signal.aborted) setPending(false);
     }
   }
-  return { run, pending, error, success };
+  return { run, pending, error: failure?.code ?? "", details: failure?.details, success };
 }
 export function AccountActionError({ code, inline = false }: { code: string; inline?: boolean }) {
   const { t } = useTranslation();

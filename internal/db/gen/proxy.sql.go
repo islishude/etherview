@@ -30,7 +30,6 @@ WITH canonical_tip AS (
       ON observation.chain_id = $2::numeric
      AND observation.block_number <= tip.number
      AND observation.stage_version = 2
-     AND observation.canonical = TRUE
     JOIN canonical_blocks AS canonical
       ON canonical.chain_id = observation.chain_id
      AND canonical.number = observation.block_number
@@ -81,7 +80,6 @@ WITH canonical_tip AS (
          AND canonical.block_hash = code.block_hash
         WHERE code.chain_id = $2::numeric
           AND code.address = current.proxy_address
-          AND code.canonical = TRUE
           AND code.block_number <= current.snapshot_number
         ORDER BY code.block_number DESC, code.observed_at DESC
         LIMIT 1
@@ -106,7 +104,6 @@ WITH canonical_tip AS (
             AND evidence.address = current.proxy_address
             AND evidence.candidate_kind = 'proxy'
             AND evidence.stage_version = 2
-            AND evidence.canonical = TRUE
             AND evidence.block_number <= current.snapshot_number
             AND (
                 evidence.block_number > current.block_number OR (
@@ -133,6 +130,7 @@ func (q *Queries) CountCurrentBeaconProxies(ctx context.Context, beaconAddress [
 const getCWIAImplementationAnalyses = `-- name: GetCWIAImplementationAnalyses :many
 SELECT (verified.address = $1::bytea
         AND verified.valid_from_block <= $2::numeric
+        AND verification_deployment_at(verified.verification_job_id, $2::numeric)
         AND (verified.valid_to_block IS NULL OR
              verified.valid_to_block >= $2::numeric))::boolean AS exact,
        verified.compilation_artifacts->'soladyLegacyCWIAImmutableArgs' AS analysis
@@ -253,7 +251,6 @@ WITH canonical_tip AS (
           WHERE observation.chain_id = binding.chain_id
             AND observation.proxy_address = binding.proxy_address
             AND observation.stage_version = 2
-            AND observation.canonical = TRUE
             AND observation.block_number <= binding.snapshot_number
             AND EXISTS (
                 SELECT 1
@@ -296,7 +293,6 @@ WITH canonical_tip AS (
             AND evidence.address = binding.proxy_address
             AND evidence.candidate_kind = 'proxy'
             AND evidence.stage_version = 2
-            AND evidence.canonical = TRUE
             AND evidence.block_number <= binding.snapshot_number
             AND NOT (
                 evidence.reason = 'immutable_args_creation_unverified'
@@ -362,7 +358,6 @@ WITH canonical_tip AS (
                AND published.job_generation = generation.job_generation
                AND published.state = 'complete'
               WHERE generation.id = binding.beacon_generation_id
-                AND observation.canonical = TRUE
                 AND observation.beacon_address = binding.beacon_address
                 AND observation.beacon_code_hash = binding.beacon_code_hash
                 AND observation.implementation_address = binding.implementation_address
@@ -377,7 +372,6 @@ WITH canonical_tip AS (
                     WHERE newer.chain_id = observation.chain_id
                       AND newer.beacon_address = observation.beacon_address
                       AND newer.stage_version = 2
-                      AND newer.canonical = TRUE
                       AND newer.block_number > observation.block_number
                       AND newer.block_number <= binding.snapshot_number
                       AND (
@@ -425,7 +419,6 @@ WITH canonical_tip AS (
                       AND evidence.code_hash = observation.beacon_code_hash
                       AND evidence.candidate_kind = 'beacon'
                       AND evidence.stage_version = observation.stage_version
-                      AND evidence.canonical = TRUE
                       AND evidence.block_number <= binding.snapshot_number
                       AND (
                           evidence.block_number > observation.block_number OR (
@@ -461,7 +454,6 @@ WITH canonical_tip AS (
                AND published.job_generation = generation.job_generation
                AND published.state = 'complete'
               WHERE generation.id = binding.uups_generation_id
-                AND observation.canonical = TRUE
                 AND observation.probe_state = 'compatible'
                 AND observation.implementation_address = binding.implementation_address
                 AND observation.implementation_code_hash = binding.implementation_code_hash
@@ -490,7 +482,6 @@ WITH canonical_tip AS (
                       AND conflict.implementation_address = observation.implementation_address
                       AND conflict.implementation_code_hash = observation.implementation_code_hash
                       AND conflict.stage_version = 2
-                      AND conflict.canonical = TRUE
                       AND conflict.block_number <= binding.snapshot_number
                       AND (
                           conflict.block_number > observation.block_number OR (
@@ -528,7 +519,6 @@ WITH canonical_tip AS (
               WHERE observation.chain_id = binding.chain_id
                 AND observation.address = identity.address
                 AND observation.code_hash = identity.code_hash
-                AND observation.canonical = TRUE
                 AND observation.block_number <= binding.snapshot_number
                 AND NOT EXISTS (
                     SELECT 1
@@ -539,7 +529,6 @@ WITH canonical_tip AS (
                      AND newer_canonical.block_hash = newer.block_hash
                     WHERE newer.chain_id = observation.chain_id
                       AND newer.address = observation.address
-                      AND newer.canonical = TRUE
                       AND newer.block_number <= binding.snapshot_number
                       AND newer.block_number > observation.block_number
                 )
@@ -556,7 +545,6 @@ WITH canonical_tip AS (
             ON change.chain_id = binding.chain_id
            AND change.address = identity.address
            AND change.field_kind = 'code'
-           AND change.canonical = TRUE
           JOIN canonical_blocks AS canonical
             ON canonical.chain_id = change.chain_id
            AND canonical.number = change.block_number
@@ -583,6 +571,7 @@ WITH canonical_tip AS (
                 AND verified.address = identity.address
                 AND verified.code_hash = identity.code_hash
                 AND verified.valid_from_block <= binding.snapshot_number
+                AND verification_deployment_at(verified.verification_job_id, binding.snapshot_number)
                 AND (verified.valid_to_block IS NULL OR
                      verified.valid_to_block >= binding.snapshot_number)
           )
@@ -705,7 +694,6 @@ WITH tip AS (
       AND event.diamond_address = $4::bytea
       AND event.block_number <= $2::numeric
       AND event.stage_version = 2
-      AND event.canonical
     ORDER BY event.block_number, event.transaction_index, event.log_index
     LIMIT 1
 ), created AS (
@@ -720,7 +708,7 @@ WITH tip AS (
           AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
         UNION ALL
         SELECT 1
-        FROM normalized_traces AS trace
+        FROM canonical_normalized_traces AS trace
         JOIN published_block_stage_results AS published
           ON published.chain_id = trace.chain_id
          AND published.block_number = trace.block_number
@@ -734,7 +722,6 @@ WITH tip AS (
           AND trace.created_address = $4::bytea
           AND trace.call_type IN ('CREATE', 'CREATE2')
           AND NOT trace.reverted
-          AND trace.canonical
     ) AS at_first_cut
     FROM first_cut
 )
@@ -782,12 +769,12 @@ WITH canonical_tip AS (
     WHERE chain_id = $1::numeric
       AND block_hash = $2::bytea
 ), latest_raw AS (
-    SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.canonical, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state, witness.id AS observation_generation_id,
+    SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state, witness.id AS observation_generation_id,
            witness.durable_job_id, witness.job_generation,
            tip.number AS context_number
     FROM canonical_tip AS tip
     JOIN LATERAL (
-        SELECT candidate.chain_id, candidate.proxy_address, candidate.block_number, candidate.block_hash, candidate.proxy_code_hash, candidate.proxy_kind, candidate.implementation_address, candidate.beacon_address, candidate.implementation_code_hash, candidate.confidence, candidate.canonical, candidate.details, candidate.stage_version, candidate.proxy_pattern, candidate.standard_version, candidate.admin_address, candidate.admin_code_hash, candidate.beacon_code_hash, candidate.immutable_args, candidate.evidence_state
+        SELECT candidate.chain_id, candidate.proxy_address, candidate.block_number, candidate.block_hash, candidate.proxy_code_hash, candidate.proxy_kind, candidate.implementation_address, candidate.beacon_address, candidate.implementation_code_hash, candidate.confidence, candidate.details, candidate.stage_version, candidate.proxy_pattern, candidate.standard_version, candidate.admin_address, candidate.admin_code_hash, candidate.beacon_code_hash, candidate.immutable_args, candidate.evidence_state
         FROM proxy_observations AS candidate
         JOIN canonical_blocks AS canonical
           ON canonical.chain_id = candidate.chain_id
@@ -796,7 +783,6 @@ WITH canonical_tip AS (
         WHERE candidate.chain_id = $1::numeric
           AND candidate.proxy_address = $3::bytea
           AND candidate.stage_version = 2
-          AND candidate.canonical = TRUE
           AND candidate.block_number <= tip.number
           AND EXISTS (
               SELECT 1
@@ -837,7 +823,7 @@ WITH canonical_tip AS (
         LIMIT 1
     ) AS witness ON TRUE
 ), unshadowed AS (
-    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.canonical, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.observation_generation_id, raw.durable_job_id, raw.job_generation, raw.context_number
+    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.observation_generation_id, raw.durable_job_id, raw.job_generation, raw.context_number
     FROM latest_raw AS raw
     WHERE EXISTS (
         SELECT 1
@@ -849,7 +835,6 @@ WITH canonical_tip AS (
         WHERE code.chain_id = raw.chain_id
           AND code.address = raw.proxy_address
           AND code.code_hash = raw.proxy_code_hash
-          AND code.canonical = TRUE
           AND code.block_number <= raw.context_number
           AND NOT EXISTS (
               SELECT 1
@@ -860,7 +845,6 @@ WITH canonical_tip AS (
                AND newer_canonical.block_hash = newer.block_hash
               WHERE newer.chain_id = code.chain_id
                 AND newer.address = code.address
-                AND newer.canonical = TRUE
                 AND newer.block_number <= raw.context_number
                 AND newer.block_number > code.block_number
           )
@@ -884,7 +868,6 @@ WITH canonical_tip AS (
           AND evidence.address = raw.proxy_address
           AND evidence.candidate_kind = 'proxy'
           AND evidence.stage_version = 2
-          AND evidence.canonical = TRUE
           AND evidence.block_number <= raw.context_number
           AND NOT (
               evidence.reason = 'immutable_args_creation_unverified'
@@ -904,7 +887,7 @@ WITH canonical_tip AS (
           )
     )
 ), effective AS (
-    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.canonical, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.observation_generation_id, raw.durable_job_id, raw.job_generation, raw.context_number,
+    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.observation_generation_id, raw.durable_job_id, raw.job_generation, raw.context_number,
            CASE WHEN raw.proxy_kind = 'beacon'
                 THEN beacon.implementation_address
                 ELSE raw.implementation_address END AS current_implementation_address,
@@ -951,7 +934,6 @@ WITH canonical_tip AS (
           AND observation.chain_id = raw.chain_id
           AND observation.beacon_address = raw.beacon_address
           AND observation.stage_version = 2
-          AND observation.canonical = TRUE
           AND observation.block_number <= raw.context_number
           AND NOT EXISTS (
               SELECT 1
@@ -973,7 +955,6 @@ WITH canonical_tip AS (
                 AND evidence.code_hash = observation.beacon_code_hash
                 AND evidence.candidate_kind = 'beacon'
                 AND evidence.stage_version = observation.stage_version
-                AND evidence.canonical = TRUE
                 AND evidence.block_number <= raw.context_number
                 AND (
                     evidence.block_number > observation.block_number OR (
@@ -1010,6 +991,7 @@ SELECT effective.block_number::text AS observation_block_number,
              AND verified.address = effective.proxy_address
              AND verified.code_hash = effective.proxy_code_hash
              AND verified.valid_from_block <= effective.context_number
+             AND verification_deployment_at(verified.verification_job_id, effective.context_number)
              AND (verified.valid_to_block IS NULL OR
                   verified.valid_to_block >= effective.context_number)
        ) AS proxy_verified,
@@ -1019,6 +1001,7 @@ SELECT effective.block_number::text AS observation_block_number,
              AND verified.address = effective.current_implementation_address
              AND verified.code_hash = effective.current_implementation_code_hash
              AND verified.valid_from_block <= effective.context_number
+             AND verification_deployment_at(verified.verification_job_id, effective.context_number)
              AND (verified.valid_to_block IS NULL OR
                   verified.valid_to_block >= effective.context_number)
        ) AS implementation_verified,
@@ -1033,6 +1016,7 @@ SELECT effective.block_number::text AS observation_block_number,
              AND verified.address = effective.admin_address
              AND verified.code_hash = effective.admin_code_hash
              AND verified.valid_from_block <= effective.context_number
+             AND verification_deployment_at(verified.verification_job_id, effective.context_number)
              AND (verified.valid_to_block IS NULL OR
                   verified.valid_to_block >= effective.context_number)
        ) AS admin_verified,
@@ -1042,6 +1026,7 @@ SELECT effective.block_number::text AS observation_block_number,
              AND verified.address = effective.beacon_address
              AND verified.code_hash = effective.beacon_code_hash
              AND verified.valid_from_block <= effective.context_number
+             AND verification_deployment_at(verified.verification_job_id, effective.context_number)
              AND (verified.valid_to_block IS NULL OR
                   verified.valid_to_block >= effective.context_number)
        ) AS beacon_verified
@@ -1129,7 +1114,6 @@ WHERE evidence.chain_id = $1::numeric
   AND evidence.address = $3::bytea
   AND evidence.candidate_kind = 'proxy_resolution'
   AND evidence.stage_version = 2
-  AND evidence.canonical = TRUE
 ORDER BY evidence.block_number DESC, evidence.block_hash DESC,
          evidence.id DESC
 LIMIT 1
@@ -1168,7 +1152,6 @@ WHERE evidence.chain_id = $1::numeric
   AND evidence.address = $3::bytea
   AND evidence.candidate_kind = 'proxy'
   AND evidence.stage_version = 2
-  AND evidence.canonical = TRUE
 ORDER BY evidence.block_number DESC, evidence.block_hash DESC,
          evidence.id DESC
 LIMIT 1
@@ -1293,7 +1276,6 @@ WITH canonical_tip AS (
     WHERE observation.chain_id = $2::numeric
       AND observation.proxy_address = $5::bytea
       AND observation.stage_version = 2
-      AND observation.canonical = TRUE
       AND observation.block_number <= $3::numeric
       AND EXISTS (
           SELECT 1
@@ -1391,7 +1373,6 @@ WHERE event.chain_id = $1::numeric
   AND event.diamond_address = $2::bytea
   AND event.block_number <= $3::numeric
   AND event.stage_version = 2
-  AND event.canonical
   AND (
       NOT $4::boolean OR
       event.block_number < $5::numeric OR
@@ -1480,7 +1461,7 @@ WITH published_proxy_observations AS (
            )::bytea AS implementation_code_hash,
            CASE WHEN resolution.id IS NULL THEN observation.confidence
                 ELSE 'verified'::text END AS confidence,
-           observation.canonical, observation.details,
+           observation.details,
            observation.stage_version,
            COALESCE(resolution.proxy_pattern, observation.proxy_pattern)::text
                AS proxy_pattern,
@@ -1535,14 +1516,13 @@ WITH published_proxy_observations AS (
     WHERE observation.chain_id = $1::numeric
       AND observation.proxy_address = $3::bytea
       AND observation.stage_version = 2
-      AND observation.canonical = TRUE
       AND observation.block_number <= $2::numeric
 ), relevant_beacons AS (
     SELECT DISTINCT beacon_address
     FROM published_proxy_observations
     WHERE beacon_address IS NOT NULL
 ), published_negative_evidence AS (
-    SELECT evidence.id, evidence.chain_id, evidence.address, evidence.block_number, evidence.block_hash, evidence.stage_version, evidence.code_hash, evidence.candidate_kind, evidence.detection_state, evidence.reason, evidence.canonical, evidence.durable_job_id, evidence.job_generation, evidence.details, evidence.observed_at
+    SELECT evidence.id, evidence.chain_id, evidence.address, evidence.block_number, evidence.block_hash, evidence.stage_version, evidence.code_hash, evidence.candidate_kind, evidence.detection_state, evidence.reason, evidence.durable_job_id, evidence.job_generation, evidence.details, evidence.observed_at
     FROM proxy_detection_evidence AS evidence
     JOIN canonical_blocks AS canonical
       ON canonical.chain_id = evidence.chain_id
@@ -1558,7 +1538,6 @@ WITH published_proxy_observations AS (
      AND published.state = 'complete'
     WHERE evidence.chain_id = $1::numeric
       AND evidence.stage_version = 2
-      AND evidence.canonical = TRUE
       AND evidence.block_number <= $2::numeric
       AND NOT (
           evidence.reason = 'immutable_args_creation_unverified'
@@ -1581,7 +1560,7 @@ WITH published_proxy_observations AS (
            evidence.address IN (SELECT beacon_address FROM relevant_beacons))
       )
 ), published_beacon_observations AS (
-    SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.canonical, observation.details, observation.observed_at,
+    SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.details, observation.observed_at,
            generation.durable_job_id AS witness_durable_job_id,
            generation.job_generation AS witness_job_generation
     FROM beacon_implementation_observations AS observation
@@ -1611,10 +1590,9 @@ WITH published_proxy_observations AS (
     ) AS generation ON TRUE
     WHERE observation.chain_id = $1::numeric
       AND observation.stage_version = 2
-      AND observation.canonical = TRUE
       AND observation.block_number <= $2::numeric
 ), published_upgrade_events AS (
-    SELECT event.chain_id, event.block_number, event.block_hash, event.log_index, event.transaction_hash, event.emitter_address, event.event_kind, event.target_address, event.stage_version, event.canonical
+    SELECT event.chain_id, event.block_number, event.block_hash, event.log_index, event.transaction_hash, event.emitter_address, event.event_kind, event.target_address, event.stage_version
     FROM proxy_upgrade_events AS event
     JOIN canonical_blocks AS canonical
       ON canonical.chain_id = event.chain_id
@@ -1622,7 +1600,6 @@ WITH published_proxy_observations AS (
      AND canonical.block_hash = event.block_hash
     WHERE event.chain_id = $1::numeric
       AND event.stage_version = 2
-      AND event.canonical = TRUE
       AND event.block_number <= $2::numeric
       AND (
           event.emitter_address = $3::bytea OR
@@ -1673,7 +1650,6 @@ WITH published_proxy_observations AS (
                  AND code_canonical.block_hash = code.block_hash
                 WHERE code.chain_id = immutable_proxy.chain_id
                   AND code.address = immutable_proxy.proxy_address
-                  AND code.canonical = TRUE
                   AND code.block_number <= event.block_number
                 ORDER BY code.block_number DESC, code.observed_at DESC,
                          code.code_hash DESC
@@ -1743,7 +1719,6 @@ WITH published_proxy_observations AS (
                AND code_canonical.block_hash = code.block_hash
               WHERE code.chain_id = observation.chain_id
                 AND code.address = observation.proxy_address
-                AND code.canonical = TRUE
                 AND code.block_number <= event.block_number
               ORDER BY code.block_number DESC, code.observed_at DESC,
                        code.code_hash DESC
@@ -1808,7 +1783,7 @@ WITH published_proxy_observations AS (
       AND (
           EXISTS (
               SELECT 1
-              FROM transaction_state_changes AS change
+              FROM canonical_transaction_state_changes AS change
               WHERE change.chain_id = event.chain_id
                 AND change.block_number = event.block_number
                 AND change.block_hash = event.block_hash
@@ -1821,7 +1796,6 @@ WITH published_proxy_observations AS (
                     ELSE decode(
                         'a3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50', 'hex')
                     END
-                AND change.canonical = TRUE
                 AND lower(regexp_replace(COALESCE(change.after_value, ''),
                                          '^0x0*', '')) =
                     lower(regexp_replace('0x' || encode(event.target_address, 'hex'),
@@ -1865,7 +1839,6 @@ WITH published_proxy_observations AS (
                    AND code_canonical.block_hash = code.block_hash
                   WHERE code.chain_id = $1::numeric
                     AND code.address = $3::bytea
-                    AND code.canonical = TRUE
                     AND code.block_number <= event.block_number
                   ORDER BY code.block_number DESC, code.observed_at DESC,
                            code.code_hash DESC
@@ -1906,7 +1879,6 @@ WITH published_proxy_observations AS (
                        AND canonical.block_hash = code.block_hash
                       WHERE code.chain_id = event.chain_id
                         AND code.address = event.emitter_address
-                        AND code.canonical = TRUE
                         AND code.block_number <= event.block_number
                       ORDER BY code.block_number DESC, code.observed_at DESC
                       LIMIT 1
@@ -1914,6 +1886,7 @@ WITH published_proxy_observations AS (
                   WHERE artifact.chain_id = event.chain_id
                     AND artifact.address = event.emitter_address
                     AND artifact.valid_from_block <= event.block_number
+                    AND verification_deployment_at(artifact.verification_job_id, event.block_number)
                     AND artifact.artifact_kind = 'upgradeable_beacon'
                     AND artifact.standard_version = '5.6.1'
               )
@@ -2011,7 +1984,6 @@ WITH published_proxy_observations AS (
                    AND code_canonical.block_hash = code.block_hash
                   WHERE code.chain_id = $1::numeric
                     AND code.address = $3::bytea
-                    AND code.canonical = TRUE
                     AND code.block_number <= observation.block_number
                   ORDER BY code.block_number DESC, code.observed_at DESC,
                            code.code_hash DESC
@@ -2057,7 +2029,7 @@ WITH published_proxy_observations AS (
     SELECT block_number, event_order, implementation_address
     FROM beacon_observation_points
 ), initialization AS (
-    SELECT event.chain_id, event.block_number, event.block_hash, event.log_index, event.transaction_hash, event.contract_address, event.version, event.stage_version, event.canonical
+    SELECT event.chain_id, event.block_number, event.block_hash, event.log_index, event.transaction_hash, event.contract_address, event.version, event.stage_version
     FROM proxy_initialization_events AS event
     JOIN canonical_blocks AS canonical
       ON canonical.chain_id = event.chain_id
@@ -2066,7 +2038,6 @@ WITH published_proxy_observations AS (
     WHERE event.chain_id = $1::numeric
       AND event.contract_address = $3::bytea
       AND event.stage_version = 2
-      AND event.canonical = TRUE
       AND event.block_number <= $2::numeric
       AND EXISTS (
           SELECT 1 FROM published_block_stage_results AS published
@@ -2101,6 +2072,7 @@ SELECT initialization.version::text AS version,
                                              standalone.address)
              AND verified.code_hash = implementation_code.code_hash
              AND verified.valid_from_block <= $2::numeric
+             AND verification_deployment_at(verified.verification_job_id, $2::numeric)
        ) AS implementation_verified
 FROM initialization
 JOIN blocks AS block
@@ -2133,7 +2105,6 @@ LEFT JOIN LATERAL (
                    AND code_canonical.block_hash = code.block_hash
                   WHERE code.chain_id = $1::numeric
                     AND code.address = $3::bytea
-                    AND code.canonical = TRUE
                     AND code.block_number <= initialization.block_number
                   ORDER BY code.block_number DESC, code.observed_at DESC,
                            code.code_hash DESC
@@ -2198,7 +2169,6 @@ LEFT JOIN LATERAL (
            AND code_canonical.block_hash = code.block_hash
           WHERE code.chain_id = observation.chain_id
             AND code.address = observation.proxy_address
-            AND code.canonical = TRUE
             AND code.block_number <= initialization.block_number
           ORDER BY code.block_number DESC, code.observed_at DESC,
                    code.code_hash DESC
@@ -2250,7 +2220,6 @@ LEFT JOIN LATERAL (
       AND observation.address = COALESCE(preceding.implementation_address,
                                          observed.implementation_address,
                                          standalone.address)
-      AND observation.canonical = TRUE
       AND observation.block_number <= initialization.block_number
     ORDER BY observation.block_number DESC, observation.observed_at DESC
     LIMIT 1
@@ -2343,7 +2312,7 @@ WITH published_proxy_observations AS (
            )::bytea AS implementation_code_hash,
            CASE WHEN resolution.id IS NULL THEN observation.confidence
                 ELSE 'verified'::text END AS confidence,
-           observation.canonical, observation.details,
+           observation.details,
            observation.stage_version,
            COALESCE(resolution.proxy_pattern, observation.proxy_pattern)::text
                AS proxy_pattern,
@@ -2398,14 +2367,13 @@ WITH published_proxy_observations AS (
     WHERE observation.chain_id = $1::numeric
       AND observation.proxy_address = $4::bytea
       AND observation.stage_version = 2
-      AND observation.canonical = TRUE
       AND observation.block_number <= $2::numeric
 ), relevant_beacons AS (
     SELECT DISTINCT beacon_address
     FROM published_proxy_observations
     WHERE beacon_address IS NOT NULL
 ), published_negative_evidence AS (
-    SELECT evidence.id, evidence.chain_id, evidence.address, evidence.block_number, evidence.block_hash, evidence.stage_version, evidence.code_hash, evidence.candidate_kind, evidence.detection_state, evidence.reason, evidence.canonical, evidence.durable_job_id, evidence.job_generation, evidence.details, evidence.observed_at
+    SELECT evidence.id, evidence.chain_id, evidence.address, evidence.block_number, evidence.block_hash, evidence.stage_version, evidence.code_hash, evidence.candidate_kind, evidence.detection_state, evidence.reason, evidence.durable_job_id, evidence.job_generation, evidence.details, evidence.observed_at
     FROM proxy_detection_evidence AS evidence
     JOIN canonical_blocks AS canonical
       ON canonical.chain_id = evidence.chain_id
@@ -2421,7 +2389,6 @@ WITH published_proxy_observations AS (
      AND published.state = 'complete'
     WHERE evidence.chain_id = $1::numeric
       AND evidence.stage_version = 2
-      AND evidence.canonical = TRUE
       AND evidence.block_number <= $2::numeric
       AND NOT (
           evidence.reason = 'immutable_args_creation_unverified'
@@ -2444,7 +2411,7 @@ WITH published_proxy_observations AS (
            evidence.address IN (SELECT beacon_address FROM relevant_beacons))
       )
 ), published_beacon_observations AS (
-    SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.canonical, observation.details, observation.observed_at,
+    SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.details, observation.observed_at,
            generation.durable_job_id AS witness_durable_job_id,
            generation.job_generation AS witness_job_generation
     FROM beacon_implementation_observations AS observation
@@ -2474,10 +2441,9 @@ WITH published_proxy_observations AS (
     ) AS generation ON TRUE
     WHERE observation.chain_id = $1::numeric
       AND observation.stage_version = 2
-      AND observation.canonical = TRUE
       AND observation.block_number <= $2::numeric
 ), published_events AS (
-    SELECT event.chain_id, event.block_number, event.block_hash, event.log_index, event.transaction_hash, event.emitter_address, event.event_kind, event.target_address, event.stage_version, event.canonical
+    SELECT event.chain_id, event.block_number, event.block_hash, event.log_index, event.transaction_hash, event.emitter_address, event.event_kind, event.target_address, event.stage_version
     FROM proxy_upgrade_events AS event
     JOIN canonical_blocks AS canonical
       ON canonical.chain_id = event.chain_id
@@ -2485,7 +2451,6 @@ WITH published_proxy_observations AS (
      AND canonical.block_hash = event.block_hash
     WHERE event.chain_id = $1::numeric
       AND event.stage_version = 2
-      AND event.canonical = TRUE
       AND event.block_number <= $2::numeric
       AND (
           event.emitter_address = $4::bytea OR
@@ -2539,7 +2504,6 @@ WITH published_proxy_observations AS (
                  AND code_canonical.block_hash = code.block_hash
                 WHERE code.chain_id = immutable_proxy.chain_id
                   AND code.address = immutable_proxy.proxy_address
-                  AND code.canonical = TRUE
                   AND code.block_number <= event.block_number
                 ORDER BY code.block_number DESC, code.observed_at DESC,
                          code.code_hash DESC
@@ -2590,7 +2554,6 @@ WITH published_proxy_observations AS (
                 AND code_canonical.block_hash = code.block_hash
                WHERE code.chain_id = event.chain_id
                  AND code.address = event.emitter_address
-                 AND code.canonical = TRUE
                  AND code.block_number <= event.block_number
                ORDER BY code.block_number DESC, code.observed_at DESC
                LIMIT 1
@@ -2678,6 +2641,7 @@ WITH published_proxy_observations AS (
                      AND artifact.address = observation.proxy_address
                      AND artifact.code_hash = observation.proxy_code_hash
                      AND artifact.valid_from_block <= observation.block_number
+                     AND verification_deployment_at(artifact.verification_job_id, observation.block_number)
                      AND artifact.standard_version = '5.6.1'
                      AND artifact.artifact_kind = CASE observation.proxy_pattern
                          WHEN 'transparent' THEN 'transparent_proxy'
@@ -2695,6 +2659,7 @@ WITH published_proxy_observations AS (
                          WHEN 'transparent' THEN observation.admin_code_hash
                          WHEN 'beacon' THEN observation.beacon_code_hash END
                      AND artifact.valid_from_block <= observation.block_number
+                     AND verification_deployment_at(artifact.verification_job_id, observation.block_number)
                      AND artifact.standard_version = '5.6.1'
                      AND artifact.artifact_kind = CASE observation.proxy_pattern
                          WHEN 'transparent' THEN 'proxy_admin'
@@ -2733,6 +2698,7 @@ WITH published_proxy_observations AS (
                                 AND artifact.address = $4::bytea
                                 AND artifact.code_hash = association.proxy_code_hash
                                 AND artifact.valid_from_block <= observation.block_number
+                                AND verification_deployment_at(artifact.verification_job_id, observation.block_number)
                                 AND artifact.artifact_kind = 'beacon_proxy'
                                 AND artifact.standard_version = '5.6.1'
                           )
@@ -2742,6 +2708,7 @@ WITH published_proxy_observations AS (
                                 AND artifact.address = observation.beacon_address
                                 AND artifact.code_hash = observation.beacon_code_hash
                                 AND artifact.valid_from_block <= observation.block_number
+                                AND verification_deployment_at(artifact.verification_job_id, observation.block_number)
                                 AND artifact.artifact_kind = 'upgradeable_beacon'
                                 AND artifact.standard_version = '5.6.1'
                           )
@@ -2755,6 +2722,7 @@ WITH published_proxy_observations AS (
                                 AND artifact.address = observation.beacon_address
                                 AND artifact.code_hash = observation.beacon_code_hash
                                 AND artifact.valid_from_block <= observation.block_number
+                                AND verification_deployment_at(artifact.verification_job_id, observation.block_number)
                                 AND artifact.artifact_kind = 'upgradeable_beacon'
                                 AND artifact.standard_version = '5.6.1'
                           )
@@ -2780,7 +2748,6 @@ WITH published_proxy_observations AS (
                AND code_canonical.block_hash = code.block_hash
               WHERE code.chain_id = association.chain_id
                 AND code.address = association.proxy_address
-                AND code.canonical = TRUE
                 AND code.block_number <= observation.block_number
               ORDER BY code.block_number DESC, code.observed_at DESC,
                        code.code_hash DESC
@@ -2857,7 +2824,6 @@ WITH published_proxy_observations AS (
                AND code_canonical.block_hash = code.block_hash
               WHERE code.chain_id = observation.chain_id
                 AND code.address = observation.proxy_address
-                AND code.canonical = TRUE
                 AND code.block_number <= event.block_number
               ORDER BY code.block_number DESC, code.observed_at DESC,
                        code.code_hash DESC
@@ -2941,6 +2907,7 @@ WITH published_proxy_observations AS (
                 AND artifact.address = $4::bytea
                 AND artifact.code_hash = observation.proxy_code_hash
                 AND artifact.valid_from_block <= event.block_number
+                AND verification_deployment_at(artifact.verification_job_id, event.block_number)
                 AND artifact.standard_version = '5.6.1'
                 AND artifact.artifact_kind = 'transparent_proxy'
           )
@@ -2951,6 +2918,7 @@ WITH published_proxy_observations AS (
                 AND artifact.address = observation.admin_address
                 AND artifact.code_hash = observation.admin_code_hash
                 AND artifact.valid_from_block <= event.block_number
+                AND verification_deployment_at(artifact.verification_job_id, event.block_number)
                 AND artifact.standard_version = '5.6.1'
                 AND artifact.artifact_kind = 'proxy_admin'
           )
@@ -2979,7 +2947,7 @@ WITH published_proxy_observations AS (
       AND (
           EXISTS (
               SELECT 1
-              FROM transaction_state_changes AS change
+              FROM canonical_transaction_state_changes AS change
               WHERE change.chain_id = event.chain_id
                 AND change.block_number = event.block_number
                 AND change.block_hash = event.block_hash
@@ -2992,7 +2960,6 @@ WITH published_proxy_observations AS (
                     ELSE decode(
                         'a3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50', 'hex')
                     END
-                AND change.canonical = TRUE
                 AND lower(regexp_replace(COALESCE(change.after_value, ''),
                                          '^0x0*', '')) =
                     lower(regexp_replace('0x' || encode(event.target_address, 'hex'),
@@ -3052,7 +3019,6 @@ WITH published_proxy_observations AS (
                    AND code_canonical.block_hash = code.block_hash
                   WHERE code.chain_id = $1::numeric
                     AND code.address = $4::bytea
-                    AND code.canonical = TRUE
                     AND code.block_number <= event.block_number
                   ORDER BY code.block_number DESC, code.observed_at DESC,
                            code.code_hash DESC
@@ -3092,6 +3058,7 @@ WITH published_proxy_observations AS (
                 AND artifact.address = $4::bytea
                 AND artifact.code_hash = context.proxy_code_hash
                 AND artifact.valid_from_block <= event.block_number
+                AND verification_deployment_at(artifact.verification_job_id, event.block_number)
                 AND artifact.artifact_kind = 'beacon_proxy'
                 AND artifact.standard_version = '5.6.1'
           )
@@ -3107,7 +3074,6 @@ WITH published_proxy_observations AS (
                    AND canonical.block_hash = code.block_hash
                   WHERE code.chain_id = event.chain_id
                     AND code.address = event.emitter_address
-                    AND code.canonical = TRUE
                     AND code.block_number <= event.block_number
                   ORDER BY code.block_number DESC, code.observed_at DESC
                   LIMIT 1
@@ -3115,6 +3081,7 @@ WITH published_proxy_observations AS (
               WHERE artifact.chain_id = event.chain_id
                 AND artifact.address = event.emitter_address
                 AND artifact.valid_from_block <= event.block_number
+                AND verification_deployment_at(artifact.verification_job_id, event.block_number)
                 AND artifact.artifact_kind = 'upgradeable_beacon'
                 AND artifact.standard_version = '5.6.1'
           )
@@ -3165,7 +3132,6 @@ WITH published_proxy_observations AS (
      AND canonical.block_hash = code.block_hash
     WHERE code.chain_id = $1::numeric
       AND code.address = $4::bytea
-      AND code.canonical = TRUE
       AND code.block_number <= $2::numeric
     ORDER BY code.block_number, code.block_hash,
              code.observed_at DESC, code.code_hash DESC
@@ -3180,7 +3146,6 @@ WITH published_proxy_observations AS (
      AND canonical.block_hash = code.block_hash
     WHERE code.chain_id = $1::numeric
       AND code.address IN (SELECT beacon_address FROM relevant_beacons)
-      AND code.canonical = TRUE
       AND code.block_number <= $2::numeric
     ORDER BY code.address, code.block_number, code.block_hash,
              code.observed_at DESC, code.code_hash DESC
@@ -3325,7 +3290,6 @@ WITH published_proxy_observations AS (
                    AND canonical.block_hash = code.block_hash
                   WHERE code.chain_id = $1::numeric
                     AND code.address = $4::bytea
-                    AND code.canonical = TRUE
                     AND code.block_number <= $2::numeric
                   ORDER BY code.block_number DESC, code.observed_at DESC,
                            code.code_hash DESC
@@ -3399,6 +3363,7 @@ SELECT bounded.block_number::text AS block_number,
              AND verified.address = bounded.old_implementation_address
              AND verified.code_hash = old_code.code_hash
              AND verified.valid_from_block <= $2::numeric
+             AND verification_deployment_at(verified.verification_job_id, $2::numeric)
        ) AS old_implementation_verified,
        EXISTS (
            SELECT 1 FROM verified_contracts AS verified
@@ -3406,6 +3371,7 @@ SELECT bounded.block_number::text AS block_number,
              AND verified.address = bounded.new_implementation_address
              AND verified.code_hash = new_code.code_hash
              AND verified.valid_from_block <= $2::numeric
+             AND verification_deployment_at(verified.verification_job_id, $2::numeric)
        ) AS new_implementation_verified,
        EXISTS (
            SELECT 1 FROM verified_contracts AS verified
@@ -3413,6 +3379,7 @@ SELECT bounded.block_number::text AS block_number,
              AND verified.address = bounded.management_address
              AND verified.code_hash = management_code.code_hash
              AND verified.valid_from_block <= $2::numeric
+             AND verification_deployment_at(verified.verification_job_id, $2::numeric)
        ) AS management_verified
 FROM bounded
 LEFT JOIN LATERAL (
@@ -3424,7 +3391,6 @@ LEFT JOIN LATERAL (
      AND canonical.block_hash = observation.block_hash
     WHERE observation.chain_id = $1::numeric
       AND observation.address = bounded.old_implementation_address
-      AND observation.canonical = TRUE
       AND observation.block_number <= bounded.block_number
     ORDER BY observation.block_number DESC, observation.observed_at DESC
     LIMIT 1
@@ -3438,7 +3404,6 @@ LEFT JOIN LATERAL (
      AND canonical.block_hash = observation.block_hash
     WHERE observation.chain_id = $1::numeric
       AND observation.address = bounded.new_implementation_address
-      AND observation.canonical = TRUE
       AND observation.block_number <= bounded.block_number
     ORDER BY observation.block_number DESC, observation.observed_at DESC
     LIMIT 1
@@ -3452,7 +3417,6 @@ LEFT JOIN LATERAL (
      AND canonical.block_hash = observation.block_hash
     WHERE observation.chain_id = $1::numeric
       AND observation.address = bounded.management_address
-      AND observation.canonical = TRUE
       AND observation.block_number <= bounded.block_number
     ORDER BY observation.block_number DESC, observation.observed_at DESC
     LIMIT 1

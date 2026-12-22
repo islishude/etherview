@@ -45,15 +45,7 @@ func buildVerificationDependencies(cfg config.Config, roleSet map[components.Rol
 		if err != nil {
 			return verificationDependencies{}, err
 		}
-		credentials, credentialErr := sourcifyCredentials(cfg)
-		if credentialErr != nil {
-			return verificationDependencies{}, credentialErr
-		}
-		verificationService, err = verify.NewService(
-			verificationRepository,
-			cfg.Verification.MaxInputBytes,
-			credentials,
-		)
+		verificationService, err = verify.NewService(verificationRepository, cfg.Verification.MaxInputBytes)
 		if err != nil {
 			return verificationDependencies{}, err
 		}

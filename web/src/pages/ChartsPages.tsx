@@ -174,9 +174,10 @@ export function ChartMetricPage({
   const overview = useChartOverview();
   const publicConfig = usePublicConfig();
   const locale = i18n.resolvedLanguage ?? "en";
+  const cutoff = overview.data?.metrics.find((item) => item.metric === metric)?.to_time;
   const range = useMemo(
-    () => resolveRange(search, overview.data?.coverage.available_from),
-    [overview.data?.coverage.available_from, search],
+    () => resolveRange(search, overview.data?.coverage.available_from, cutoff),
+    [overview.data?.coverage.available_from, cutoff, search],
   );
   const series = useChartMetric(metric, range.from, range.to, search.interval, range.valid);
   const [fromDate, setFromDate] = useState(range.from.slice(0, 10));
@@ -308,6 +309,9 @@ export function ChartMetricPage({
                   </Button>
                 </div>
               </div>
+              {(metric === "erc20-transfers" || metric === "nft-transfers") && (
+                <p>{t("charts.transferRule")}</p>
+              )}
               <section className="chart-summary-grid" aria-label={t("charts.summary")}>
                 {(
                   [
@@ -347,6 +351,12 @@ export function ChartMetricPage({
               {t("charts.points")}: <code>{series.data.points.length}</code>
             </span>
             <span>
+              {t("charts.cutoff")}{" "}
+              <time dateTime={series.data.to_time}>
+                {formatTimestamp(series.data.to_time, locale)}
+              </time>
+            </span>
+            <span>
               {t("charts.snapshot")}:{" "}
               <Link to="/blocks/$blockID" params={{ blockID: series.data.snapshot.block_hash }}>
                 <code>{series.data.snapshot.block_number}</code>
@@ -368,7 +378,7 @@ function PreviewCard({
   preview?: ChartPreview;
   format: (metric: ChartMetric, value?: string) => string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const value = format(metric, preview?.current_value);
   return (
     <Link
@@ -382,6 +392,14 @@ function PreviewCard({
         <span>{metricLabel(metric, t)}</span>
         <strong className={value.length > 16 ? "long-value" : undefined}>{value}</strong>
         <Change value={preview?.change_percent} />
+        {preview?.to_time && (
+          <small>
+            {t("charts.cutoff")}{" "}
+            <time dateTime={preview.to_time}>
+              {formatTimestamp(preview.to_time, i18n.resolvedLanguage ?? "en")}
+            </time>
+          </small>
+        )}
       </div>
       <Sparkline points={preview?.points ?? []} />
       <UIIcon icon={ArrowRight} />
@@ -513,11 +531,11 @@ function ChartsPageFrame({
   );
 }
 
-function resolveRange(search: ChartSearch, availableFrom?: string) {
+function resolveRange(search: ChartSearch, availableFrom?: string, cutoff?: string) {
   if (search.range === "custom" && search.from_time && search.to_time) {
     return { from: search.from_time, to: search.to_time, valid: search.from_time < search.to_time };
   }
-  const now = new Date();
+  const now = cutoff ? new Date(cutoff) : new Date();
   const to = now.toISOString();
   if (search.range === "all" && availableFrom) {
     return { from: availableFrom, to, valid: availableFrom < to };

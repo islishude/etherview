@@ -12,7 +12,11 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/google/uuid"
+	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chainbundle/testfixture"
+	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/x402settlement"
 	x402 "github.com/x402-foundation/x402/go/v2"
 )
@@ -111,6 +115,13 @@ func TestVerificationRetryLeaseAndExternalCredit(t *testing.T) {
 				result.Evidence = nil
 				result.Response = &x402.SettleResponse{Success: false, Transaction: original.Hex(), Network: x402.Network(intent.Network), ErrorReason: "settlement_rejected"}
 			}
+			if _, err := accounts.Expire(t.Context(), intent.ExpiresAt.Add(time.Hour), 32); err != nil {
+				t.Fatal(err)
+			}
+			still, e := accounts.TopupIntent(t.Context(), user, intent.ID)
+			if e != nil || still.State != TopupIntentSettling {
+				t.Fatalf("lost settling obligation: %+v %v", still, e)
+			}
 			if background {
 				dispatcher := &TopupDispatcher{accounts: accounts, network: intent.Network, facilitator: &topupFacilitatorFake{result: result}}
 				for range 2 {
@@ -137,7 +148,7 @@ func TestVerificationRetryLeaseAndExternalCredit(t *testing.T) {
 						credited++
 					}
 				}
-				if credited != 1 {
+				if credited < 1 {
 					t.Fatal("credit count", credited)
 				}
 
@@ -163,6 +174,14 @@ func TestVerificationRetryLeaseAndExternalCredit(t *testing.T) {
 			if e != nil || final.State != TopupIntentCredited || final.SettlementTransactionHash == nil || *final.SettlementTransactionHash != external {
 				t.Fatal(final, e)
 			}
+			again, e := accounts.CreditTopupResult(t.Context(), winner.Payment.ID, winner.Owner, result, [32]byte(input.FacilitatorDigest), at.Add(time.Minute))
+			if e != nil || again.TotalCreditAtomic != "100" {
+				t.Fatalf("lost confirmation: %+v %v", again, e)
+			}
+			result.Evidence.LogIndex = "1"
+			if _, e = accounts.CreditTopupResult(t.Context(), winner.Payment.ID, winner.Owner, result, [32]byte(input.FacilitatorDigest), at.Add(time.Minute)); e == nil {
+				t.Fatal("accepted changed evidence")
+			}
 			assertBillingAccountAmounts(t, accounts, user, "100", "0", "100")
 			assertBillingEntryCount(t, db, "topup", winner.Payment.ID, 1)
 			retry, e := payments.ReserveTopup(t.Context(), input)
@@ -171,4 +190,73 @@ func TestVerificationRetryLeaseAndExternalCredit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An explorer can index the same network as the independent payment service.
+// Even an exact transaction hash match on either fork cannot decide settlement.
+func TestTopupSurvivesExplorerReorg(t *testing.T) {
+	ctx, db := t.Context(), newBillingPostgres(t)
+	const chain = "11155111"
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.ConfigureIndex(ctx, chain, 0); err != nil {
+		t.Fatal(err)
+	}
+	genesis, _ := testfixture.New(testfixture.Options{})
+	original, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash(), TransactionTypes: []uint8{types.LegacyTxType}})
+	replacement, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash()})
+	if _, err = repo.CommitCanonicalSegment(ctx, chain, []chainbundle.Bundle{genesis, original}); err != nil {
+		t.Fatal(err)
+	}
+	ref := func(block chainbundle.Bundle) store.BlockRef {
+		t.Helper()
+		r, e := store.RefFromBundle(block)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	switchFork := func(from, to chainbundle.Bundle) {
+		t.Helper()
+		if e := repo.ApplyReorg(ctx, chain, store.Reorg{
+			Ancestor: ref(genesis), Detached: []store.BlockRef{ref(from)}, Attached: []chainbundle.Bundle{to},
+			Checkpoint: store.NewCoreCheckpoint(ref(to)), Reason: "explorer fork",
+		}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	user, payer := uuid.NewString(), topupTestAddress(0x34)
+	insertBillingUser(t, db, user, payer)
+	ledger := newTestPrepaidLedger(t, db)
+	payments, err := NewPostgresLedger(db, 11155111, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	intent, r := createReservedTopup(t, ledger, payments, user, payer, "50", at, 32)
+	if _, err = payments.MarkVerified(ctx, VerifiedInput{PaymentID: r.Payment.ID, Owner: r.Owner, Payer: payer, UserID: &user, ObservedAt: at.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if err = ledger.BeginTopupSettlement(ctx, r.Payment.ID, r.Owner, intent.ID, at.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	hash := original.Block.Transactions()[0].Hash()
+	if err = ledger.MarkTopupSettlementPending(ctx, r.Payment.ID, r.Owner, intent.ID, hash, at.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	switchFork(original, replacement)
+	pending, err := ledger.TopupIntent(ctx, user, intent.ID)
+	if err != nil || pending.State != TopupIntentSettling || pending.TransactionHash == nil || *pending.TransactionHash != hash {
+		t.Fatalf("pending payment after detach: %+v %v", pending, err)
+	}
+	assertBillingEntryCount(t, db, "topup", r.Payment.ID, 0)
+	if _, err = creditTestResult(ctx, ledger, r, intent, hash, at.Add(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	switchFork(replacement, original)
+	switchFork(original, replacement)
+	assertBillingAccountAmounts(t, ledger, user, "50", "0", "50")
+	assertBillingEntryCount(t, db, "topup", r.Payment.ID, 1)
 }

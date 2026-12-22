@@ -29,6 +29,7 @@ const chainWriteIsolation pgx.TxIsoLevel = pgx.ReadCommitted
 type PostgresRepository struct {
 	db         dbaccess.Database
 	partitions *partitionRangeCache
+	writer     writerTerm
 }
 
 func NewPostgresRepository(db dbaccess.Database) (*PostgresRepository, error) {
@@ -44,6 +45,35 @@ func (r *PostgresRepository) CanonicalTip(ctx context.Context, chainID string) (
 		return BlockRef{}, false, err
 	}
 	return queryCanonicalTip(ctx, r.db, chainID, false)
+}
+
+func (r *PostgresRepository) CanonicalAnchor(ctx context.Context, chainID string, number uint64) (Anchor, error) {
+	return readAnchor(ctx, dbgen.New(r.db), chainID, number)
+}
+
+func readAnchor(ctx context.Context, q *dbgen.Queries, chainID string, number uint64) (Anchor, error) {
+	row, err := q.StoreCanonicalAnchor(ctx, chainID, decimal(number))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Anchor{}, ErrConflict
+	}
+	if err != nil {
+		return Anchor{}, err
+	}
+	return Anchor{Number: number, Hash: common.BytesToHash(row.BlockHash), Attachment: row.Attachment}, nil
+}
+
+func checkAnchor(ctx context.Context, tx pgx.Tx, chainID string, number uint64, expected *Anchor) error {
+	if expected == nil {
+		return nil
+	}
+	actual, err := readAnchor(ctx, dbgen.New(tx), chainID, number)
+	if err != nil {
+		return err
+	}
+	if actual != *expected {
+		return fmt.Errorf("%w: selection changed at %d", ErrConflict, number)
+	}
+	return nil
 }
 
 func (r *PostgresRepository) CanonicalBlock(ctx context.Context, chainID string, number uint64) (BlockRef, bool, error) {
@@ -115,91 +145,9 @@ func (r *PostgresRepository) BundleByHash(ctx context.Context, chainID string, h
 	return bundle, true, nil
 }
 
-func (r *PostgresRepository) CommitCanonical(ctx context.Context, chainID string, bundle chainbundle.Bundle, checkpoint Checkpoint) error {
-	chainID, err := normalizeChainID(chainID)
-	if err != nil {
-		return err
-	}
-	bundle, err = cloneBundle(bundle)
-	if err != nil {
-		return err
-	}
-	reference, err := RefFromBundle(bundle)
-	if err != nil {
-		return err
-	}
-	if err := ValidateCheckpoint(checkpoint, reference); err != nil {
-		return err
-	}
-	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel: chainWriteIsolation,
-	})
-	if err != nil {
-		return fmt.Errorf("begin canonical commit: %w", err)
-	}
-	defer dbaccess.Rollback(ctx, tx)
-	if err := lockChain(ctx, tx, chainID); err != nil {
-		return err
-	}
-	if err := ensureChain(ctx, tx, chainID); err != nil {
-		return err
-	}
-	existing, exists, err := queryCanonicalBlock(ctx, tx, chainID, reference.Number, true)
-	if err != nil {
-		return err
-	}
-	if exists && existing.Hash != reference.Hash {
-		return fmt.Errorf("%w: height %d already maps to another hash", ErrConflict, reference.Number)
-	}
-	if !exists {
-		tip, tipExists, err := queryCanonicalTip(ctx, tx, chainID, true)
-		if err != nil {
-			return err
-		}
-		if tipExists && (reference.Number != tip.Number+1 || reference.ParentHash != tip.Hash) {
-			return fmt.Errorf("%w: block does not extend canonical tip", ErrConflict)
-		}
-	}
-	if err := checkCheckpointTx(ctx, tx, chainID, checkpoint, false); err != nil {
-		return err
-	}
-	ensuredPartitions, err := r.ensureBundlePartitionsTx(ctx, tx, []BlockRef{reference})
-	if err != nil {
-		return err
-	}
-	if err := putBundleTx(ctx, tx, chainID, bundle); err != nil {
-		return err
-	}
-	if !exists {
-		if err := insertCanonicalBlocksTx(ctx, tx, chainID, []BlockRef{reference}); err != nil {
-			return err
-		}
-	}
-	if err := upsertCheckpointTx(ctx, tx, chainID, checkpoint); err != nil {
-		return err
-	}
-	if !exists {
-		if err := insertCoreOutboxBatchTx(ctx, tx, chainID, []coreOutboxMessage{{
-			Topic: "core.block.canonical", Reference: reference,
-		}}); err != nil {
-			return err
-		}
-		if err := insertRuntimeHeadEventTx(ctx, tx, chainID, reference); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit canonical block: %w", err)
-	}
-	r.partitions.add(ensuredPartitions...)
-	return nil
-}
-
-// RefreshCanonical replaces the core facts scoped to one already-canonical
-// block hash. It deliberately leaves canonical_blocks, index_checkpoints,
-// reorg history, journals, and facts belonging to every other block hash
-// untouched. The chain advisory lock and one transaction make the
-// identity/finality checks and replacement one atomic operation.
+// RefreshCanonical archives the previous revision and changes the selected
+// revision without changing the attachment, checkpoint or branch. Maintenance
+// uses its own claim session. A writer-scoped repair also requires that term.
 func (r *PostgresRepository) RefreshCanonical(
 	ctx context.Context,
 	chainID string,
@@ -235,6 +183,9 @@ func (r *PostgresRepository) RefreshCanonical(
 	if !exists || canonical.Hash != reference.Hash {
 		return fmt.Errorf("%w: block %d hash %s is not canonical", ErrConflict, reference.Number, reference.Hash)
 	}
+	if err := checkAnchor(ctx, tx, chainID, reference.Number, options.Expected); err != nil {
+		return err
+	}
 	if err := validateRefreshParentTx(ctx, tx, chainID, reference); err != nil {
 		return err
 	}
@@ -253,11 +204,19 @@ func (r *PostgresRepository) RefreshCanonical(
 	if err != nil {
 		return err
 	}
+	if _, err := dbgen.New(tx).StoreArchiveBundle(ctx, chainID, reference.Hash[:], int64(len(bundle.RawReceipts))); err != nil {
+		return fmt.Errorf("archive previous bundle revision: %w", err)
+	}
 	if err := deleteBundleFactsTx(ctx, tx, chainID, reference); err != nil {
 		return err
 	}
 	if err := putBundleTx(ctx, tx, chainID, bundle); err != nil {
 		return fmt.Errorf("rewrite canonical block %d: %w", reference.Number, err)
+	}
+	if r.writer.term != 0 {
+		if err := r.writer.fence(ctx, dbgen.New(tx), chainID, false); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit canonical refresh: %w", err)
@@ -282,12 +241,18 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 			return err
 		}
 	}
+	var prepared preparedRange
+	if len(attachedReferences) > 0 {
+		prepared, err = r.seal(ctx, chainID, attachedReferences, reorg.Attached)
+		if err != nil {
+			return err
+		}
+	}
 	// A block-bound enrichment write may hold KEY SHARE on a canonical row
 	// while this fork-choice waits to detach it. Core fork-choice is already
 	// serialized by the chain advisory lock and canonical row locks. Keep
-	// statement snapshots fresh so setDerivedCanonicalTx sees any derived fact
-	// that committed while the detach was waiting and marks it orphaned in this
-	// same transaction.
+	// statement snapshots fresh so the detach withdraws publications and
+	// updates journals committed while it waited for the row locks.
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: chainWriteIsolation})
 	if err != nil {
 		return fmt.Errorf("begin reorg: %w", err)
@@ -300,7 +265,7 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	if err != nil {
 		return err
 	}
-	if !exists || ancestor.Hash != reorg.Ancestor.Hash {
+	if len(reorg.BeforeWindow) == 0 && (!exists || ancestor.Hash != reorg.Ancestor.Hash) {
 		return fmt.Errorf("%w: common ancestor is not canonical", ErrConflict)
 	}
 	tip, exists, err := queryCanonicalTip(ctx, tx, chainID, true)
@@ -310,6 +275,9 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	if !exists {
 		return fmt.Errorf("%w: canonical chain is empty", ErrConflict)
 	}
+	if err := checkAnchor(ctx, tx, chainID, tip.Number, reorg.ExpectedTip); err != nil {
+		return err
+	}
 	if len(reorg.Detached) > 0 && tip.Hash != reorg.Detached[0].Hash {
 		return fmt.Errorf("%w: detached branch does not begin at canonical tip", ErrConflict)
 	}
@@ -318,7 +286,7 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 		if err != nil {
 			return err
 		}
-		if !exists || canonical.Hash != detached.Hash {
+		if !exists || canonical != detached {
 			return fmt.Errorf("%w: detached block %d is not canonical", ErrConflict, detached.Number)
 		}
 	}
@@ -329,29 +297,44 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	if hasFinality && currentFinality.Finalized != nil && reorg.Ancestor.Number < currentFinality.Finalized.Number {
 		return fmt.Errorf("%w: reorg ancestor %d is below finalized height %d", ErrConflict, reorg.Ancestor.Number, currentFinality.Finalized.Number)
 	}
-	ensuredPartitions, err := r.ensureBundlePartitionsTx(ctx, tx, attachedReferences)
+	checkpoint := reorg.Checkpoint
+	configuredStart, configured, err := queryConfiguredStartTx(ctx, tx, chainID, true)
 	if err != nil {
 		return err
 	}
-	if err := putBundlesTx(ctx, tx, chainID, reorg.Attached); err != nil {
+	if !configured {
+		return ErrIndexNotConfigured
+	}
+	window, err := queryWindowTx(ctx, tx, chainID)
+	if err != nil {
 		return err
 	}
-	if err := deleteCanonicalBlocksTx(ctx, tx, chainID, reorg.Detached); err != nil {
+	next, err := reorgWindow(window, configuredStart, reorg)
+	if err != nil {
+		return err
+	}
+	if len(reorg.BeforeWindow) > 0 {
+		if err := dbgen.New(tx).StoreCancelDetachedBackfill(ctx, chainID); err != nil {
+			return fmt.Errorf("cancel detached backfill: %w", err)
+		}
+	}
+	if err := prepared.check(ctx, tx, chainID); err != nil {
+		return err
+	}
+	change, err := r.newView(ctx, tx, chainID)
+	if err != nil {
+		return err
+	}
+	if err := deleteCanonicalBlocksTx(ctx, tx, chainID, reorg.Detached, change.Seq); err != nil {
 		return err
 	}
 	if err := setBlockJournalsCanonicalBatchTx(ctx, tx, chainID, reorg.Detached, false); err != nil {
 		return err
 	}
-	if err := setDerivedCanonicalBatchTx(ctx, tx, chainID, reorg.Detached, false); err != nil {
-		return err
-	}
-	if err := insertCanonicalBlocksTx(ctx, tx, chainID, attachedReferences); err != nil {
+	if err := insertCanonicalBlocksTx(ctx, tx, chainID, attachedReferences, prepared.revisions, change.Seq); err != nil {
 		return err
 	}
 	if err := setBlockJournalsCanonicalBatchTx(ctx, tx, chainID, attachedReferences, true); err != nil {
-		return err
-	}
-	if err := setDerivedCanonicalBatchTx(ctx, tx, chainID, attachedReferences, true); err != nil {
 		return err
 	}
 	outboxMessages := make([]coreOutboxMessage, 0, len(reorg.Detached)+len(attachedReferences))
@@ -368,43 +351,15 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	if err := insertCoreOutboxBatchTx(ctx, tx, chainID, outboxMessages); err != nil {
 		return err
 	}
-	checkpoint := reorg.Checkpoint
-	checkpointExists := true
-	configuredStart, configured, err := queryConfiguredStartTx(ctx, tx, chainID, true)
-	if err != nil {
+	if err := dbgen.New(tx).StoreSetChainWindow(ctx, chainID, decimal(next.Start), decimal(next.End)); err != nil {
 		return err
 	}
-	if configured {
-		ranges, err := queryCoverageRangesTx(ctx, tx, chainID)
-		if err != nil {
-			return err
-		}
-		nextRanges, err := coverageRangesAfterReorg(ranges, reorg)
-		if err != nil {
-			return err
-		}
-		for _, blockRange := range nextRanges {
-			if blockRange.Start < configuredStart {
-				return fmt.Errorf("%w: reorg coverage starts below configured height", ErrConflict)
-			}
-		}
-		if err := replaceCoverageRangesTx(ctx, tx, chainID, nextRanges); err != nil {
-			return err
-		}
-		coverage, exists, err := queryCoverageTx(ctx, tx, chainID)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return ErrIndexNotConfigured
-		}
-		if coverage.Contiguous == nil {
-			checkpointExists = false
-		} else {
-			checkpoint = NewCoreCheckpoint(*coverage.Contiguous)
+	if hasFinality && currentFinality.Safe != nil && currentFinality.Safe.Number > reorg.Ancestor.Number {
+		if err := dbgen.New(tx).StoreClearDetachedSafe(ctx, chainID); err != nil {
+			return fmt.Errorf("clear detached safe marker: %w", err)
 		}
 	}
-	if checkpointExists {
+	if next.Start == configuredStart {
 		if err := checkCheckpointTx(ctx, tx, chainID, checkpoint, true); err != nil {
 			return err
 		}
@@ -426,11 +381,7 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	if err := insertRuntimeReorgEventTx(ctx, tx, chainID, tip, reorg); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit reorg: %w", err)
-	}
-	r.partitions.add(ensuredPartitions...)
-	return nil
+	return change.commit(ctx, tx, chainID, "reorg", reorg.Ancestor.Hash[:])
 }
 
 func (r *PostgresRepository) Checkpoint(ctx context.Context, chainID, stage string) (Checkpoint, bool, error) {
@@ -505,6 +456,12 @@ func (r *PostgresRepository) UpdateFinality(ctx context.Context, chainID string,
 	if err := ensureChain(ctx, tx, chainID); err != nil {
 		return err
 	}
+	return r.commitFinality(ctx, tx, chainID, finality)
+}
+
+// The caller holds the chain lock. An unchanged anchor can still be part
+// of an atomic dataset rotation.
+func (r *PostgresRepository) commitFinality(ctx context.Context, tx pgx.Tx, chainID string, finality Finality) error {
 	for name, reference := range map[string]*BlockRef{"safe": finality.Safe, "finalized": finality.Finalized} {
 		if reference == nil {
 			continue
@@ -525,6 +482,13 @@ func (r *PostgresRepository) UpdateFinality(ctx context.Context, chainID string,
 		if err := checkFinalityRegression(previous, finality); err != nil {
 			return err
 		}
+	}
+	if exists && samePosition(previous.Safe, finality.Safe) && samePosition(previous.Finalized, finality.Finalized) {
+		return tx.Commit(ctx)
+	}
+	change, err := r.newView(ctx, tx, chainID)
+	if err != nil {
+		return err
 	}
 	updatedAt := finality.UpdatedAt
 	if updatedAt.IsZero() {
@@ -551,10 +515,10 @@ func (r *PostgresRepository) UpdateFinality(ctx context.Context, chainID string,
 	}(); err != nil {
 		return fmt.Errorf("upsert finality: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit finality update: %w", err)
-	}
-	return nil
+	return change.commit(ctx, tx, chainID, "finality", nil)
+}
+func samePosition(a, b *BlockRef) bool {
+	return a == b || a != nil && b != nil && a.Hash == b.Hash && a.Number == b.Number
 }
 
 func (r *PostgresRepository) AppendJournal(ctx context.Context, chainID string, entry JournalEntry) error {
@@ -1056,20 +1020,4 @@ func nullableHash(reference *BlockRef) []byte {
 		return nil
 	}
 	return mustHashBytes(reference.Hash)
-}
-
-// WithLiveHead binds both observation and canonical publication to one session.
-func (r *PostgresRepository) WithLiveHead(ctx context.Context, chainID string, work func(Repository) error) (bool, error) {
-	chainID, err := normalizeChainID(chainID)
-	if err != nil {
-		return false, err
-	}
-	return dbaccess.WithSessionLock(ctx, r.db, "etherview:live-head:"+chainID, func(db dbaccess.Database) error {
-		scoped, err := NewPostgresRepository(db)
-		if err != nil {
-			return err
-		}
-		scoped.partitions = r.partitions
-		return work(scoped)
-	})
 }

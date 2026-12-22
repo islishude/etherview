@@ -60,7 +60,7 @@ func (h *harness) assertAmsterdam(ctx context.Context, recipient string) rpcRece
 		err := h.db.QueryRow(ctx, `SELECT o.balance::text FROM native_balance_observations o
      JOIN published_block_stage_results p ON p.chain_id=o.chain_id AND p.block_hash=o.block_hash
        AND p.block_number=o.block_number AND p.job_generation=o.indexed_generation
-     WHERE o.chain_id=48815 AND o.block_hash=$1 AND o.address=$2 AND o.canonical
+     WHERE o.chain_id=48815 AND o.block_hash=$1 AND o.address=$2
        AND p.stage='native_balance' AND p.stage_version=2 AND p.details->>'source'='bal' AND p.state='complete' AND p.details->>'outcome'='indexed'`, receipt.BlockHash.Bytes(), destination.Bytes()).Scan(&balance)
 		if err == pgx.ErrNoRows {
 			return false, "BAL publication pending", nil

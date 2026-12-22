@@ -53,13 +53,21 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if err := queries.VerifyConfigureBudget(ctx, dbgen.VerifyConfigureBudgetParams{MaxJobs: repository.options.MaxQueuedJobs, MaxBytes: repository.options.MaxQueuedBytes, MaxUserJobs: repository.options.MaxUserJobs, MaxInputBytes: int64(repository.options.MaxRequestBytes)}); err != nil {
 		return VerificationJob{}, false, err
 	}
-	if request.SourcifyAPIKey != "" {
-		return VerificationJob{}, false, errSourcifyCredential
-	}
 	if request.Kind == JobSourcify || request.Kind == JobSourcifyFromEtherscan {
 		if err := ValidateSourcifyV2Request(request.Kind, request.SourcifyRequest, repository.options.MaxRequestBytes); err != nil {
 			return VerificationJob{}, false, err
 		}
+	}
+	// Internal callers may supply an exact block without a resolved origin.
+	// Pin it before hashing. A missing position cannot become valid later.
+	if request.Target != nil && request.Target.Attachment == 0 && request.Kind != JobProxy {
+		target := *request.Target
+		position, err := queries.VerifyTargetPosition(ctx, dbaccess.NumericFromUint64(target.ChainID), common.FromHex(target.AtBlockHash))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return VerificationJob{}, false, err
+		}
+		target.Attachment, target.BundleRevision = position.Attachment, position.BundleRevision
+		request.Target = &target
 	}
 	normalizeSolidityAnalysisVersion(&request)
 	if request.Language == LanguageVyper {
@@ -76,11 +84,7 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if err != nil || len(encoded) > repository.options.MaxRequestBytes {
 		return VerificationJob{}, false, ServiceError{Code: ServiceInvalidRequest}
 	}
-	digestPayload, err := sourcifyDigestPayload(request, encoded)
-	if err != nil {
-		return VerificationJob{}, false, err
-	}
-	digest := sha256.Sum256(append([]byte("etherview:verification-request:v2\x00"), digestPayload...))
+	digest := sha256.Sum256(append([]byte("etherview:verification-request:v2\x00"), encoded...))
 	id, err := randomUUID(repository.random)
 	if err != nil {
 		return VerificationJob{}, false, err
@@ -927,40 +931,40 @@ func canonicalV2Target(ctx context.Context, tx pgx.Tx, target *VerificationTarge
 	if target == nil {
 		return 0, ErrTargetNotCanonical
 	}
-	address, _ := decodeFixedHex(target.Address, 20)
-	codeHash, _ := decodeFixedHex(target.CodeHash, 32)
-	blockHash, _ := decodeFixedHex(target.AtBlockHash, 32)
-	var blockNumber string
-	if target.GenesisPredeploy {
-		runtime, err := decodeBytecode(target.RuntimeBytecode)
-		if err != nil || len(runtime) == 0 {
-			return 0, ErrTargetNotCanonical
-		}
-		if err := func() error {
-			queryValue0 := dbaccess.NumericFromUint64(target.ChainID)
-			queryRow, err := dbgen.New(tx).VerifyLegacyVerificationCanonicalGenesisTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalGenesisTargetParams{ChainID: queryValue0, Address: address, CodeHash: codeHash, BlockHash: blockHash, Code: runtime})
-			if err != nil {
-				return err
+	runtime, err := decodeBytecode(target.RuntimeBytecode)
+	if err != nil || len(runtime) == 0 {
+		return 0, ErrTargetNotCanonical
+	}
+	q := dbgen.New(tx)
+	chain := dbaccess.NumericFromUint64(target.ChainID)
+	if origin := target.Origin; origin != nil {
+		hash := common.FromHex(origin.BlockHash)
+		if origin.TracePath != "" {
+			if _, err := q.VerifyLockCreationTrace(ctx, dbgen.VerifyLockCreationTraceParams{
+				ChainID: chain, BlockHash: hash, JobID: origin.TraceJob, Generation: origin.TraceGeneration,
+			}); err != nil {
+				return 0, err
 			}
-			blockNumber = queryRow
-			return nil
-		}(); err != nil {
+		}
+		if _, err := q.VerifyLockCreation(ctx, dbgen.VerifyLockCreationParams{
+			ChainID: chain, BlockHash: hash, Attachment: origin.Attachment, BundleRevision: origin.BundleRevision,
+		}); err != nil {
 			return 0, err
 		}
-	} else if err := func() error {
-		queryValue0 := dbaccess.NumericFromUint64(target.ChainID)
-		queryRow, err := dbgen.New(tx).VerifyLegacyVerificationCanonicalTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalTargetParams{ChainID: queryValue0, Address: address, CodeHash: codeHash, BlockHash: blockHash})
-		if err != nil {
-			return err
-		}
-		blockNumber = queryRow
-		return nil
-	}(); err != nil {
-		return 0, err
 	}
-	value, err := strconv.ParseUint(blockNumber, 10, 64)
+	params := dbgen.VerifyLegacyVerificationCanonicalTargetParams{
+		ChainID: chain, Address: common.FromHex(target.Address), CodeHash: common.FromHex(target.CodeHash),
+		BlockHash: common.FromHex(target.AtBlockHash), Code: runtime,
+		Attachment: target.Attachment, BundleRevision: target.BundleRevision,
+	}
+	var blockNumber string
+	if target.GenesisPredeploy {
+		blockNumber, err = q.VerifyLegacyVerificationCanonicalGenesisTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalGenesisTargetParams(params))
+	} else {
+		blockNumber, err = q.VerifyLegacyVerificationCanonicalTarget(ctx, params)
+	}
 	if err != nil {
 		return 0, err
 	}
-	return value, nil
+	return strconv.ParseUint(blockNumber, 10, 64)
 }

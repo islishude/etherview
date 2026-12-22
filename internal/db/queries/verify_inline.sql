@@ -61,10 +61,10 @@ INSERT INTO verified_proxy_bindings (
 
 -- name: VerifyInlineCompleteV2Statement1 :one
 SELECT code
-			FROM contract_code_observations
+			FROM canonical_contract_code_observations
 			WHERE chain_id = sqlc.arg('chain_id')::numeric AND address = sqlc.arg('address')
 			  AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')
-			  AND code_hash = sqlc.arg('code_hash') AND canonical = TRUE;
+			  AND code_hash = sqlc.arg('code_hash');
 
 -- name: VerifyInlineCompleteV2Statement2 :exec
 UPDATE verification_jobs

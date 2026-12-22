@@ -35,7 +35,7 @@ func (h *harness) assertENS(ctx context.Context) {
 	}
 	var search gen.SearchResponse
 	h.mustGetJSON(ctx, "/api/v1/search?q="+url.QueryEscape(runtimeENSName), &search)
-	if len(search.Data) != 1 || search.Data[0].Key != runtimeENSName || search.Data[0].Kind != gen.SearchResultKindName || search.Data[0].NameDetails == nil || search.Data[0].NameDetails.ResolvedAddress.Value == nil || !strings.EqualFold(*search.Data[0].NameDetails.ResolvedAddress.Value, h.fixture.authority) {
+	if len(search.Data) != 1 || search.Meta.NextCursor != nil || search.Data[0].Source != gen.SearchResultSourceEns || search.Data[0].Key != runtimeENSName || search.Data[0].Kind != gen.SearchResultKindName || search.Data[0].NameDetails == nil || search.Data[0].NameDetails.ResolvedAddress.Value == nil || !strings.EqualFold(*search.Data[0].NameDetails.ResolvedAddress.Value, h.fixture.authority) {
 		h.t.Fatalf("runtime ENS search = %#v", search.Data)
 	}
 

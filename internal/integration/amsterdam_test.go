@@ -53,7 +53,7 @@ func TestAmsterdamReceiptLogsPaginationAndReorg(t *testing.T) {
 	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{block}); err != nil {
 		t.Fatal(err)
 	}
-	logReader, err := catalog.NewPostgres(db, catalog.Options{})
+	logReader, err := catalog.NewPostgres(newMigratedPostgres(t), catalog.Options{PositionDB: db})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,9 +101,22 @@ func TestAmsterdamReceiptLogsPaginationAndReorg(t *testing.T) {
 	if _, err := logReader.TransactionLogs(ctx, logRequest); !errors.Is(err, catalog.ErrInvalidCursor) {
 		t.Fatalf("reorg log cursor: %v", err)
 	}
-	logRequest.Cursor = ""
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{block}, "native reattach")
-	assertLogs()
+	if _, err := logReader.TransactionLogs(ctx, logRequest); !errors.Is(err, catalog.ErrInvalidCursor) {
+		t.Fatalf("log cursor survived reattachment: %v", err)
+	}
+	logRequest.Cursor = ""
+	logRequest.Cursor = assertLogs().NextCursor
+	repaired, err := withIntegrationBlockRawField(block, "providerNote", "corrected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repository.RefreshCanonical(ctx, "1", repaired, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := logReader.TransactionLogs(ctx, logRequest); !errors.Is(err, catalog.ErrInvalidCursor) {
+		t.Fatalf("log cursor survived repair: %v", err)
+	}
 }
 
 func TestAmsterdamProtocolLogsMatchReceipt(t *testing.T) {

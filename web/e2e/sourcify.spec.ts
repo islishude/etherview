@@ -6,7 +6,6 @@ const address = `0x${"12".repeat(20)}`;
 const jobID = "123e4567-e89b-42d3-a456-426614174000";
 const externalID = "123e4567-e89b-42d3-a456-426614174001";
 const apiKey = "ev_e2e_sourcify";
-const etherscanKey = "etherscan_e2e_private";
 
 for (const language of ["en", "zh"] as const) {
   test(`Sourcify publication and external results in ${language} at 390px`, async ({
@@ -182,18 +181,13 @@ for (const language of ["en", "zh"] as const) {
     });
     await expect(importSubmit).toBeDisabled();
     await page.getByRole("checkbox").check();
-    const etherscanInput = page.getByLabel(/^Etherscan API Key/);
-    await expect(etherscanInput).toHaveAttribute("type", "password");
-    await etherscanInput.fill(etherscanKey);
-    await expect(page.getByRole("checkbox")).not.toBeChecked();
-    await page.getByRole("checkbox").check();
+    await expect(page.getByLabel(/^Etherscan API Key/)).toHaveCount(0);
     await importSubmit.click();
     await expect.poll(() => posts.length).toBe(2);
     expect(posts[1]).toEqual({
       path: "/api/v1/verification-jobs/sourcify-from-etherscan",
-      body: { chain_id: "1", address, etherscan_api_key: etherscanKey },
+      body: { chain_id: "1", address },
     });
-    await expect(etherscanInput).toHaveValue("");
     await page.getByText(zh ? "技术详情" : "Technical details", { exact: true }).click();
     await expect(page.getByText("sourcify_from_etherscan", { exact: true })).toBeVisible();
     await expect(
@@ -212,10 +206,6 @@ for (const language of ["en", "zh"] as const) {
       await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage)),
     ).not.toContain(apiKey);
     expect(page.url()).not.toContain(apiKey);
-    expect(
-      await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage)),
-    ).not.toContain(etherscanKey);
-    expect(page.url()).not.toContain(etherscanKey);
     expect(errors).toEqual([]);
   });
 }

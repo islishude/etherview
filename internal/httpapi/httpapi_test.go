@@ -21,6 +21,7 @@ import (
 	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/events"
 	"github.com/islishude/etherview/internal/observability"
+	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/userauth"
 	webui "github.com/islishude/etherview/web"
 )
@@ -79,8 +80,8 @@ func (reader panicValueReader) Status(context.Context) (StatusSnapshot, error) {
 }
 
 func (f fakeReader) Status(context.Context) (StatusSnapshot, error) { return f.status, f.err }
-func (f fakeReader) Blocks(context.Context, string, int) ([]gen.Block, string, error) {
-	return []gen.Block{}, "next", f.err
+func (f fakeReader) Blocks(context.Context, string, int) ([]gen.Block, publicquery.PageInfo, error) {
+	return []gen.Block{}, publicquery.PageInfo{NextCursor: "next"}, f.err
 }
 func (f fakeReader) Block(context.Context, string) (gen.Block, error) {
 	return gen.Block{}, f.err
@@ -88,11 +89,11 @@ func (f fakeReader) Block(context.Context, string) (gen.Block, error) {
 func (f fakeReader) BlockTransactions(context.Context, string, string, int) ([]gen.Transaction, string, error) {
 	return []gen.Transaction{}, "next", f.err
 }
-func (f fakeReader) Transactions(context.Context, string, int) ([]gen.Transaction, string, error) {
+func (f fakeReader) Transactions(context.Context, string, int) ([]gen.Transaction, publicquery.PageInfo, error) {
 	if f.transactions == nil {
-		return []gen.Transaction{}, "next", f.err
+		return []gen.Transaction{}, publicquery.PageInfo{NextCursor: "next"}, f.err
 	}
-	return f.transactions, "next", f.err
+	return f.transactions, publicquery.PageInfo{NextCursor: "next"}, f.err
 }
 func (f fakeReader) Transaction(context.Context, string) (gen.Transaction, error) {
 	return f.transaction, f.err
@@ -100,8 +101,8 @@ func (f fakeReader) Transaction(context.Context, string) (gen.Transaction, error
 func (f fakeReader) Address(context.Context, string) (gen.AddressSummary, error) {
 	return gen.AddressSummary{}, f.err
 }
-func (f fakeReader) Search(context.Context, string, string, int) ([]gen.SearchResult, string, error) {
-	return []gen.SearchResult{}, "", f.err
+func (f fakeReader) Search(context.Context, string, int) ([]gen.SearchResult, error) {
+	return []gen.SearchResult{}, f.err
 }
 
 func testHandler(t *testing.T, reader Reader) http.Handler {
@@ -375,6 +376,9 @@ func TestInputValidationStopsReader(t *testing.T) {
 		"/api/v1/transactions/0x12",
 		"/api/v1/addresses/0x12",
 		"/api/v1/search?q=",
+		"/api/v1/search?q=alice&cursor=expired",
+		"/api/v1/search?q=alice&limit=21",
+		"/api/v1/search?q=a%00b",
 		"/api/v1/blocks?limit=101",
 	} {
 		recorder := httptest.NewRecorder()
@@ -707,7 +711,6 @@ func TestRoutePatternUsesRegisteredMuxPatternsAndBoundsCatchAll(t *testing.T) {
 		{http.MethodPost, "/api/v1/verifier/lookup-methods", "", "/api/v1/verifier/lookup-methods"},
 		{http.MethodPost, "/api/v1/verifier/sourcify", "", "/api/v1/verifier/sourcify"},
 		{http.MethodGet, "/api/v1/events", "", "/api/v1/events"},
-		{http.MethodGet, "/api/v1/home/stream", "", "/api/v1/home/stream"},
 		{http.MethodGet, "/v2/api", "", "/v2/api"},
 		{http.MethodGet, "/", "text/html", "/"},
 		{http.MethodGet, "/blocks/123456", "text/html", "/{spa...}"},

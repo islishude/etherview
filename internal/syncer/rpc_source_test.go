@@ -5,15 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/islishude/etherview/internal/chainbundle"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/indexer"
+	"github.com/islishude/etherview/internal/store"
 )
 
 type hostileHeadRPCError struct {
@@ -54,11 +58,11 @@ func TestRPCSourceSanitizesProviderJSONRPCError(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := RPCSource{Pool: pool}
-	_, err = source.Head(t.Context())
+	_, err = source.ObserveHead(t.Context())
 	if err == nil ||
 		strings.Contains(err.Error(), secret) ||
 		err.Error() != "JSON-RPC error code -32000" {
-		t.Fatalf("Head() error = %v", err)
+		t.Fatalf("ObserveHead() error = %v", err)
 	}
 }
 
@@ -66,12 +70,21 @@ type observedHeadRPC struct {
 	bundle                     chainbundle.Bundle
 	height                     uint64
 	headers, bundles, receipts atomic.Int32
+	finalized                  atomic.Bool
+	finalityReads              atomic.Int32
 }
 
 func (s *observedHeadRPC) BlockNumber(context.Context) (hexutil.Uint64, error) {
 	return hexutil.Uint64(s.height), nil
 }
 func (s *observedHeadRPC) GetBlockByNumber(_ context.Context, tag string, full bool) (json.RawMessage, error) {
+	if !full && tag == "finalized" {
+		s.finalityReads.Add(1)
+		if s.finalized.Load() {
+			return s.bundle.RawBlock, nil
+		}
+		return nil, nil
+	}
 	if full || tag != hexutil.EncodeUint64(s.height) {
 		return nil, errors.New("expected lightweight exact-height header")
 	}
@@ -93,12 +106,8 @@ func (s *observedHeadRPC) GetBlockReceipts(_ context.Context, hash common.Hash) 
 	return s.bundle.RawReceipts, nil
 }
 
-func TestRPCHeadObservationPinsHeaderBundleAndReceipts(t *testing.T) {
-	t.Parallel()
-	services := []*observedHeadRPC{
-		{bundle: testBundle(7, common.Hash{}, 1), height: 7},
-		{bundle: testBundle(7, common.Hash{}, 2), height: 7},
-	}
+func observedHeadPool(t *testing.T, services []*observedHeadRPC) *ethrpc.Pool {
+	t.Helper()
 	endpoints := make([]ethrpc.Endpoint, len(services))
 	for index, service := range services {
 		server := rpc.NewServer()
@@ -113,6 +122,87 @@ func TestRPCHeadObservationPinsHeaderBundleAndReceipts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pool
+}
+
+func TestFinalityAppearsAfterHeadStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		chain := syncTestChain(2, 1)
+		repo := store.NewMemoryRepository()
+		if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.CommitCanonicalSegment(ctx, "1", chain); err != nil {
+			t.Fatal(err)
+		}
+		node := &observedHeadRPC{bundle: chain[1], height: 1}
+		source := &RPCSource{Pool: observedHeadPool(t, []*observedHeadRPC{node})}
+		service := &Service{ChainID: "1", Source: source, Repository: repo, Tracker: &Tracker{},
+			Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+		for range 3 {
+			if err := service.Cycle(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, _, err := repo.Finality(ctx, "1")
+		if err != nil || before.Finalized != nil || node.finalityReads.Load() > 1 {
+			t.Fatalf("unavailable marker: %+v reads=%d err=%v", before, node.finalityReads.Load(), err)
+		}
+		node.finalized.Store(true)
+		time.Sleep(time.Minute)
+		if err := service.Cycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		after, _, err := repo.Finality(ctx, "1")
+		if err != nil || after.Finalized == nil || after.Finalized.Hash != chain[1].Block.Hash() {
+			t.Fatalf("unchanged head never finalized: %+v err=%v", after, err)
+		}
+		node.finalized.Store(false)
+		if err := service.Cycle(ctx); err == nil {
+			t.Fatal("missing previously observed marker went unreported")
+		}
+	})
+}
+
+func TestLaggingHeadCannotWithdrawSelectedSuffix(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	chain := syncTestChain(3, 1)
+	repo := store.NewMemoryRepository()
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", chain); err != nil {
+		t.Fatal(err)
+	}
+	lagging := &observedHeadRPC{bundle: chain[1], height: 1}
+	current := &observedHeadRPC{bundle: chain[2], height: 2}
+	source := &RPCSource{Pool: observedHeadPool(t, []*observedHeadRPC{lagging, current})}
+	service := &Service{ChainID: "1", Source: source, Repository: repo, Tracker: &Tracker{},
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err := service.Cycle(ctx); !errors.Is(err, ErrHeadDisagreement) || isFatal(err) {
+		t.Fatalf("lagging head error=%v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(ctx, "1"); err != nil || tip.Number != 2 || lagging.bundles.Load() != 0 {
+		t.Fatalf("unconfirmed rollback at %+v, err=%v", tip, err)
+	}
+	current.bundle, current.height = chain[1], 1
+	if err := service.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tip, _, err := repo.CanonicalTip(ctx, "1"); err != nil || tip.Number != 1 {
+		t.Fatalf("confirmed shorter tip=%+v err=%v", tip, err)
+	}
+}
+
+func TestRPCHeadObservationPinsHeaderBundleAndReceipts(t *testing.T) {
+	t.Parallel()
+	services := []*observedHeadRPC{
+		{bundle: testBundle(7, common.Hash{}, 1), height: 7},
+		{bundle: testBundle(7, common.Hash{}, 2), height: 7},
+	}
+	pool := observedHeadPool(t, services)
 	source := RPCSource{Pool: pool}
 	observation, err := source.ObserveHead(t.Context())
 	if err != nil {

@@ -178,10 +178,6 @@ func snapshotStep(number string, hash []byte) catalogQueryStep {
 	return catalogQueryStep{contains: "ORDER BY canonical.number DESC", rows: catalogRows(2, []any{number, hash})}
 }
 
-func stageStep(state string) catalogQueryStep {
-	return catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(1, []any{state})}
-}
-
 func traceStageStep(state string) catalogQueryStep {
 	return catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(3, []any{state, int64(42), int64(3)})}
 }
@@ -298,7 +294,7 @@ func TestTokenEventsAreCanonicalAndCursorBecomesStaleAfterReorg(t *testing.T) {
 				tokenEventRow("98", "5", "0", token),
 			),
 			check: func(arguments []any) error {
-				if arguments[3] != false || arguments[4] != "0" || arguments[5] != "0" {
+				if arguments[0] != "0" || arguments[4] != false || arguments[5] != "0" || arguments[6] != "0" {
 					return fmt.Errorf("first page has unsafe cursor defaults: %v", arguments)
 				}
 				return nil
@@ -317,7 +313,7 @@ func TestTokenEventsAreCanonicalAndCursorBecomesStaleAfterReorg(t *testing.T) {
 	backend.mu.Lock()
 	query := backend.queries[len(backend.queries)-1]
 	backend.mu.Unlock()
-	if !strings.Contains(query, "e.canonical = true") || !strings.Contains(query, "JOIN canonical_blocks") {
+	if !strings.Contains(query, "cb.block_hash = e.block_hash") || !strings.Contains(query, "JOIN canonical_blocks") {
 		t.Fatalf("event query lacks canonical guards: %s", query)
 	}
 	assertCatalogConsumed(t, backend)
@@ -371,8 +367,9 @@ func TestNFTOwnerAndBalancesRequireExactCanonicalReconciliation(t *testing.T) {
 			Exists: true, Owner: "0x" + strings.Repeat("12", 20), Confidence: NFTStateConfidenceRPCExact,
 		}}
 		catalog, backend := openCatalogWithOptions(t, Options{NFTState: state},
-			catalogQueryStep{contains: "CatalogCompletedSnapshot", rows: catalogRows(2, []any{"100", bytesOf(0xaa, 32)})}, stageStep("complete"),
+			catalogQueryStep{contains: "CatalogCompletedSnapshot", rows: catalogRows(2, []any{"100", bytesOf(0xaa, 32)})}, browsingStep("complete"),
 			catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13, tokenRow(token, "erc721", "90"))},
+			browsingStep("complete"),
 		)
 		ownership, err := catalog.NFTOwner(context.Background(), "1", "0x"+strings.Repeat("cc", 20), "99")
 		if err != nil || ownership.Balance != "1" || ownership.Owner == "" ||
@@ -402,6 +399,7 @@ func TestNFTOwnerAndBalancesRequireExactCanonicalReconciliation(t *testing.T) {
 			},
 			catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13, tokenRow(token, "erc721", "90"))},
 			catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13, tokenRow(bytesOf(0xdd, 20), "erc1155", "95"))},
+			browsingStep("complete"),
 		)
 		page, err := catalog.NFTBalances(context.Background(), NFTBalanceRequest{
 			ChainID: "1", Owner: "0x" + strings.Repeat("12", 20), Limit: 2,
@@ -413,7 +411,7 @@ func TestNFTOwnerAndBalancesRequireExactCanonicalReconciliation(t *testing.T) {
 		backend.mu.Lock()
 		candidateQuery := backend.queries[2]
 		backend.mu.Unlock()
-		if !strings.Contains(candidateQuery, "d.canonical = true") || strings.Contains(candidateQuery, "HAVING SUM(d.delta)") {
+		if !strings.Contains(candidateQuery, "cb.block_hash = d.block_hash") || strings.Contains(candidateQuery, "HAVING SUM(d.delta)") {
 			t.Fatalf("candidate query lacks canonical guards: %s", candidateQuery)
 		}
 		assertCatalogConsumed(t, backend)
@@ -438,9 +436,11 @@ func TestNFTOwnerAndBalancesRequireExactCanonicalReconciliation(t *testing.T) {
 func TestERC20BalancesDiscoverCandidatesAndReturnOnlyExactPositiveState(t *testing.T) {
 	token := bytesOf(0xcc, 20)
 	zeroToken := bytesOf(0xdd, 20)
+	unknown := bytesOf(0xee, 20)
 	state := &fakeERC20State{observations: []ERC20BalanceObservation{
 		{Balance: "115792089237316195423570985008687907853269984665640564039457584007913129639935", Confidence: NFTStateConfidenceRPCExact},
 		{Balance: "0", Confidence: NFTStateConfidenceRPCExact},
+		{Confidence: BalanceUnverified},
 	}}
 	catalog, backend := openCatalogWithOptions(t, Options{ERC20State: state},
 		snapshotStep("100", bytesOf(0xaa, 32)),
@@ -450,13 +450,16 @@ func TestERC20BalancesDiscoverCandidatesAndReturnOnlyExactPositiveState(t *testi
 			rows: catalogRows(1,
 				[]any{token},
 				[]any{zeroToken},
+				[]any{unknown},
 			),
 		},
 		catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13, tokenRow(token, "erc20", "90"))},
 		catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13, tokenRow(zeroToken, "erc20", "95"))},
+		catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13, tokenRow(unknown, "erc20", "96"))},
+		browsingStep("complete"),
 	)
 	page, err := catalog.ERC20Balances(context.Background(), ERC20BalanceRequest{
-		ChainID: "1", Owner: "0x" + strings.Repeat("12", 20), Limit: 2,
+		ChainID: "1", Owner: "0x" + strings.Repeat("12", 20), Limit: 3,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +469,7 @@ func TestERC20BalancesDiscoverCandidatesAndReturnOnlyExactPositiveState(t *testi
 		page.Items[0].Decimals == nil || *page.Items[0].Decimals != 18 ||
 		page.Items[0].Symbol == nil || *page.Items[0].Symbol != "TKN" ||
 		page.Items[0].Confidence != NFTStateConfidenceRPCExact ||
-		state.calls != 1 || len(state.candidates) != 2 ||
+		state.calls != 1 || len(state.candidates) != 3 || len(page.Unverified) != 1 || page.Unverified[0].TokenAddress != state.candidates[2].TokenAddress ||
 		state.snapshot.BlockHash != "0x"+strings.Repeat("aa", 32) {
 		t.Fatalf("page=%+v state=%+v", page, state)
 	}
@@ -474,7 +477,7 @@ func TestERC20BalancesDiscoverCandidatesAndReturnOnlyExactPositiveState(t *testi
 	candidateQuery := backend.queries[2]
 	backend.mu.Unlock()
 	for _, guard := range []string{
-		"JOIN canonical_blocks", "d.token_id IS NULL", "d.canonical = TRUE",
+		"JOIN canonical_blocks", "d.token_id IS NULL", "cb.block_hash = d.block_hash",
 	} {
 		if !strings.Contains(candidateQuery, guard) {
 			t.Fatalf("candidate query lacks %q: %s", guard, candidateQuery)
@@ -488,27 +491,24 @@ func statRow(block string) []any {
 		"1", block, bytesOf(byte(block[0]), 32), "9007199254740993", "30000000", "60000000",
 		"1000000000", "131072", "393216", "1000000001", "30000000000000000", "131072000131072",
 		"1700000000", "12", "750599937895082.75", "8", "5", "3",
-		time.Unix(1_700_000_000, 0).UTC(),
+		time.Unix(1_700_000_000, 0).UTC(), true,
 	}
 }
 
 func TestBlockStatsRequireCompleteCanonicalRange(t *testing.T) {
 	catalog, backend := openCatalog(t,
 		catalogQueryStep{contains: "CatalogStatsReadSnapshot", rows: catalogRows(2, []any{"101", bytesOf(0xaa, 32)})},
-		catalogQueryStep{contains: "WITH heights AS", rows: catalogRows(3)},
-		catalogQueryStep{contains: "WITH heights AS", rows: catalogRows(3)},
-		catalogQueryStep{contains: "FROM block_statistics AS stats", rows: catalogRows(19, statRow("100"), statRow("101"))},
+		catalogQueryStep{contains: "FROM block_statistics AS stats", rows: catalogRows(20, statRow("100"), statRow("101"))},
 	)
 	stats, err := catalog.BlockStats(context.Background(), BlockStatsRequest{ChainID: "1", FromBlock: "100", ToBlock: "102"})
 	if err != nil || len(stats) != 2 || stats[0].TransactionCount != "9007199254740993" ||
-		stats[0].BaseFeePerGas == nil || stats[0].TransactionsPerSecond == nil || stats[0].NFTTransferCount != "3" {
+		stats[0].BaseFeePerGas == nil || stats[0].TransactionsPerSecond == nil || stats[0].NFTTransferCount == nil || *stats[0].NFTTransferCount != "3" {
 		t.Fatalf("stats=%+v err=%v", stats, err)
 	}
 	assertCatalogConsumed(t, backend)
 
 	missing, missingBackend := openCatalog(t,
-		catalogQueryStep{contains: "CatalogStatsReadSnapshot", rows: catalogRows(2, []any{"101", bytesOf(0xaa, 32)})},
-		catalogQueryStep{contains: "WITH heights AS", rows: catalogRows(3, []any{"100", bytesOf(0x64, 32), nil})},
+		catalogQueryStep{contains: "CatalogStatsReadSnapshot", rows: catalogRows(2)},
 	)
 	_, err = missing.BlockStats(context.Background(), BlockStatsRequest{ChainID: "1", FromBlock: "100", ToBlock: "102"})
 	var stageError StageUnavailableError
@@ -532,7 +532,7 @@ func traceRow(path string, parent any, depth int64, callType string) []any {
 
 func emptyTraceABISteps() []catalogQueryStep {
 	return []catalogQueryStep{
-		{contains: "FROM abi_decodings AS decoding", rows: catalogRows(15)},
+		{contains: "CatalogTransactionTraceDecodings", rows: catalogRows(15)},
 		{contains: "WITH target_code AS", rows: catalogRows(8)},
 	}
 }
@@ -542,7 +542,7 @@ func TestTransactionTraceSortsAndValidatesNormalizedTree(t *testing.T) {
 	steps := []catalogQueryStep{
 		{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3, []any{"100", blockHash, "9007199254740993"})},
 		traceStageStep("complete"),
-		{contains: "FROM normalized_traces", rows: catalogRows(18,
+		{contains: "FROM canonical_normalized_traces", rows: catalogRows(18,
 			traceRow("", nil, 0, "CALL"),
 			traceRow("10", "", 1, "CREATE2"),
 			traceRow("2", "", 1, "DELEGATECALL"),
@@ -567,7 +567,7 @@ func TestTransactionTraceSortsAndValidatesNormalizedTree(t *testing.T) {
 
 func TestTransactionTraceRejectsAggregateByteOverflow(t *testing.T) {
 	steps := append(traceIdentitySteps(1), catalogQueryStep{
-		contains: "FROM normalized_traces",
+		contains: "FROM canonical_normalized_traces",
 		rows:     catalogRows(18, traceRow("", nil, 0, "CALL"), traceRow("0", "", 1, "CALL")),
 	})
 	reader, backend := openCatalogWithOptions(t, Options{MaxTraceDataBytes: 3}, steps...)
@@ -602,7 +602,7 @@ func TestTransactionTraceCompletedEmptyTreeIsCorrupt(t *testing.T) {
 	catalog, backend := openCatalog(t,
 		catalogQueryStep{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3, []any{"100", bytesOf(0xaa, 32), "0"})},
 		traceStageStep("complete"),
-		catalogQueryStep{contains: "FROM normalized_traces", rows: catalogRows(18)},
+		catalogQueryStep{contains: "FROM canonical_normalized_traces", rows: catalogRows(18)},
 	)
 	_, err := catalog.TransactionTrace(context.Background(), "1", "0x"+strings.Repeat("bb", 32))
 	if !errors.Is(err, ErrCorruptData) {
@@ -615,7 +615,7 @@ func TestTransactionTraceRootOnlyIsACompleteEmptyInternalCallTree(t *testing.T) 
 	steps := []catalogQueryStep{
 		{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3, []any{"100", bytesOf(0xaa, 32), "0"})},
 		traceStageStep("complete"),
-		{contains: "FROM normalized_traces", rows: catalogRows(18, traceRow("", nil, 0, "CALL"))},
+		{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, traceRow("", nil, 0, "CALL"))},
 	}
 	steps = append(steps, emptyTraceABISteps()...)
 	catalog, backend := openCatalog(t, steps...)
@@ -633,7 +633,7 @@ func TestTransactionTraceEmptyExecutionIsNotApplicable(t *testing.T) {
 	catalog, backend := openCatalog(t,
 		catalogQueryStep{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3, []any{"100", bytesOf(0xaa, 32), "0"})},
 		traceStageStep("complete"),
-		catalogQueryStep{contains: "FROM normalized_traces", rows: catalogRows(18, row)},
+		catalogQueryStep{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, row)},
 	)
 	trace, err := catalog.TransactionTrace(context.Background(), "1", "0x"+strings.Repeat("bb", 32))
 	if err != nil || len(trace.Frames) != 1 || trace.Frames[0].Decoding == nil {
@@ -661,7 +661,7 @@ func TestTransactionTraceUsesVerifiedAddressSelectorWhenDirectExecutionIsUnavail
 		catalogQueryStep{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3,
 			[]any{"100", bytesOf(0xaa, 32), "0"})},
 		traceStageStep("complete"),
-		catalogQueryStep{contains: "FROM normalized_traces", rows: catalogRows(18, row)},
+		catalogQueryStep{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, row)},
 		catalogQueryStep{contains: "FROM published_block_stage_results", check: func(arguments []any) error {
 			if len(arguments) != 5 || arguments[3] != "state_diff" {
 				return fmt.Errorf("state-diff publication arguments=%v", arguments)
@@ -707,7 +707,7 @@ func TestTransactionTraceVerifiedAddressSelectorDecodesStaticCallOutput(t *testi
 		catalogQueryStep{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3,
 			[]any{"100", bytesOf(0xaa, 32), "0"})},
 		traceStageStep("complete"),
-		catalogQueryStep{contains: "FROM normalized_traces", rows: catalogRows(18, row)},
+		catalogQueryStep{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, row)},
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)})},
 		catalogQueryStep{contains: "FROM verified_function_selector_sets AS indexed", rows: catalogRows(3,
@@ -747,7 +747,7 @@ func TestTransactionTraceVerifiedAddressFallbackRequiresDirectCallAndCompleteSta
 				{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3,
 					[]any{"100", bytesOf(0xaa, 32), "0"})},
 				traceStageStep("complete"),
-				{contains: "FROM normalized_traces", rows: catalogRows(18, row)},
+				{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, row)},
 			}
 			if len(test.executionAddress) != 0 {
 				steps = append(steps, emptyTraceABISteps()...)
@@ -775,11 +775,11 @@ func TestTransactionTraceDecodesSelectorlessReceiveFromExactHistoricalABI(t *tes
 	catalog, backend := openCatalog(t,
 		catalogQueryStep{contains: "FROM transaction_inclusions AS inclusion", rows: catalogRows(3, []any{"100", bytesOf(0xaa, 32), "0"})},
 		traceStageStep("complete"),
-		catalogQueryStep{contains: "FROM normalized_traces", rows: catalogRows(18, row)},
-		catalogQueryStep{contains: "FROM abi_decodings AS decoding", rows: catalogRows(15)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9, []any{
+		catalogQueryStep{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, row)},
+		catalogQueryStep{contains: "CatalogTransactionTraceDecodings", rows: catalogRows(15)},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10, []any{
 			codeHash, []byte(`[{"type":"receive","stateMutability":"payable"}]`),
-			"verified", "exact_address", target, codeHash, make([]byte, 32), "0", nil,
+			"verified", "exact_address", target, codeHash, make([]byte, 32), "0", nil, false,
 		})},
 	)
 	trace, err := catalog.TransactionTrace(context.Background(), "1", "0x"+strings.Repeat("bb", 32))

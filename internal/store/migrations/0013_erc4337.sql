@@ -6,7 +6,11 @@ CREATE FUNCTION enforce_erc4337_canonical_user_op_hash() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    IF NEW.canonical THEN
+    IF EXISTS (
+        SELECT FROM canonical_blocks
+        WHERE chain_id=NEW.chain_id AND number=NEW.block_number AND block_hash=NEW.block_hash
+        FOR KEY SHARE
+    ) THEN
         PERFORM pg_advisory_xact_lock(hashtextextended(
             'etherview:erc4337-userop:' || NEW.chain_id::text || ':' ||
             encode(NEW.configuration_digest, 'hex') || ':' ||
@@ -15,10 +19,11 @@ BEGIN
         IF EXISTS (
             SELECT 1
             FROM erc4337_user_operations AS existing
+            JOIN canonical_blocks c ON c.chain_id=existing.chain_id
+             AND c.number=existing.block_number AND c.block_hash=existing.block_hash
             WHERE existing.chain_id = NEW.chain_id
               AND existing.configuration_digest = NEW.configuration_digest
               AND existing.user_op_hash = NEW.user_op_hash
-              AND existing.canonical
               AND (
                   existing.block_number, existing.block_hash,
                   existing.transaction_hash, existing.operation_index
@@ -337,7 +342,6 @@ CREATE TABLE erc4337_user_operations (
     account_gas_limits bytea,
     gas_fees bytea,
     aggregated_signature bytea NOT NULL,
-    canonical boolean NOT NULL,
     created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     CONSTRAINT erc4337_user_operations_account_gas_limits_check CHECK (((account_gas_limits IS NULL) OR (octet_length(account_gas_limits) = 32))),
     CONSTRAINT erc4337_user_operations_aggregator_check CHECK (((aggregator IS NULL) OR (octet_length(aggregator) = 20))),
@@ -387,7 +391,6 @@ CREATE TABLE erc4337_user_operation_events (
     raw_data bytea NOT NULL,
     reason text,
     panic_code numeric(78,0),
-    canonical boolean NOT NULL,
     CONSTRAINT erc4337_user_operation_events_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT erc4337_user_operation_events_check CHECK (((operation_index >= 0) AND (log_index >= 0))),
     CONSTRAINT erc4337_user_operation_events_configuration_digest_check CHECK ((octet_length(configuration_digest) = 32)),
@@ -416,7 +419,6 @@ CREATE TABLE erc4337_user_operation_participants (
     operation_index bigint NOT NULL,
     address bytea NOT NULL,
     role text NOT NULL,
-    canonical boolean NOT NULL,
     CONSTRAINT erc4337_user_operation_participants_address_check CHECK ((octet_length(address) = 20)),
     CONSTRAINT erc4337_user_operation_participants_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT erc4337_user_operation_participants_configuration_digest_check CHECK ((octet_length(configuration_digest) = 32)),
@@ -435,35 +437,35 @@ CREATE TABLE erc4337_user_operation_participants_p_0_1000000 PARTITION OF erc433
 
 -- Indexes
 
-CREATE INDEX erc4337_user_operation_partic_chain_id_configuration_diges_idx1 ON erc4337_user_operation_participants_default USING btree (chain_id, configuration_digest, address, block_number DESC, operation_index DESC) WHERE canonical;
+CREATE INDEX erc4337_user_operation_partic_chain_id_configuration_diges_idx1 ON erc4337_user_operation_participants_default USING btree (chain_id, configuration_digest, address, block_number DESC, operation_index DESC);
 
-CREATE INDEX erc4337_user_operation_partic_chain_id_configuration_digest_idx ON erc4337_user_operation_participants_p_0_1000000 USING btree (chain_id, configuration_digest, address, block_number DESC, operation_index DESC) WHERE canonical;
+CREATE INDEX erc4337_user_operation_partic_chain_id_configuration_digest_idx ON erc4337_user_operation_participants_p_0_1000000 USING btree (chain_id, configuration_digest, address, block_number DESC, operation_index DESC);
 
-CREATE INDEX erc4337_user_operations_defau_chain_id_configuration_diges_idx1 ON erc4337_user_operations_default USING btree (chain_id, configuration_digest, block_number DESC, transaction_index DESC, operation_index DESC, user_op_hash DESC) WHERE canonical;
+CREATE INDEX erc4337_user_operations_defau_chain_id_configuration_diges_idx1 ON erc4337_user_operations_default USING btree (chain_id, configuration_digest, block_number DESC, transaction_index DESC, operation_index DESC, user_op_hash DESC);
 
-CREATE INDEX erc4337_user_operations_defau_chain_id_configuration_diges_idx2 ON erc4337_user_operations_default USING btree (chain_id, configuration_digest, transaction_hash, operation_index) WHERE canonical;
+CREATE INDEX erc4337_user_operations_defau_chain_id_configuration_diges_idx2 ON erc4337_user_operations_default USING btree (chain_id, configuration_digest, transaction_hash, operation_index);
 
-CREATE INDEX erc4337_user_operations_defau_chain_id_configuration_digest_idx ON erc4337_user_operations_default USING btree (chain_id, configuration_digest, user_op_hash) WHERE canonical;
+CREATE INDEX erc4337_user_operations_defau_chain_id_configuration_digest_idx ON erc4337_user_operations_default USING btree (chain_id, configuration_digest, user_op_hash);
 
-CREATE INDEX erc4337_user_operations_p_0_1_chain_id_configuration_diges_idx1 ON erc4337_user_operations_p_0_1000000 USING btree (chain_id, configuration_digest, block_number DESC, transaction_index DESC, operation_index DESC, user_op_hash DESC) WHERE canonical;
+CREATE INDEX erc4337_user_operations_p_0_1_chain_id_configuration_diges_idx1 ON erc4337_user_operations_p_0_1000000 USING btree (chain_id, configuration_digest, block_number DESC, transaction_index DESC, operation_index DESC, user_op_hash DESC);
 
-CREATE INDEX erc4337_user_operations_p_0_1_chain_id_configuration_diges_idx2 ON erc4337_user_operations_p_0_1000000 USING btree (chain_id, configuration_digest, transaction_hash, operation_index) WHERE canonical;
+CREATE INDEX erc4337_user_operations_p_0_1_chain_id_configuration_diges_idx2 ON erc4337_user_operations_p_0_1000000 USING btree (chain_id, configuration_digest, transaction_hash, operation_index);
 
-CREATE INDEX erc4337_user_operations_p_0_1_chain_id_configuration_digest_idx ON erc4337_user_operations_p_0_1000000 USING btree (chain_id, configuration_digest, user_op_hash) WHERE canonical;
+CREATE INDEX erc4337_user_operations_p_0_1_chain_id_configuration_digest_idx ON erc4337_user_operations_p_0_1000000 USING btree (chain_id, configuration_digest, user_op_hash);
 
 CREATE INDEX erc4337_coverage_ranges_end_idx ON erc4337_coverage_ranges USING btree (chain_id, configuration_digest, end_block, start_block);
 
-CREATE INDEX erc4337_user_operation_participants_address_idx ON erc4337_user_operation_participants USING btree (chain_id, configuration_digest, address, block_number DESC, operation_index DESC) WHERE canonical;
+CREATE INDEX erc4337_user_operation_participants_address_idx ON erc4337_user_operation_participants USING btree (chain_id, configuration_digest, address, block_number DESC, operation_index DESC);
 
-CREATE INDEX erc4337_user_operations_canonical_hash_idx ON erc4337_user_operations USING btree (chain_id, configuration_digest, user_op_hash) WHERE canonical;
+CREATE INDEX erc4337_user_operations_hash_idx ON erc4337_user_operations USING btree (chain_id, configuration_digest, user_op_hash);
 
-CREATE INDEX erc4337_user_operations_global_idx ON erc4337_user_operations USING btree (chain_id, configuration_digest, block_number DESC, transaction_index DESC, operation_index DESC, user_op_hash DESC) WHERE canonical;
+CREATE INDEX erc4337_user_operations_global_idx ON erc4337_user_operations USING btree (chain_id, configuration_digest, block_number DESC, transaction_index DESC, operation_index DESC, user_op_hash DESC);
 
-CREATE INDEX erc4337_user_operations_transaction_idx ON erc4337_user_operations USING btree (chain_id, configuration_digest, transaction_hash, operation_index) WHERE canonical;
+CREATE INDEX erc4337_user_operations_transaction_idx ON erc4337_user_operations USING btree (chain_id, configuration_digest, transaction_hash, operation_index);
 
 
 -- Triggers
 
-CREATE TRIGGER erc4337_canonical_user_op_hash_trigger BEFORE INSERT OR UPDATE OF canonical ON erc4337_user_operations FOR EACH ROW EXECUTE FUNCTION enforce_erc4337_canonical_user_op_hash();
+CREATE TRIGGER erc4337_canonical_user_op_hash_trigger BEFORE INSERT ON erc4337_user_operations FOR EACH ROW EXECUTE FUNCTION enforce_erc4337_canonical_user_op_hash();
 
 CREATE TRIGGER erc4337_coverage_canonical_detach_trigger AFTER DELETE OR UPDATE ON canonical_blocks FOR EACH ROW EXECUTE FUNCTION erc4337_remove_detached_coverage();

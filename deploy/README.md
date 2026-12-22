@@ -69,10 +69,11 @@ The Compose entries are value-less so an unset host variable preserves the
 mounted YAML value. The sync reporter's changed-progress log interval follows
 the same rule through `observability.sync_progress_log_interval` or
 `ETHERVIEW_SYNC_PROGRESS_LOG_INTERVAL`.
-The maintenance component runs one search-catalog and adapter-retention sweep
-at startup and then at `maintenance.interval`. Its generation window and
-expired-observation delete batch are configured under `maintenance`; the sweep
-uses PostgreSQL only and a retryable failure does not withdraw readiness.
+
+The maintenance component removes expired adapter and ENS data at startup
+and then at `maintenance.interval`. Set `maintenance.adapter_delete_batch`
+to bound each cleanup batch. The sweep uses PostgreSQL only and a retryable
+failure does not withdraw readiness.
 
 The `deploy/compose.yaml` deployment remains HTTP and expects production TLS
 to terminate externally. The [full-stack Preview](../preview/docs/README.md) uses a local Caddy HTTPS gateway. Custom deployments may still configure
@@ -184,7 +185,7 @@ analytics, recover after RPC and PostgreSQL pauses plus an API restart, expose
 the same API/SSE/embedded-SPA behavior, pass bounded load, and finish with
 equivalent normalized durable and public state. Trace, mempool, historical
 state, NFT metadata, ENS, and a deterministic transaction-deployed ERC-4337
-v0.9 EntryPoint wire fixture are enabled. Verification, Sourcify, and pricing are explicitly
+v0.9 EntryPoint wire fixture are enabled. Verification and Sourcify are explicitly
 disabled in that core-runtime scenario. The same runtime target also runs a
 separate browser-verification scenario with real SIWE and bundled Geas in both
 topologies, including native-key submission and optional Turnstile rejection.

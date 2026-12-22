@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/config"
@@ -94,32 +93,6 @@ func TestConsensusRoutesAndExactBinaryDownload(t *testing.T) {
 	response = request("/blocks/" + hash + "/blobs/0/content")
 	if response.Code != 503 || !strings.Contains(response.Body.String(), "blob_storage_integrity") {
 		t.Fatalf("integrity error=%d %s", response.Code, response.Body)
-	}
-}
-
-func TestHomeConsensusFreshnessAgesWithoutMutatingPublication(t *testing.T) {
-	handler, err := New(Options{Config: config.Default(), Reader: fakeReader{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	expired := time.Now().Add(-time.Second)
-	overview := &gen.ConsensusOverview{State: gen.ConsensusStateComplete, BlobState: gen.ConsensusStateDisabled, StaleAt: &expired}
-	data := gen.HomeSnapshot{Status: gen.Status{Consensus: overview}, Blocks: []gen.Block{}, Transactions: []gen.Transaction{}}
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	publication := HomePublication{EventID: 1, Data: data, EncodedData: encoded}
-	raw, err := handler.encodeHomeSnapshotResponse(httptest.NewRequest(http.MethodGet, "/api/v1/home", nil), publication)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var response gen.HomeSnapshotResponse
-	if err := json.Unmarshal(raw, &response); err != nil {
-		t.Fatal(err)
-	}
-	if !response.Data.Status.Consensus.Stale || publication.Data.Status.Consensus.Stale {
-		t.Fatalf("freshness or immutability failed: %s", raw)
 	}
 }
 

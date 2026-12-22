@@ -59,8 +59,8 @@ func TestEtherscanVerificationSubmitsDurableCanonicalJob(t *testing.T) {
 	codeHash := keccak256(runtimeBytecode)
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, 1, $2, $3, $4, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, 1, $2, $3, $4)`,
 		mustBytes(t, address), mustBytes(t, testHash(7_101)), codeHash, runtimeBytecode,
 	)
 
@@ -71,7 +71,7 @@ func TestEtherscanVerificationSubmitsDurableCanonicalJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create verification repository: %v", err)
 	}
-	verificationService, err := verify.NewService(verificationRepository, 1<<20, nil)
+	verificationService, err := verify.NewService(verificationRepository, 1<<20)
 	if err != nil {
 		t.Fatalf("create verification service: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestEtherscanVerificationSubmitsAuthenticatedGenesisRuntimeOnlyJob(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	verificationService, err := verify.NewService(verificationRepository, 1<<20, nil)
+	verificationService, err := verify.NewService(verificationRepository, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +222,8 @@ func TestGenesisPredeployTargetRejectsDifferentCurrentRuntime(t *testing.T) {
 	currentRuntime := []byte{0x60, 0x02}
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, 1, $2, $3, $4, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, 1, $2, $3, $4)`,
 		address.Bytes(), block.Block.Hash().Bytes(), keccak256(currentRuntime), currentRuntime,
 	)
 	backend, err := etherscan.NewPostgresBackend(db, etherscan.PostgresOptions{ChainID: 1})
@@ -261,8 +261,8 @@ func insertAuthenticatedGenesisPredeploy(
 	)
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, 0, $2, $3, $4, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, 0, $2, $3, $4)`,
 		address, blockHash.Bytes(), codeHash, runtime,
 	)
 }

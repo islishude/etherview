@@ -25,11 +25,11 @@ WITH submission_context AS (
     ORDER BY number DESC
     LIMIT 1
 ), latest_raw AS (
-    SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.canonical, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state, tip.number AS context_number,
+    SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state, tip.number AS context_number,
            tip.block_hash AS context_hash
     FROM canonical_tip AS tip
     JOIN LATERAL (
-        SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.canonical, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state
+        SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state
         FROM proxy_observations AS observation
         JOIN canonical_blocks AS canonical
           ON canonical.chain_id = observation.chain_id
@@ -37,7 +37,6 @@ WITH submission_context AS (
          AND canonical.block_hash = observation.block_hash
         WHERE observation.chain_id = $16::numeric
           AND observation.proxy_address = $20::bytea
-          AND observation.canonical = TRUE
           AND observation.stage_version = 2
           AND observation.confidence IN ('verified', 'high')
           AND observation.block_number <= tip.number
@@ -45,7 +44,7 @@ WITH submission_context AS (
         LIMIT 1
     ) AS observation ON TRUE
 ), published_raw AS (
-    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.canonical, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.context_number, raw.context_hash, generation.id AS observation_generation_id,
+    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.context_number, raw.context_hash, generation.id AS observation_generation_id,
            generation.durable_job_id AS observation_durable_job_id,
            generation.job_generation AS observation_job_generation
     FROM latest_raw AS raw
@@ -68,7 +67,7 @@ WITH submission_context AS (
         LIMIT 1
     ) AS generation ON TRUE
 ), unshadowed_raw AS (
-    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.canonical, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.context_number, raw.context_hash, raw.observation_generation_id, raw.observation_durable_job_id, raw.observation_job_generation
+    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.context_number, raw.context_hash, raw.observation_generation_id, raw.observation_durable_job_id, raw.observation_job_generation
     FROM published_raw AS raw
     WHERE NOT EXISTS (
         SELECT 1
@@ -90,7 +89,6 @@ WITH submission_context AS (
           AND evidence.code_hash = raw.proxy_code_hash
           AND evidence.candidate_kind = 'proxy'
           AND evidence.stage_version = raw.stage_version
-          AND evidence.canonical = TRUE
           AND evidence.block_number <= raw.context_number
           AND NOT (
               evidence.reason = 'immutable_args_creation_unverified'
@@ -109,7 +107,7 @@ WITH submission_context AS (
           )
     )
 ), resolved_proxy AS (
-    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.canonical, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.context_number, raw.context_hash, raw.observation_generation_id, raw.observation_durable_job_id, raw.observation_job_generation, resolution.id AS artifact_resolution_id,
+    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.context_number, raw.context_hash, raw.observation_generation_id, raw.observation_durable_job_id, raw.observation_job_generation, resolution.id AS artifact_resolution_id,
            resolution.proxy_artifact_job_id,
            resolution.implementation_artifact_job_id,
            CASE WHEN raw.proxy_pattern = 'clone' THEN raw.proxy_kind
@@ -151,7 +149,7 @@ WITH submission_context AS (
     WHERE (raw.proxy_pattern = 'clone' AND raw.evidence_state = 'exact')
        OR resolution.id IS NOT NULL
 ), resolved_epoch AS (
-    SELECT proxy.chain_id, proxy.proxy_address, proxy.block_number, proxy.block_hash, proxy.proxy_code_hash, proxy.proxy_kind, proxy.implementation_address, proxy.beacon_address, proxy.implementation_code_hash, proxy.confidence, proxy.canonical, proxy.details, proxy.stage_version, proxy.proxy_pattern, proxy.standard_version, proxy.admin_address, proxy.admin_code_hash, proxy.beacon_code_hash, proxy.immutable_args, proxy.evidence_state, proxy.context_number, proxy.context_hash, proxy.observation_generation_id, proxy.observation_durable_job_id, proxy.observation_job_generation, proxy.artifact_resolution_id, proxy.proxy_artifact_job_id, proxy.implementation_artifact_job_id, proxy.effective_kind, proxy.effective_pattern, proxy.effective_standard, proxy.effective_implementation, proxy.effective_implementation_hash, proxy.effective_admin, proxy.effective_admin_hash, proxy.effective_beacon, proxy.effective_beacon_hash,
+    SELECT proxy.chain_id, proxy.proxy_address, proxy.block_number, proxy.block_hash, proxy.proxy_code_hash, proxy.proxy_kind, proxy.implementation_address, proxy.beacon_address, proxy.implementation_code_hash, proxy.confidence, proxy.details, proxy.stage_version, proxy.proxy_pattern, proxy.standard_version, proxy.admin_address, proxy.admin_code_hash, proxy.beacon_code_hash, proxy.immutable_args, proxy.evidence_state, proxy.context_number, proxy.context_hash, proxy.observation_generation_id, proxy.observation_durable_job_id, proxy.observation_job_generation, proxy.artifact_resolution_id, proxy.proxy_artifact_job_id, proxy.implementation_artifact_job_id, proxy.effective_kind, proxy.effective_pattern, proxy.effective_standard, proxy.effective_implementation, proxy.effective_implementation_hash, proxy.effective_admin, proxy.effective_admin_hash, proxy.effective_beacon, proxy.effective_beacon_hash,
            COALESCE(code_epoch.block_number, 0::numeric) AS implementation_epoch_block
     FROM resolved_proxy AS proxy
     LEFT JOIN LATERAL (
@@ -164,7 +162,6 @@ WITH submission_context AS (
         WHERE change.chain_id = proxy.chain_id
           AND change.address = proxy.effective_implementation
           AND change.field_kind = 'code'
-          AND change.canonical = TRUE
           AND change.block_number <= proxy.context_number
           AND lower(change.before_value) IS DISTINCT FROM lower(change.after_value)
     ) AS code_epoch ON TRUE
@@ -177,9 +174,9 @@ WITH submission_context AS (
            latest.uups_generation_id
     FROM resolved_epoch AS proxy
     JOIN LATERAL (
-        SELECT candidate.chain_id, candidate.implementation_address, candidate.block_number, candidate.block_hash, candidate.implementation_code_hash, candidate.verification_job_id, candidate.stage_version, candidate.standard_version, candidate.probe_state, candidate.rejection_reason, candidate.proxiable_uuid, candidate.upgrade_interface_version, candidate.canonical, candidate.observed_at, candidate.uups_generation_id
+        SELECT candidate.chain_id, candidate.implementation_address, candidate.block_number, candidate.block_hash, candidate.implementation_code_hash, candidate.verification_job_id, candidate.stage_version, candidate.standard_version, candidate.probe_state, candidate.rejection_reason, candidate.proxiable_uuid, candidate.upgrade_interface_version, candidate.observed_at, candidate.uups_generation_id
         FROM (
-            SELECT observation.chain_id, observation.implementation_address, observation.block_number, observation.block_hash, observation.implementation_code_hash, observation.verification_job_id, observation.stage_version, observation.standard_version, observation.probe_state, observation.rejection_reason, observation.proxiable_uuid, observation.upgrade_interface_version, observation.canonical, observation.observed_at,
+            SELECT observation.chain_id, observation.implementation_address, observation.block_number, observation.block_hash, observation.implementation_code_hash, observation.verification_job_id, observation.stage_version, observation.standard_version, observation.probe_state, observation.rejection_reason, observation.proxiable_uuid, observation.upgrade_interface_version, observation.observed_at,
                    generation.id AS uups_generation_id
             FROM uups_implementation_observations AS observation
             JOIN canonical_blocks AS canonical
@@ -204,7 +201,6 @@ WITH submission_context AS (
               AND observation.implementation_address = proxy.effective_implementation
               AND observation.implementation_code_hash = proxy.effective_implementation_hash
               AND observation.stage_version = 2
-              AND observation.canonical = TRUE
               AND observation.block_number <= proxy.context_number
             ORDER BY observation.block_number DESC,
                      observation.block_hash DESC,
@@ -239,7 +235,6 @@ WITH submission_context AS (
               AND conflict.block_number = candidate.block_number
               AND conflict.block_hash = candidate.block_hash
               AND conflict.stage_version = candidate.stage_version
-              AND conflict.canonical = TRUE
               AND (
                   conflict.probe_state || ':' ||
                   COALESCE(conflict.rejection_reason, '')
@@ -297,6 +292,7 @@ WITH submission_context AS (
       AND probe.block_number >= proxy.implementation_epoch_block
       AND artifact.valid_from_block >= proxy.implementation_epoch_block
       AND artifact.valid_from_block <= proxy.context_number
+      AND verification_deployment_at(artifact.verification_job_id, proxy.context_number)
       AND (verified.valid_to_block IS NULL OR
            verified.valid_to_block >= proxy.context_number)
       AND proxy_interaction_coverage_contains(
@@ -305,7 +301,7 @@ WITH submission_context AS (
           proxy.context_number, proxy.context_hash
       )
 ), effective_proxy AS (
-    SELECT proxy.chain_id, proxy.proxy_address, proxy.block_number, proxy.block_hash, proxy.proxy_code_hash, proxy.proxy_kind, proxy.implementation_address, proxy.beacon_address, proxy.implementation_code_hash, proxy.confidence, proxy.canonical, proxy.details, proxy.stage_version, proxy.proxy_pattern, proxy.standard_version, proxy.admin_address, proxy.admin_code_hash, proxy.beacon_code_hash, proxy.immutable_args, proxy.evidence_state, proxy.context_number, proxy.context_hash, proxy.observation_generation_id, proxy.observation_durable_job_id, proxy.observation_job_generation, proxy.artifact_resolution_id, proxy.proxy_artifact_job_id, proxy.implementation_artifact_job_id, proxy.effective_kind, proxy.effective_pattern, proxy.effective_standard, proxy.effective_implementation, proxy.effective_implementation_hash, proxy.effective_admin, proxy.effective_admin_hash, proxy.effective_beacon, proxy.effective_beacon_hash, proxy.implementation_epoch_block,
+    SELECT proxy.chain_id, proxy.proxy_address, proxy.block_number, proxy.block_hash, proxy.proxy_code_hash, proxy.proxy_kind, proxy.implementation_address, proxy.beacon_address, proxy.implementation_code_hash, proxy.confidence, proxy.details, proxy.stage_version, proxy.proxy_pattern, proxy.standard_version, proxy.admin_address, proxy.admin_code_hash, proxy.beacon_code_hash, proxy.immutable_args, proxy.evidence_state, proxy.context_number, proxy.context_hash, proxy.observation_generation_id, proxy.observation_durable_job_id, proxy.observation_job_generation, proxy.artifact_resolution_id, proxy.proxy_artifact_job_id, proxy.implementation_artifact_job_id, proxy.effective_kind, proxy.effective_pattern, proxy.effective_standard, proxy.effective_implementation, proxy.effective_implementation_hash, proxy.effective_admin, proxy.effective_admin_hash, proxy.effective_beacon, proxy.effective_beacon_hash, proxy.implementation_epoch_block,
            CASE WHEN overlay.uups_generation_id IS NOT NULL THEN 'uups'
                 ELSE proxy.effective_pattern END AS current_pattern,
            CASE WHEN overlay.uups_generation_id IS NOT NULL
@@ -317,10 +313,10 @@ WITH submission_context AS (
       ON overlay.chain_id = proxy.chain_id
      AND overlay.proxy_address = proxy.proxy_address
 ), latest_beacon AS (
-    SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.canonical, observation.details, observation.observed_at, proxy.context_number AS proxy_context_number
+    SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.details, observation.observed_at, proxy.context_number AS proxy_context_number
     FROM effective_proxy AS proxy
     JOIN LATERAL (
-        SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.canonical, observation.details, observation.observed_at
+        SELECT observation.chain_id, observation.beacon_address, observation.block_number, observation.block_hash, observation.beacon_code_hash, observation.implementation_address, observation.implementation_code_hash, observation.stage_version, observation.confidence, observation.details, observation.observed_at
         FROM beacon_implementation_observations AS observation
         JOIN canonical_blocks AS canonical
           ON canonical.chain_id = observation.chain_id
@@ -330,14 +326,13 @@ WITH submission_context AS (
           AND observation.beacon_address = proxy.effective_beacon
           AND observation.beacon_code_hash = proxy.effective_beacon_hash
           AND observation.stage_version = 2
-          AND observation.canonical
           AND observation.confidence IN ('verified', 'high')
           AND observation.block_number <= proxy.context_number
         ORDER BY observation.block_number DESC, observation.block_hash DESC
         LIMIT 1
     ) AS observation ON proxy.current_pattern = 'beacon'
 ), published_beacon AS (
-    SELECT beacon.chain_id, beacon.beacon_address, beacon.block_number, beacon.block_hash, beacon.beacon_code_hash, beacon.implementation_address, beacon.implementation_code_hash, beacon.stage_version, beacon.confidence, beacon.canonical, beacon.details, beacon.observed_at, beacon.proxy_context_number, generation.id AS beacon_generation_id,
+    SELECT beacon.chain_id, beacon.beacon_address, beacon.block_number, beacon.block_hash, beacon.beacon_code_hash, beacon.implementation_address, beacon.implementation_code_hash, beacon.stage_version, beacon.confidence, beacon.details, beacon.observed_at, beacon.proxy_context_number, generation.id AS beacon_generation_id,
            generation.durable_job_id AS beacon_durable_job_id,
            generation.job_generation AS beacon_job_generation
     FROM latest_beacon AS beacon
@@ -360,7 +355,7 @@ WITH submission_context AS (
         LIMIT 1
     ) AS generation ON TRUE
 ), unshadowed_beacon AS (
-    SELECT beacon.chain_id, beacon.beacon_address, beacon.block_number, beacon.block_hash, beacon.beacon_code_hash, beacon.implementation_address, beacon.implementation_code_hash, beacon.stage_version, beacon.confidence, beacon.canonical, beacon.details, beacon.observed_at, beacon.proxy_context_number, beacon.beacon_generation_id, beacon.beacon_durable_job_id, beacon.beacon_job_generation
+    SELECT beacon.chain_id, beacon.beacon_address, beacon.block_number, beacon.block_hash, beacon.beacon_code_hash, beacon.implementation_address, beacon.implementation_code_hash, beacon.stage_version, beacon.confidence, beacon.details, beacon.observed_at, beacon.proxy_context_number, beacon.beacon_generation_id, beacon.beacon_durable_job_id, beacon.beacon_job_generation
     FROM published_beacon AS beacon
     WHERE NOT EXISTS (
         SELECT 1
@@ -382,7 +377,6 @@ WITH submission_context AS (
           AND evidence.code_hash = beacon.beacon_code_hash
           AND evidence.candidate_kind = 'beacon'
           AND evidence.stage_version = beacon.stage_version
-          AND evidence.canonical = TRUE
           AND evidence.block_number <= beacon.proxy_context_number
           AND (
               evidence.block_number > beacon.block_number OR (
@@ -439,7 +433,6 @@ WITH submission_context AS (
         WHERE change.chain_id = $16::numeric
           AND change.address = identity.address
           AND change.field_kind = 'code'
-          AND change.canonical = TRUE
           AND change.block_number <= identity.context_number
           AND lower(change.before_value) IS DISTINCT FROM
               lower(change.after_value)
@@ -459,7 +452,6 @@ WITH submission_context AS (
          AND canonical.block_hash = observation.block_hash
         WHERE observation.chain_id = $16::numeric
           AND observation.address = expected.address
-          AND observation.canonical = TRUE
           AND observation.block_number <= tip.number
         ORDER BY observation.block_number DESC,
                  observation.observed_at DESC,
@@ -535,6 +527,7 @@ WHERE current_proxy.proxy_code_hash = $1::bytea
             END
             AND artifact.valid_from_block >= identity.epoch_block
             AND artifact.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(artifact.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -566,6 +559,7 @@ WHERE current_proxy.proxy_code_hash = $1::bytea
             END
             AND artifact.valid_from_block >= identity.epoch_block
             AND artifact.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(artifact.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -593,6 +587,7 @@ WHERE current_proxy.proxy_code_hash = $1::bytea
             AND artifact.artifact_kind = 'uups_implementation'
             AND artifact.valid_from_block >= identity.epoch_block
             AND artifact.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(artifact.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -608,7 +603,6 @@ WHERE current_proxy.proxy_code_hash = $1::bytea
       JOIN contract_code_observations AS observation
         ON observation.chain_id = $16::numeric
        AND observation.address = identity.address
-       AND observation.canonical = TRUE
       JOIN canonical_blocks AS canonical
         ON canonical.chain_id = observation.chain_id
        AND canonical.number = observation.block_number
@@ -624,7 +618,6 @@ WHERE current_proxy.proxy_code_hash = $1::bytea
         ON change.chain_id = $16::numeric
        AND change.address = identity.address
        AND change.field_kind = 'code'
-       AND change.canonical = TRUE
       JOIN canonical_blocks AS canonical
         ON canonical.chain_id = change.chain_id
        AND canonical.number = change.block_number
@@ -645,6 +638,7 @@ WHERE current_proxy.proxy_code_hash = $1::bytea
             AND verified.code_hash = publication.code_hash
             AND verified.valid_from_block >= publication.epoch_block
             AND verified.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(verified.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -796,16 +790,19 @@ WHERE observation.chain_id = $1::numeric
   AND observation.code_hash = $3
   AND observation.block_hash = $4
   AND observation.code = $5
-  AND observation.canonical = TRUE
+  AND canonical.attachment = $6
+  AND canonical.bundle_revision = $7
 FOR SHARE OF observation, canonical, imported, genesis_canonical, account
 `
 
 type VerifyLegacyVerificationCanonicalGenesisTargetParams struct {
-	ChainID   pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Address   []byte         `db:"address" json:"address"`
-	CodeHash  []byte         `db:"code_hash" json:"code_hash"`
-	BlockHash []byte         `db:"block_hash" json:"block_hash"`
-	Code      []byte         `db:"code" json:"code"`
+	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Address        []byte         `db:"address" json:"address"`
+	CodeHash       []byte         `db:"code_hash" json:"code_hash"`
+	BlockHash      []byte         `db:"block_hash" json:"block_hash"`
+	Code           []byte         `db:"code" json:"code"`
+	Attachment     int64          `db:"attachment" json:"attachment"`
+	BundleRevision int64          `db:"bundle_revision" json:"bundle_revision"`
 }
 
 func (q *Queries) VerifyLegacyVerificationCanonicalGenesisTarget(ctx context.Context, arg VerifyLegacyVerificationCanonicalGenesisTargetParams) (string, error) {
@@ -815,6 +812,8 @@ func (q *Queries) VerifyLegacyVerificationCanonicalGenesisTarget(ctx context.Con
 		arg.CodeHash,
 		arg.BlockHash,
 		arg.Code,
+		arg.Attachment,
+		arg.BundleRevision,
 	)
 	var observation_block_number string
 	err := row.Scan(&observation_block_number)
@@ -832,15 +831,20 @@ WHERE observation.chain_id = $1::numeric
   AND observation.address = $2
   AND observation.code_hash = $3
   AND observation.block_hash = $4
-  AND observation.canonical = TRUE
+  AND observation.code = $5
+  AND canonical.attachment = $6
+  AND canonical.bundle_revision = $7
 FOR SHARE OF observation, canonical
 `
 
 type VerifyLegacyVerificationCanonicalTargetParams struct {
-	ChainID   pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Address   []byte         `db:"address" json:"address"`
-	CodeHash  []byte         `db:"code_hash" json:"code_hash"`
-	BlockHash []byte         `db:"block_hash" json:"block_hash"`
+	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Address        []byte         `db:"address" json:"address"`
+	CodeHash       []byte         `db:"code_hash" json:"code_hash"`
+	BlockHash      []byte         `db:"block_hash" json:"block_hash"`
+	Code           []byte         `db:"code" json:"code"`
+	Attachment     int64          `db:"attachment" json:"attachment"`
+	BundleRevision int64          `db:"bundle_revision" json:"bundle_revision"`
 }
 
 func (q *Queries) VerifyLegacyVerificationCanonicalTarget(ctx context.Context, arg VerifyLegacyVerificationCanonicalTargetParams) (string, error) {
@@ -849,6 +853,9 @@ func (q *Queries) VerifyLegacyVerificationCanonicalTarget(ctx context.Context, a
 		arg.Address,
 		arg.CodeHash,
 		arg.BlockHash,
+		arg.Code,
+		arg.Attachment,
+		arg.BundleRevision,
 	)
 	var observation_block_number string
 	err := row.Scan(&observation_block_number)

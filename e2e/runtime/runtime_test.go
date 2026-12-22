@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,6 +88,7 @@ type fixture struct {
 	authority               string
 	sponsor                 string
 	skippedAuthority        string
+	selfHash                string
 	nativeHash              string
 	pendingHash             string
 	pendingReplacementHash  string
@@ -179,10 +181,10 @@ type apiSnapshot struct {
 	ClearingResolution        string
 	ClearingStatus            string
 	ENSName                   string
-	EtherscanAdvanced         string
-	EtherscanFunding          string
-	EtherscanBlockCounts      string
-	EtherscanNFTHoldings      string
+	DeveloperAdvanced         string
+	DeveloperFunding          string
+	DeveloperBlockCounts      string
+	DeveloperNFTHoldings      string
 	UserOperationHash         string
 }
 
@@ -190,7 +192,8 @@ func TestProductionComposeRuntimeE2E(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), runtimeTimeout)
 	defer cancel()
 	root := repositoryRoot(t)
-	baseTimestamp := uint64(time.Now().UTC().Truncate(time.Hour).Unix())
+	// The replacement at +12s is the first block of the next UTC hour.
+	baseTimestamp := uint64(time.Now().UTC().Truncate(time.Hour).Add(-12 * time.Second).Unix())
 
 	results := make(map[string]modeResult, 2)
 	for _, mode := range []string{"monolith", "distributed"} {
@@ -321,7 +324,25 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 	)
 	project.Profiles = []string{mode}
 	project.Env = runtimeEnvironment(root, baseTimestamp, true)
+	// The competing block at height 2 must remain replaceable until the
+	// replacement has two successors. Its UTC boundary can then close.
+	project.Env["ANVIL_ARGS"] += " --slots-in-an-epoch 1"
 	project.Env["ETHERVIEW_RUNTIME_WATCHLIST"] = "true"
+	override := filepath.Join(artifacts, "public.yaml")
+	if err := os.WriteFile(override, []byte(`services:
+  etherview:
+    environment: &public
+      ETHERVIEW_MEMPOOL_RETENTION: 5s
+      ETHERVIEW_WALLET_ADD_CHAIN_RPC_URLS: https://rpc.example.org
+  api:
+    environment: *public
+  sync:
+    environment:
+      ETHERVIEW_MEMPOOL_RETENTION: 5s
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project.Files = append(project.Files, override)
 	// Optional upstream outages must not prevent either production topology from serving execution data.
 	project.Env["ETHERVIEW_CONSENSUS_ENABLED"] = "true"
 
@@ -345,6 +366,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 		baseTimestamp: baseTimestamp, phase: "initialization",
 	}
 
+	h.enableDeveloperReads()
 	h.setupPushReceiver(ctx)
 	h.enterPhase("deterministic fixture")
 	{
@@ -375,6 +397,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 		h.resolveAPI(ctx)
 		h.waitReady(ctx)
 		h.waitCanonical(ctx, 1, h.fixture.blockOneHash)
+		h.assertUnregisteredHolder(ctx)
 		h.assertUserOperation(ctx)
 		if mode == "distributed" {
 			h.stopOneWorkerReplica(ctx, "sync")
@@ -399,7 +422,8 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 		}
 	}
 
-	var firstRollup string
+	var replacementHash string
+	var firstHomeID int64
 	h.enterPhase("first branch publication")
 	{
 		h.fixture.orphanDelegationHash = h.sendSetCodeTransaction(ctx, []types.SetCodeAuthorization{
@@ -408,14 +432,21 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 		h.mineWithConcurrentReplay(ctx, h.baseTimestamp+2)
 		h.fixture.orphanHash = h.latestBlock(ctx).Hash
 		h.waitCanonical(ctx, 2, h.fixture.orphanHash)
+		firstHomeID = h.assertHome(ctx, 0, h.fixture.orphanHash)
 		h.waitIncludedTransaction(ctx, h.fixture.pendingReplacementHash)
 		orphanReceipt := h.waitReceipt(ctx, h.fixture.orphanDelegationHash)
 		if orphanReceipt.Status != "0x1" {
 			t.Fatalf("orphan delegation receipt status = %s, want 0x1", orphanReceipt.Status)
 		}
 		h.assertCurrentDelegation(ctx, h.fixture.delegateA)
-		firstRollup = h.waitRollup(ctx, 2, "")
-		h.assertRuntimeWatch(ctx, h.fixture.pendingReplacementHash, true)
+		var published int
+		if err := h.db.QueryRow(ctx, "SELECT count(*) FROM chart_hourly_rollups WHERE chain_id=1").Scan(&published); err != nil || published != 0 {
+			t.Fatalf("published %d buckets before a finalized successor: %v", published, err)
+		}
+		var intents int
+		if err := h.db.QueryRow(ctx, "SELECT count(*) FROM push_deliveries").Scan(&intents); err != nil || intents != 0 || len(h.pushMessages(ctx)) != 0 {
+			t.Fatalf("delivery before finality: %d intents, err %v", intents, err)
+		}
 	}
 
 	h.enterPhase("competing-hash reorg and contract")
@@ -429,7 +460,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 			"from": h.fixture.accounts[0], "data": noCBORCreationBytecode,
 			"gas": "0x7a120", "gasPrice": "0x3b9aca00",
 		})
-		h.fixture.nftCreationHash = h.sendEtherscanNFTDeployment(ctx)
+		h.fixture.nftCreationHash = h.sendDeveloperNFTDeployment(ctx)
 		h.fixture.delegationAuths = []types.SetCodeAuthorization{
 			h.signAuthorization(h.fixture.authorityKey, common.HexToAddress(h.fixture.delegateB), 0),
 			h.signAuthorization(h.fixture.skippedKey, common.HexToAddress(h.fixture.delegateA), 1),
@@ -439,6 +470,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 		)
 		h.mine(ctx, h.baseTimestamp+12)
 		replacement := h.latestBlock(ctx)
+		replacementHash = replacement.Hash
 		if replacement.Number != "0x2" {
 			t.Fatalf("replacement height = %s, want 0x2", replacement.Number)
 		}
@@ -450,12 +482,13 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 			t.Fatalf("creation receipt = %#v", receipt)
 		}
 		h.fixture.contractAddress = receipt.ContractAddress
-		h.captureEtherscanNFTDeployment(ctx)
+		h.captureDeveloperNFTDeployment(ctx)
 		delegationReceipt := h.waitReceipt(ctx, h.fixture.delegationHash)
 		if delegationReceipt.Status != "0x1" {
 			t.Fatalf("canonical delegation receipt status = %s, want 0x1", delegationReceipt.Status)
 		}
 		h.waitCanonical(ctx, 2, replacement.Hash)
+		h.assertHome(ctx, firstHomeID+1, replacement.Hash)
 		h.assertCurrentDelegation(ctx, h.fixture.delegateB)
 		h.assertCanonicalDelegationHistory(ctx, []string{"delegated"}, []string{h.fixture.delegationHash})
 		h.insertRuntimeCompoundSignature(ctx)
@@ -519,8 +552,8 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 			[]string{h.fixture.clearingHash, h.fixture.redelegationHash, h.fixture.delegationHash},
 		)
 		h.waitReorgClosure(ctx)
-		changed := h.waitRollup(ctx, h.fixture.finalHeight, firstRollup)
-		t.Logf("reorg rollup changed from %s to %s", firstRollup, changed)
+		h.waitFinalizedRollups(ctx, replacementHash)
+		h.assertRuntimeWatch(ctx, replacementHash)
 	}
 
 	h.enterPhase("optional consensus outage isolation")
@@ -609,8 +642,10 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 	}
 	h.assertOperationalLogs(ctx)
 	h.assertENS(ctx)
-	h.assertRuntimeWatch(ctx, h.fixture.pendingReplacementHash, false)
-	h.assertRuntimeCSV(ctx, watchSession)
+	h.assertRuntimeWatch(ctx, replacementHash)
+	h.assertRuntimeCSV(ctx, watchSession, replacementHash)
+	h.assertSessionRevocation(ctx, watchSession)
+	h.assertAddressPages(ctx)
 
 	result := modeResult{
 		durable: h.captureDurable(ctx),
@@ -629,6 +664,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string, baseTimestamp
 	}
 	h.writeJSONArtifact(mode+"-durable.json", result.durable)
 	h.writeJSONArtifact(mode+"-api.json", result.api)
+	h.assertQueued(ctx)
 	if mode == "distributed" {
 		h.enterPhase("offline processing replay")
 		h.assertSyncOfflineReplay(ctx)
@@ -729,6 +765,11 @@ func (h *harness) initializeFixture(ctx context.Context) {
 	}
 	ensManifest := h.enqueueENSFixture(ctx)
 	h.sendUserOperationEntryPointDeployment(ctx)
+	h.fixture.selfHash = h.sendTransaction(ctx, map[string]any{
+		"from": h.fixture.accounts[0], "to": h.fixture.accounts[0], "gas": "0x10000", "type": "0x2",
+		"maxFeePerGas": "0x77359400", "maxPriorityFeePerGas": "0x3b9aca00",
+		"accessList": types.AccessList{{Address: common.HexToAddress(nativeTransferTarget), StorageKeys: []common.Hash{common.HexToHash("0x42")}}},
+	})
 	h.fixture.nativeHash = h.sendTransaction(ctx, map[string]any{
 		"from": h.fixture.accounts[0], "to": nativeTransferTarget,
 		"value": "0xb", "gas": "0x5208", "gasPrice": "0x3b9aca00",
@@ -959,7 +1000,7 @@ func writeRuntimeTLSKeyPair(t *testing.T) (string, string, *x509.CertPool) {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames:              []string{"localhost", "push.example", "bytecode.example", "host.docker.internal"},
+		DNSNames:              []string{"localhost", "push.example", "bytecode.example", "picture.example", "host.docker.internal"},
 	}
 	certificateDER, err := x509.CreateCertificate(
 		rand.Reader,
@@ -1027,14 +1068,14 @@ func (h *harness) waitCanonical(ctx context.Context, height uint64, hash string)
 				(SELECT count(*) FROM published_block_stage_results
 					WHERE chain_id = 1 AND block_number = $1 AND block_hash = decode($2, 'hex')
 					  AND state = 'complete' AND (stage, stage_version) IN (
-					    ('proxy',$3::integer),('abi',$4::integer),('token',2),('holder',1),
+					    ('proxy',$3::integer),('abi',$4::integer),('token',2),
 					    ('stats',4),('trace',$5::integer),('state_diff',$6::integer),('userop',1))),
 				-- Consensus/blob/requests outages are asserted separately; the execution stages must drain.
                 (SELECT count(*) FROM durable_jobs WHERE status IN ('queued','leased') AND stage NOT IN ('consensus','blob','requests')),
 				(SELECT count(*) FROM published_block_stage_results
 					WHERE chain_id = 1 AND block_number = $1 AND block_hash = decode($2, 'hex')
 					  AND state <> 'complete' AND (stage, stage_version) IN (
-					    ('proxy',$3::integer),('abi',$4::integer),('token',2),('holder',1),
+					    ('proxy',$3::integer),('abi',$4::integer),('token',2),
 					    ('stats',4),('trace',$5::integer),('state_diff',$6::integer),('userop',1))),
 				(SELECT count(*) FROM transactional_outbox WHERE published_at IS NULL),
 				COALESCE((SELECT string_agg(stage || ':' || left(last_error, 512), ';' ORDER BY stage)
@@ -1052,6 +1093,20 @@ func (h *harness) waitCanonical(ctx context.Context, height uint64, hash string)
 		return err == nil && canonical == expected && checkpoint == int64(height) &&
 			complete == expectedStages && active == 0 && failed == 0 && unpublished == 0, state, err
 	})
+}
+
+func (h *harness) assertUnregisteredHolder(ctx context.Context) {
+	h.t.Helper()
+	var jobs int
+	if err := h.db.QueryRow(ctx, `SELECT count(*) FROM durable_jobs WHERE stage='holder'`).Scan(&jobs); err != nil || jobs != 0 {
+		h.t.Fatalf("ordinary blocks scheduled %d Holder jobs: %v", jobs, err)
+	}
+	response := h.requireHTTPStatus(ctx, "/api/v1/tokens/"+h.fixture.delegateA+"/holders/count", http.StatusServiceUnavailable)
+	defer func() { _ = response.Body.Close() }()
+	var result gen.ErrorResponse
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil || result.Error.Code != "token_holders_unavailable" {
+		h.t.Fatalf("unregistered Holder count %+v error=%v", result, err)
+	}
 }
 
 func (h *harness) waitPending(ctx context.Context, expectedHash string) {
@@ -1138,26 +1193,16 @@ func (h *harness) waitReorgClosure(ctx context.Context) {
 	})
 }
 
-func (h *harness) waitRollup(ctx context.Context, height uint64, differentFrom string) string {
-	var result string
-	waitFor(h.t, ctx, fmt.Sprintf("hourly rollup through block %d", height), func() (bool, string, error) {
-		var dirty int64
+func (h *harness) waitFinalizedRollups(ctx context.Context, successor string) {
+	waitFor(h.t, ctx, "all analytics metrics closed by canonical block 2", func() (bool, string, error) {
+		var published, closed int
 		err := h.db.QueryRow(ctx, `
-			SELECT
-				COALESCE((SELECT source_generation::text || ':' || from_block::text || ':' ||
-					to_block::text || ':' || transaction_count::text || ':' ||
-					failed_transaction_count::text || ':' || contract_creation_count::text
-					FROM chart_hourly_rollups WHERE chain_id = 1
-					ORDER BY bucket_start DESC LIMIT 1), ''),
-				(SELECT count(*) FROM chart_rollup_dirty_hours WHERE chain_id = 1)
-		`).Scan(&result, &dirty)
-		parts := strings.Split(result, ":")
-		throughExpected := len(parts) >= 3 && parts[2] == strconv.FormatUint(height, 10)
-		changed := differentFrom == "" || result != differentFrom
-		return err == nil && result != "" && dirty == 0 && throughExpected && changed,
-			fmt.Sprintf("rollup=%s dirty=%d", result, dirty), err
+			SELECT count(*), count(*) FILTER (WHERE from_block=0 AND to_block=1
+				AND successor_hash=$1 AND successor_hour=to_timestamp($2))
+			FROM chart_hourly_rollups WHERE chain_id=1
+		`, common.HexToHash(successor).Bytes(), h.baseTimestamp+12).Scan(&published, &closed)
+		return published == 18 && closed == 18, fmt.Sprintf("published=%d closed=%d", published, closed), err
 	})
-	return result
 }
 
 func (h *harness) stopOneWorkerReplica(ctx context.Context, service string) {
@@ -1195,6 +1240,28 @@ func (h *harness) waitDatabaseUnavailable(ctx context.Context) {
 	h.t.Fatal("database-backed status remained successful while PostgreSQL was paused")
 }
 
+func (h *harness) eventPrefix(ctx context.Context) string {
+	h.t.Helper()
+	var prefix string
+	if err := h.db.QueryRow(ctx, "SELECT dataset_id::text || '.' FROM chains WHERE chain_id=1").Scan(&prefix); err != nil {
+		h.t.Fatal(err)
+	}
+	return prefix
+}
+
+func (h *harness) assertHome(ctx context.Context, minimum int64, tipHash string) int64 {
+	h.t.Helper()
+	var snapshot gen.HomeSnapshotResponse
+	prefix := h.eventPrefix(ctx)
+	h.mustGetJSON(ctx, "/api/v1/home?min_event_id="+prefix+strconv.FormatInt(minimum, 10), &snapshot)
+	raw, ok := strings.CutPrefix(snapshot.EventId, prefix)
+	version, err := strconv.ParseInt(raw, 10, 64)
+	if !ok || err != nil || version < minimum || len(snapshot.Data.Blocks) == 0 || !strings.EqualFold(snapshot.Data.Blocks[0].Hash, tipHash) {
+		h.t.Fatalf("home event %q, want at least %d with tip %s, blocks=%v", snapshot.EventId, minimum, tipHash, snapshot.Data.Blocks)
+	}
+	return version
+}
+
 func (h *harness) validateSSE(ctx context.Context) {
 	streamCtx, cancel := context.WithTimeout(ctx, 10*runtimeServerWriteTimeout)
 	defer cancel()
@@ -1209,7 +1276,8 @@ func (h *harness) validateSSE(ctx context.Context) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	request.Header.Set("Last-Event-ID", strconv.FormatInt(after, 10))
+	prefix := h.eventPrefix(ctx)
+	request.Header.Set("Last-Event-ID", prefix+strconv.FormatInt(after, 10))
 	streamClient := *h.http
 	// The shared API client has a whole-request timeout for ordinary responses.
 	// SSE is bounded by streamCtx instead so the idle-deadline regression can
@@ -1241,12 +1309,19 @@ func (h *harness) validateSSE(ctx context.Context) {
 	for scanner.Scan() {
 		line := scanner.Text()
 		if raw, ok := strings.CutPrefix(line, "id: "); ok {
-			receivedID, err = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+			number, ok := strings.CutPrefix(strings.TrimSpace(raw), prefix)
+			if !ok {
+				h.t.Fatalf("unexpected event ID %q", raw)
+			}
+			receivedID, err = strconv.ParseInt(number, 10, 64)
 			if err != nil {
 				h.t.Fatal(err)
 			}
 		}
 		if line == "" && receivedID == eventID {
+			h.assertHome(ctx, eventID, h.fixture.finalHash)
+			removed := h.requireHTTPStatus(ctx, "/api/v1/home/stream", http.StatusNotFound)
+			_ = removed.Body.Close()
 			return
 		}
 	}
@@ -1275,10 +1350,9 @@ func (h *harness) captureDurable(ctx context.Context) durableSnapshot {
 				SELECT 1 FROM canonical_blocks AS canonical
 				WHERE canonical.chain_id = block.chain_id AND canonical.number = block.number
 				  AND canonical.block_hash = block.hash)),
-			COALESCE((SELECT from_block::text || ':' || to_block::text || ':' ||
-				transaction_count::text || ':' || failed_transaction_count::text || ':' ||
-				contract_creation_count::text || ':' || execution_gas_fee_wei::text
-				FROM chart_hourly_rollups WHERE chain_id = 1 ORDER BY bucket_start DESC LIMIT 1), ''),
+			COALESCE((SELECT string_agg(concat_ws(':',metric,rule_version,from_block,to_block,
+                numerator,denominator),',' ORDER BY metric,bucket_start)
+				FROM chart_hourly_rollups WHERE chain_id = 1), ''),
 			COALESCE((SELECT count(*)::text || ':' || sum(transaction_count)::text || ':' ||
 				sum(failed_transaction_count)::text || ':' || sum(contract_creation_count)::text
 				FROM block_statistics WHERE chain_id = 1), ''),
@@ -1319,12 +1393,13 @@ func (h *harness) captureAPI(ctx context.Context) apiSnapshot {
 	h.mustGetJSON(ctx, "/api/v1/transactions?limit=20", &transactions)
 	var userOperation gen.UserOperationResponse
 	h.mustGetJSON(ctx, "/api/v1/user-operations/"+h.fixture.userOperationHash, &userOperation)
-	etherscanAdvanced, etherscanFunding, etherscanCounts := h.captureEtherscanExpansion(ctx)
-	etherscanNFTHoldings := h.captureEtherscanNFTHoldings(ctx)
+	developerAdvanced, developerFunding, developerCounts := h.captureDeveloperReads(ctx)
+	developerNFTHoldings := h.captureDeveloperNFTHoldings(ctx)
 	var from gen.AddressResponse
 	h.mustGetJSON(ctx, "/api/v1/addresses/"+h.fixture.accounts[0], &from)
 	var contract gen.AddressResponse
 	h.mustGetJSON(ctx, "/api/v1/addresses/"+h.fixture.contractAddress, &contract)
+	h.assertExplorer(ctx, contract.Data)
 	var addressLogs gen.AddressLogListResponse
 	h.mustGetJSON(ctx, "/api/v1/addresses/"+h.fixture.entryPoint+"/logs?limit=25", &addressLogs)
 	var eventNames gen.AddressLogEventListResponse
@@ -1484,8 +1559,16 @@ func (h *harness) captureAPI(ctx context.Context) apiSnapshot {
 		h.t.Fatalf("native transfer list method = %q", nativeMethod)
 	}
 	eip7702 := h.captureEIP7702API(ctx)
-	chart := h.requireHTTPStatus(ctx, "/api/v1/stats/charts/overview", http.StatusOK)
-	_ = chart.Body.Close()
+	var chart gen.ChartOverviewResponse
+	h.mustGetJSON(ctx, "/api/v1/stats/charts/overview", &chart)
+	if len(chart.Data.Metrics) != 18 || chart.Data.Snapshot.BlockNumber != "1" {
+		h.t.Fatalf("unexpected finalized chart overview: %+v", chart.Data)
+	}
+	for _, metric := range chart.Data.Metrics {
+		if metric.ToTime.Unix() != int64(h.baseTimestamp+12) || len(metric.Points) != 0 || metric.CurrentValue != nil {
+			h.t.Fatalf("unexpected cutoff or partial day for %s: %+v", metric.Metric, metric)
+		}
+	}
 	spa := h.requireHTTPStatus(ctx, "/", http.StatusOK)
 	body, _ := io.ReadAll(io.LimitReader(spa.Body, 1<<20))
 	_ = spa.Body.Close()
@@ -1536,10 +1619,10 @@ func (h *harness) captureAPI(ctx context.Context) apiSnapshot {
 		ClearingResolution:        eip7702.clearingResolution,
 		ClearingStatus:            eip7702.clearingStatus,
 		ENSName:                   ensName,
-		EtherscanAdvanced:         etherscanAdvanced,
-		EtherscanFunding:          etherscanFunding,
-		EtherscanBlockCounts:      etherscanCounts,
-		EtherscanNFTHoldings:      etherscanNFTHoldings,
+		DeveloperAdvanced:         developerAdvanced,
+		DeveloperFunding:          developerFunding,
+		DeveloperBlockCounts:      developerCounts,
+		DeveloperNFTHoldings:      developerNFTHoldings,
 		UserOperationHash:         string(userOperation.Data.Hash),
 	}
 }
@@ -1566,6 +1649,9 @@ func (h *harness) captureEIP7702API(ctx context.Context) eip7702APISnapshot {
 		}
 		var page gen.DelegationHistoryResponse
 		h.mustGetJSON(ctx, path, &page)
+		if page.Meta.Browsing == nil || page.Meta.Browsing.Snapshot.BlockHash == "" || page.Meta.Browsing.ToBlock != page.Meta.Browsing.Snapshot.BlockNumber {
+			h.t.Fatalf("missing delegation interval: %+v", page.Meta)
+		}
 		history = append(history, page.Data...)
 		if page.Meta.NextCursor == nil {
 			break
@@ -1723,6 +1809,9 @@ func assertRuntimeAuthorization(
 }
 
 type receiptProxy struct {
+	missingHeight     atomic.Uint64
+	historyMisses     atomic.Uint64
+	branchMu          sync.RWMutex
 	balanceRequests   atomic.Uint64
 	executionRequests atomic.Uint64
 	websocketRequests atomic.Uint64
@@ -1802,6 +1891,17 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		p.balanceRequests.Add(1)
 	}
 	requestMethod := rpcRequestMethod(body)
+	if requestMethod == "eth_getBlockByNumber" {
+		if n := p.missingHeight.Load(); n != 0 && bytes.Contains(body, []byte(fmt.Sprintf(`"0x%x",true`, n))) {
+			p.historyMisses.Add(1)
+			http.Error(writer, "history unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		// The node must expose either branch, never the temporary snapshot
+		// between evm_revert and mining its replacement.
+		p.branchMu.RLock()
+		defer p.branchMu.RUnlock()
+	}
 	if requestMethod == "eth_call" && p.ensOffline.Load() {
 		http.Error(writer, "isolated call outage", http.StatusServiceUnavailable)
 		return
@@ -2090,6 +2190,9 @@ func (h *harness) request(ctx context.Context, path string) (*http.Response, err
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.baseURL+path, nil)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(path, "/api/v1/developer/") {
+		request.Header.Set("X-API-Key", h.developerReadKey(ctx))
 	}
 	if path == "/api/v1/status" {
 		request.AddCookie(h.statusAdminCookie(ctx))

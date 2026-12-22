@@ -62,7 +62,7 @@ func (b *Backend) adminUser(
 	operationAt := time.Now().UTC().Truncate(time.Microsecond)
 	switch action {
 	case "set-role":
-		result, updateErr := repository.UpdateUser(ctx, user.ID, userauth.AdminUserUpdate{
+		result, updateErr := repository.UpdateUser(ctx, userauth.DatabaseOperator, user.ID, userauth.AdminUserUpdate{
 			Role: command.role,
 		}, operationAt)
 		if updateErr != nil {
@@ -70,7 +70,7 @@ func (b *Backend) adminUser(
 		}
 		user, revoked = result.User, result.RevokedSessions
 	case "set-status":
-		result, updateErr := repository.UpdateUser(ctx, user.ID, userauth.AdminUserUpdate{
+		result, updateErr := repository.UpdateUser(ctx, userauth.DatabaseOperator, user.ID, userauth.AdminUserUpdate{
 			Status: command.status,
 		}, operationAt)
 		if updateErr != nil {
@@ -79,7 +79,7 @@ func (b *Backend) adminUser(
 		user, revoked = result.User, result.RevokedSessions
 	case "revoke-sessions":
 		revoked, err = repository.RevokeAllSessions(
-			ctx, user.ID, operationAt,
+			ctx, userauth.DatabaseOperator, user.ID, operationAt,
 		)
 		if err != nil {
 			return err

@@ -56,7 +56,9 @@ func (s *fakeSource) TestDeadlockSessions(context.Context) ([]dbgen.TestDeadlock
 func (s *fakeSource) TestDeadlockSnapshot(context.Context) (dbgen.TestDeadlockSnapshotRow, error) {
 	s.snapshots++
 	result := dbgen.TestDeadlockSnapshotRow{DatabaseID: 1}
-	if s.delayed && s.snapshots >= 3 {
+	// The first clean sample starts the quiet period. Even when the
+	// scheduler resumes after the whole period, the next sample must count.
+	if s.delayed && s.snapshots > 1 {
 		result.Deadlocks = 1
 	}
 	return result, nil

@@ -127,7 +127,7 @@ func TestPostgresConcurrentChallengeConsumptionAndImmediateRevocation(t *testing
 	}
 	admin := RoleAdmin
 	roleUpdate, err := repository.UpdateUser(
-		t.Context(), authentication.Session.User.ID,
+		t.Context(), DatabaseOperator, authentication.Session.User.ID,
 		AdminUserUpdate{Role: &admin}, time.Now().UTC(),
 	)
 	if err != nil {
@@ -265,7 +265,7 @@ func TestPostgresConcurrentChallengeConsumptionAndImmediateRevocation(t *testing
 	}
 
 	disabled := StatusDisabled
-	update, err := replicaRepository.UpdateUser(t.Context(), authentication.Session.User.ID, AdminUserUpdate{
+	update, err := replicaRepository.UpdateUser(t.Context(), AdminActor(authentication.Session.ID), authentication.Session.User.ID, AdminUserUpdate{
 		Status: &disabled,
 	}, time.Now().UTC())
 	if err != nil {
@@ -543,6 +543,7 @@ func TestPostgresUserSearchLiteralSubstringsAndPagination(t *testing.T) {
 		t.Fatalf("empty count=%d err=%v", count, err)
 	}
 	var created []User
+	var sessions []AdminActor
 	for range 3 {
 		key, err := ethcrypto.GenerateKey()
 		if err != nil {
@@ -557,6 +558,7 @@ func TestPostgresUserSearchLiteralSubstringsAndPagination(t *testing.T) {
 			t.Fatal(err)
 		}
 		created = append(created, login.Session.User)
+		sessions = append(sessions, AdminActor(login.Session.ID))
 	}
 	for _, tc := range []struct {
 		query string
@@ -580,11 +582,25 @@ func TestPostgresUserSearchLiteralSubstringsAndPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := repository.UpdateUser(t.Context(), created[0].ID, AdminUserUpdate{Role: new(RoleAdmin)}, time.Now()); err != nil {
+	if _, err := repository.UpdateUser(t.Context(), DatabaseOperator, created[0].ID, AdminUserUpdate{Role: new(RoleAdmin)}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.UpdateUser(t.Context(), created[1].ID, AdminUserUpdate{Status: new(StatusDisabled)}, time.Now()); err != nil {
+	if _, err := repository.UpdateUser(t.Context(), sessions[0], created[1].ID, AdminUserUpdate{Status: new(StatusDisabled)}, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := repository.RevokeAllSessions(t.Context(), sessions[0], created[2].ID, time.Now()); err != nil || n != 1 {
+		t.Fatalf("admin revoke count %d, err %v", n, err)
+	}
+	if _, err := repository.UpdateUser(t.Context(), sessions[2], created[2].ID, AdminUserUpdate{Role: new(RoleAdmin)}, time.Now()); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked actor was accepted: %v", err)
+	}
+	var count, promoted, disabled, revoked int
+	if err := db.QueryRow(t.Context(), `SELECT count(*),
+	count(*) FILTER (WHERE admin_user_id IS NULL AND database_actor=session_user AND target_user_id=$1 AND requested_role='admin'),
+	count(*) FILTER (WHERE admin_user_id=$1 AND target_user_id=$2 AND requested_status='disabled' AND revoke_sessions),
+	count(*) FILTER (WHERE admin_user_id=$1 AND target_user_id=$3 AND requested_status IS NULL AND revoke_sessions)
+	FROM user_admin_actions`, created[0].ID, created[1].ID, created[2].ID).Scan(&count, &promoted, &disabled, &revoked); err != nil || count != 3 || promoted != 1 || disabled != 1 || revoked != 1 {
+		t.Fatalf("unexpected admin history %d %d %d %d, err %v", count, promoted, disabled, revoked, err)
 	}
 	if count, err := repository.UserCount(t.Context()); err != nil || count != 3 {
 		t.Fatalf("count=%d err=%v", count, err)

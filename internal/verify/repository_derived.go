@@ -165,11 +165,13 @@ var (
 )
 
 type DerivedTraceIdentity struct {
-	CompilationID string
-	BlockNumber   uint64
-	BlockHash     []byte
-	Transaction   []byte
-	TracePath     string
+	CompilationID   string
+	BlockNumber     uint64
+	BlockHash       []byte
+	Transaction     []byte
+	TracePath       string
+	TraceJob        int64
+	TraceGeneration int64
 }
 
 // PreparedDerivedMatch is an opaque, transformation-aware unique match. Only
@@ -242,6 +244,9 @@ func (prepared PreparedDerivedMatch) valid() bool {
 
 type derivedPublicationEvidence struct {
 	ChainID              string
+	Attachment           int64
+	BundleRevision       int64
+	TransactionIndex     int64
 	BlockNumber          uint64
 	BlockHash            []byte
 	TransactionHash      []byte
@@ -380,10 +385,18 @@ func (repository *PostgresRepository) CompleteDerived(
 		CompilerVersion: evidence.CompilerVersion,
 		CompilationID:   identity.CompilationID,
 		Target: &VerificationTarget{
-			ChainID:          chainID,
-			Address:          "0x" + hex.EncodeToString(evidence.CreatedAddress),
-			CodeHash:         "0x" + hex.EncodeToString(evidence.RuntimeCodeHash),
-			AtBlockHash:      "0x" + hex.EncodeToString(evidence.BlockHash),
+			ChainID:        chainID,
+			Address:        "0x" + hex.EncodeToString(evidence.CreatedAddress),
+			CodeHash:       "0x" + hex.EncodeToString(evidence.RuntimeCodeHash),
+			AtBlockHash:    "0x" + hex.EncodeToString(evidence.BlockHash),
+			Attachment:     evidence.Attachment,
+			BundleRevision: evidence.BundleRevision,
+			Origin: &CreationOrigin{
+				BlockHash:  "0x" + hex.EncodeToString(evidence.BlockHash),
+				Attachment: evidence.Attachment, BundleRevision: evidence.BundleRevision,
+				TransactionIndex: evidence.TransactionIndex, TracePath: evidence.TracePath,
+				TraceJob: identity.TraceJob, TraceGeneration: identity.TraceGeneration,
+			},
 			CreationBytecode: "0x" + hex.EncodeToString(evidence.CreationCode),
 			RuntimeBytecode:  "0x" + hex.EncodeToString(evidence.RuntimeCode),
 		},
@@ -550,11 +563,18 @@ func loadDerivedPublicationEvidence(
 			return err
 		}
 		queryValue1 := dbaccess.NumericFromUint64(identity.BlockNumber)
-		queryRow, err := dbgen.New(tx).DerivedVerifyPublicationEvidence(ctx, dbgen.DerivedVerifyPublicationEvidenceParams{ID: queryValue0, BlockNumber: queryValue1, BlockHash: identity.BlockHash, TransactionHash: identity.Transaction, TracePath: identity.TracePath})
+		queryRow, err := dbgen.New(tx).DerivedVerifyPublicationEvidence(ctx, dbgen.DerivedVerifyPublicationEvidenceParams{
+			ID: queryValue0, BlockNumber: queryValue1, BlockHash: identity.BlockHash,
+			TransactionHash: identity.Transaction, TracePath: identity.TracePath,
+			TraceJob: identity.TraceJob, TraceGeneration: identity.TraceGeneration,
+		})
 		if err != nil {
 			return err
 		}
 		evidence.ChainID = queryRow.TraceChainID
+		evidence.Attachment = queryRow.Attachment
+		evidence.BundleRevision = queryRow.BundleRevision
+		evidence.TransactionIndex = queryRow.TransactionIndex
 		blockNumber = queryRow.TraceBlockNumber
 		evidence.BlockHash = queryRow.BlockHash
 		evidence.TransactionHash = queryRow.TransactionHash

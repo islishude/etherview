@@ -337,7 +337,7 @@ INSERT INTO erc4337_user_operations (
     paymaster_verification_gas_limit, paymaster_post_op_gas_limit,
     init_code, factory_data, call_data, paymaster_and_data, paymaster_data,
     paymaster_signature, signature, account_gas_limits, gas_fees,
-    aggregated_signature, canonical
+    aggregated_signature
 ) VALUES (
     $1::numeric,
     $2::bytea,
@@ -379,8 +379,7 @@ INSERT INTO erc4337_user_operations (
     $38::bytea,
     $39::bytea,
     $40::bytea,
-    $41::bytea,
-    TRUE
+    $41::bytea
 )
 `
 
@@ -479,8 +478,7 @@ const eRC4337InsertUserOperationEvent = `-- name: ERC4337InsertUserOperationEven
 INSERT INTO erc4337_user_operation_events (
     chain_id, configuration_digest, block_number, block_hash,
     transaction_hash, operation_index, log_index, event_kind,
-    sender, nonce, related_address, paymaster, raw_data, reason, panic_code,
-    canonical
+    sender, nonce, related_address, paymaster, raw_data, reason, panic_code
 ) VALUES (
     $1::numeric,
     $2::bytea,
@@ -496,8 +494,7 @@ INSERT INTO erc4337_user_operation_events (
     $12::bytea,
     $13::bytea,
     NULLIF($14::text, ''),
-    NULLIF($15::text, '')::numeric,
-    TRUE
+    NULLIF($15::text, '')::numeric
 )
 `
 
@@ -543,7 +540,7 @@ func (q *Queries) ERC4337InsertUserOperationEvent(ctx context.Context, arg ERC43
 const eRC4337InsertUserOperationParticipant = `-- name: ERC4337InsertUserOperationParticipant :exec
 INSERT INTO erc4337_user_operation_participants (
     chain_id, configuration_digest, block_number, block_hash,
-    transaction_hash, operation_index, address, role, canonical
+    transaction_hash, operation_index, address, role
 ) VALUES (
     $1::numeric,
     $2::bytea,
@@ -552,8 +549,7 @@ INSERT INTO erc4337_user_operation_participants (
     $5::bytea,
     $6::bigint,
     $7::bytea,
-    $8::text,
-    TRUE
+    $8::text
 ) ON CONFLICT DO NOTHING
 `
 
@@ -625,7 +621,6 @@ JOIN LATERAL (
       AND participant.transaction_hash = operation.transaction_hash
       AND participant.operation_index = operation.operation_index
       AND participant.address = $1::bytea
-      AND participant.canonical
 ) AS roles ON roles.participating_roles IS NOT NULL
 WHERE operation.chain_id = $2::numeric
   AND operation.configuration_digest = $3::bytea
@@ -779,8 +774,8 @@ FROM published_erc4337_user_operations AS operation
 WHERE operation.chain_id = $1::numeric
   AND operation.configuration_digest = $2::bytea
   AND operation.transaction_hash = $3::bytea
-  AND operation.block_number >= $4::numeric
-  AND operation.block_number <= $5::numeric
+  AND operation.block_number = $4::numeric
+  AND operation.block_hash = $5::bytea
   AND (NOT $6::boolean OR
        operation.operation_index > $7::bigint)
 ORDER BY operation.operation_index
@@ -791,8 +786,8 @@ type ERC4337ListTransactionUserOperationsParams struct {
 	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	ConfigurationDigest []byte         `db:"configuration_digest" json:"configuration_digest"`
 	TransactionHash     []byte         `db:"transaction_hash" json:"transaction_hash"`
-	IndexStart          pgtype.Numeric `db:"index_start" json:"index_start"`
-	SnapshotNumber      pgtype.Numeric `db:"snapshot_number" json:"snapshot_number"`
+	BlockNumber         pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash           []byte         `db:"block_hash" json:"block_hash"`
 	HasBoundary         bool           `db:"has_boundary" json:"has_boundary"`
 	AfterOperationIndex int64          `db:"after_operation_index" json:"after_operation_index"`
 	PageLimit           int32          `db:"page_limit" json:"page_limit"`
@@ -832,8 +827,8 @@ func (q *Queries) ERC4337ListTransactionUserOperations(ctx context.Context, arg 
 		arg.ChainID,
 		arg.ConfigurationDigest,
 		arg.TransactionHash,
-		arg.IndexStart,
-		arg.SnapshotNumber,
+		arg.BlockNumber,
+		arg.BlockHash,
 		arg.HasBoundary,
 		arg.AfterOperationIndex,
 		arg.PageLimit,
@@ -908,7 +903,6 @@ WHERE event.chain_id = $1::numeric
   AND event.block_hash = $4::bytea
   AND event.transaction_hash = $5::bytea
   AND event.operation_index = $6::bigint
-  AND event.canonical
 ORDER BY event.log_index
 `
 
@@ -1154,28 +1148,15 @@ FROM published_erc4337_user_operations AS operation
 WHERE operation.chain_id = $1::numeric
   AND operation.configuration_digest = $2::bytea
   AND operation.user_op_hash = $3::bytea
-  AND operation.block_number <= $4::numeric
 `
-
-type ERC4337SearchUserOperationParams struct {
-	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	ConfigurationDigest []byte         `db:"configuration_digest" json:"configuration_digest"`
-	UserOpHash          []byte         `db:"user_op_hash" json:"user_op_hash"`
-	SnapshotNumber      pgtype.Numeric `db:"snapshot_number" json:"snapshot_number"`
-}
 
 type ERC4337SearchUserOperationRow struct {
 	UserOpHash []byte `db:"user_op_hash" json:"user_op_hash"`
 	Sender     []byte `db:"sender" json:"sender"`
 }
 
-func (q *Queries) ERC4337SearchUserOperation(ctx context.Context, arg ERC4337SearchUserOperationParams) (ERC4337SearchUserOperationRow, error) {
-	row := q.db.QueryRow(ctx, eRC4337SearchUserOperation,
-		arg.ChainID,
-		arg.ConfigurationDigest,
-		arg.UserOpHash,
-		arg.SnapshotNumber,
-	)
+func (q *Queries) ERC4337SearchUserOperation(ctx context.Context, chainID pgtype.Numeric, configurationDigest []byte, userOpHash []byte) (ERC4337SearchUserOperationRow, error) {
+	row := q.db.QueryRow(ctx, eRC4337SearchUserOperation, chainID, configurationDigest, userOpHash)
 	var i ERC4337SearchUserOperationRow
 	err := row.Scan(&i.UserOpHash, &i.Sender)
 	return i, err

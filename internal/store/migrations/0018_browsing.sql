@@ -26,44 +26,37 @@ CREATE TABLE browsing_coverage (
 
 -- Called only when the authoritative ABI publication identity changes. The
 -- browsing ABI advisory lock serializes directory deltas across block writers.
-CREATE FUNCTION refresh_address_event_block(target_chain numeric, target_number numeric) RETURNS void
+-- Index only a completed ABI publication. Withdrawals change selection
+-- and coverage without walking the old block's logs or addresses.
+CREATE FUNCTION refresh_address_event_block(target_chain numeric, target_number numeric, target_hash bytea) RETURNS void
 LANGUAGE plpgsql AS $$
-DECLARE contribution record;
 BEGIN
-    FOR contribution IN DELETE FROM address_event_blocks
-        WHERE chain_id=target_chain AND block_number=target_number RETURNING * LOOP
-        UPDATE address_event_directory SET log_count=log_count-contribution.log_count
-        WHERE chain_id=target_chain AND address=contribution.address AND signature_id=contribution.signature_id;
-    END LOOP;
-    DELETE FROM address_event_logs WHERE chain_id=target_chain AND block_number=target_number;
+    DELETE FROM address_event_blocks
+    WHERE chain_id=target_chain AND block_number=target_number AND block_hash=target_hash;
+    DELETE FROM address_event_logs
+    WHERE chain_id=target_chain AND block_number=target_number AND block_hash=target_hash;
     INSERT INTO event_signatures(signature,signature_digest,definition,digest)
     SELECT DISTINCT d.signature,sha256(convert_to(d.signature,'UTF8')),d.event_definition,sha256(convert_to(d.signature || d.event_definition::text,'UTF8')) FROM abi_decodings d
-    JOIN canonical_blocks c ON c.chain_id=d.chain_id AND c.number=d.block_number AND c.block_hash=d.block_hash
-    JOIN published_block_stage_results p ON p.chain_id=d.chain_id AND p.block_number=d.block_number
-        AND p.block_hash=d.block_hash AND p.stage='abi' AND p.stage_version=5 AND p.state='complete'
-    WHERE d.chain_id=target_chain AND d.block_number=target_number AND d.object_kind='log'
-        AND d.status='decoded' AND d.canonical AND d.signature IS NOT NULL AND d.event_definition IS NOT NULL
+    WHERE d.chain_id=target_chain AND d.block_number=target_number AND d.block_hash=target_hash AND d.object_kind='log'
+        AND d.status='decoded' AND d.signature IS NOT NULL AND d.event_definition IS NOT NULL
     ON CONFLICT (digest) DO NOTHING;
     INSERT INTO address_event_logs(chain_id,block_number,block_hash,log_index,tx_index,address,signature_id)
     SELECT l.chain_id,l.block_number,l.block_hash,l.log_index,l.tx_index,l.address,s.id
-    FROM logs l JOIN canonical_blocks c ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
-    JOIN published_block_stage_results p ON p.chain_id=l.chain_id AND p.block_number=l.block_number
-        AND p.block_hash=l.block_hash AND p.stage='abi' AND p.stage_version=5 AND p.state='complete'
+    FROM logs l
     JOIN abi_decodings d ON d.chain_id=l.chain_id AND d.block_number=l.block_number AND d.block_hash=l.block_hash
-        AND d.transaction_hash=l.tx_hash AND d.object_kind='log' AND d.object_index=l.log_index::text AND d.canonical AND d.status='decoded'
+        AND d.transaction_hash=l.tx_hash AND d.object_kind='log' AND d.object_index=l.log_index::text AND d.status='decoded'
     JOIN event_signatures s ON s.digest=sha256(convert_to(d.signature || d.event_definition::text,'UTF8')) AND s.signature=d.signature AND s.definition=d.event_definition
-    WHERE l.chain_id=target_chain AND l.block_number=target_number;
-    FOR contribution IN
-        INSERT INTO address_event_blocks(chain_id,block_number,block_hash,address,signature_id,log_count)
-        SELECT chain_id,block_number,block_hash,address,signature_id,count(*) FROM address_event_logs
-        WHERE chain_id=target_chain AND block_number=target_number
-        GROUP BY chain_id,block_number,block_hash,address,signature_id RETURNING * LOOP
-        INSERT INTO address_event_directory(chain_id,address,signature_id,name,log_count)
-        SELECT target_chain,contribution.address,contribution.signature_id,name,contribution.log_count
-        FROM event_signatures WHERE id=contribution.signature_id
-        ON CONFLICT (chain_id,address,signature_id) DO UPDATE
-        SET log_count=address_event_directory.log_count+EXCLUDED.log_count;
-    END LOOP;
+    WHERE l.chain_id=target_chain AND l.block_number=target_number AND l.block_hash=target_hash;
+    WITH contributions AS (
+        INSERT INTO address_event_blocks(chain_id,block_number,block_hash,address,signature_id)
+        SELECT DISTINCT chain_id,block_number,block_hash,address,signature_id FROM address_event_logs
+        WHERE chain_id=target_chain AND block_number=target_number AND block_hash=target_hash
+        RETURNING address,signature_id
+    )
+    INSERT INTO address_event_directory(chain_id,address,signature_id,name)
+    SELECT target_chain,c.address,c.signature_id,s.name
+    FROM contributions c JOIN event_signatures s ON s.id=c.signature_id
+    ON CONFLICT DO NOTHING;
 END
 $$;
 
@@ -74,6 +67,8 @@ DECLARE
     publication record;
     previous browsing_blocks%ROWTYPE;
     canonical_hash bytea;
+    selected_revision bigint;
+    selected_attachment bigint;
     new_identity text;
     new_digest text;
     is_complete boolean;
@@ -82,9 +77,9 @@ BEGIN
     IF target_chain IS NULL OR target_number IS NULL THEN RETURN; END IF;
     singleton := nummultirange(numrange(target_number, target_number + 1, '[)'));
     -- A stable order is shared by every trigger and role.
-    FOR target IN SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_balance', 2), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version) WHERE name = target_stage ORDER BY name LOOP
+    FOR target IN SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_balance', 2), ('state_diff', 3), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version) WHERE name = target_stage ORDER BY name LOOP
         PERFORM pg_advisory_xact_lock(hashtextextended('browsing:' || target_chain::text || ':' || target.name, 0));
-        SELECT block_hash INTO canonical_hash FROM canonical_blocks
+        SELECT block_hash, bundle_revision, attachment INTO canonical_hash, selected_revision, selected_attachment FROM canonical_blocks
         WHERE chain_id = target_chain AND number = target_number;
         SELECT state, durable_job_id, job_generation, details INTO publication
         FROM published_block_stage_results
@@ -102,15 +97,15 @@ BEGIN
             COALESCE(publication.durable_job_id::text, '') || ':' ||
             COALESCE(publication.job_generation::text, '') || ':' || new_digest;
         IF target.name = 'core' THEN
-            new_identity := new_identity || ':' || COALESCE((SELECT max(id)::text FROM transactional_outbox
-                WHERE chain_id=target_chain AND topic='core.block.canonical'
-                  AND message_key='0x' || encode(canonical_hash,'hex')), '0');
+            new_identity := new_identity || ':' || COALESCE(selected_attachment::text,'') || ':' || COALESCE(selected_revision::text,'');
         END IF;
         SELECT * INTO previous FROM browsing_blocks
         WHERE chain_id = target_chain AND stage = target.name
           AND stage_version = target.version AND block_number = target_number;
         IF FOUND AND previous.identity = new_identity THEN CONTINUE; END IF;
-        IF target.name = 'abi' THEN PERFORM refresh_address_event_block(target_chain, target_number); END IF;
+        IF target.name = 'abi' AND is_complete THEN
+            PERFORM refresh_address_event_block(target_chain, target_number, canonical_hash);
+        END IF;
         IF previous.complete THEN
             UPDATE browsing_coverage SET covered = covered - singleton
             WHERE chain_id = target_chain AND stage = target.name
@@ -214,13 +209,13 @@ BEGIN
         IF target_number IS NULL THEN CONTINUE; END IF;
         INSERT INTO browsing_refresh_work(chain_id, block_number, stage)
         SELECT (source->>'chain_id')::numeric, target_number, name
-        FROM (VALUES ('core',1),('abi',5),('native_balance',2),('token',2),('trace',4),('userop',1)) AS stages(name,version)
+        FROM (VALUES ('core',1),('abi',5),('native_balance',2),('state_diff',3),('token',2),('trace',4),('userop',1)) AS stages(name,version)
         WHERE TG_TABLE_NAME = 'canonical_blocks'
            OR (name='native_balance' AND (
                 TG_TABLE_NAME LIKE 'native_balance_publications%' OR TG_TABLE_NAME='native_balance_conflicts'
                 OR source->>'stage' IN ('state_diff','state_diff@3')))
-           OR (TG_TABLE_NAME = 'transactional_outbox' AND name IN ('core','native_balance'))
-           OR (TG_TABLE_NAME = 'block_journals' AND name = 'native_balance'
+           OR TG_TABLE_NAME = 'transactional_outbox'
+           OR (TG_TABLE_NAME = 'block_journals'
                AND source->>'stage' = name || '@' || version::text)
            OR (source->>'stage' = name AND (source->>'stage_version')::integer = version)
         ON CONFLICT DO NOTHING;

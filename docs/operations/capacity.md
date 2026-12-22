@@ -9,13 +9,14 @@
 `deploy/config.reference-capacity.yaml` and the Helm
 `values-reference-capacity.yaml` are a reproducible starting profile for the
 core explorer read mix. They are not a release result. The Helm profile runs
-redundant API, sync, enrichment and maintenance roles, retains at least one
+redundant API, sync, enrichment, verification and maintenance roles, retains at least one
 replica during voluntary disruption, and uses a component-scoped hard hostname
 spread with at least two eligible domains. A placement that cannot satisfy
 that failure-domain boundary remains Pending instead of silently collapsing
-onto one node. Its configured steady-state/HPA maximum is 18 non-terminating
-application Pods. Trace,
-verification, metadata, Sourcify and pricing remain separate optional
+onto one node. The three fixed pairs, 3–8 API replicas and 2–6 enrich replicas
+require 11–20 non-terminating application Pods. Verification workers are
+provisioned even with verification disabled. Trace, verification, metadata
+and Sourcify remain separate optional
 capability profiles because their RPC, compiler, and external-service costs
 must be measured independently. ENS shares enrich Pods with a separate bounded worker pool; measure its current-chain
 RPC and database budgets alongside the final workload.
@@ -84,23 +85,24 @@ the reader has no automatic writer fallback: its outage withdraws API readiness
 without stopping split sync, worker, verification, or maintenance roles.
 Replica replay must remain bounded and monotonic enough for cursor pagination;
 ordinary read-model results are not promised read-after-write consistency.
+Budget writer capacity for search, the shared home snapshot and position
+pages for blocks, transactions, address withdrawals, internal calls, token
+events and address transfers. Each page checks its revision and reads its
+rows in one writer snapshot even with a separate reader pool.
 
 `runtime.worker_count` controls durable enrichment, trace, metadata, and
 maintenance workers in each process. `verification.worker_count` independently
 controls the compiler-verification workers in each verification/all process;
 `verification.derived_worker_count` controls factory-derived verification work.
-`runtime.backfill_workers` controls independent sync range claimers, while
-`runtime.backfill_batch_blocks` bounds each durable range lease to 1–256
-blocks. `runtime.backfill_batch_bytes` and `runtime.backfill_batch_rows` bound
-the complete raw ownership and relational work retained by each worker while
-that lease is processed. The worker reserves half of each aggregate budget for
-the next fetched block, commits restart-safe canonical subsegments when the
-other half fills, and rejects a single block that cannot fit rather than
-exceeding the bound. Multiplying either worker value by replicas increases
-PostgreSQL, RPC, and aggregate memory pressure; it does not change lease
-ownership or publication fencing. Start with the reference values and use
-queue age, sync lag, RPC latency, pool saturation, CPU, heap, and GC together
-rather than tuning from CPU alone.
+`runtime.backfill_workers` limits parallel downloads within each history or
+catch-up batch. Each chain writer can hold one active history lease.
+`runtime.backfill_batch_blocks` limits a batch to 1–256
+blocks. The pending database segment can use half of
+`runtime.backfill_batch_bytes` and `runtime.backfill_batch_rows`. Each
+individual block must fit that segment budget. Account separately for the
+concurrent RPC responses, validated bundles and database copies. Increasing
+the worker count increases peak memory and RPC concurrency. Monitor the
+historical left edge, head lag, RPC latency, pool saturation, CPU, heap and GC.
 
 Address ERC-20 holdings retain every first-seen exact `(chain, owner, token,
 block hash)` balance in `erc20_balance_reconciliations`, including zero and
@@ -145,7 +147,7 @@ a valid key still consumes its own quota after authentication. Size this
 aggregate ingress budget for legitimate clients sharing a NAT. Environment
 overrides are `ETHERVIEW_INGRESS_RATE` and `ETHERVIEW_INGRESS_BURST`.
 
-Both SSE routes share `security.sse_max_connections` (default 1024 per API
+The public event stream enforces `security.sse_max_connections` (default 1024 per API
 process) and `security.sse_max_connections_per_client` (default 16 per client
 IP). Excess streams return `429 stream_limit_exceeded` and `Retry-After: 1`
 before replay or subscription allocation. Disconnect, cancellation, replay
@@ -173,17 +175,15 @@ After backoff, one event probes the generation fence and invalidation; only a
 successful probe re-enables cache access.
 
 For application failover, run at least two replicas for every role whose
-continuity is required. Durable backfill and job leases permit another replica
-to resume after graceful release or expiry without stealing an active lease.
-One short-lived PostgreSQL reporter lease selects the sync replica that writes
-the aggregate status/event stream; backfill workers do not each append an
-event. An ordinary reporter failure publishes a conservative snapshot and
-releases quickly. A canonical-safety halt remains sticky and scrapeable on the
-reporting process and protects its snapshot for the active lease, but it is not
-a permanent cluster latch: after lease expiry a healthy peer may take over. If
-the fault is chain-wide, peers reach the same boundary independently. API
-replicas independently replay PostgreSQL runtime events. NATS, Redis, and S3
-may be restarted under traffic; their loss changes latency or quota scope only.
+continuity is required. After chain writer release or expiry, the next
+term can immediately replace an old history claim. Independent business
+jobs retain their own expiry and takeover rules.
+The current chain writer also publishes aggregate status and runtime events.
+Losing its term prevents even a delayed successful observation from refreshing
+readiness. A canonical safety halt retains the term while the owner is healthy.
+After shutdown or expiry the next owner independently checks the same boundary.
+API replicas independently replay PostgreSQL runtime events. NATS, Redis,
+and S3 may be restarted under traffic. Their loss changes latency or quota scope only.
 The runtime Compose smoke exercises monolith/distributed semantic parity and
 worker loss on a deterministic dataset; the repository load driver records
 route mix, throughput, latency, errors, and final core lag.
@@ -203,15 +203,19 @@ ETHERVIEW_LOAD_REVISION=0123456789abcdef \
 ETHERVIEW_LOAD_DATASET=mainnet-snapshot-2026-07-23 \
 ETHERVIEW_LOAD_HARDWARE=kubernetes-reference-profile \
 ETHERVIEW_LOAD_RPC_BEHAVIOR=isolated-head-history-state \
-ETHERVIEW_LOAD_PATHS='["/api/v1/home","/api/v1/blocks?limit=20","/api/v1/tokens/0x1111111111111111111111111111111111111111/holders?limit=200","/api/v1/tokens/0x1111111111111111111111111111111111111111/holders/count","/v2/api?chainid=1&module=token&action=tokenholderlist&contractaddress=0x1111111111111111111111111111111111111111&page=1&offset=1000","/v2/api?chainid=1&module=token&action=tokenholdercount&contractaddress=0x1111111111111111111111111111111111111111"]' \
+ETHERVIEW_LOAD_API_KEY_FILE=/run/secrets/load-api-read \
+ETHERVIEW_LOAD_PATHS='["/api/v1/home","/api/v1/blocks?limit=20","/api/v1/tokens/0x1111111111111111111111111111111111111111/holders?limit=200","/api/v1/tokens/0x1111111111111111111111111111111111111111/holders/count","/api/v1/developer/tokens/0x1111111111111111111111111111111111111111/holders?limit=200","/api/v1/developer/tokens/0x1111111111111111111111111111111111111111/holders/count"]' \
 make test-load >artifacts/load.json
 ```
 
-Replace the example token address with a named high-cardinality ERC-20 whose
-Holder snapshot is complete in the reference dataset. Run this read mix while
-new canonical blocks contain ERC-20 transfers so `holder@1` reconciliation and
-the HTTP workload compete for the same representative PostgreSQL and RPC
-resources.
+Use an operator key with `api:read` and sufficient quota to avoid spending user
+credit during load testing. Supply a [reviewed high-cardinality ERC-20](recovery.md#holder-reconciliation)
+with a published finalized release. Exercise both idle reads and reads during
+a refresh. Measure candidate throughput and time to publication separately.
+Compare `EXPLAIN (ANALYZE, BUFFERS)` for the count and address pages after
+increasing retained versions and members. Record the release ID and both
+first-page and continuation measurements. Budget storage for all retained
+versions, including candidates with zero balances.
 
 `make test-soak` selects the 500 RPS/30-minute P70 defaults and fixes the
 reference gates at p95 below 500 ms, error rate below 0.1%, final lag no

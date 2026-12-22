@@ -44,14 +44,14 @@ func TestWatchlistAllExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitCanonical(t, ctx, repo, block)
-	execFixture(t, ctx, db, `INSERT INTO core_coverage_ranges(chain_id,range_start,range_end) VALUES(1,0,1)`)
+	watchFinalize(t, repo, block)
 	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	request := gen.AddressExportRequest{Address: address.Hex(), Kind: "all", Direction: "both", From: time.Unix(int64(stamp), 0), To: time.Unix(int64(stamp+11), 0)}
 	export := func(input gen.AddressExportRequest) (watchlist.Export, error) {
 		// Independent accounts keep these semantic cases separate from admission tests.
 		user := uuid.NewString()
 		execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,$2,'user','active',now(),now())`, user, common.HexToAddress(strings.ReplaceAll(user, "-", "")).Bytes())
-		return service.Export(ctx, user, input)
+		return service.Export(ctx, user, watchTestSession(t, db, user), input)
 	}
 	if out, err := export(request); !errors.Is(err, watchlist.ErrUnavailable) || len(out.Bytes) != 0 {
 		t.Fatalf("missing Token coverage: %v", err)

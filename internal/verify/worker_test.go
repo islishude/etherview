@@ -707,7 +707,7 @@ func TestVerificationServiceUsesStableNonSensitiveErrors(t *testing.T) {
 	repository := &verifyMemoryRepository{
 		submitErr: errors.New("postgres://admin:secret@database"),
 	}
-	service, err := NewService(repository, 64<<10, nil)
+	service, err := NewService(repository, 64<<10)
 	if err != nil {
 		t.Fatal(err)
 	}

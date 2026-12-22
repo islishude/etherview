@@ -22,7 +22,7 @@ func RequestBudget(next http.Handler, budget time.Duration, paymentBudgets ...ti
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api := strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/v2/api"
-		stream := r.Method == http.MethodGet && (r.URL.Path == "/api/v1/events" || r.URL.Path == "/api/v1/home/stream")
+		stream := r.Method == http.MethodGet && r.URL.Path == "/api/v1/events"
 		if !api || stream {
 			next.ServeHTTP(w, r)
 			return

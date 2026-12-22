@@ -62,11 +62,23 @@ func TestDeFiPublicationCursorAndCanonicalFences(t *testing.T) {
 		t.Fatal("second owner claimed active lease")
 	}
 	run := uuid.NewString()
-	if e = q.InsertDeFiRun(ctx, dbgen.InsertDeFiRunParams{ID: run, SourceID: source, BlockNumber: defiNumeric("0"), BlockHash: block.Block.Hash().Bytes(), Attachment: attachment, CoverageStart: defiNumeric("0"), ScanNumber: defiNumeric("0"), ScanIndex: -1, State: "observations"}); e != nil {
+	if e = q.InsertDeFiRun(ctx, dbgen.InsertDeFiRunParams{ID: run, SourceID: source, BlockNumber: defiNumeric("0"), BlockHash: block.Block.Hash().Bytes(), Attachment: attachment, CoverageStart: defiNumeric("0"), ScanNumber: defiNumeric("0"), ScanIndex: -1, State: "candidates"}); e != nil {
 		t.Fatal(e)
 	}
-	for i, contract := range []common.Address{token, testAddress(73), testAddress(74), testAddress(75), testAddress(76), testAddress(77)} {
-		key := strings.ToLower(contract.Hex()) + "::" + strings.ToLower(owner.Hex())
+	contracts := []common.Address{token, testAddress(73), testAddress(74), testAddress(75), testAddress(76), testAddress(77)}
+	keyFor := func(contract common.Address) string {
+		return strings.ToLower(contract.Hex()) + "::" + strings.ToLower(owner.Hex())
+	}
+	for _, contract := range contracts {
+		if e = q.InsertDeFiCandidate(ctx, dbgen.InsertDeFiCandidateParams{RunID: run, Key: keyFor(contract), Owner: owner.Bytes(), Candidate: []byte(`{}`)}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e = q.AdvanceDeFiRun(ctx, dbgen.AdvanceDeFiRunParams{ID: run, State: "observations", ScanNumber: defiNumeric("0")}); e != nil {
+		t.Fatal(e)
+	}
+	for i, contract := range contracts {
+		key := keyFor(contract)
 		p := deficontract.Position{ID: key, Protocol: deficontract.UniswapV2, Deployment: "v2", Owner: owner.Hex(), Contract: contract.Hex(), Kind: "liquidity", State: "available", Assets: []deficontract.Asset{{Kind: "erc20", Address: token.Hex(), Amount: "9007199254740993"}}, Debts: []deficontract.Asset{}, Claimable: []deficontract.Asset{}, UnsettledFees: []deficontract.Asset{}, Limitations: []string{}, BlockNumber: "0", BlockHash: block.Block.Hash().Hex()}
 		// Exercise classification independently of the protocol adapter.
 		switch i {
@@ -81,12 +93,15 @@ func TestDeFiPublicationCursorAndCanonicalFences(t *testing.T) {
 		case 4:
 			p.State = "unsupported"
 		case 5:
+			// Until the last position is known closed, even the five ready
+			// positions and their summary must stay private.
+			page, e = reader.Positions(ctx, req)
+			if e != nil || page.Summary.Positions != 0 || len(page.Positions) != 0 || page.NextCursor != "" {
+				t.Fatal("unfinished owner visible", page, e)
+			}
 			p.State = "closed"
 		}
 		raw, _ := json.Marshal(p)
-		if e = q.InsertDeFiCandidate(ctx, dbgen.InsertDeFiCandidateParams{RunID: run, Key: key, Owner: owner.Bytes(), Candidate: []byte(`{}`)}); e != nil {
-			t.Fatal(e)
-		}
 		if e = q.InsertDeFiObservation(ctx, dbgen.InsertDeFiObservationParams{RunID: run, Key: key, Owner: owner.Bytes(), State: p.State, Position: raw}); e != nil {
 			t.Fatal(e)
 		}
@@ -97,8 +112,8 @@ func TestDeFiPublicationCursorAndCanonicalFences(t *testing.T) {
 		}
 	}
 	page, e = reader.Positions(ctx, req)
-	if e != nil || page.Summary.Positions != 0 || len(page.Positions) != 0 {
-		t.Fatal("unpublished observations visible", page, e)
+	if e != nil || len(page.Positions) != 1 || page.NextCursor == "" || len(page.NextCursor) > 1024 {
+		t.Fatal("complete owner hidden until deployment completion", page, e)
 	}
 	e = dbaccess.WithTransaction(ctx, db, func(tx *dbgen.Queries) error {
 		if _, err := tx.FenceDeFiSource(ctx, source, &lease); err != nil {
@@ -109,10 +124,6 @@ func TestDeFiPublicationCursorAndCanonicalFences(t *testing.T) {
 	})
 	if e != nil {
 		t.Fatal(e)
-	}
-	page, e = reader.Positions(ctx, req)
-	if e != nil || len(page.Positions) != 1 || page.NextCursor == "" || len(page.NextCursor) > 1024 {
-		t.Fatal(page, e)
 	}
 	want := deficontract.Summary{Protocols: 1, Positions: 5, Liquidity: 3, Lending: 1, Withdrawal: 1, Claimable: 1, OutOfRange: 1, Unresolved: 1}
 	if page.Summary != want {
@@ -144,12 +155,17 @@ func TestDeFiPublicationCursorAndCanonicalFences(t *testing.T) {
 	if _, e = reader.Positions(ctx, other); !errors.Is(e, deficontract.ErrCursor) {
 		t.Fatal(e)
 	}
-	// A detach/reattach of the same hash changes attachment identity immediately.
-	if _, e = db.Exec(ctx, `UPDATE canonical_blocks SET updated_at=updated_at+interval '1 second' WHERE chain_id=1 AND number=0`); e != nil {
+	// A timestamp is not a canonical identity. Repairing the same hash
+	// invalidates the publication even when the attachment is unchanged.
+	execFixture(t, ctx, db, `UPDATE canonical_blocks SET updated_at=updated_at+interval '1 second' WHERE chain_id=1 AND number=0`)
+	if _, e = reader.Positions(ctx, req); e != nil {
+		t.Fatal("timestamp changed a live cursor", e)
+	}
+	if e = repository.RefreshCanonical(ctx, "1", block, store.RefreshOptions{}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = reader.Positions(ctx, req); !errors.Is(e, deficontract.ErrCursor) {
-		t.Fatal("reattached cursor accepted", e)
+		t.Fatal("cursor crossed a same-hash correction", e)
 	}
 	req.Cursor = ""
 	page, e = reader.Positions(ctx, req)
@@ -167,5 +183,134 @@ func TestDeFiPublicationCursorAndCanonicalFences(t *testing.T) {
 	}
 	if _, e = q.FenceDeFiSource(ctx, source, &lease); e == nil {
 		t.Fatal("stale owner accepted after takeover")
+	}
+}
+
+func TestDeFiPortfolioPinsOneTargetAcrossProtocols(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := testBundle(0, testHash(961), common.Hash{}, testHash(962), "defi-genesis")
+	next := testBundle(1, testHash(963), genesis.Block.Hash(), testHash(964), "defi-tip")
+	commitCanonical(t, ctx, repo, genesis)
+	commitCanonical(t, ctx, repo, next)
+	owner := testAddress(79)
+	chain := defiNumeric("1")
+	q := dbgen.New(db)
+	reader := defiread.Reader{DB: db, Digest: strings.Repeat("af", 32)}
+	for _, protocol := range deficontract.Protocols() {
+		reader.Sources = append(reader.Sources, defiread.Source{
+			ID: string(protocol), Deployment: string(protocol), Protocol: protocol,
+		})
+	}
+	publish := func(source defiread.Source, block chainbundle.Bundle) {
+		t.Helper()
+		if err := q.RegisterDeFiSource(ctx, dbgen.RegisterDeFiSourceParams{ID: source.ID, ChainID: chain, Deployment: source.Deployment, Protocol: string(source.Protocol), ManifestDigest: reader.Digest}); err != nil {
+			t.Fatal(err)
+		}
+		n := block.Block.Number().String()
+		hash := block.Block.Hash()
+		attachment, err := q.DeFiCanonicalBlock(ctx, chain, defiNumeric(n), hash[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.NewString()
+		if err = q.InsertDeFiRun(ctx, dbgen.InsertDeFiRunParams{ID: id, SourceID: source.ID, BlockNumber: defiNumeric(n), BlockHash: hash[:], Attachment: attachment, CoverageStart: defiNumeric("0"), ScanNumber: defiNumeric(n), State: "observations"}); err != nil {
+			t.Fatal(err)
+		}
+		key := strings.ToLower(testAddress(81).Hex() + "::" + owner.Hex())
+		position := deficontract.Position{ID: key, Protocol: source.Protocol, Deployment: source.Deployment, Owner: owner.Hex(), Kind: "liquidity", State: "available", BlockNumber: n, BlockHash: hash.Hex()}
+		switch source.Protocol {
+		case deficontract.UniswapV3, deficontract.UniswapV4:
+			position.Kind = "liquidity-nft"
+		case deficontract.AaveV3:
+			position.Kind = "borrow"
+		case deficontract.Lido:
+			position.Kind = "staking"
+		}
+		raw, err := json.Marshal(position)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = q.InsertDeFiCandidate(ctx, dbgen.InsertDeFiCandidateParams{RunID: id, Key: key, Owner: owner[:], Candidate: []byte("{}")}); err != nil {
+			t.Fatal(err)
+		}
+		if err = q.InsertDeFiObservation(ctx, dbgen.InsertDeFiObservationParams{RunID: id, Key: key, Owner: owner[:], State: position.State, Position: raw}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = q.AdvanceDeFiRun(ctx, dbgen.AdvanceDeFiRunParams{ID: id, State: "complete", ScanNumber: defiNumeric(n)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(cursor string, block chainbundle.Bundle) string {
+		t.Helper()
+		hash := block.Block.Hash().Hex()
+		page, err := reader.Positions(ctx, deficontract.Request{Owner: owner.Hex(), Limit: 3, Cursor: cursor})
+		want := deficontract.Summary{Protocols: 6, Positions: 6, Liquidity: 4, Lending: 1, Staking: 1}
+		if err != nil || page.Summary != want || len(page.Positions) != 3 || len(page.Deployments) != 6 {
+			t.Fatalf("want six protocols at %s, got %+v err=%v", hash, page, err)
+		}
+		for _, p := range page.Positions {
+			if p.BlockHash != hash {
+				t.Fatalf("mixed positions %+v", page.Positions)
+			}
+		}
+		for _, d := range page.Deployments {
+			if d.State != "complete" || d.BlockHash != hash {
+				t.Fatalf("mixed observations %+v", page.Deployments)
+			}
+		}
+		return page.NextCursor
+	}
+	for _, source := range reader.Sources {
+		publish(source, genesis)
+	}
+	cursor := read("", genesis)
+	if cursor == "" {
+		t.Fatal("missing second protocol page")
+	}
+	for _, source := range reader.Sources {
+		if source.Protocol != deficontract.Lido {
+			publish(source, next)
+		}
+	}
+	read("", genesis)
+	borrow, err := reader.Positions(ctx, deficontract.Request{Owner: owner.Hex(), Filter: "lending"})
+	if err != nil || borrow.Summary.Positions != 6 || len(borrow.Positions) != 1 ||
+		borrow.Positions[0].Protocol != deficontract.AaveV3 || borrow.Positions[0].BlockHash != genesis.Block.Hash().Hex() {
+		t.Fatalf("filter changed the portfolio target %+v err=%v", borrow, err)
+	}
+	single, err := reader.Positions(ctx, deficontract.Request{Owner: owner.Hex(), Protocol: deficontract.UniswapV2})
+	if err != nil || len(single.Positions) != 1 || single.Positions[0].BlockHash != next.Block.Hash().Hex() {
+		t.Fatal(single, err)
+	}
+	for _, source := range reader.Sources {
+		if source.Protocol == deficontract.Lido {
+			publish(source, next)
+		}
+	}
+	read("", next)
+	if read(cursor, genesis) != "" {
+		t.Fatal("late publication changed previous page")
+	}
+	other := testBundle(1, testHash(965), genesis.Block.Hash(), testHash(966), "defi-alternate")
+	applyDerivedReorg(t, ctx, repo, genesis, []chainbundle.Bundle{next}, []chainbundle.Bundle{other}, "replace defi tip")
+	applyDerivedReorg(t, ctx, repo, genesis, []chainbundle.Bundle{other}, []chainbundle.Bundle{next}, "reattach defi tip")
+	read("", genesis)
+	for _, source := range reader.Sources {
+		publish(source, next)
+	}
+	read("", next)
+	if err = repo.RefreshCanonical(ctx, "1", genesis, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := reader.Positions(ctx, deficontract.Request{Owner: owner.Hex()})
+	if err != nil || len(page.Positions) != 0 || page.Summary.Positions != 0 {
+		t.Fatalf("prefix correction left stale positions %+v err=%v", page, err)
+	}
+	if _, err = reader.Positions(ctx, deficontract.Request{Owner: owner.Hex(), Cursor: cursor}); !errors.Is(err, deficontract.ErrCursor) {
+		t.Fatal("prior cursor accepted", err)
 	}
 }

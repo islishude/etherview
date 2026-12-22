@@ -87,8 +87,8 @@ bytes in the configured Secret key. The chart injects
 Migration Jobs, schema-compatibility init containers, and non-API roles never
 receive it.
 
-Prepaid billing requires a positive `config.billing.base_price_atomic`. All V2
-query prices derive from mandatory catalog complexity weights; the old
+Prepaid billing requires a positive `config.billing.base_price_atomic`. All 28
+developer prices derive from the native catalog weights. The old
 `config.billing.operations` map is rejected. Run `doctor` to check derived-price
 uint256 bounds before rollout.
 
@@ -99,8 +99,8 @@ network/asset/EIP-712/recipient fields, and an independent 32-byte-or-longer
 fingerprint pepper. The chart injects billing Secrets only into the selected
 `all`/`api` main container. Run
 `etherview doctor --config /etc/etherview/config.yaml` before exposing a
-configured Account top-up endpoint. Priced `/v2/api` consumption continues
-during a Facilitator outage.
+configured Account top-up endpoint. Developer reads and source verification
+preflights can still spend existing credit during a facilitator outage.
 
 `config.database.read_max_connections` and
 `config.database.read_min_connections` size the optional reader pool. A zero

@@ -39,7 +39,7 @@ func registerCatalogHousekeeper(
 	if err != nil {
 		return err
 	}
-	return registry.Register(components.RoleMaintenance, "46-search-catalog-maintenance", func() (components.Service, error) {
+	return registry.Register(components.RoleMaintenance, "46-catalog-maintenance", func() (components.Service, error) {
 		return housekeeper, nil
 	})
 }

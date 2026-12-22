@@ -22,7 +22,7 @@ func capacitySubmission(index int) SubmissionV2 {
 func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	db := bytecodeDBPostgres(t)
 	repo, _ := NewPostgresRepository(db, RepositoryOptions{MaxQueuedJobs: 6, MaxUserJobs: 5})
-	service, _ := NewService(repo, 5<<20, nil)
+	service, _ := NewService(repo, 5<<20)
 	user := WithAdmissionPrincipal(t.Context(), "user:first")
 	first, _, err := service.SubmitV2(user, capacitySubmission(0))
 	if err != nil {
@@ -103,7 +103,7 @@ func TestVerificationLargeCompactInputAndSummary(t *testing.T) {
 		t.Run(fmt.Sprint(multipart), func(t *testing.T) {
 			db := bytecodeDBPostgres(t)
 			repo, _ := NewPostgresRepository(db, RepositoryOptions{})
-			service, _ := NewService(repo, 5<<20, nil)
+			service, _ := NewService(repo, 5<<20)
 			size := 3 << 20
 			if multipart {
 				size = 3 << 19
@@ -165,7 +165,7 @@ func TestVerificationLargeCompactInputAndSummary(t *testing.T) {
 func TestVerificationGlobalByteBudget(t *testing.T) {
 	db := bytecodeDBPostgres(t)
 	repo, _ := NewPostgresRepository(db, RepositoryOptions{MaxQueuedBytes: 1024})
-	service, _ := NewService(repo, 5<<20, nil)
+	service, _ := NewService(repo, 5<<20)
 	_, _, err := service.SubmitV2(context.Background(), capacitySubmission(1))
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestVerificationInputRetentionIsBoundedAndPreservesRecentFailures(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := NewService(repo, 5<<20, nil)
+	service, err := NewService(repo, 5<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

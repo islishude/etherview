@@ -29,34 +29,48 @@ Transaction orchestration is separate from calldata, overview, logs, trace,
 and secondary panels; contract proxy facts are separate from tab orchestration.
 Wallet operation callbacks retain the same session fences in an internal Hook.
 Generated API types remain generator-owned and are excluded from both tools.
+Search renders one bounded response with each result's source and full
+identity. Same-name assets link to their distinct addresses. Name details
+follow the same local expiry rules as other pages. Refresh replaces the
+list, and users can refine a prefix at the limit.
+
 Route components and feature-heavy editors/charts are lazy chunks; the initial
 asset graph explicitly forbids page, ECharts, x402, verified-source, and
 CodeMirror chunks. Hashed assets are built with Gzip/Brotli sidecars and a
 SHA-256 size manifest. The embedded handler performs representation-aware
 conditional delivery while keeping shell nonces, CSP, immutable caching,
-HEAD, range, fallback, and reserved-path behavior intact. One durable
-`/api/v1/events` EventSource marks ordinary browsing snapshots for explicit
-refresh and updates the home/status allowlist; the home page
-refetches one atomic `/api/v1/home` publication instead of opening a second
-stream, and canonical lists no longer poll every two seconds. Home responses
-carry `event_id`; clients pass their highest observed version as `min_event_id`.
-The home feed follows the highest event ID observed by the local broker
-through live delivery or durable replay. It coalesces bursts while reading
-the writer and refreshes again if that snapshot is already behind. Ordinary
-event subscribers retain ordered replay and live delivery.
-A lagging API replica waits up to two seconds on its background feed before
-returning `home_snapshot_unavailable`. Typed query metadata selects events, and
-a closed EventSource recovers with one cursor-free connection and bounded
-backoff.
+HEAD, range, fallback, and reserved-path behavior intact. One
+`/api/v1/events` EventSource carries refresh hints for all pages. Ordinary
+hints are batched over 250 ms. Reorganizations and name withdrawals take
+priority. Browsing snapshots remain under explicit refresh. The block,
+transaction, address transaction and withdrawal lists use the page's
+[coverage](api.md#partial-explorer-browsing) to label partial results and
+scope empty messages to the available data. A reorganization
+or a reconnect cancels any pending home request and withdraws cached home
+data before fetching the current branch. A closed EventSource recovers with
+one cursor-free connection and bounded backoff.
+
+The generated client sends its highest observed event ID as `min_event_id`
+to `GET /api/v1/home`. Event numbers are monotone within a dataset. A
+new dataset on the stream invalidates the old view even when its number
+is lower. A rejected home floor is cleared only if it is still current.
+The client rejects late responses below the current floor
+and retries `home_snapshot_unavailable` with the latest floor. The API
+shares an in-flight writer read per replica. Each request checks its own
+floor, freshness and response metadata. A caller behind its floor waits for
+the local relay and rereads the writer within a two-second budget. The API
+maintains no home feed, idle refresh loop or per-subscriber snapshot queue.
 
 Public query functions pass React Query cancellation signals to the HTTP client.
 Cursor requests include the restart generation in their cache identity, so
 recovery from an expired cursor obtains a fresh first page. The Blocks list
 follows `meta.next_cursor` until the API omits it. Returning to the first page
 reuses cached rows so a new head does not shift the list. Reopening the list
-or refreshing it requests the latest head. Ordinary indexing publications keep
-pagination available because the server checks the snapshot and boundary hashes
-on each continuation. A reorg or rejected cursor requires a fresh first page.
+or refreshing it requests the latest head. Block, transaction, address
+transaction and address withdrawal pages retain their original Core range
+across new heads and backfill. The server checks the range revision and
+snapshot and boundary hashes on each continuation. A reorg or rejected
+cursor requires a fresh first page.
 Block-dependent lists use the resolved block hash. Transaction decoding
 resources each retain their own bounded identity-recovery state for the complete
 transaction identity.
@@ -115,15 +129,25 @@ addresses remain visible. Symbols never select a logo.
 
 ## Private watchlists and bounded exports
 
-Watches and notifications require a SIWE session. CSV exports require
-authentication.
-Writer transactions serialize per-user watch and browser-subscription limits and
-bind enrollment to an exact canonical tip. Session-bound Web Push subscriptions
-are private writer-owned state. A single maintenance sender per chain tails
-first-canonical Core and first successful Token publications with volatile
-cursors; startup and recovery discard backlog. Each candidate rechecks session,
-watch, canonical block and exact publication, closes database state, then sends
-once with TTL 0. No notification history, read state or retry queue exists.
+Watches, browser devices and CSV exports require a SIWE session. PostgreSQL
+serializes enrollment with chain publication. A ready live poll within the
+last minute must match the covered tip. Otherwise enrollment waits for the
+next reliable observation. Delivery starts strictly above the later watch
+and device height, including after a same-height replacement. Changing
+filters, pausing or resuming creates a new watch version. Label edits keep
+the current version. Replacing device credentials or its session rotates
+the subscription identity.
+
+One maintenance sender per chain advances persistent watch/device positions
+through finalized Core and complete Token heights independently. Each page
+queues intents and advances progress atomically. A missing Token height
+blocks only that input. Event identity uses the watch version, device,
+block hash, transaction or log and sub-index position, and event type.
+Source revisions fence eligibility but never create a second delivery.
+Before sending, the writer rechecks canonicality, source, filters, session,
+account and device. A claim commits an unknown outcome before network I/O.
+Only unclaimed work resumes after a crash. The provider gets one attempt
+with TTL 0. The private ledger stores no payload, label or credentials.
 Push transport pins checked DNS addresses and requires public HTTPS endpoints.
 The default-off `push.unsafe_allow_private_networks` development option bypasses
 only the public-IP restriction, allowing Fake-IP, private and loopback addresses.
@@ -134,9 +158,13 @@ The SPA retains its public EventSource. Browser notifications use a same-origin
 Service Worker and explicit permission/subscribe controls in Watchlist. Session
 expiry, logout, revocation and disabled accounts stop new sends. The worker has
 no offline cache; notification clicks open a validated transaction path.
-CSV generation uses a single writer repeatable-read snapshot, verifies coverage,
-checks all size/work limits, and closes that snapshot before returning bytes.
-Admission and crash recovery are PostgreSQL facts, independent of API replicas.
+A synchronous CSV request pins its exact UTC interval, filter, finalized
+hash, Core attachments and bundle revisions, and selected Token publication
+identities. Bounded keyset pages read the writer without a long transaction.
+A final writer read rechecks those pins, the same active session and the
+unexpired admission before any bytes leave. A newer finalized tip may
+extend the range. Withdrawal aborts the file. Only admission needs crash
+recovery across API replicas. File bytes and private filters remain in memory.
 
 ## Optional browser human verification
 

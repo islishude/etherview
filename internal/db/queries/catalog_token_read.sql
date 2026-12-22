@@ -69,3 +69,74 @@ WHERE sqlc.arg('has_cursor')::boolean = false
    OR (observed_block_number::numeric = sqlc.arg('before_observed_block_number')::numeric AND address > sqlc.arg('address'))
 ORDER BY observed_block_number::numeric DESC, address ASC
 LIMIT sqlc.arg('limit');
+
+-- name: CatalogERC20HoldingCandidates :many
+WITH candidates AS (
+    SELECT delta.token_address
+    FROM token_balance_deltas AS delta
+    JOIN canonical_blocks AS canonical
+      ON canonical.chain_id = delta.chain_id
+     AND canonical.number = delta.block_number
+     AND canonical.block_hash = delta.block_hash
+    WHERE delta.chain_id = sqlc.arg('chain_id')::numeric
+      AND delta.block_number <= sqlc.arg('max_block_number')::numeric
+      AND delta.owner_address = sqlc.arg('owner_address')
+      AND delta.token_id IS NULL
+    GROUP BY delta.token_address
+)
+SELECT candidates.token_address, metadata.name, metadata.symbol,
+       metadata.decimals
+FROM candidates
+JOIN LATERAL (
+    SELECT token.standard, token.name, token.symbol, token.decimals
+    FROM token_contracts AS token
+    JOIN canonical_blocks AS observed
+      ON observed.chain_id = token.chain_id
+     AND observed.number = token.observed_block_number
+     AND observed.block_hash = token.observed_block_hash
+    WHERE token.chain_id = sqlc.arg('chain_id')::numeric
+      AND token.address = candidates.token_address
+      AND token.observed_block_number <= sqlc.arg('max_block_number')::numeric
+    ORDER BY token.observed_block_number DESC, token.updated_at DESC,
+             token.code_hash DESC
+    LIMIT 1
+) AS metadata ON TRUE
+WHERE metadata.standard = 'erc20'
+ORDER BY candidates.token_address
+LIMIT sqlc.arg('limit');
+
+-- name: CatalogERC721HoldingCandidates :many
+WITH candidates AS (
+    SELECT delta.token_address, delta.token_id
+    FROM token_balance_deltas AS delta
+    JOIN canonical_blocks AS canonical
+      ON canonical.chain_id = delta.chain_id
+     AND canonical.number = delta.block_number
+     AND canonical.block_hash = delta.block_hash
+    WHERE delta.chain_id = sqlc.arg('chain_id')::numeric
+      AND delta.block_number <= sqlc.arg('max_block_number')::numeric
+      AND delta.owner_address = sqlc.arg('owner_address')
+      AND delta.token_id IS NOT NULL
+      AND (sqlc.arg('token_address')::bytea IS NULL OR delta.token_address = sqlc.arg('token_address')::bytea)
+    GROUP BY delta.token_address, delta.token_id
+)
+SELECT candidates.token_address, candidates.token_id::text AS token_id,
+       metadata.name, metadata.symbol
+FROM candidates
+JOIN LATERAL (
+    SELECT token.standard, token.name, token.symbol
+    FROM token_contracts AS token
+    JOIN canonical_blocks AS observed
+      ON observed.chain_id = token.chain_id
+     AND observed.number = token.observed_block_number
+     AND observed.block_hash = token.observed_block_hash
+    WHERE token.chain_id = sqlc.arg('chain_id')::numeric
+      AND token.address = candidates.token_address
+      AND token.observed_block_number <= sqlc.arg('max_block_number')::numeric
+    ORDER BY token.observed_block_number DESC, token.updated_at DESC,
+             token.code_hash DESC
+    LIMIT 1
+) AS metadata ON TRUE
+WHERE metadata.standard = 'erc721'
+ORDER BY candidates.token_address, candidates.token_id
+LIMIT sqlc.arg('limit');

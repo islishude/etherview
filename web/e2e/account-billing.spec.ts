@@ -9,6 +9,7 @@ const hash = `0x${"6".repeat(64)}`;
 const paymentHash = `0x${"7".repeat(64)}`;
 const timestamp = "2026-10-30T00:00:00Z";
 const largeAmount = "340282366920938463463374607431768211455";
+const usageRequestID = "read-".padEnd(128, "7");
 const envelope = (data: unknown) => ({
   data,
   meta: { request_id: "account-design", chain_id: "1" },
@@ -174,6 +175,23 @@ for (const appearance of appearanceCases) {
             { ...common, state: "credited", expires_at: timestamp, credited_at: timestamp },
           ]),
         });
+      if (path.endsWith("/usage"))
+        return route.fulfill({
+          json: envelope([
+            {
+              id: common.id,
+              user_id: common.user_id,
+              request_id: usageRequestID,
+              api_key_prefix: "abcdefghij",
+              method: "GET",
+              operation: "etherview.account.addresstokennftbalance",
+              amount_atomic: "100",
+              state: "committed",
+              created_at: timestamp,
+              updated_at: timestamp,
+            },
+          ]),
+        });
       if (path.endsWith("/payments"))
         return route.fulfill({
           json: envelope([
@@ -303,6 +321,12 @@ for (const appearance of appearanceCases) {
     await page.locator(".billing-history-controls select").selectOption("payments");
     await expect(page.locator(".billing-records li")).toHaveCount(1);
     await checkView("payment-history");
+    await page.locator(".billing-history-controls select").selectOption("usage");
+    await expect(details).toHaveText("etherview.account.addresstokennftbalance");
+    await details.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText(usageRequestID, { exact: true })).toBeVisible();
+    await checkView("usage-history");
     await page.locator(".billing-view-switch button").first().click();
     await expect(amountInput).toHaveValue("1.25");
     expect(writes).toEqual([]);

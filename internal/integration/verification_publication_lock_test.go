@@ -11,9 +11,14 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/contractartifact"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enrich"
+	"github.com/islishude/etherview/internal/etherscan"
+	"github.com/islishude/etherview/internal/publicquery"
+	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/testdbguard"
 	"github.com/islishude/etherview/internal/verify"
@@ -314,7 +319,7 @@ func TestVerificationPublicationRechecksEvidenceAfterWaiting(t *testing.T) {
 	address := testAddress(881)
 	runtime := []byte{0x60, 0x01}
 	hash := keccak256(runtime)
-	execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code,canonical) VALUES(1,$1,1,$2,$3,$4,true)`, address.Bytes(), block.Block.Hash().Bytes(), hash, runtime)
+	execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code) VALUES(1,$1,1,$2,$3,$4)`, address.Bytes(), block.Block.Hash().Bytes(), hash, runtime)
 	generation, compilerDigest, executorDigest := insertVerifierV2Compiler(t, ctx, db)
 	repository, err := verify.NewPostgresRepository(db, verify.RepositoryOptions{MaxRequestBytes: 1 << 20, MaxResultBytes: 1 << 20})
 	if err != nil {
@@ -361,7 +366,7 @@ func TestVerificationPublicationRechecksEvidenceAfterWaiting(t *testing.T) {
 	if err := testdbguard.WaitBlocked(ctx, db, pid, int32(publisher.Conn().PgConn().PID())); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := publisher.Exec(ctx, `UPDATE contract_code_observations SET canonical=false WHERE chain_id=1 AND address=$1`, address.Bytes()); err != nil {
+	if _, err := publisher.Exec(ctx, `DELETE FROM canonical_blocks WHERE chain_id=1 AND block_hash=$1`, block.Block.Hash().Bytes()); err != nil {
 		t.Fatal(err)
 	}
 	if err := publisher.Commit(ctx); err != nil {
@@ -391,4 +396,171 @@ func TestVerificationPublicationRechecksEvidenceAfterWaiting(t *testing.T) {
 		t.Fatalf("stale new-job evidence: %v", err)
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE stage='proxy' AND payload->>'block_hash'=$1`, 0, genesis.Block.Hash().Hex())
+}
+
+func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
+	for _, change := range []string{"code", "trace", "creation", "reattachment", "redeployment"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			db := newMigratedPostgres(t)
+			core, err := store.NewPostgresRepository(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			creation := testBundle(0, testHash(88500), testHash(0), testHash(89500), "factory-create")
+			codeBlock := testBundle(1, testHash(88501), creation.Block.Hash(), testHash(89501), "later-observation")
+			commitCanonical(t, ctx, core, creation)
+			commitCanonical(t, ctx, core, codeBlock)
+			address := testAddress(885)
+			runtime := []byte{0x60, 0x02}
+			codeHash := keccak256(runtime)
+			raw := nestedImmutableCloneCreationTrace(t, creation.Block.Transactions()[0], []immutableCloneTraceCreation{{kind: "CREATE2", address: address, runtime: runtime}})
+			publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{})
+			execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code)
+				VALUES(1,$1,1,$2,$3,$4)`, address.Bytes(), codeBlock.Block.Hash().Bytes(), codeHash, runtime)
+			targets := verify.TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 1 << 20}
+			creationTx := creation.Block.Transactions()[0].Hash()
+			resolve := func() verify.SubmissionV2 {
+				t.Helper()
+				target, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := verifierV2AddressSubmission(address.Bytes(), codeHash, codeBlock.Block.Hash().Bytes(), runtime)
+				request.Target = &target
+				request.Bytecodes[0].Creation = target.CreationBytecode
+				return request
+			}
+			generation, compilerDigest, executorDigest := insertVerifierV2Compiler(t, ctx, db)
+			repo, err := verify.NewPostgresRepository(db, verify.RepositoryOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := func() verify.VerificationLease {
+				t.Helper()
+				if _, created, err := repo.SubmitV2(ctx, resolve()); err != nil || !created {
+					t.Fatalf("fresh target: created=%t err=%v", created, err)
+				}
+				lease, found, err := repo.Claim(ctx, "compile", time.Minute)
+				if err != nil || !found {
+					t.Fatalf("claim: found=%t err=%v", found, err)
+				}
+				if err := repo.BindCompiler(ctx, lease, solcJSProvenance(generation, compilerDigest, executorDigest)); err != nil {
+					t.Fatal(err)
+				}
+				return lease
+			}
+			old := claim()
+			outcome := verifierV2SuccessOutcome(t, "full")
+			switch change {
+			case "redeployment":
+				if err := repo.CompleteV2(ctx, old, "verification_success", outcome); err != nil {
+					t.Fatal(err)
+				}
+				check := func(resolution contractartifact.Resolution, from uint64) {
+					t.Helper()
+					got, found, err := repo.VerifiedContract(ctx, 1, address.Hex())
+					if err != nil || !found || got.Resolution != string(resolution) || got.Source.ValidFromBlock != from {
+						t.Fatalf("resolution=%q from=%d found=%v err=%v", got.Resolution, got.Source.ValidFromBlock, found, err)
+					}
+				}
+				tools, err := etherscan.NewPostgresBackend(db, etherscan.PostgresOptions{ChainID: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkDeployment := func(created, observed common.Hash) {
+					t.Helper()
+					source, err := reader.ContractArtifact(ctx, address, true)
+					deployment := source.Deployment
+					if err != nil || deployment.Target.BlockHash != observed.Hex() ||
+						deployment.CreationBlockHash == nil || *deployment.CreationBlockHash != created.Hex() ||
+						deployment.TransactionIndex == nil || *deployment.TransactionIndex != "0" ||
+						deployment.TracePath == nil || *deployment.TracePath != "0" {
+						t.Fatalf("source deployment=%+v err=%v", deployment, err)
+					}
+				}
+				check(contractartifact.ResolutionExactAddress, 1)
+				checkDeployment(creation.Block.Hash(), codeBlock.Block.Hash())
+				redeployed := testBundle(2, testHash(88503), codeBlock.Block.Hash(), testHash(89503), "new-deployment")
+				commitCanonical(t, ctx, core, redeployed)
+				trace := nestedImmutableCloneCreationTrace(t, redeployed.Block.Transactions()[0], []immutableCloneTraceCreation{{kind: "CREATE2", address: address, runtime: runtime}})
+				publishTraceFixture(t, ctx, db, redeployed, trace, enrich.ReplaySource{})
+				check(contractartifact.ResolutionCodeHash, 1)
+				assertUnverifiedPreflights(t, ctx, tools, address.Hex())
+				if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), nil); !errors.Is(err, verify.ErrTargetUnavailable) {
+					t.Fatalf("new creation must wait for a new runtime observation: %v", err)
+				}
+				execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code) VALUES(1,$1,2,$2,$3,$4)`, address.Bytes(), redeployed.Block.Hash().Bytes(), codeHash, runtime)
+				check(contractartifact.ResolutionCodeHash, 1)
+				assertUnverifiedPreflights(t, ctx, tools, address.Hex())
+				if _, err := reader.ContractArtifact(ctx, address, true); !errors.Is(err, publicquery.ErrNotFound) {
+					t.Fatalf("same code at new deployment must not inherit source: %v", err)
+				}
+				if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx); !errors.Is(err, verify.ErrTargetUnavailable) {
+					t.Fatalf("old creation transaction selected after same-code redeployment: %v", err)
+				}
+				creationTx = redeployed.Block.Transactions()[0].Hash()
+				if err := repo.CompleteV2(ctx, claim(), "verification_success", outcome); err != nil {
+					t.Fatal(err)
+				}
+				check(contractartifact.ResolutionExactAddress, 2)
+				checkDeployment(redeployed.Block.Hash(), redeployed.Block.Hash())
+				resolver, err := contractartifact.NewResolver(db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				history, found, err := resolver.ResolveAtBlock(ctx, "1", address[:], 1, codeBlock.Block.Hash().Bytes())
+				if err != nil || !found || history.Resolution != contractartifact.ResolutionExactAddress || history.Source.VerificationJobID != old.Job.ID {
+					t.Fatalf("previous deployment: resolution=%q found=%v err=%v", history.Resolution, found, err)
+				}
+				if err := core.RefreshCanonical(ctx, "1", redeployed, store.RefreshOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				publishTraceFixture(t, ctx, db, redeployed, trace, enrich.ReplaySource{Kind: "repair", Key: "redeployed"})
+				current, found, err := repo.VerifiedContract(ctx, 1, address.Hex())
+				if err != nil || !found || current.Resolution != string(contractartifact.ResolutionCodeHash) {
+					t.Fatalf("repair revived exact verification: resolution=%q found=%v err=%v", current.Resolution, found, err)
+				}
+				return
+			case "reattachment":
+				replacement := testBundle(1, testHash(88502), creation.Block.Hash(), testHash(89502), "alternate-code")
+				applyDerivedReorg(t, ctx, core, creation, []chainbundle.Bundle{codeBlock}, []chainbundle.Bundle{replacement}, "detach verification block")
+				applyDerivedReorg(t, ctx, core, creation, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{codeBlock}, "restore verification block")
+			case "code":
+				if err := core.RefreshCanonical(ctx, "1", codeBlock, store.RefreshOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			case "creation":
+				if err := core.RefreshCanonical(ctx, "1", creation, store.RefreshOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{Kind: "repair", Key: "creation"})
+			case "trace":
+				queue, err := enrich.NewPostgresJobQueue(db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				replay := enrich.ReplaySource{Kind: "repair", Key: "trace"}
+				if _, err := queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.TraceStage, ChainID: "1", BlockHash: creation.Block.Hash(), BlockNumber: 0, Replay: replay}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx); !errors.Is(err, verify.ErrTargetUnavailable) {
+					t.Errorf("withheld trace selected: %v", err)
+				}
+				publishTraceFixture(t, ctx, db, creation, raw, replay)
+			}
+			if err := repo.CompleteV2(ctx, old, "verification_success", outcome); !errors.Is(err, verify.ErrTargetNotCanonical) {
+				t.Fatalf("completion against retired %s evidence: %v", change, err)
+			}
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM verified_contracts`, 0)
+			if err := repo.CompleteV2(ctx, claim(), "verification_success", outcome); err != nil {
+				t.Fatal(err)
+			}
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM verified_contracts`, 1)
+		})
+	}
 }

@@ -10,7 +10,7 @@ import (
 )
 
 func (h *Handler) defiPositions(w http.ResponseWriter, r *http.Request) {
-	owner, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	owner, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -41,10 +41,7 @@ func (h *Handler) defiPositions(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	meta := h.meta(r)
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
+	meta := h.pageMeta(r, page.NextCursor)
 	writeJSON(w, http.StatusOK, struct {
 		Data deficontract.Page `json:"data"`
 		Meta gen.Meta          `json:"meta"`

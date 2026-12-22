@@ -16,9 +16,7 @@ import type {
   ChartMetricSeries,
   ChartOverview,
   CursorPage,
-  ERC20Balance,
   GenesisAccount,
-  NFTBalance,
   NFTMetadata,
   PendingSnapshot,
   SearchResult,
@@ -751,7 +749,7 @@ export function useAddressNFTBalances(
       ...statusQueryMeta,
       pagination: page.identity,
     },
-    queryFn: async ({ signal }): Promise<CursorPage<NFTBalance>> => {
+    queryFn: async ({ signal }) => {
       const response = requireEnvelope(
         await sdk.listAddressNftBalances({
           client: apiClient,
@@ -762,6 +760,7 @@ export function useAddressNFTBalances(
       );
       return {
         items: response.data,
+        unverified: response.unverified,
         meta: response.meta,
         next_cursor: response.meta.next_cursor,
       };
@@ -785,7 +784,7 @@ export function useAddressERC20Balances(
       ...statusQueryMeta,
       pagination: page.identity,
     },
-    queryFn: async ({ signal }): Promise<CursorPage<ERC20Balance>> => {
+    queryFn: async ({ signal }) => {
       const response = requireEnvelope(
         await sdk.listAddressErc20Balances({
           client: apiClient,
@@ -796,6 +795,7 @@ export function useAddressERC20Balances(
       );
       return {
         items: response.data,
+        unverified: response.unverified,
         meta: response.meta,
         next_cursor: response.meta.next_cursor,
       };
@@ -838,22 +838,13 @@ export function useNFTMetadata(address: string, tokenID: string, enabled = true)
   });
 }
 
-export function useSearchResults(query: string, page: CursorRequest = firstPage, limit = 20) {
-  const { cursor, refreshGeneration } = page;
+export function useSearchResults(query: string) {
   return useQuery({
-    queryKey: ["search", query, cursor ?? null, limit, refreshGeneration],
-    meta: { chainEvents: ["head", "reorg", "names"], pagination: page.identity },
-    queryFn: async ({ signal }): Promise<CursorPage<SearchResult>> => {
-      const response = requireEnvelope(
-        await sdk.search({ client: apiClient, signal, query: { q: query, cursor, limit } }),
-      );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
-    },
-    enabled: query.trim().length > 0,
+    queryKey: ["search", query],
+    meta: { chainEvents: ["head", "reorg", "names"] },
+    queryFn: async ({ signal }): Promise<SearchResult[]> =>
+      requireEnvelope(await sdk.search({ client: apiClient, signal, query: { q: query } })).data,
+    enabled: query.length > 0,
     retry: false,
     staleTime: 30_000,
   });

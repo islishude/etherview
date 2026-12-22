@@ -24,7 +24,7 @@ func TestAddressInternalTransactionsAreCanonicalPaginatedAndReorgBound(t *testin
 			contains: "FROM candidates",
 			rows:     catalogRows(17, rows...),
 			check: func(arguments []any) error {
-				if len(arguments) != 10 || arguments[0] != false ||
+				if len(arguments) != 11 || arguments[8] != "0" || arguments[0] != false ||
 					!testpgx.NumericEquals(arguments[1], "0") || arguments[3] != "0" ||
 					arguments[6] != int32(3) {
 					return fmt.Errorf("unsafe first-page arguments: %v", arguments)
@@ -50,7 +50,7 @@ func TestAddressInternalTransactionsAreCanonicalPaginatedAndReorgBound(t *testin
 	backend.mu.Lock()
 	query := backend.queries[len(backend.queries)-1]
 	backend.mu.Unlock()
-	if !strings.Contains(query, "UNION") || !strings.Contains(query, "created_address = $10") ||
+	if !strings.Contains(query, "UNION") || !strings.Contains(query, "created_address = $11") ||
 		!strings.Contains(query, "JOIN canonical_blocks") {
 		t.Fatalf("query lacks indexed canonical branches: %s", query)
 	}
@@ -80,8 +80,8 @@ func TestAddressNFTTransfersMergeERC721AndERC1155(t *testing.T) {
 				tokenActivityRow("100", "2", "8", "1", "erc1155", "mint", "7", "340282366920938463463374607431768211455", 0x42),
 			),
 			check: func(arguments []any) error {
-				if len(arguments) != 12 || arguments[11] != "nft" ||
-					arguments[0] != false || arguments[7] != int32(3) {
+				if len(arguments) != 13 || arguments[12] != "nft" || arguments[0] != "0" ||
+					arguments[1] != false || arguments[8] != int32(3) {
 					return fmt.Errorf("unexpected NFT arguments: %v", arguments)
 				}
 				return nil

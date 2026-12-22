@@ -74,10 +74,7 @@ func (h *Handler) transactionTokenTransfers(w http.ResponseWriter, r *http.Reque
 	for index := range page.Items {
 		items[index] = tokenEventModel(page.Items[index])
 	}
-	meta := h.meta(r)
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
+	meta := h.pageMeta(r, page.NextCursor)
 	writeJSON(w, http.StatusOK, gen.TransactionTokenTransferResponse{
 		Data: transactionTokenTransfersModel(page.Identity, items), Meta: meta,
 	})
@@ -104,10 +101,7 @@ func (h *Handler) transactionInternalTransactions(w http.ResponseWriter, r *http
 			From: item.From, To: item.To, CreatedAddress: item.CreatedAddress, Value: item.Value,
 		}
 	}
-	meta := h.meta(r)
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
+	meta := h.pageMeta(r, page.NextCursor)
 	writeJSON(w, http.StatusOK, gen.TransactionInternalTransactionResponse{
 		Data: transactionInternalTransactionsModel(page.Identity, items), Meta: meta,
 	})
@@ -133,10 +127,7 @@ func (h *Handler) transactionLogs(w http.ResponseWriter, r *http.Request) {
 			Decoding: transactionLogDecodingModel(item.Decoding),
 		}
 	}
-	meta := h.meta(r)
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
+	meta := h.pageMeta(r, page.NextCursor)
 	writeJSON(w, http.StatusOK, gen.TransactionLogResponse{
 		Data: transactionLogsModel(page.Identity, items), Meta: meta,
 	})
@@ -231,10 +222,7 @@ func (h *Handler) transactionStateChanges(w http.ResponseWriter, r *http.Request
 			StorageKey: item.StorageKey, Before: item.Before, After: item.After,
 		}
 	}
-	meta := h.meta(r)
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
+	meta := h.pageMeta(r, page.NextCursor)
 	writeJSON(w, http.StatusOK, gen.TransactionStateChangeResponse{
 		Data: transactionStateChangesModel(page.Identity, items), Meta: meta,
 	})
@@ -268,10 +256,7 @@ func (h *Handler) transactionAuthorizations(w http.ResponseWriter, r *http.Reque
 			items[index].SkipReason = &reason
 		}
 	}
-	meta := h.meta(r)
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
+	meta := h.pageMeta(r, page.NextCursor)
 	writeJSON(w, http.StatusOK, gen.TransactionAuthorizationResponse{
 		Data: gen.TransactionAuthorizations{
 			ChainId: page.Identity.ChainID, BlockNumber: page.Identity.BlockNumber,
@@ -293,7 +278,7 @@ func (h *Handler) addressDelegations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_address", "address must be 20 bytes", nil)
 		return
 	}
-	limit, cursor, ok := parseCatalogPage(w, r)
+	limit, cursor, ok := h.parseCatalogPage(w, r)
 	if !ok {
 		return
 	}
@@ -314,11 +299,9 @@ func (h *Handler) addressDelegations(w http.ResponseWriter, r *http.Request) {
 			AuthorizationIndex: item.AuthorizationIndex,
 		}
 	}
-	meta := h.meta(r)
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
-	writeJSON(w, http.StatusOK, gen.DelegationHistoryResponse{Data: items, Meta: meta})
+	writeJSON(w, http.StatusOK, gen.DelegationHistoryResponse{
+		Data: items, Meta: h.catalogPageMeta(r, page.NextCursor, page.Snapshot),
+	})
 }
 
 func (h *Handler) addressDelegation(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +331,7 @@ func (h *Handler) transactionResourceRequest(
 		writeError(w, r, http.StatusBadRequest, "invalid_transaction_hash", "transaction hash must be 32 bytes", nil)
 		return catalog.TransactionResourceRequest{}, false
 	}
-	limit, cursor, ok := parseCatalogPage(w, r)
+	limit, cursor, ok := h.parseCatalogPage(w, r)
 	if !ok {
 		return catalog.TransactionResourceRequest{}, false
 	}

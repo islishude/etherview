@@ -9,7 +9,6 @@ SELECT trace.input, trace.output
 		  AND trace.created_address = sqlc.arg('created_address')
 		  AND trace.call_type IN ('CREATE', 'CREATE2')
 		  AND NOT trace.reverted
-		  AND trace.canonical
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -36,7 +35,6 @@ WITH first_cut AS (
 		      AND event.diamond_address = sqlc.arg('diamond_address')
 		      AND event.block_number <= sqlc.arg('max_block_number')::numeric
 		      AND event.stage_version = sqlc.arg('stage_version')
-		      AND event.canonical
 		      AND (
 		          event.block_hash = sqlc.arg('target_end_hash') OR EXISTS (
 		              SELECT 1
@@ -63,7 +61,7 @@ WITH first_cut AS (
 		          AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
 		        UNION ALL
 		        SELECT 1
-		        FROM normalized_traces AS trace
+		        FROM canonical_normalized_traces AS trace
 		        JOIN published_block_stage_results AS published
 		          ON published.chain_id = trace.chain_id
 		         AND published.block_number = trace.block_number
@@ -77,7 +75,6 @@ WITH first_cut AS (
 		          AND trace.created_address = sqlc.arg('diamond_address')
 		          AND trace.call_type IN ('CREATE', 'CREATE2')
 		          AND NOT trace.reverted
-		          AND trace.canonical
 		    ) AS at_first_cut
 		    FROM first_cut
 		)
@@ -100,7 +97,7 @@ SELECT EXISTS (
 		     AND canonical.number = code.block_number
 		     AND canonical.block_hash = code.block_hash
 		    WHERE code.chain_id = sqlc.arg('chain_id')::numeric AND code.address = sqlc.arg('address')
-		      AND code.block_number <= sqlc.arg('max_block_number')::numeric AND code.canonical
+		      AND code.block_number <= sqlc.arg('max_block_number')::numeric
 		);
 
 -- name: EnrichInlineHasVerifiedDiamondLoupeABIStatement1 :one
@@ -111,6 +108,7 @@ SELECT EXISTS (
 			  AND verified.address = sqlc.arg('address')
 			  AND verified.abi IS NOT NULL
 			  AND verified.valid_from_block <= sqlc.arg('max_valid_from_block')::numeric
+			  AND verification_deployment_at(verified.verification_job_id, sqlc.arg('max_valid_from_block')::numeric)
 			  AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= sqlc.arg('max_valid_from_block')::numeric)
 			  AND verified.abi @> '[{"type":"function","name":"facets","inputs":[]}]'::jsonb
 			  AND verified.abi @> '[{"type":"function","name":"facetAddresses","inputs":[]}]'::jsonb
@@ -123,18 +121,18 @@ SELECT DISTINCT ON (trace.transaction_hash, trace.trace_path)
 		       trace.transaction_hash, trace.transaction_index, trace.trace_path, trace.created_address,
 		       trace.input, verified.constructor_arguments, verified.abi,
 		       verified.code_hash
-		FROM normalized_traces AS trace
+		FROM canonical_normalized_traces AS trace
 		JOIN contract_code_observations AS code
 		  ON code.chain_id = trace.chain_id
 		 AND code.block_number = trace.block_number
 		 AND code.block_hash = trace.block_hash
 		 AND code.address = trace.created_address
-		 AND code.canonical
 		JOIN verified_contracts AS verified
 		  ON verified.chain_id = trace.chain_id
 		 AND verified.address = trace.created_address
 		 AND verified.code_hash = code.code_hash
 		 AND verified.valid_from_block <= trace.block_number
+		 AND verification_deployment_at(verified.verification_job_id, trace.block_number)
 		 AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= trace.block_number)
 		 AND verified.abi IS NOT NULL
 		JOIN verification_results AS result
@@ -148,42 +146,30 @@ SELECT DISTINCT ON (trace.transaction_hash, trace.trace_path)
 		  AND trace.call_type IN ('CREATE', 'CREATE2')
 		  AND trace.created_address IS NOT NULL
 		  AND NOT trace.reverted
-		  AND trace.canonical
 		ORDER BY trace.transaction_hash, trace.trace_path, verified.valid_from_block DESC;
 
 -- name: EnrichInlineLoadABILogsStatement1 :many
 SELECT log.log_index, log.tx_hash, log.address, log.raw,
-		       attribution.execution_address, EXISTS (SELECT 1 FROM blocks b WHERE b.chain_id=log.chain_id AND b.hash=log.block_hash AND b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb) AS amsterdam
+		       attribution.execution_address, attribution.execution_code_hash,
+		       EXISTS (SELECT 1 FROM blocks b WHERE b.chain_id=log.chain_id AND b.hash=log.block_hash AND b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb) AS amsterdam
 		FROM logs AS log
-		LEFT JOIN trace_log_attributions AS attribution
+		LEFT JOIN published_trace_log_attributions AS attribution
 		  ON attribution.chain_id = log.chain_id
 		 AND attribution.block_number = log.block_number
 		 AND attribution.block_hash = log.block_hash
 		 AND attribution.transaction_hash = log.tx_hash
 		 AND attribution.log_index = log.log_index
-		 AND attribution.canonical
-		 AND EXISTS (
-		     SELECT 1
-		     FROM published_block_stage_results AS published
-		     WHERE published.chain_id = attribution.chain_id
-		       AND published.block_hash = attribution.block_hash
-		       AND published.stage = sqlc.arg('stage')
-		       AND published.stage_version = sqlc.arg('stage_version')
-		       AND published.state = 'complete'
-		 )
 		WHERE log.chain_id = sqlc.arg('chain_id')::numeric AND log.block_number = sqlc.arg('block_number')::numeric AND log.block_hash = sqlc.arg('block_hash')
 		ORDER BY log.log_index;
 
 -- name: EnrichInlineLoadABITracesStatement1 :many
-SELECT transaction_hash, transaction_index, trace_path, execution_address,
+SELECT transaction_hash, transaction_index, trace_path, parent_path, call_type, to_address, reverted, execution_address,
 		       execution_code_hash, input, output, direct_reverted
-		FROM normalized_traces AS trace
+		FROM canonical_normalized_traces AS trace
 		WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
 		  AND trace.block_number = sqlc.arg('block_number')::numeric
 		  AND trace.block_hash = sqlc.arg('block_hash')
-		  AND trace.canonical
-		  AND trace.execution_address IS NOT NULL
-		  AND trace.execution_resolution IN ('direct', 'eip7702_delegate', 'unavailable')
+		  AND (trace.execution_address IS NOT NULL OR trace.call_type = 'DELEGATECALL')
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -210,7 +196,6 @@ SELECT change.selector, change.action, change.facet_address
 		WHERE event.chain_id = sqlc.arg('chain_id')::numeric
 		  AND event.diamond_address = sqlc.arg('diamond_address')
 		  AND event.block_number <= sqlc.arg('max_block_number')::numeric
-		  AND event.canonical
 		  AND event.stage_version = sqlc.arg('stage_version')
 		  AND (
 		      event.block_hash = sqlc.arg('block_hash') OR EXISTS (
@@ -241,7 +226,6 @@ WITH selected_snapshots AS (
 		       AND snapshot.block_number <= sqlc.arg('max_block_number')::numeric
 		       AND snapshot.detection_state = 'confirmed'
 		       AND snapshot.completeness = 'complete'
-		       AND snapshot.canonical
 		     ORDER BY snapshot.block_number DESC, snapshot.id DESC
 		     LIMIT 1)
 		    UNION
@@ -256,7 +240,6 @@ WITH selected_snapshots AS (
 		       AND snapshot.block_number < sqlc.arg('max_block_number')::numeric
 		       AND snapshot.detection_state = 'confirmed'
 		       AND snapshot.completeness = 'complete'
-		       AND snapshot.canonical
 		     ORDER BY snapshot.block_number DESC, snapshot.id DESC
 		     LIMIT 1)
 		), candidates AS (
@@ -268,7 +251,7 @@ WITH selected_snapshots AS (
 		      AND facet.code_hash IS NOT NULL
 		    UNION
 		    SELECT change.facet_address
-		    FROM diamond_cut_events AS event
+		    FROM canonical_diamond_cut_events AS event
 		    JOIN diamond_selector_changes AS change
 		      ON change.chain_id = event.chain_id
 		     AND change.block_hash = event.block_hash
@@ -277,7 +260,6 @@ WITH selected_snapshots AS (
 		    WHERE event.chain_id = sqlc.arg('chain_id')::numeric
 		      AND event.block_hash = sqlc.arg('block_hash')
 		      AND event.diamond_address = sqlc.arg('diamond_address')
-		      AND event.canonical
 		      AND event.stage_version = sqlc.arg('stage_version')
 		      AND change.action IN (0, 1)
 		      AND change.facet_address <> decode(repeat('00', 20), 'hex')
@@ -300,7 +282,6 @@ SELECT facet.code_hash
 		  AND snapshot.diamond_address = sqlc.arg('diamond_address')
 		  AND snapshot.block_number <= sqlc.arg('max_block_number')::numeric
 		  AND snapshot.detection_state = 'confirmed'
-		  AND snapshot.canonical
 		  AND facet.facet_address = sqlc.arg('facet_address')
 		  AND facet.facet_kind = 'facet'
 		  AND facet.code_exists
@@ -316,7 +297,7 @@ SELECT inclusion.tx_hash, inclusion.tx_index, inclusion.raw,
 		       root.to_address, root.execution_address,
 		       root.execution_code_hash, root.execution_resolution, root.input
 		FROM transaction_inclusions AS inclusion
-		LEFT JOIN transaction_execution_code_resolutions AS resolution
+		LEFT JOIN canonical_transaction_execution_code_resolutions AS resolution
 		  ON resolution.chain_id = inclusion.chain_id
 		 AND resolution.block_number = inclusion.block_number
 		 AND resolution.block_hash = inclusion.block_hash
@@ -324,7 +305,6 @@ SELECT inclusion.tx_hash, inclusion.tx_index, inclusion.raw,
 		 AND resolution.transaction_index = inclusion.tx_index
 		 AND resolution.context_address =
 		     decode(substring(inclusion.raw->>'to' from 3), 'hex')
-		 AND resolution.canonical
 		 AND EXISTS (
 		     SELECT 1 FROM published_block_stage_results AS published
 		     WHERE published.chain_id = resolution.chain_id
@@ -334,14 +314,13 @@ SELECT inclusion.tx_hash, inclusion.tx_index, inclusion.raw,
 		       AND published.stage_version = sqlc.arg('stage_version')
 		       AND published.state = 'complete'
 		 )
-		LEFT JOIN normalized_traces AS root
+		LEFT JOIN canonical_normalized_traces AS root
 		  ON root.chain_id = inclusion.chain_id
 		 AND root.block_number = inclusion.block_number
 		 AND root.block_hash = inclusion.block_hash
 		 AND root.transaction_hash = inclusion.tx_hash
 		 AND root.transaction_index = inclusion.tx_index
 		 AND root.trace_path = ''
-		 AND root.canonical
 		 AND EXISTS (
 		     SELECT 1 FROM published_block_stage_results AS published
 		     WHERE published.chain_id = root.chain_id
@@ -402,7 +381,6 @@ WITH published_proxy_candidates AS (
 			      AND observation.proxy_address = sqlc.arg('proxy_address')::bytea
 			      AND observation.proxy_code_hash = sqlc.arg('proxy_code_hash')::bytea
 		      AND observation.stage_version = sqlc.arg('stage_version')
-		      AND observation.canonical
 		      AND observation.confidence IN ('verified', 'high')
 		      AND observation.block_number <= sqlc.arg('max_block_number')::numeric
 		), resolved_candidates AS (
@@ -501,7 +479,6 @@ WITH published_proxy_candidates AS (
 		     AND published.state = 'complete'
 		    WHERE proxy.effective_pattern = 'beacon'
 		      AND observation.stage_version = sqlc.arg('stage_version')
-		      AND observation.canonical
 		      AND observation.confidence IN ('verified', 'high')
 		      AND observation.block_number <= sqlc.arg('max_block_number')::numeric
 		    ORDER BY observation.block_number DESC, generation.id DESC
@@ -514,6 +491,7 @@ WITH published_proxy_candidates AS (
 (CASE WHEN proxy.effective_pattern = 'beacon'
 		                   THEN beacon.implementation_code_hash
 		                   ELSE proxy.effective_implementation_hash END)::bytea AS implementation_code_hash,
+(proxy.effective_pattern = 'clone' AND proxy.evidence_state = 'exact')::boolean AS fixed_implementation,
 (proxy.proxy_kind = 'cwia'
 		        AND proxy.effective_pattern = 'clone'
 		        AND proxy.evidence_state = 'exact')::boolean AS exact_cwia_evidence
@@ -539,6 +517,7 @@ SELECT artifact.artifact_kind, artifact.standard_version,
 		  AND artifact.address = sqlc.arg('address')
 		  AND artifact.code_hash = sqlc.arg('code_hash')
 		  AND artifact.valid_from_block <= sqlc.arg('max_valid_from_block')::numeric
+		  AND verification_deployment_at(artifact.verification_job_id, sqlc.arg('max_valid_from_block')::numeric)
 		  AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= sqlc.arg('max_valid_from_block')::numeric)
 		ORDER BY artifact.valid_from_block DESC, artifact.verification_job_id
 		LIMIT 1;
@@ -565,6 +544,7 @@ SELECT address, abi
 		  AND code_hash = sqlc.arg('code_hash')
 		  AND abi IS NOT NULL
 		  AND (address <> sqlc.arg('address') OR valid_from_block > sqlc.arg('min_valid_from_block')::numeric OR
+		       NOT verification_deployment_at(verification_job_id, sqlc.arg('min_valid_from_block')::numeric) OR
 		       (valid_to_block IS NOT NULL AND valid_to_block < sqlc.arg('min_valid_from_block')::numeric))
 		ORDER BY (match_type = 'full') DESC, (address = sqlc.arg('address')) DESC, created_at DESC,
 		         request_digest ASC, verification_job_id ASC, address
@@ -581,11 +561,10 @@ SELECT signature, abi_entry
 
 -- name: EnrichInlineLoadStateDiffCandidatesStatement1 :many
 SELECT DISTINCT address
-		FROM transaction_state_changes AS change
+		FROM canonical_transaction_state_changes AS change
 		WHERE change.chain_id = sqlc.arg('chain_id')::numeric
 		  AND change.block_number = sqlc.arg('block_number')::numeric
 		  AND change.block_hash = sqlc.arg('block_hash')
-		  AND change.canonical
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -603,11 +582,10 @@ SELECT DISTINCT address
 
 -- name: EnrichInlineLoadTraceCandidatesStatement1 :many
 SELECT call_type, from_address, to_address, created_address, reverted
-		FROM normalized_traces AS trace
+		FROM canonical_normalized_traces AS trace
 		WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
 		  AND trace.block_number = sqlc.arg('block_number')::numeric
 		  AND trace.block_hash = sqlc.arg('block_hash')
-		  AND trace.canonical
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -631,6 +609,7 @@ SELECT abi, valid_from_block::text, valid_to_block
 		WHERE chain_id = sqlc.arg('chain_id')::numeric AND address = sqlc.arg('address') AND code_hash = sqlc.arg('code_hash')
 		  AND abi IS NOT NULL
 		  AND valid_from_block <= sqlc.arg('max_valid_from_block')::numeric
+		  AND verification_deployment_at(verification_job_id, sqlc.arg('max_valid_from_block')::numeric)
 		  AND (valid_to_block IS NULL OR valid_to_block >= sqlc.arg('max_valid_from_block')::numeric)
 		ORDER BY (match_type = 'full') DESC, valid_from_block DESC,
 		         request_digest ASC, verification_job_id ASC
@@ -640,10 +619,10 @@ SELECT abi, valid_from_block::text, valid_to_block
 INSERT INTO contract_abis (
 			chain_id, address, code_hash, source, confidence, abi,
 			valid_from_block, valid_to_block, block_number, block_hash,
-			source_address, source_code_hash, selector_scope, canonical
+			source_address, source_code_hash, selector_scope
 		) VALUES (
 			sqlc.arg('chain_id')::numeric, sqlc.arg('address'), sqlc.arg('code_hash'), sqlc.arg('source'), sqlc.arg('confidence'), sqlc.arg('abi')::jsonb,
-			sqlc.arg('valid_from_block')::numeric, sqlc.narg('valid_to_block')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('source_address'), sqlc.arg('source_code_hash'), sqlc.arg('selector_scope'), TRUE
+			sqlc.arg('valid_from_block')::numeric, sqlc.narg('valid_to_block')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('source_address'), sqlc.arg('source_code_hash'), sqlc.arg('selector_scope')
 		)
 		ON CONFLICT (
 			chain_id, address, code_hash, source, source_address,
@@ -655,8 +634,7 @@ INSERT INTO contract_abis (
 			valid_to_block = EXCLUDED.valid_to_block,
 			block_number = EXCLUDED.block_number,
 			source_address = EXCLUDED.source_address,
-			source_code_hash = EXCLUDED.source_code_hash,
-			canonical = TRUE;
+			source_code_hash = EXCLUDED.source_code_hash;
 
 -- name: EnrichInlinePersistABIDecodingStatement1 :exec
 INSERT INTO abi_decodings (
@@ -664,28 +642,23 @@ INSERT INTO abi_decodings (
 			object_index, target_address, target_code_hash, abi_kind, status,
 			signature, source, confidence, source_address, source_code_hash,
 			event_definition, arguments, candidates, warning, return_status, return_arguments,
-			decoding_kind, canonical
+			decoding_kind
 		) VALUES (
 			sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('object_kind'), sqlc.arg('transaction_hash'), sqlc.arg('object_index'), sqlc.arg('target_address'), sqlc.arg('target_code_hash'), sqlc.arg('abi_kind'), sqlc.arg('status'),
 			sqlc.narg('signature'), sqlc.narg('source'), sqlc.narg('confidence'), sqlc.arg('source_address'), sqlc.arg('source_code_hash'), sqlc.narg('event_definition')::jsonb, sqlc.arg('arguments')::jsonb, sqlc.arg('candidates')::jsonb, sqlc.arg('warning'),
-			sqlc.arg('return_status'), sqlc.arg('return_arguments')::jsonb, sqlc.arg('decoding_kind'), TRUE
+			sqlc.arg('return_status'), sqlc.arg('return_arguments')::jsonb, sqlc.arg('decoding_kind')
 		);
 
 -- name: EnrichInlinePersistDiamondCutRecordStatement1 :execrows
 INSERT INTO diamond_cut_events AS current (
 		    chain_id, block_number, block_hash, transaction_hash,
 		    transaction_index, log_index, diamond_address, init_address,
-		    init_calldata, cuts, stage_version, canonical
+		    init_calldata, cuts, stage_version
 		)
 		SELECT sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index')::bigint, sqlc.arg('log_index')::bigint,
-		       sqlc.arg('diamond_address'), sqlc.arg('init_address'), sqlc.arg('init_calldata'), sqlc.arg('cuts')::jsonb, sqlc.arg('stage_version'),
-		       EXISTS (
-		           SELECT 1 FROM canonical_blocks
-		           WHERE chain_id = sqlc.arg('chain_id')::numeric AND number = sqlc.arg('block_number')::numeric
-		             AND block_hash = sqlc.arg('block_hash')
-		       )
+		       sqlc.arg('diamond_address'), sqlc.arg('init_address'), sqlc.arg('init_calldata'), sqlc.arg('cuts')::jsonb, sqlc.arg('stage_version')
 		ON CONFLICT (chain_id, block_hash, log_index, stage_version)
-		DO UPDATE SET canonical = EXCLUDED.canonical
+		DO UPDATE SET block_number = EXCLUDED.block_number
 		WHERE current.block_number = EXCLUDED.block_number
 		  AND current.transaction_hash = EXCLUDED.transaction_hash
 		  AND current.transaction_index = EXCLUDED.transaction_index
@@ -714,20 +687,15 @@ INSERT INTO diamond_loupe_snapshots AS current (
 		    chain_id, diamond_address, block_number, block_hash, stage_version,
 		    detection_state, completeness, validation, standard_diamond_cut,
 		    standard_diamond_cut_facet, loupe_interface_reported, truncated,
-		    truncation_reason, warnings, canonical, durable_job_id, job_generation
+		    truncation_reason, warnings, durable_job_id, job_generation
 		)
 		SELECT sqlc.arg('chain_id')::numeric, sqlc.arg('diamond_address'), sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('stage_version'), sqlc.arg('detection_state'), sqlc.arg('completeness'), sqlc.arg('validation'), sqlc.arg('standard_diamond_cut'),
 		       sqlc.arg('standard_diamond_cut_facet'), sqlc.narg('loupe_interface_reported'), sqlc.arg('truncated'), sqlc.narg('truncation_reason'), sqlc.arg('warnings')::jsonb,
-		       EXISTS (
-		           SELECT 1 FROM canonical_blocks
-		           WHERE chain_id = sqlc.arg('chain_id')::numeric AND number = sqlc.arg('block_number')::numeric
-		             AND block_hash = sqlc.arg('block_hash')
-		       ),
 		       sqlc.narg('durable_job_id'), sqlc.narg('job_generation')::bigint
 		ON CONFLICT (
 		    chain_id, diamond_address, block_hash, stage_version,
 		    durable_job_id, job_generation
-		) DO UPDATE SET canonical = EXCLUDED.canonical
+		) DO UPDATE SET block_number = EXCLUDED.block_number
 		WHERE current.block_number = EXCLUDED.block_number
 		  AND current.detection_state = EXCLUDED.detection_state
 		  AND current.completeness = EXCLUDED.completeness
@@ -770,10 +738,10 @@ INSERT INTO transaction_effective_execution_identities (
 			    chain_id, block_number, block_hash, transaction_hash,
 			    transaction_index, context_address, execution_address,
 			    execution_code_hash, resolution, evidence_source,
-			    root_trace_path, canonical
+			    root_trace_path
 			) VALUES (
 			    sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index'), sqlc.arg('context_address'), sqlc.arg('execution_address'), sqlc.arg('execution_code_hash'),
-			    sqlc.arg('resolution'), sqlc.arg('evidence_source'), sqlc.narg('root_trace_path'), TRUE
+			    sqlc.arg('resolution'), sqlc.arg('evidence_source'), sqlc.narg('root_trace_path')
 			);
 
 -- name: EnrichInlineProcessTxStatement1 :exec
@@ -802,7 +770,6 @@ SELECT
 		        WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
 			          AND observation.proxy_address = sqlc.arg('proxy_address')::bytea
 		          AND observation.block_number <= sqlc.arg('max_block_number')::numeric
-		          AND observation.canonical
 		        UNION ALL
 		        SELECT 1
 		        FROM published_diamond_loupe_snapshots AS snapshot
@@ -813,7 +780,6 @@ SELECT
 		        WHERE snapshot.chain_id = sqlc.arg('chain_id')::numeric
 			          AND snapshot.diamond_address = sqlc.arg('proxy_address')::bytea
 		          AND snapshot.block_number <= sqlc.arg('max_block_number')::numeric
-		          AND snapshot.canonical
 		    ),
 		    EXISTS (
 		        SELECT 1
@@ -825,7 +791,6 @@ SELECT
 		        WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
 			          AND observation.beacon_address = sqlc.arg('proxy_address')::bytea
 		          AND observation.block_number <= sqlc.arg('max_block_number')::numeric
-		          AND observation.canonical
 		        UNION ALL
 		        SELECT 1
 		        FROM beacon_implementation_observations AS observation
@@ -836,21 +801,20 @@ SELECT
 		        WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
 		          AND observation.beacon_address = sqlc.arg('proxy_address')
 		          AND observation.block_number <= sqlc.arg('max_block_number')::numeric
-		          AND observation.canonical
 		    );
 
 -- name: EnrichInlineResolveABICodeIdentityStatement1 :one
 SELECT observation.block_number::text, observation.code_hash
-		FROM contract_code_observations AS observation
-		WHERE observation.chain_id = sqlc.arg('chain_id')::numeric AND observation.address = sqlc.arg('address') AND observation.canonical
+		FROM canonical_contract_code_observations AS observation
+		WHERE observation.chain_id = sqlc.arg('chain_id')::numeric AND observation.address = sqlc.arg('address')
 		  AND observation.block_number <= sqlc.arg('max_block_number')::numeric
 		ORDER BY observation.block_number DESC, observation.observed_at DESC
 		LIMIT 1;
 
 -- name: EnrichInlineResolveABICodeIdentityStatement2 :one
 SELECT min(block_number)::numeric AS next_block_number
-		FROM contract_code_observations
-		WHERE chain_id = sqlc.arg('chain_id')::numeric AND address = sqlc.arg('address') AND canonical
+		FROM canonical_contract_code_observations
+		WHERE chain_id = sqlc.arg('chain_id')::numeric AND address = sqlc.arg('address')
 		  AND block_number > sqlc.arg('min_block_number')::numeric AND code_hash <> sqlc.arg('code_hash');
 
 -- name: EnrichInlineResolveDiamondABIRouteStatement1 :one
@@ -865,18 +829,16 @@ SELECT EXISTS (
 		      AND snapshot.diamond_address = sqlc.arg('diamond_address')
 		      AND snapshot.block_number <= sqlc.arg('max_block_number')::numeric
 		      AND snapshot.detection_state = 'confirmed'
-		      AND snapshot.canonical
 		);
 
 -- name: EnrichInlineResolveDiamondABIRouteStatement2 :one
 SELECT EXISTS (
 			    SELECT 1
-			    FROM diamond_cut_events AS event
+			    FROM canonical_diamond_cut_events AS event
 			    WHERE event.chain_id = sqlc.arg('chain_id')::numeric
 			      AND event.block_hash = sqlc.arg('block_hash')
 			      AND event.diamond_address = sqlc.arg('diamond_address')
 			      AND event.transaction_index = sqlc.arg('transaction_index')::bigint
-			      AND event.canonical
 			      AND event.stage_version = sqlc.arg('stage_version')
 			);
 
@@ -902,7 +864,6 @@ SELECT change.action, change.facet_address
 		WHERE event.chain_id = sqlc.arg('chain_id')::numeric
 		  AND event.diamond_address = sqlc.arg('diamond_address')
 		  AND change.selector = sqlc.arg('selector')
-		  AND event.canonical
 		  AND (
 		      event.block_number < sqlc.arg('max_block_number')::numeric OR
 		      (event.block_number = sqlc.arg('max_block_number')::numeric AND
@@ -915,11 +876,10 @@ SELECT change.action, change.facet_address
 
 -- name: EnrichInlineResolveDiamondABIRouteStatement4 :one
 SELECT EXISTS (
-		    SELECT 1 FROM diamond_cut_events AS event
+		    SELECT 1 FROM canonical_diamond_cut_events AS event
 		    WHERE event.chain_id = sqlc.arg('chain_id')::numeric
 		      AND event.block_hash = sqlc.arg('block_hash')
 		      AND event.diamond_address = sqlc.arg('diamond_address')
-		      AND event.canonical
 		      AND event.stage_version = sqlc.arg('stage_version')
 		);
 
@@ -936,19 +896,17 @@ SELECT snapshot.completeness, selector.facet_address
 		  AND snapshot.diamond_address = sqlc.arg('diamond_address')
 		  AND snapshot.block_number <= sqlc.arg('max_block_number')::numeric
 		  AND snapshot.detection_state = 'confirmed'
-		  AND snapshot.canonical
 		ORDER BY snapshot.block_number DESC, snapshot.id DESC
 		LIMIT 1;
 
 -- name: EnrichInlineResolveTransactionStartCodeStatement1 :many
 SELECT transaction_index, before_value, after_value
-		FROM transaction_state_changes
+		FROM canonical_transaction_state_changes
 		WHERE chain_id = sqlc.arg('chain_id')::numeric
 		  AND block_number = sqlc.arg('block_number')::numeric
 		  AND block_hash = sqlc.arg('block_hash')
 		  AND address = sqlc.arg('address')
 		  AND field_kind = 'code'
-		  AND canonical
 		ORDER BY transaction_index;
 
 -- name: EnrichInlineResolveTransactionStartCodeStatement2 :one
@@ -961,7 +919,6 @@ SELECT observation.code_hash, observation.code
 			WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
 			  AND observation.address = sqlc.arg('address')
 			  AND observation.block_number < sqlc.arg('max_block_number')::numeric
-			  AND observation.canonical
 			ORDER BY observation.block_number DESC, observation.observed_at DESC,
 			         observation.code_hash DESC
 			LIMIT 1;
@@ -976,7 +933,6 @@ SELECT observation.code_hash, observation.code
 		WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
 		  AND observation.address = sqlc.arg('address')
 		  AND observation.block_number < sqlc.arg('max_block_number')::numeric
-		  AND observation.canonical
 		ORDER BY observation.block_number DESC, observation.observed_at DESC,
 		         observation.code_hash DESC
 		LIMIT 1;

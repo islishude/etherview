@@ -3,8 +3,10 @@ package enrich
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abicontract"
 	"github.com/islishude/etherview/internal/abidecode"
 	pgx "github.com/jackc/pgx/v5"
 )
@@ -102,7 +104,10 @@ func (processor *PostgresABIProcessor) decodeObservations(
 				activeRegistry = routeRegistry
 			}
 		}
-		result := decodeABIObservation(activeRegistry, identity, observation)
+		mutableProxy := slices.ContainsFunc(baseBindings[identity], func(b persistedABIBinding) bool {
+			return b.binding.Source == abicontract.SourceProxyImplementation && !b.fixedImplementation
+		})
+		result := decodeABIObservation(activeRegistry, identity, observation, mutableProxy)
 		appendDecodeWarning(&result, routeWarning)
 		if err := persistABIDecoding(ctx, tx, job, identity, observation, result); err != nil {
 			return abiDecodeSummary{}, err

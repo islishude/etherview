@@ -31,16 +31,7 @@ type PostgresNativeBalances struct {
 }
 
 func (s PostgresNativeBalances) Read(ctx context.Context, ref CanonicalRef, addresses []common.Address) (map[common.Address]string, error) {
-	var chain, number pgtype.Numeric
-	if err := chain.Scan(s.ChainID); err != nil {
-		return nil, err
-	}
-	number = dbaccess.NumericFromUint64(ref.Number)
-	requested := make([][]byte, len(addresses))
-	for i, a := range addresses {
-		requested[i] = a.Bytes()
-	}
-	rows, err := dbgen.New(s.DB).NativeBalanceRead(ctx, dbgen.NativeBalanceReadParams{ChainID: chain, BlockNumber: number, BlockHash: ref.Hash[:], Addresses: requested})
+	rows, err := s.observations(ctx, ref, addresses)
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +49,19 @@ func (s PostgresNativeBalances) Read(ctx context.Context, ref CanonicalRef, addr
 		values[common.BytesToAddress(row.Address)] = row.Balance
 	}
 	return values, nil
+}
+
+func (s PostgresNativeBalances) observations(ctx context.Context, ref CanonicalRef, addresses []common.Address) ([]dbgen.NativeBalanceReadRow, error) {
+	var chain, number pgtype.Numeric
+	if err := chain.Scan(s.ChainID); err != nil {
+		return nil, err
+	}
+	number = dbaccess.NumericFromUint64(ref.Number)
+	requested := make([][]byte, len(addresses))
+	for i, a := range addresses {
+		requested[i] = a.Bytes()
+	}
+	return dbgen.New(s.DB).NativeBalanceRead(ctx, dbgen.NativeBalanceReadParams{ChainID: chain, BlockNumber: number, BlockHash: ref.Hash[:], Addresses: requested})
 }
 
 func (s PostgresNativeBalances) Save(ctx context.Context, ref CanonicalRef, values map[common.Address]string) error {

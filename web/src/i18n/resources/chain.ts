@@ -63,7 +63,6 @@ export const chainResources = {
       verification: "New public verification submissions",
       sourcify: "Sourcify interoperability",
       nftMetadata: "NFT metadata",
-      pricing: "External pricing",
       userOperations: "ERC-4337 UserOperations",
     },
     capabilityName: {
@@ -109,16 +108,18 @@ export const chainResources = {
       burned: "Burned wei",
       overviewStats: "Overview stats",
       last24Hours: "Last 24 hours",
+      cutoff: "Finalized to",
+      transferRule:
+        "Token v2 counts recognized transfers, including mints and burns. Each ERC-1155 batch item counts separately.",
       backfillPending: "Historical analytics are being rebuilt",
       backfillPendingDetail:
-        "{{dirty}} UTC hour buckets are waiting for a current canonical recompute. Available history appears newest first.",
+        "{{dirty}} UTC hours await finality or recalculation. Each metric shows its latest confirmed cutoff.",
       backfillComplete: "History complete",
       backfillInProgress: "Backfill in progress",
       viewChart: "View chart",
       noComparison: "Previous window unavailable",
       vsPrevious: "vs previous 24h",
-      detailDescription:
-        "Exact canonical {{metric}} history, aggregated from reorg-safe UTC hourly statistics.",
+      detailDescription: "Finalized {{metric}} history covers complete UTC intervals.",
       breadcrumb: "Chart navigation",
       controls: "Chart range and interval controls",
       fromDate: "From date",
@@ -249,7 +250,6 @@ export const chainResources = {
       verification: "新的公开验证提交",
       sourcify: "Sourcify 互操作",
       nftMetadata: "NFT 元数据",
-      pricing: "外部价格",
       userOperations: "ERC-4337 UserOperation",
     },
     capabilityName: {
@@ -295,15 +295,18 @@ export const chainResources = {
       burned: "销毁量（wei）",
       overviewStats: "统计总览",
       last24Hours: "最近 24 小时",
+      cutoff: "已最终确认至",
+      transferRule:
+        "Token v2 统计已识别的转账事件，包含铸造和销毁。ERC-1155 批量转账按批内元素逐项计数。",
       backfillPending: "历史分析正在重建",
       backfillPendingDetail:
-        "还有 {{dirty}} 个 UTC 小时桶等待基于当前规范链重新计算；可用历史会从最近时间开始恢复。",
+        "还有 {{dirty}} 个 UTC 小时等待最终确认或重新计算。各项指标分别标出已确认的截止时间。",
       backfillComplete: "历史已完整",
       backfillInProgress: "历史回填中",
       viewChart: "查看图表",
       noComparison: "上一窗口不可用",
       vsPrevious: "较前 24 小时",
-      detailDescription: "{{metric}} 的精确规范链历史，基于可重组修正的 UTC 小时统计聚合。",
+      detailDescription: "按完整 UTC 区间展示已最终确认的{{metric}}历史。",
       breadcrumb: "图表导航",
       controls: "图表范围与间隔控制",
       fromDate: "起始日期",

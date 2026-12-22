@@ -17,7 +17,7 @@ and Permit2 require independent verification of the complete staging sequence:
 2. The Account endpoint creates and settles one bounded top-up intent.
 3. The writer commits exactly one account credit.
 4. A newly issued user-owned `api:read` key commits one priced
-   `/v2/api` debit.
+   `/api/v1/developer/` read against the prepaid account.
 5. Independent writer and Ethereum Sepolia RPC checks reconcile the payment,
    credit entry, usage entry, transaction hash, payer, recipient, asset, and
    amount.
@@ -38,12 +38,27 @@ images and runs the same fixture against production Etherview images in
 monolith and seven-role distributed topologies. It verifies real Anvil SIWE,
 EIP-3009 and Permit2 settlement, exact Permit2 approval, replay rejection,
 shared user balance, concurrent debit, logical-failure release, operator
-bypass, and final recipient/account equality. The general runtime and x402
-fixture also proves a priced-but-operator-bypassed Etherscan ERC-20 holding
-read against the real token and exact Anvil state. The packages execute
+bypass, and final recipient/account equality. Native time lookup and a
+future-height estimate each debit the shared balance. Compare the native
+Core count and the last beneficiary block with Anvil at the estimate's
+exact tip hash. These four native reads debit ten units in total. A past
+target releases the reservation. Compare single and batch ETH balances,
+ERC-20 balance and total supply against Anvil at the same hash. These
+four state reads debit another 46 units. Check the deployment receipt,
+sender-filtered transaction and global mint log against Anvil. These cost
+10, 5 and 50 units respectively, leaving 3 of 200 available and no hold.
+Both shared keys, concurrent reads and the weighted batch use native
+developer balance routes. An operator reads native ERC-20 holdings
+without a debit. Compare the holding with Anvil `balanceOf` at the
+page's exact snapshot hash. The packages execute
 serially: each owns independent multi-container topologies,
 and the general runtime package's bounded-load thresholds require that the
 x402 Docker fixture is not competing for the same runner resources.
+
+If another Docker project uses the default `172.30.73.0/24` network, set
+`X402_LOCAL_IPV4_SUBNET` to an unused private subnet for the runtime test.
+The local Compose fixture uses that same network in the API facilitator
+allowlist. The IPv6 subnet and both topology checks stay enabled.
 
 For interactive debugging:
 
@@ -126,6 +141,15 @@ recovery. The existing `make test-runtime-e2e` and `make test-preview-x402` exer
 the production facilitator and standard EIP-3009/Permit2 contract paths in
 all/split topologies. `node --test preview/reth/test.mjs` verifies persisted
 standard Permit2 nonce bitmaps and exact approval consumption across restart.
+
+`TestX402LocalPrepaidRuntime` also checks the two public probes, supported
+network and authenticated metrics. Use the signed header and original
+requirement with the production client to compare progress and result with
+the settled transfer. The two original user key prefixes must retain 179
+and 18 units of committed usage after rotation, revocation and removal.
+Reconcile both paged statements with six settled deposits of 100 each.
+The retired price, supply and uncle queries must provide no data and cost
+nothing. Logout must end access to the account.
 Run generation, lint, schema, deployment, docs and plan gates for this change.
 P60-T27 uses a separate local acceptance facility using a pinned
 [Rustack image](https://github.com/islishude/rustack/pkgs/container/rustack) and two independent
@@ -153,6 +177,13 @@ nonce uniqueness and exactly-once credit. Scope test credentials and emulator
 endpoints to this facility and record version, environment, results and
 reconciliation evidence before closing T27.
 
+The same test takes custom-format PostgreSQL dumps after an uncertain
+broadcast and after credit. It restores each into a fresh database in the
+disposable cluster with no attached workers. Check the pending copy for the
+original signed attempt and no early credit. Match the credited copy's
+intent, payment, journal and account entries to receipts and transfers read
+directly from both payment chains. These copies share a failure domain.
+
 Local simulation does not establish real AWS IAM enforcement, production key
 isolation or public-network production readiness. P70 release gates remain separate.
 
@@ -174,6 +205,14 @@ Schema changes also require `make test-schema-e2e`; run generation, Go lint,
 documentation and plan checks for the public/persistent contract changes.
 
 ## Authorization recovery acceptance
+
+Race duplicate usage requests at the writer, rotate the key, change the
+price and retry without available credit. The original amount and state
+must survive. Changed content must conflict. Check that a repeated adjustment
+has one actor-attributed entry and a demoted administrator cannot apply it.
+After intent expiry, reconcile a lost reply using the original attempt.
+Repeated identical evidence returns the balance, conflicting evidence fails,
+and only distinct payment networks may reuse a credited transaction hash.
 
 P60-T32 covers conditional unsigned termination in both SaveSigned/abort orders,
 physical singleton-session fencing, fatal liveness, independent broadcast evidence,

@@ -20,7 +20,6 @@ CREATE TABLE abi_decodings (
     arguments jsonb DEFAULT '[]'::jsonb NOT NULL,
     candidates jsonb DEFAULT '[]'::jsonb NOT NULL,
     warning text DEFAULT ''::text NOT NULL,
-    canonical boolean NOT NULL,
     decoded_at timestamp with time zone DEFAULT now() NOT NULL,
     source_address bytea,
     source_code_hash bytea,
@@ -83,7 +82,6 @@ CREATE TABLE address_activities (
     activity_index integer NOT NULL,
     address bytea NOT NULL,
     activity_kind text NOT NULL,
-    canonical boolean NOT NULL,
     details jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT address_activities_activity_index_check CHECK ((activity_index >= 0)),
     CONSTRAINT address_activities_activity_kind_check CHECK ((activity_kind = ANY (ARRAY['transaction'::text, 'token'::text, 'trace'::text, 'contract_creation'::text]))),
@@ -113,7 +111,6 @@ CREATE TABLE contract_abis (
     block_hash bytea NOT NULL,
     source_address bytea NOT NULL,
     source_code_hash bytea NOT NULL,
-    canonical boolean NOT NULL,
     selector_scope bytea DEFAULT decode(repeat('00'::text, 32), 'hex'::text) NOT NULL,
     CONSTRAINT contract_abis_address_check CHECK ((octet_length(address) = 20)),
     CONSTRAINT contract_abis_block_hash_check CHECK ((octet_length(block_hash) = 32)),
@@ -140,7 +137,6 @@ CREATE TABLE contract_code_observations (
     block_hash bytea NOT NULL,
     code_hash bytea NOT NULL,
     code bytea,
-    canonical boolean NOT NULL,
     observed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT contract_code_observations_address_check CHECK ((octet_length(address) = 20)),
     CONSTRAINT contract_code_observations_block_hash_check CHECK ((octet_length(block_hash) = 32)),
@@ -190,7 +186,6 @@ CREATE TABLE normalized_traces (
     output bytea,
     error text,
     reverted boolean NOT NULL,
-    canonical boolean NOT NULL,
     direct_reverted boolean DEFAULT false NOT NULL,
     execution_address bytea,
     execution_code_hash bytea,
@@ -283,7 +278,8 @@ CREATE TABLE eip7702_authorizations (
     signature_status text NOT NULL,
     application_status text NOT NULL,
     skip_reason text,
-    canonical boolean NOT NULL,
+    previous_delegate bytea,
+    CONSTRAINT eip7702_authorizations_previous_delegate_check CHECK (previous_delegate IS NULL OR (octet_length(previous_delegate) = 20 AND application_status = 'applied')),
     CONSTRAINT eip7702_authorizations_application_status_check CHECK ((application_status = ANY (ARRAY['applied'::text, 'skipped'::text, 'unavailable'::text]))),
     CONSTRAINT eip7702_authorizations_authority_check CHECK (((authority IS NULL) OR (octet_length(authority) = 20))),
     CONSTRAINT eip7702_authorizations_authorization_chain_id_check CHECK ((authorization_chain_id >= (0)::numeric)),
@@ -317,7 +313,6 @@ CREATE TABLE trace_log_attributions (
     trace_path text NOT NULL,
     call_type text NOT NULL,
     execution_address bytea NOT NULL,
-    canonical boolean NOT NULL,
     CONSTRAINT trace_log_attributions_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT trace_log_attributions_call_type_check CHECK ((call_type = ANY (ARRAY['CALL'::text, 'CALLCODE'::text, 'DELEGATECALL'::text, 'STATICCALL'::text, 'CREATE'::text, 'CREATE2'::text]))),
     CONSTRAINT trace_log_attributions_execution_address_check CHECK ((octet_length(execution_address) = 20)),
@@ -345,7 +340,6 @@ CREATE TABLE transaction_effective_execution_identities (
     resolution text NOT NULL,
     evidence_source text CONSTRAINT transaction_effective_execution_identi_evidence_source_not_null NOT NULL,
     root_trace_path text,
-    canonical boolean NOT NULL,
     CONSTRAINT transaction_effective_execution_ident_execution_code_hash_check CHECK (((execution_code_hash IS NULL) OR (octet_length(execution_code_hash) = 32))),
     CONSTRAINT transaction_effective_execution_identit_execution_address_check CHECK (((execution_address IS NULL) OR (octet_length(execution_address) = 20))),
     CONSTRAINT transaction_effective_execution_identit_transaction_index_check CHECK ((transaction_index >= 0)),
@@ -377,7 +371,6 @@ CREATE TABLE transaction_execution_code_resolutions (
     execution_code_hash bytea,
     resolution text NOT NULL,
     evidence_source text NOT NULL,
-    canonical boolean NOT NULL,
     CONSTRAINT transaction_execution_code_resolution_execution_code_hash_check CHECK (((execution_code_hash IS NULL) OR (octet_length(execution_code_hash) = 32))),
     CONSTRAINT transaction_execution_code_resolutions_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT transaction_execution_code_resolutions_block_number_check CHECK ((block_number >= (0)::numeric)),
@@ -408,7 +401,6 @@ CREATE TABLE transaction_state_changes (
     storage_key bytea DEFAULT '\x'::bytea NOT NULL,
     before_value text,
     after_value text,
-    canonical boolean NOT NULL,
     CONSTRAINT transaction_state_changes_address_check CHECK ((octet_length(address) = 20)),
     CONSTRAINT transaction_state_changes_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT transaction_state_changes_check CHECK ((((field_kind = 'storage'::text) AND (octet_length(storage_key) = 32)) OR ((field_kind <> 'storage'::text) AND (octet_length(storage_key) = 0)))),
@@ -446,23 +438,23 @@ CREATE TABLE withdrawals_p_0_1000000 PARTITION OF withdrawals FOR VALUES FROM ('
 
 -- Indexes
 
-CREATE INDEX abi_decodings_default_chain_id_target_address_target_code_h_idx ON abi_decodings_default USING btree (chain_id, target_address, target_code_hash, block_number DESC) WHERE canonical;
+CREATE INDEX abi_decodings_default_chain_id_target_address_target_code_h_idx ON abi_decodings_default USING btree (chain_id, target_address, target_code_hash, block_number DESC);
 
 CREATE INDEX abi_decodings_default_chain_id_transaction_hash_block_numbe_idx ON abi_decodings_default USING btree (chain_id, transaction_hash, block_number DESC);
 
-CREATE INDEX abi_decodings_p_0_1000000_chain_id_target_address_target_co_idx ON abi_decodings_p_0_1000000 USING btree (chain_id, target_address, target_code_hash, block_number DESC) WHERE canonical;
+CREATE INDEX abi_decodings_p_0_1000000_chain_id_target_address_target_co_idx ON abi_decodings_p_0_1000000 USING btree (chain_id, target_address, target_code_hash, block_number DESC);
 
 CREATE INDEX abi_decodings_p_0_1000000_chain_id_transaction_hash_block_n_idx ON abi_decodings_p_0_1000000 USING btree (chain_id, transaction_hash, block_number DESC);
 
-CREATE INDEX address_activities_default_chain_id_address_block_number_ac_idx ON address_activities_default USING btree (chain_id, address, block_number DESC, activity_index DESC) WHERE canonical;
+CREATE INDEX address_activities_default_chain_id_address_block_number_ac_idx ON address_activities_default USING btree (chain_id, address, block_number DESC, activity_index DESC);
 
-CREATE INDEX address_activities_p_0_100000_chain_id_address_block_number_idx ON address_activities_p_0_1000000 USING btree (chain_id, address, block_number DESC, activity_index DESC) WHERE canonical;
+CREATE INDEX address_activities_p_0_100000_chain_id_address_block_number_idx ON address_activities_p_0_1000000 USING btree (chain_id, address, block_number DESC, activity_index DESC);
 
-CREATE INDEX eip7702_authorizations_defaul_chain_id_authority_block_numb_idx ON eip7702_authorizations_default USING btree (chain_id, authority, block_number DESC, transaction_index DESC, authorization_index DESC) WHERE (canonical AND (authority IS NOT NULL));
+CREATE INDEX eip7702_authorizations_defaul_chain_id_authority_block_numb_idx ON eip7702_authorizations_default USING btree (chain_id, authority, block_number DESC, transaction_index DESC, authorization_index DESC) WHERE authority IS NOT NULL;
 
 CREATE INDEX eip7702_authorizations_defaul_chain_id_transaction_hash_aut_idx ON eip7702_authorizations_default USING btree (chain_id, transaction_hash, authorization_index);
 
-CREATE INDEX eip7702_authorizations_p_0_10_chain_id_authority_block_numb_idx ON eip7702_authorizations_p_0_1000000 USING btree (chain_id, authority, block_number DESC, transaction_index DESC, authorization_index DESC) WHERE (canonical AND (authority IS NOT NULL));
+CREATE INDEX eip7702_authorizations_p_0_10_chain_id_authority_block_numb_idx ON eip7702_authorizations_p_0_1000000 USING btree (chain_id, authority, block_number DESC, transaction_index DESC, authorization_index DESC) WHERE authority IS NOT NULL;
 
 CREATE INDEX eip7702_authorizations_p_0_10_chain_id_transaction_hash_aut_idx ON eip7702_authorizations_p_0_1000000 USING btree (chain_id, transaction_hash, authorization_index);
 
@@ -474,19 +466,25 @@ CREATE INDEX logs_p_0_1000000_chain_id_address_block_number_idx ON logs_p_0_1000
 
 CREATE INDEX logs_p_0_1000000_chain_id_topic0_block_number_idx ON logs_p_0_1000000 USING btree (chain_id, topic0, block_number DESC);
 
-CREATE INDEX normalized_traces_default_chain_id_created_address_block_nu_idx ON normalized_traces_default USING btree (chain_id, created_address, block_number DESC) WHERE (canonical AND (created_address IS NOT NULL));
+CREATE INDEX normalized_traces_default_chain_id_created_address_block_nu_idx ON normalized_traces_default USING btree (chain_id, created_address, block_number DESC) WHERE created_address IS NOT NULL;
 
-CREATE INDEX normalized_traces_default_chain_id_from_address_block_numbe_idx ON normalized_traces_default USING btree (chain_id, from_address, block_number DESC) WHERE canonical;
+CREATE INDEX normalized_traces_default_funding_idx ON normalized_traces_default (chain_id, to_address, block_number, transaction_index, (string_to_array(trace_path,'.')::bigint[]))
+WHERE NOT reverted AND value>0 AND from_address<>to_address AND call_type IN ('CALL','SELFDESTRUCT');
 
-CREATE INDEX normalized_traces_default_chain_id_to_address_block_number_idx ON normalized_traces_default USING btree (chain_id, to_address, block_number DESC) WHERE canonical;
+CREATE INDEX normalized_traces_default_chain_id_from_address_block_numbe_idx ON normalized_traces_default USING btree (chain_id, from_address, block_number DESC);
+
+CREATE INDEX normalized_traces_default_chain_id_to_address_block_number_idx ON normalized_traces_default USING btree (chain_id, to_address, block_number DESC);
 
 CREATE INDEX normalized_traces_default_chain_id_transaction_hash_trace_p_idx ON normalized_traces_default USING btree (chain_id, transaction_hash, trace_path);
 
-CREATE INDEX normalized_traces_p_0_1000000_chain_id_created_address_bloc_idx ON normalized_traces_p_0_1000000 USING btree (chain_id, created_address, block_number DESC) WHERE (canonical AND (created_address IS NOT NULL));
+CREATE INDEX normalized_traces_p_0_1000000_chain_id_created_address_bloc_idx ON normalized_traces_p_0_1000000 USING btree (chain_id, created_address, block_number DESC) WHERE created_address IS NOT NULL;
 
-CREATE INDEX normalized_traces_p_0_1000000_chain_id_from_address_block_n_idx ON normalized_traces_p_0_1000000 USING btree (chain_id, from_address, block_number DESC) WHERE canonical;
+CREATE INDEX normalized_traces_p_0_1000000_funding_idx ON normalized_traces_p_0_1000000 (chain_id, to_address, block_number, transaction_index, (string_to_array(trace_path,'.')::bigint[]))
+WHERE NOT reverted AND value>0 AND from_address<>to_address AND call_type IN ('CALL','SELFDESTRUCT');
 
-CREATE INDEX normalized_traces_p_0_1000000_chain_id_to_address_block_num_idx ON normalized_traces_p_0_1000000 USING btree (chain_id, to_address, block_number DESC) WHERE canonical;
+CREATE INDEX normalized_traces_p_0_1000000_chain_id_from_address_block_n_idx ON normalized_traces_p_0_1000000 USING btree (chain_id, from_address, block_number DESC);
+
+CREATE INDEX normalized_traces_p_0_1000000_chain_id_to_address_block_num_idx ON normalized_traces_p_0_1000000 USING btree (chain_id, to_address, block_number DESC);
 
 CREATE INDEX normalized_traces_p_0_1000000_chain_id_transaction_hash_tra_idx ON normalized_traces_p_0_1000000 USING btree (chain_id, transaction_hash, trace_path);
 
@@ -494,25 +492,25 @@ CREATE INDEX receipts_default_chain_id_lower_block_number_tx_index_idx ON receip
 
 CREATE INDEX receipts_p_0_1000000_chain_id_lower_block_number_tx_index_idx ON receipts_p_0_1000000 USING btree (chain_id, lower((raw ->> 'contractAddress'::text)), block_number DESC, tx_index DESC) WHERE ((raw ->> 'contractAddress'::text) IS NOT NULL);
 
-CREATE INDEX trace_log_attributions_defaul_chain_id_transaction_hash_tra_idx ON trace_log_attributions_default USING btree (chain_id, transaction_hash, trace_path, log_index) WHERE canonical;
+CREATE INDEX trace_log_attributions_defaul_chain_id_transaction_hash_tra_idx ON trace_log_attributions_default USING btree (chain_id, transaction_hash, trace_path, log_index);
 
-CREATE INDEX trace_log_attributions_p_0_10_chain_id_transaction_hash_tra_idx ON trace_log_attributions_p_0_1000000 USING btree (chain_id, transaction_hash, trace_path, log_index) WHERE canonical;
+CREATE INDEX trace_log_attributions_p_0_10_chain_id_transaction_hash_tra_idx ON trace_log_attributions_p_0_1000000 USING btree (chain_id, transaction_hash, trace_path, log_index);
 
-CREATE INDEX transaction_effective_executi_chain_id_execution_address_e_idx1 ON transaction_effective_execution_identities_default USING btree (chain_id, execution_address, execution_code_hash, block_number DESC, transaction_index DESC) WHERE (canonical AND (execution_address IS NOT NULL));
+CREATE INDEX transaction_effective_executi_chain_id_execution_address_e_idx1 ON transaction_effective_execution_identities_default USING btree (chain_id, execution_address, execution_code_hash, block_number DESC, transaction_index DESC) WHERE execution_address IS NOT NULL;
 
-CREATE INDEX transaction_effective_executi_chain_id_execution_address_ex_idx ON transaction_effective_execution_identities_p_0_1000000 USING btree (chain_id, execution_address, execution_code_hash, block_number DESC, transaction_index DESC) WHERE (canonical AND (execution_address IS NOT NULL));
+CREATE INDEX transaction_effective_executi_chain_id_execution_address_ex_idx ON transaction_effective_execution_identities_p_0_1000000 USING btree (chain_id, execution_address, execution_code_hash, block_number DESC, transaction_index DESC) WHERE execution_address IS NOT NULL;
 
-CREATE INDEX transaction_effective_executi_chain_id_transaction_hash_co_idx1 ON transaction_effective_execution_identities_default USING btree (chain_id, transaction_hash, context_address) WHERE canonical;
+CREATE INDEX transaction_effective_executi_chain_id_transaction_hash_co_idx1 ON transaction_effective_execution_identities_default USING btree (chain_id, transaction_hash, context_address);
 
-CREATE INDEX transaction_effective_executi_chain_id_transaction_hash_con_idx ON transaction_effective_execution_identities_p_0_1000000 USING btree (chain_id, transaction_hash, context_address) WHERE canonical;
+CREATE INDEX transaction_effective_executi_chain_id_transaction_hash_con_idx ON transaction_effective_execution_identities_p_0_1000000 USING btree (chain_id, transaction_hash, context_address);
 
-CREATE INDEX transaction_execution_code_re_chain_id_execution_address_b_idx1 ON transaction_execution_code_resolutions_default USING btree (chain_id, execution_address, block_number DESC) WHERE (canonical AND (execution_address IS NOT NULL));
+CREATE INDEX transaction_execution_code_re_chain_id_execution_address_b_idx1 ON transaction_execution_code_resolutions_default USING btree (chain_id, execution_address, block_number DESC) WHERE execution_address IS NOT NULL;
 
-CREATE INDEX transaction_execution_code_re_chain_id_execution_address_bl_idx ON transaction_execution_code_resolutions_p_0_1000000 USING btree (chain_id, execution_address, block_number DESC) WHERE (canonical AND (execution_address IS NOT NULL));
+CREATE INDEX transaction_execution_code_re_chain_id_execution_address_bl_idx ON transaction_execution_code_resolutions_p_0_1000000 USING btree (chain_id, execution_address, block_number DESC) WHERE execution_address IS NOT NULL;
 
-CREATE INDEX transaction_execution_code_re_chain_id_transaction_hash_co_idx1 ON transaction_execution_code_resolutions_default USING btree (chain_id, transaction_hash, context_address) WHERE canonical;
+CREATE INDEX transaction_execution_code_re_chain_id_transaction_hash_co_idx1 ON transaction_execution_code_resolutions_default USING btree (chain_id, transaction_hash, context_address);
 
-CREATE INDEX transaction_execution_code_re_chain_id_transaction_hash_con_idx ON transaction_execution_code_resolutions_p_0_1000000 USING btree (chain_id, transaction_hash, context_address) WHERE canonical;
+CREATE INDEX transaction_execution_code_re_chain_id_transaction_hash_con_idx ON transaction_execution_code_resolutions_p_0_1000000 USING btree (chain_id, transaction_hash, context_address);
 
 CREATE INDEX transaction_inclusions_defaul_chain_id_lower_block_number__idx1 ON transaction_inclusions_default USING btree (chain_id, lower((raw ->> 'to'::text)), block_number DESC, tx_index DESC);
 
@@ -522,15 +520,15 @@ CREATE INDEX transaction_inclusions_p_0_10_chain_id_lower_block_number__idx1 ON 
 
 CREATE INDEX transaction_inclusions_p_0_10_chain_id_lower_block_number_t_idx ON transaction_inclusions_p_0_1000000 USING btree (chain_id, lower((raw ->> 'from'::text)), block_number DESC, tx_index DESC);
 
-CREATE INDEX transaction_state_changes_def_chain_id_address_block_numbe_idx1 ON transaction_state_changes_default USING btree (chain_id, address, block_number DESC) INCLUDE (block_hash) WHERE (canonical AND (field_kind = 'code'::text));
+CREATE INDEX transaction_state_changes_def_chain_id_address_block_numbe_idx1 ON transaction_state_changes_default USING btree (chain_id, address, block_number DESC) INCLUDE (block_hash) WHERE field_kind = 'code'::text;
 
-CREATE INDEX transaction_state_changes_def_chain_id_address_block_number_idx ON transaction_state_changes_default USING btree (chain_id, address, block_number DESC) WHERE canonical;
+CREATE INDEX transaction_state_changes_def_chain_id_address_block_number_idx ON transaction_state_changes_default USING btree (chain_id, address, block_number DESC);
 
 CREATE INDEX transaction_state_changes_def_chain_id_transaction_hash_blo_idx ON transaction_state_changes_default USING btree (chain_id, transaction_hash, block_number DESC, address, field_kind, storage_key);
 
-CREATE INDEX transaction_state_changes_p_0_chain_id_address_block_numbe_idx1 ON transaction_state_changes_p_0_1000000 USING btree (chain_id, address, block_number DESC) INCLUDE (block_hash) WHERE (canonical AND (field_kind = 'code'::text));
+CREATE INDEX transaction_state_changes_p_0_chain_id_address_block_numbe_idx1 ON transaction_state_changes_p_0_1000000 USING btree (chain_id, address, block_number DESC) INCLUDE (block_hash) WHERE field_kind = 'code'::text;
 
-CREATE INDEX transaction_state_changes_p_0_chain_id_address_block_number_idx ON transaction_state_changes_p_0_1000000 USING btree (chain_id, address, block_number DESC) WHERE canonical;
+CREATE INDEX transaction_state_changes_p_0_chain_id_address_block_number_idx ON transaction_state_changes_p_0_1000000 USING btree (chain_id, address, block_number DESC);
 
 CREATE INDEX transaction_state_changes_p_0_chain_id_transaction_hash_blo_idx ON transaction_state_changes_p_0_1000000 USING btree (chain_id, transaction_hash, block_number DESC, address, field_kind, storage_key);
 
@@ -538,17 +536,17 @@ CREATE INDEX withdrawals_default_chain_id_address_withdrawal_index_idx ON withdr
 
 CREATE INDEX withdrawals_p_0_1000000_chain_id_address_withdrawal_index_idx ON withdrawals_p_0_1000000 USING btree (chain_id, address, withdrawal_index DESC);
 
-CREATE INDEX abi_decodings_target_idx ON abi_decodings USING btree (chain_id, target_address, target_code_hash, block_number DESC) WHERE canonical;
+CREATE INDEX abi_decodings_target_idx ON abi_decodings USING btree (chain_id, target_address, target_code_hash, block_number DESC);
 
 CREATE INDEX abi_decodings_tx_idx ON abi_decodings USING btree (chain_id, transaction_hash, block_number DESC);
 
-CREATE INDEX address_activities_address_idx ON address_activities USING btree (chain_id, address, block_number DESC, activity_index DESC) WHERE canonical;
+CREATE INDEX address_activities_address_idx ON address_activities USING btree (chain_id, address, block_number DESC, activity_index DESC);
 
-CREATE INDEX contract_abis_context_idx ON contract_abis USING btree (chain_id, address, code_hash, block_number DESC, source, canonical);
+CREATE INDEX contract_abis_context_idx ON contract_abis USING btree (chain_id, address, code_hash, block_number DESC, source);
 
-CREATE INDEX contract_code_history_idx ON contract_code_observations USING btree (chain_id, address, block_number DESC) WHERE canonical;
+CREATE INDEX contract_code_history_idx ON contract_code_observations USING btree (chain_id, address, block_number DESC);
 
-CREATE INDEX eip7702_authorizations_authority_idx ON eip7702_authorizations USING btree (chain_id, authority, block_number DESC, transaction_index DESC, authorization_index DESC) WHERE (canonical AND (authority IS NOT NULL));
+CREATE INDEX eip7702_authorizations_authority_idx ON eip7702_authorizations USING btree (chain_id, authority, block_number DESC, transaction_index DESC, authorization_index DESC) WHERE authority IS NOT NULL;
 
 CREATE INDEX eip7702_authorizations_tx_idx ON eip7702_authorizations USING btree (chain_id, transaction_hash, authorization_index);
 
@@ -580,33 +578,36 @@ CREATE INDEX logs_address_idx ON logs USING btree (chain_id, address, block_numb
 
 CREATE INDEX logs_topic0_idx ON logs USING btree (chain_id, topic0, block_number DESC);
 
-CREATE INDEX normalized_traces_created_idx ON normalized_traces USING btree (chain_id, created_address, block_number DESC) WHERE (canonical AND (created_address IS NOT NULL));
+CREATE INDEX normalized_traces_created_idx ON normalized_traces USING btree (chain_id, created_address, block_number DESC) WHERE created_address IS NOT NULL;
 
-CREATE INDEX normalized_traces_from_idx ON normalized_traces USING btree (chain_id, from_address, block_number DESC) WHERE canonical;
+CREATE INDEX normalized_traces_funding_idx ON normalized_traces (chain_id, to_address, block_number, transaction_index, (string_to_array(trace_path,'.')::bigint[]))
+WHERE NOT reverted AND value>0 AND from_address<>to_address AND call_type IN ('CALL','SELFDESTRUCT');
 
-CREATE INDEX normalized_traces_to_idx ON normalized_traces USING btree (chain_id, to_address, block_number DESC) WHERE canonical;
+CREATE INDEX normalized_traces_from_idx ON normalized_traces USING btree (chain_id, from_address, block_number DESC);
+
+CREATE INDEX normalized_traces_to_idx ON normalized_traces USING btree (chain_id, to_address, block_number DESC);
 
 CREATE INDEX normalized_traces_tx_idx ON normalized_traces USING btree (chain_id, transaction_hash, trace_path);
 
 CREATE INDEX receipts_contract_address_idx ON receipts USING btree (chain_id, lower((raw ->> 'contractAddress'::text)), block_number DESC, tx_index DESC) WHERE ((raw ->> 'contractAddress'::text) IS NOT NULL);
 
-CREATE INDEX trace_log_attributions_frame_idx ON trace_log_attributions USING btree (chain_id, transaction_hash, trace_path, log_index) WHERE canonical;
+CREATE INDEX trace_log_attributions_frame_idx ON trace_log_attributions USING btree (chain_id, transaction_hash, trace_path, log_index);
 
-CREATE INDEX transaction_effective_execution_identities_code_idx ON transaction_effective_execution_identities USING btree (chain_id, execution_address, execution_code_hash, block_number DESC, transaction_index DESC) WHERE (canonical AND (execution_address IS NOT NULL));
+CREATE INDEX transaction_effective_execution_identities_code_idx ON transaction_effective_execution_identities USING btree (chain_id, execution_address, execution_code_hash, block_number DESC, transaction_index DESC) WHERE execution_address IS NOT NULL;
 
-CREATE INDEX transaction_effective_execution_identities_tx_idx ON transaction_effective_execution_identities USING btree (chain_id, transaction_hash, context_address) WHERE canonical;
+CREATE INDEX transaction_effective_execution_identities_tx_idx ON transaction_effective_execution_identities USING btree (chain_id, transaction_hash, context_address);
 
-CREATE INDEX transaction_execution_code_resolutions_execution_idx ON transaction_execution_code_resolutions USING btree (chain_id, execution_address, block_number DESC) WHERE (canonical AND (execution_address IS NOT NULL));
+CREATE INDEX transaction_execution_code_resolutions_execution_idx ON transaction_execution_code_resolutions USING btree (chain_id, execution_address, block_number DESC) WHERE execution_address IS NOT NULL;
 
-CREATE INDEX transaction_execution_code_resolutions_tx_idx ON transaction_execution_code_resolutions USING btree (chain_id, transaction_hash, context_address) WHERE canonical;
+CREATE INDEX transaction_execution_code_resolutions_tx_idx ON transaction_execution_code_resolutions USING btree (chain_id, transaction_hash, context_address);
 
 CREATE INDEX transaction_inclusions_to_address_idx ON transaction_inclusions USING btree (chain_id, lower((raw ->> 'to'::text)), block_number DESC, tx_index DESC);
 
 CREATE INDEX transaction_inclusions_from_address_idx ON transaction_inclusions USING btree (chain_id, lower((raw ->> 'from'::text)), block_number DESC, tx_index DESC);
 
-CREATE INDEX transaction_state_changes_address_idx ON transaction_state_changes USING btree (chain_id, address, block_number DESC) WHERE canonical;
+CREATE INDEX transaction_state_changes_address_idx ON transaction_state_changes USING btree (chain_id, address, block_number DESC);
 
-CREATE INDEX transaction_state_changes_code_epoch_idx ON transaction_state_changes USING btree (chain_id, address, block_number DESC) INCLUDE (block_hash) WHERE (canonical AND (field_kind = 'code'::text));
+CREATE INDEX transaction_state_changes_code_epoch_idx ON transaction_state_changes USING btree (chain_id, address, block_number DESC) INCLUDE (block_hash) WHERE field_kind = 'code'::text;
 
 CREATE INDEX transaction_state_changes_tx_idx ON transaction_state_changes USING btree (chain_id, transaction_hash, block_number DESC, address, field_kind, storage_key);
 
@@ -623,7 +624,6 @@ CREATE TABLE consensus_observations (
     block_hash bytea NOT NULL CHECK (octet_length(block_hash) = 32),
     slot numeric(20,0) NOT NULL CHECK (slot >= 0),
     observation jsonb NOT NULL CHECK (jsonb_typeof(observation) = 'object' AND octet_length(observation::text) <= 1048576),
-    canonical boolean NOT NULL,
     durable_job_id bigint NOT NULL REFERENCES durable_jobs(id),
     job_generation bigint NOT NULL CHECK (job_generation > 0),
     PRIMARY KEY (chain_id, block_number, block_hash),
@@ -634,7 +634,6 @@ CREATE TABLE blob_manifests (
     block_number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL CHECK (octet_length(block_hash) = 32),
     manifest jsonb NOT NULL CHECK (jsonb_typeof(manifest) = 'array' AND jsonb_array_length(manifest) <= 4096 AND octet_length(manifest::text) <= 4194304),
-    canonical boolean NOT NULL,
     durable_job_id bigint NOT NULL REFERENCES durable_jobs(id),
     job_generation bigint NOT NULL CHECK (job_generation > 0),
     PRIMARY KEY (chain_id, block_number, block_hash),
@@ -645,7 +644,6 @@ CREATE TABLE execution_request_sets (
     block_number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL CHECK (octet_length(block_hash) = 32),
     manifest jsonb NOT NULL CHECK (jsonb_typeof(manifest) = 'object' AND octet_length(manifest::text) <= 8192),
-    canonical boolean NOT NULL,
     durable_job_id bigint NOT NULL REFERENCES durable_jobs(id),
     job_generation bigint NOT NULL CHECK (job_generation > 0),
     PRIMARY KEY (chain_id, block_number, block_hash),
@@ -719,7 +717,6 @@ CREATE TABLE address_event_blocks (
     block_hash bytea NOT NULL CHECK (octet_length(block_hash) = 32),
     address bytea NOT NULL CHECK (octet_length(address) = 20),
     signature_id bigint NOT NULL REFERENCES event_signatures(id),
-    log_count bigint NOT NULL CHECK (log_count > 0),
     PRIMARY KEY (chain_id, block_number, block_hash, address, signature_id)
 ) PARTITION BY RANGE (block_number);
 CREATE TABLE address_event_blocks_default PARTITION OF address_event_blocks DEFAULT;
@@ -732,7 +729,6 @@ CREATE TABLE address_event_directory (
     address bytea NOT NULL CHECK (octet_length(address) = 20),
     signature_id bigint NOT NULL REFERENCES event_signatures(id),
     name text NOT NULL,
-    log_count bigint NOT NULL CHECK (log_count >= 0),
     PRIMARY KEY (chain_id, address, signature_id)
 );
-CREATE INDEX address_event_directory_name_idx ON address_event_directory (chain_id, address, lower(left(name,128)) text_pattern_ops, signature_id) WHERE log_count > 0;
+CREATE INDEX address_event_directory_name_idx ON address_event_directory (chain_id, address, lower(left(name,128)) text_pattern_ops, signature_id);

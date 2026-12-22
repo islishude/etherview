@@ -12,46 +12,67 @@ import (
 )
 
 const exportActivity = `-- name: ExportActivity :many
-SELECT source.activity FROM watch_activity_sources AS source
-WHERE source.chain_id=$1::numeric AND source.block_number<=$2::numeric
-AND source.block_timestamp>=$3::numeric AND source.block_timestamp<$4::numeric
-AND (($5::text='all' AND source.source_kind IN ('transaction','erc20','erc721','erc1155')) OR source.source_kind=$5 OR ($5='nft' AND source.source_kind IN ('erc721','erc1155')))
-AND (($6::text IN ('in','both') AND source.to_address=$7::text)
- OR ($6 IN ('out','both') AND source.from_address=$7))
-ORDER BY source.block_number,source.tx_index,source.source_key LIMIT 10001
+SELECT source.block_number,source.tx_index,source.source_key::text AS source_key,source.activity
+FROM watch_activity_sources AS source
+WHERE source.chain_id=$1::numeric
+AND source.block_number BETWEEN $2::numeric AND $3::numeric
+AND (source.block_number,source.tx_index,source.source_key)>
+    ($4::numeric,$5::bigint,$6::text)
+AND (($7::text='all' AND source.source_kind IN ('transaction','erc20','erc721','erc1155')) OR source.source_kind=$7 OR ($7='nft' AND source.source_kind IN ('erc721','erc1155')))
+AND (($8::text IN ('in','both') AND source.to_address=$9::text)
+ OR ($8 IN ('out','both') AND source.from_address=$9))
+ORDER BY source.block_number,source.tx_index,source.source_key LIMIT $10::int
 `
 
 type ExportActivityParams struct {
-	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Tip           pgtype.Numeric `db:"tip" json:"tip"`
-	FromTimestamp pgtype.Numeric `db:"from_timestamp" json:"from_timestamp"`
-	ToTimestamp   pgtype.Numeric `db:"to_timestamp" json:"to_timestamp"`
-	Kind          string         `db:"kind" json:"kind"`
-	Direction     string         `db:"direction" json:"direction"`
-	Address       string         `db:"address" json:"address"`
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	FirstNumber pgtype.Numeric `db:"first_number" json:"first_number"`
+	LastNumber  pgtype.Numeric `db:"last_number" json:"last_number"`
+	AfterNumber pgtype.Numeric `db:"after_number" json:"after_number"`
+	AfterIndex  int64          `db:"after_index" json:"after_index"`
+	AfterKey    string         `db:"after_key" json:"after_key"`
+	Kind        string         `db:"kind" json:"kind"`
+	Direction   string         `db:"direction" json:"direction"`
+	Address     string         `db:"address" json:"address"`
+	PageSize    int32          `db:"page_size" json:"page_size"`
 }
 
-func (q *Queries) ExportActivity(ctx context.Context, arg ExportActivityParams) ([][]byte, error) {
+type ExportActivityRow struct {
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	TxIndex     int64          `db:"tx_index" json:"tx_index"`
+	SourceKey   string         `db:"source_key" json:"source_key"`
+	Activity    []byte         `db:"activity" json:"activity"`
+}
+
+func (q *Queries) ExportActivity(ctx context.Context, arg ExportActivityParams) ([]ExportActivityRow, error) {
 	rows, err := q.db.Query(ctx, exportActivity,
 		arg.ChainID,
-		arg.Tip,
-		arg.FromTimestamp,
-		arg.ToTimestamp,
+		arg.FirstNumber,
+		arg.LastNumber,
+		arg.AfterNumber,
+		arg.AfterIndex,
+		arg.AfterKey,
 		arg.Kind,
 		arg.Direction,
 		arg.Address,
+		arg.PageSize,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := [][]byte{}
+	items := []ExportActivityRow{}
 	for rows.Next() {
-		var activity []byte
-		if err := rows.Scan(&activity); err != nil {
+		var i ExportActivityRow
+		if err := rows.Scan(
+			&i.BlockNumber,
+			&i.TxIndex,
+			&i.SourceKey,
+			&i.Activity,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, activity)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -85,38 +106,90 @@ func (q *Queries) ExportCleanup(ctx context.Context) error {
 }
 
 const exportCoverage = `-- name: ExportCoverage :one
-WITH boundary AS (
- SELECT canonical.number FROM canonical_blocks AS canonical JOIN blocks AS block ON block.chain_id=canonical.chain_id AND block.number=canonical.number AND block.hash=canonical.block_hash
- WHERE canonical.chain_id=$1::numeric AND canonical.number<=$2::numeric AND (block.timestamp<=$3::numeric OR canonical.number=0)
- ORDER BY canonical.number DESC LIMIT 1
+WITH bounds AS MATERIALIZED (
+ SELECT f.chain_id,f.number,f.block_hash,f.timestamp,
+   CASE WHEN f.range_start=0 THEN 0 ELSE oldest.timestamp END AS available_from
+ FROM watch_finality f
+ JOIN canonical_blocks low ON low.chain_id=f.chain_id AND low.number=f.range_start
+ JOIN blocks oldest ON oldest.chain_id=low.chain_id AND oldest.number=low.number AND oldest.hash=low.block_hash
+ JOIN users u ON u.chain_id=f.chain_id AND u.id=$4::uuid AND u.status='active'
+ JOIN user_sessions s ON s.user_id=u.id AND s.id=$5::uuid
+ JOIN address_export_admissions a ON a.user_id=u.id AND a.token=$6::uuid
+ WHERE f.chain_id=$7::numeric AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+ AND NOT a.released AND a.expires_at>clock_timestamp()
+ AND ($8::bytea IS NULL OR EXISTS(
+    SELECT FROM canonical_blocks orig WHERE orig.chain_id=f.chain_id AND orig.block_hash=$8
+      AND orig.number<=f.number))
 )
-SELECT EXISTS(SELECT 1 FROM core_coverage_ranges AS coverage, boundary WHERE coverage.chain_id=$1 AND coverage.range_start<=boundary.number AND coverage.range_end>=$2) AS core_complete,
- NOT EXISTS(SELECT 1 FROM canonical_blocks AS canonical JOIN blocks AS block ON block.chain_id=canonical.chain_id AND block.number=canonical.number AND block.hash=canonical.block_hash
- WHERE canonical.chain_id=$1 AND canonical.number<=$2 AND block.timestamp>=$3 AND block.timestamp<$4::numeric
- AND NOT EXISTS(SELECT 1 FROM published_block_stage_results AS publication WHERE publication.chain_id=canonical.chain_id AND publication.block_hash=canonical.block_hash AND publication.stage='token' AND publication.stage_version=2 AND publication.state='complete')) AS token_complete
+SELECT f.number::text AS finalized_number,f.block_hash,f.timestamp::bigint AS finalized_at,
+       f.available_from::bigint AS available_from, inputs.first_number,inputs.last_number,
+       inputs.missing_number,inputs.missing_time,inputs.versions
+FROM bounds f CROSS JOIN LATERAL (
+ SELECT min(c.number)::numeric AS first_number,max(c.number)::numeric AS last_number,
+   COALESCE(min(c.number) FILTER (WHERE $1::boolean AND p.durable_job_id IS NULL)::text,'')::text AS missing_number,
+   COALESCE(min(b.timestamp) FILTER (WHERE $1 AND p.durable_job_id IS NULL),0)::bigint AS missing_time,
+   string_agg(int8send(c.attachment)||int8send(c.bundle_revision)||
+         int8send(COALESCE(p.durable_job_id,0))||int8send(COALESCE(p.job_generation,0)),
+         ''::bytea ORDER BY c.number)::bytea AS versions
+ FROM blocks b
+ JOIN canonical_blocks c ON c.chain_id=b.chain_id AND c.number=b.number AND c.block_hash=b.hash
+ LEFT JOIN current_block_stage_results p ON $1 AND p.chain_id=c.chain_id
+    AND p.block_number=c.number AND p.block_hash=c.block_hash
+    AND p.stage='token' AND p.stage_version=2 AND p.state='complete'
+ WHERE b.chain_id=f.chain_id AND b.timestamp>=$2::numeric
+   AND b.timestamp<$3::numeric AND c.number<=f.number
+   AND $2>=f.available_from AND $3<=f.timestamp+1
+) inputs
 `
 
 type ExportCoverageParams struct {
-	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Tip           pgtype.Numeric `db:"tip" json:"tip"`
+	Tokens        bool           `db:"tokens" json:"tokens"`
 	FromTimestamp pgtype.Numeric `db:"from_timestamp" json:"from_timestamp"`
 	ToTimestamp   pgtype.Numeric `db:"to_timestamp" json:"to_timestamp"`
+	UserID        pgtype.UUID    `db:"user_id" json:"user_id"`
+	SessionID     pgtype.UUID    `db:"session_id" json:"session_id"`
+	Admission     pgtype.UUID    `db:"admission" json:"admission"`
+	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	PinnedHash    []byte         `db:"pinned_hash" json:"pinned_hash"`
 }
 
 type ExportCoverageRow struct {
-	CoreComplete  bool `db:"core_complete" json:"core_complete"`
-	TokenComplete bool `db:"token_complete" json:"token_complete"`
+	FinalizedNumber string         `db:"finalized_number" json:"finalized_number"`
+	BlockHash       []byte         `db:"block_hash" json:"block_hash"`
+	FinalizedAt     int64          `db:"finalized_at" json:"finalized_at"`
+	AvailableFrom   int64          `db:"available_from" json:"available_from"`
+	FirstNumber     pgtype.Numeric `db:"first_number" json:"first_number"`
+	LastNumber      pgtype.Numeric `db:"last_number" json:"last_number"`
+	MissingNumber   string         `db:"missing_number" json:"missing_number"`
+	MissingTime     int64          `db:"missing_time" json:"missing_time"`
+	Versions        []byte         `db:"versions" json:"versions"`
 }
 
+// Keep fixed-width, exact revision tuples for just the selected heights.
+// Both checks read the writer. A later finalized tip may extend this window.
 func (q *Queries) ExportCoverage(ctx context.Context, arg ExportCoverageParams) (ExportCoverageRow, error) {
 	row := q.db.QueryRow(ctx, exportCoverage,
-		arg.ChainID,
-		arg.Tip,
+		arg.Tokens,
 		arg.FromTimestamp,
 		arg.ToTimestamp,
+		arg.UserID,
+		arg.SessionID,
+		arg.Admission,
+		arg.ChainID,
+		arg.PinnedHash,
 	)
 	var i ExportCoverageRow
-	err := row.Scan(&i.CoreComplete, &i.TokenComplete)
+	err := row.Scan(
+		&i.FinalizedNumber,
+		&i.BlockHash,
+		&i.FinalizedAt,
+		&i.AvailableFrom,
+		&i.FirstNumber,
+		&i.LastNumber,
+		&i.MissingNumber,
+		&i.MissingTime,
+		&i.Versions,
+	)
 	return i, err
 }
 
@@ -138,6 +211,18 @@ func (q *Queries) ExportRelease(ctx context.Context, token pgtype.UUID) error {
 	return err
 }
 
+const watchActivate = `-- name: WatchActivate :exec
+UPDATE address_watches w SET start_number=t.number,start_hash=t.block_hash
+FROM watch_live_tips t WHERE t.chain_id=$1::numeric AND w.chain_id=t.chain_id
+AND w.id IN (SELECT id FROM address_watches WHERE chain_id=t.chain_id AND enabled AND start_number IS NULL
+             LIMIT 256 FOR UPDATE SKIP LOCKED)
+`
+
+func (q *Queries) WatchActivate(ctx context.Context, chainID pgtype.Numeric) error {
+	_, err := q.db.Exec(ctx, watchActivate, chainID)
+	return err
+}
+
 const watchCount = `-- name: WatchCount :one
 SELECT count(*) FROM address_watches WHERE user_id=$1::uuid
 `
@@ -151,7 +236,7 @@ func (q *Queries) WatchCount(ctx context.Context, userID pgtype.UUID) (int64, er
 
 const watchCreate = `-- name: WatchCreate :one
 INSERT INTO address_watches(id,user_id,chain_id,address,label,kinds,direction,enabled,start_number,start_hash)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, user_id, chain_id, address, label, kinds, direction, enabled, start_number, start_hash, created_at
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, user_id, chain_id, address, label, kinds, direction, enabled, effective_version, start_number, start_hash, created_at
 `
 
 type WatchCreateParams struct {
@@ -190,6 +275,7 @@ func (q *Queries) WatchCreate(ctx context.Context, arg WatchCreateParams) (Addre
 		&i.Kinds,
 		&i.Direction,
 		&i.Enabled,
+		&i.EffectiveVersion,
 		&i.StartNumber,
 		&i.StartHash,
 		&i.CreatedAt,
@@ -210,7 +296,7 @@ func (q *Queries) WatchDelete(ctx context.Context, iD pgtype.UUID, userID pgtype
 }
 
 const watchList = `-- name: WatchList :many
-SELECT id, user_id, chain_id, address, label, kinds, direction, enabled, start_number, start_hash, created_at FROM address_watches WHERE user_id=$1::uuid AND chain_id=$2::numeric ORDER BY created_at,id LIMIT 5
+SELECT id, user_id, chain_id, address, label, kinds, direction, enabled, effective_version, start_number, start_hash, created_at FROM address_watches WHERE user_id=$1::uuid AND chain_id=$2::numeric ORDER BY created_at,id LIMIT 5
 `
 
 func (q *Queries) WatchList(ctx context.Context, userID pgtype.UUID, chainID pgtype.Numeric) ([]AddressWatch, error) {
@@ -231,6 +317,7 @@ func (q *Queries) WatchList(ctx context.Context, userID pgtype.UUID, chainID pgt
 			&i.Kinds,
 			&i.Direction,
 			&i.Enabled,
+			&i.EffectiveVersion,
 			&i.StartNumber,
 			&i.StartHash,
 			&i.CreatedAt,
@@ -257,26 +344,27 @@ func (q *Queries) WatchLockOwner(ctx context.Context, userID pgtype.UUID, chainI
 }
 
 const watchTip = `-- name: WatchTip :one
-SELECT number::text AS block_number, block_hash FROM canonical_blocks WHERE chain_id=$1::numeric ORDER BY number DESC LIMIT 1
+SELECT number,block_hash FROM watch_live_tips WHERE chain_id=$1::numeric
 `
 
 type WatchTipRow struct {
-	BlockNumber string `db:"block_number" json:"block_number"`
-	BlockHash   []byte `db:"block_hash" json:"block_hash"`
+	Number    pgtype.Numeric `db:"number" json:"number"`
+	BlockHash []byte         `db:"block_hash" json:"block_hash"`
 }
 
 func (q *Queries) WatchTip(ctx context.Context, chainID pgtype.Numeric) (WatchTipRow, error) {
 	row := q.db.QueryRow(ctx, watchTip, chainID)
 	var i WatchTipRow
-	err := row.Scan(&i.BlockNumber, &i.BlockHash)
+	err := row.Scan(&i.Number, &i.BlockHash)
 	return i, err
 }
 
 const watchUpdate = `-- name: WatchUpdate :one
 UPDATE address_watches SET label=$1, kinds=$2, direction=$3, enabled=$4,
-start_number=CASE WHEN NOT enabled AND $4 THEN $5::numeric ELSE start_number END,
-start_hash=CASE WHEN NOT enabled AND $4 THEN $6::bytea ELSE start_hash END
-WHERE id=$7::uuid AND user_id=$8::uuid RETURNING id, user_id, chain_id, address, label, kinds, direction, enabled, start_number, start_hash, created_at
+effective_version=effective_version+CASE WHEN $5::boolean THEN 1 ELSE 0 END,
+start_number=CASE WHEN $5 THEN $6::numeric ELSE start_number END,
+start_hash=CASE WHEN $5 THEN $7::bytea ELSE start_hash END
+WHERE id=$8::uuid AND user_id=$9::uuid RETURNING id, user_id, chain_id, address, label, kinds, direction, enabled, effective_version, start_number, start_hash, created_at
 `
 
 type WatchUpdateParams struct {
@@ -284,6 +372,7 @@ type WatchUpdateParams struct {
 	Kinds       []string       `db:"kinds" json:"kinds"`
 	Direction   string         `db:"direction" json:"direction"`
 	Enabled     bool           `db:"enabled" json:"enabled"`
+	ResetStart  bool           `db:"reset_start" json:"reset_start"`
 	StartNumber pgtype.Numeric `db:"start_number" json:"start_number"`
 	StartHash   []byte         `db:"start_hash" json:"start_hash"`
 	ID          pgtype.UUID    `db:"id" json:"id"`
@@ -296,6 +385,7 @@ func (q *Queries) WatchUpdate(ctx context.Context, arg WatchUpdateParams) (Addre
 		arg.Kinds,
 		arg.Direction,
 		arg.Enabled,
+		arg.ResetStart,
 		arg.StartNumber,
 		arg.StartHash,
 		arg.ID,
@@ -311,6 +401,7 @@ func (q *Queries) WatchUpdate(ctx context.Context, arg WatchUpdateParams) (Addre
 		&i.Kinds,
 		&i.Direction,
 		&i.Enabled,
+		&i.EffectiveVersion,
 		&i.StartNumber,
 		&i.StartHash,
 		&i.CreatedAt,

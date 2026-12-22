@@ -125,7 +125,7 @@ ORDER BY s.block_number DESC,s.tx_index DESC,s.log_index DESC;
 -- name: AddressLogEvents :many
 SELECT d.signature_id,s.digest,s.definition,COALESCE(s.name,'')::text AS name,s.signature,lower(left(d.name,128))::text AS sort_name
 FROM address_event_directory d JOIN event_signatures s ON s.id=d.signature_id
-WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.address=sqlc.arg(address)::bytea AND d.log_count>0
+WHERE d.chain_id=sqlc.arg(chain_id)::numeric AND d.address=sqlc.arg(address)::bytea
  AND (sqlc.narg(event_id)::bytea IS NULL OR s.digest=sqlc.narg(event_id)::bytea)
  AND lower(left(d.name,128)) LIKE sqlc.arg(name_prefix)::text ESCAPE '\'
  AND (lower(left(d.name,128)),d.signature_id)>(COALESCE((SELECT lower(left(name,128)) FROM event_signatures WHERE id=sqlc.arg(after_id)::bigint),''),sqlc.arg(after_id)::bigint)
@@ -138,4 +138,8 @@ ORDER BY lower(left(d.name,128)),d.signature_id LIMIT sqlc.arg(page_limit)::inte
 -- name: AddressLogEventDefinition :one
 SELECT s.definition FROM event_signatures s
 WHERE s.digest=sqlc.arg(event_id)::bytea
- AND EXISTS (SELECT 1 FROM address_event_directory d WHERE d.signature_id=s.id AND d.chain_id=sqlc.arg(chain_id)::numeric AND d.address=sqlc.arg(address)::bytea AND d.log_count>0);
+ AND EXISTS (SELECT 1 FROM address_event_blocks b
+ JOIN canonical_blocks c ON c.chain_id=b.chain_id AND c.number=b.block_number AND c.block_hash=b.block_hash
+ JOIN published_block_stage_results p ON p.chain_id=b.chain_id AND p.block_number=b.block_number AND p.block_hash=b.block_hash
+  AND p.stage='abi' AND p.stage_version=5 AND p.state='complete'
+ WHERE b.signature_id=s.id AND b.chain_id=sqlc.arg(chain_id)::numeric AND b.address=sqlc.arg(address)::bytea);

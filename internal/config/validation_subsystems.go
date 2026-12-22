@@ -231,9 +231,6 @@ func validateMempoolMaintenanceConfig(c Config) error {
 	if c.Maintenance.Interval < time.Second || c.Maintenance.Interval > 24*time.Hour {
 		errs = append(errs, errors.New("maintenance.interval must be between 1s and 24h"))
 	}
-	if c.Maintenance.SearchRetentionGenerations < 1000 || c.Maintenance.SearchRetentionGenerations > 10_000_000 {
-		errs = append(errs, errors.New("maintenance.search_retention_generations must be between 1000 and 10000000"))
-	}
 	if c.Maintenance.AdapterDeleteBatch <= 0 || c.Maintenance.AdapterDeleteBatch > 10_000 {
 		errs = append(errs, errors.New("maintenance.adapter_delete_batch must be between 1 and 10000"))
 	}
@@ -272,7 +269,7 @@ func validateFeatureSecurityConfig(c Config) error {
 		errs = append(errs, errors.New("public verification requires features.verification"))
 	}
 	roles, _ := components.ParseRoles(c.Runtime.Roles)
-	needsPepper := slices.Contains(roles, components.RoleAPI) || (slices.Contains(roles, components.RoleVerification) && c.Features.Sourcify)
+	needsPepper := slices.Contains(roles, components.RoleAPI)
 	if c.Security.PublicVerification && needsPepper && len(c.Security.APIKeyPepper) < 32 {
 		errs = append(errs, errors.New("public verification requires API key authentication"))
 	}
@@ -396,35 +393,6 @@ func validateAdapterConfig(c Config) error {
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 			errs = append(errs, errors.New("adapters.s3_endpoint must be an absolute HTTP(S) origin without credentials, path, query, or fragment"))
 		}
-	}
-	for name, raw := range map[string]string{
-		"adapters.price_base_url": c.Adapters.PriceBaseURL,
-	} {
-		if raw == "" {
-			continue
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
-			errs = append(errs, fmt.Errorf("%s must be an absolute HTTPS URL without credentials or fragments", name))
-		}
-	}
-	if c.Features.Pricing && c.Adapters.PriceBaseURL == "" {
-		errs = append(errs, errors.New("adapters.price_base_url is required when pricing is enabled"))
-	}
-	if c.Adapters.FetchTimeout <= 0 || c.Adapters.FetchTimeout > time.Minute {
-		errs = append(errs, errors.New("adapters.fetch_timeout must be between 1ns and 1m"))
-	}
-	if c.Adapters.MaxResponseBytes <= 0 || c.Adapters.MaxResponseBytes > 8<<20 {
-		errs = append(errs, errors.New("adapters.max_response_bytes must be between 1 and 8388608"))
-	}
-	if c.Adapters.MaxRedirects <= 0 || c.Adapters.MaxRedirects > 5 {
-		errs = append(errs, errors.New("adapters.max_redirects must be between 1 and 5"))
-	}
-	if c.Adapters.PriceFreshness <= 0 || c.Adapters.PriceFreshness > 24*time.Hour {
-		errs = append(errs, errors.New("adapters.price_freshness must be between 1ns and 24h"))
-	}
-	if c.Adapters.FailureTTL <= 0 || c.Adapters.FailureTTL > time.Hour {
-		errs = append(errs, errors.New("adapters.failure_ttl must be between 1ns and 1h"))
 	}
 	if c.Adapters.S3Endpoint != "" && strings.TrimSpace(c.Adapters.S3Bucket) == "" {
 		errs = append(errs, errors.New("adapters.s3_bucket is required when s3_endpoint is configured"))

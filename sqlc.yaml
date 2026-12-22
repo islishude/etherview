@@ -20,11 +20,11 @@ sql:
             go_type:
               import: "github.com/jackc/pgx/v5/pgtype"
               type: "Text"
-          - column: "public.transaction_effective_execution_identities.resolution"
+          - column: "public.canonical_transaction_effective_execution_identities.resolution"
             go_type:
               import: "github.com/jackc/pgx/v5/pgtype"
               type: "Text"
-          - column: "public.transaction_execution_code_resolutions.resolution"
+          - column: "public.canonical_transaction_execution_code_resolutions.resolution"
             go_type:
               import: "github.com/jackc/pgx/v5/pgtype"
               type: "Text"

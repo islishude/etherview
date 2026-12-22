@@ -33,7 +33,7 @@ func TestSourcifyImportConcurrentClaimsAndWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, _ := NewService(repository, 5<<20, nil)
+	service, _ := NewService(repository, 5<<20)
 	job, created, err := service.SubmitV2(t.Context(), SubmissionV2{Kind: JobSourcifyImport, SourceChainID: 11155111, Target: &target})
 	if err != nil || !created || notifications.Load() != 1 {
 		t.Fatalf("submit: created=%v err=%v wake=%d", created, err, notifications.Load())
@@ -105,7 +105,7 @@ func TestVerificationConcurrentIdenticalAdmission(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			service, err := NewService(repo, 5<<20, nil)
+			service, err := NewService(repo, 5<<20)
 			if err != nil {
 				return err
 			}

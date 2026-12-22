@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/watchlist"
@@ -18,7 +19,7 @@ type WatchlistService interface {
 	PushSubscriptions(context.Context, string, string) (gen.PushSubscriptions, error)
 	SavePushSubscription(context.Context, string, string, gen.PushSubscriptionInput) (gen.BrowserPushSubscription, error)
 	DeletePushSubscription(context.Context, string, string, string) error
-	Export(context.Context, string, gen.AddressExportRequest) (watchlist.Export, error)
+	Export(context.Context, string, string, gen.AddressExportRequest) (watchlist.Export, error)
 }
 
 func (h *Handler) registerWatchlistRoutes() {
@@ -31,30 +32,30 @@ func (h *Handler) registerWatchlistRoutes() {
 	h.mux.HandleFunc("DELETE /api/v1/users/me/push-subscriptions/{id}", h.pushSubscriptions)
 	h.mux.HandleFunc("POST /api/v1/users/me/exports/address-activity", h.exportAddressActivity)
 }
-func (h *Handler) watchSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (h *Handler) watchSession(w http.ResponseWriter, r *http.Request) (SessionAuthentication, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.userAuthAvailable(w, r) {
-		return "", false
+		return SessionAuthentication{}, false
 	}
 	a, ok := h.requireUserSession(w, r)
 	if !ok {
-		return "", false
+		return SessionAuthentication{}, false
 	}
 	if r.Method != "GET" && (!h.requireAuthOrigin(w, r) || !h.requireCSRF(w, r, a)) {
-		return "", false
+		return SessionAuthentication{}, false
 	}
 	if h.watchlist == nil {
 		h.watchError(w, r, watchlist.ErrUnavailable)
-		return "", false
+		return SessionAuthentication{}, false
 	}
-	return a.Session.User.ID, true
+	return a, true
 }
 func (h *Handler) listWatches(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.watchSession(w, r)
+	auth, ok := h.watchSession(w, r)
 	if !ok {
 		return
 	}
-	items, err := h.watchlist.List(r.Context(), user)
+	items, err := h.watchlist.List(r.Context(), auth.Session.User.ID)
 	if err != nil {
 		h.watchError(w, r, err)
 		return
@@ -62,7 +63,7 @@ func (h *Handler) listWatches(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, gen.WatchListResponse{Data: items, Meta: h.meta(r)})
 }
 func (h *Handler) saveWatch(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.watchSession(w, r)
+	auth, ok := h.watchSession(w, r)
 	if !ok {
 		return
 	}
@@ -70,7 +71,7 @@ func (h *Handler) saveWatch(w http.ResponseWriter, r *http.Request) {
 	if !decodeAuthJSON(w, r, &input) {
 		return
 	}
-	item, err := h.watchlist.Save(r.Context(), user, r.PathValue("id"), input)
+	item, err := h.watchlist.Save(r.Context(), auth.Session.User.ID, r.PathValue("id"), input)
 	if err != nil {
 		h.watchError(w, r, err)
 		return
@@ -82,26 +83,22 @@ func (h *Handler) saveWatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, gen.WatchResponse{Data: item, Meta: h.meta(r)})
 }
 func (h *Handler) deleteWatch(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.watchSession(w, r)
+	auth, ok := h.watchSession(w, r)
 	if !ok {
 		return
 	}
-	if err := h.watchlist.Delete(r.Context(), user, r.PathValue("id")); err != nil {
+	if err := h.watchlist.Delete(r.Context(), auth.Session.User.ID, r.PathValue("id")); err != nil {
 		h.watchError(w, r, err)
 		return
 	}
 	w.WriteHeader(204)
 }
 func (h *Handler) pushSubscriptions(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.watchSession(w, r)
+	auth, ok := h.watchSession(w, r)
 	if !ok {
 		return
 	}
-	auth, ok := h.requireUserSession(w, r)
-	if !ok {
-		return
-	}
-	session := auth.Session.ID
+	user, session := auth.Session.User.ID, auth.Session.ID
 	switch r.Method {
 	case "GET":
 		result, err := h.watchlist.PushSubscriptions(r.Context(), user, session)
@@ -130,7 +127,7 @@ func (h *Handler) pushSubscriptions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (h *Handler) exportAddressActivity(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.watchSession(w, r)
+	auth, ok := h.watchSession(w, r)
 	if !ok {
 		return
 	}
@@ -141,7 +138,18 @@ func (h *Handler) exportAddressActivity(w http.ResponseWriter, r *http.Request) 
 	if !decodeAuthJSON(w, r, &input) {
 		return
 	}
-	result, err := h.watchlist.Export(r.Context(), user, input)
+	result, err := h.watchlist.Export(r.Context(), auth.Session.User.ID, auth.Session.ID, input)
+	if interval, ok := errors.AsType[*watchlist.ExportRangeError](err); ok {
+		details := map[string]any{"available_from": interval.From, "available_to": interval.To, "finalized_block": interval.FinalizedBlock}
+		if interval.MissingBlock != "" {
+			details["missing_block"] = interval.MissingBlock
+			details["missing_time"] = interval.MissingTime
+			writeError(w, r, http.StatusServiceUnavailable, "export_coverage_gap", "token activity is incomplete", details)
+		} else {
+			writeError(w, r, http.StatusUnprocessableEntity, "export_range_unavailable", "choose a finalized interval", details)
+		}
+		return
+	}
 	if err != nil {
 		h.watchError(w, r, err)
 		return
@@ -150,6 +158,7 @@ func (h *Handler) exportAddressActivity(w http.ResponseWriter, r *http.Request) 
 	const filenameTime = "2006-01-02T15-04-05Z"
 	filename := strings.ToLower(input.Address) + "-" + input.From.UTC().Format(filenameTime) + "-" + input.To.UTC().Format(filenameTime) + "-" + string(input.Kind) + ".csv"
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	w.Header().Set("X-Finalized-Through", result.FinalizedAt.UTC().Format(time.RFC3339))
 	w.Header().Set("X-Snapshot-Block-Number", result.BlockNumber)
 	w.Header().Set("X-Snapshot-Block-Hash", result.BlockHash)
 	w.WriteHeader(200)

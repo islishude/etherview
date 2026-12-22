@@ -70,13 +70,20 @@ func (w *Worker) watchExactResult(ctx context.Context, q *dbgen.Queries, job dbg
 	if _, e := q.WatchENSSyncJob(ctx, dbgen.WatchENSSyncJobParams{SourceID: job.SourceID, JobID: job.ID, LeaseToken: job.LeaseToken, Addresses: addresses}); e != nil {
 		return e
 	}
-	valid, e := q.CheckENSSyncJobCurrent(ctx, job.ID)
+	check, e := q.CheckENSSyncJobCurrent(ctx, job.ID)
 	if e != nil {
 		return e
 	}
-	if !valid {
+	if !check.CurrentJob {
 		return ErrFenceLost
 	}
+	// Publication rejects future observations on the database clock. Sample
+	// that clock after resolution and before applying any earlier expiry.
+	now := check.ObservedAt.Time
+	observation.ObservedAt = check.ObservedAt
+	observation.ValidUntil = stamp(now.Add(w.options.Freshness))
+	observation.RefreshAt = stamp(now.Add(w.options.Freshness / 2))
+	observation.RetainUntil = stamp(now.Add(w.options.Retention))
 	return nil
 }
 

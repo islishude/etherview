@@ -174,7 +174,7 @@ func TestTraceRPCProcessorUsesOneEndpointAndPersistsNormalizedFrames(t *testing.
 				return &testpgx.Rows{ColumnNames: []string{"tx_index", "tx_hash", "from", "to", "value", "input", "to_present"}, ValuesList: [][]any{
 					traceTransactionRow(0, txHash1), traceTransactionRow(1, txHash2),
 				}}, nil
-			case strings.Contains(query, "FROM transaction_execution_code_resolutions"):
+			case strings.Contains(query, "FROM canonical_transaction_execution_code_resolutions"):
 				return emptyExecutionResolutionRows(), nil
 			case strings.Contains(query, "FROM logs"):
 				return &testpgx.Rows{ColumnNames: []string{"log_index", "raw", "amsterdam"}}, nil
@@ -442,8 +442,8 @@ func TestABILogsUseAttributedEIP7702ExecutionAddressWithoutStoredCodeHash(t *tes
 			return nil, fmt.Errorf("unexpected query: %s", query)
 		}
 		return &testpgx.Rows{
-			ColumnNames: []string{"log_index", "tx_hash", "address", "raw", "execution_address", "amsterdam"},
-			ValuesList:  [][]any{{int64(9), transactionHash[:], emitter[:], raw, delegate[:], false}},
+			ColumnNames: []string{"log_index", "tx_hash", "address", "raw", "execution_address", "execution_code_hash", "amsterdam"},
+			ValuesList:  [][]any{{int64(9), transactionHash[:], emitter[:], raw, delegate[:], nil, false}},
 		}, nil
 	}}
 	db := openFakeSQLDB(t, backend)
@@ -810,7 +810,7 @@ func traceReadBackend(txHash common.Hash) *fakeSQLBackend {
 			return &testpgx.Rows{ColumnNames: []string{"canonical"}, ValuesList: [][]any{{true}}}, nil
 		case strings.Contains(query, "FROM transaction_inclusions"):
 			return &testpgx.Rows{ColumnNames: []string{"tx_index", "tx_hash", "from", "to", "value", "input", "to_present"}, ValuesList: [][]any{traceTransactionRow(0, txHash)}}, nil
-		case strings.Contains(query, "FROM transaction_execution_code_resolutions"):
+		case strings.Contains(query, "FROM canonical_transaction_execution_code_resolutions"):
 			return emptyExecutionResolutionRows(), nil
 		default:
 			return nil, fmt.Errorf("unexpected query: %s", query)
@@ -829,7 +829,7 @@ func traceBlockReadBackend(transactionHashes ...common.Hash) *fakeSQLBackend {
 				values[index] = traceTransactionRow(int64(index), hash)
 			}
 			return &testpgx.Rows{ColumnNames: []string{"tx_index", "tx_hash", "from", "to", "value", "input", "to_present"}, ValuesList: values}, nil
-		case strings.Contains(query, "FROM transaction_execution_code_resolutions"):
+		case strings.Contains(query, "FROM canonical_transaction_execution_code_resolutions"):
 			return emptyExecutionResolutionRows(), nil
 		default:
 			return nil, fmt.Errorf("unexpected query: %s", query)

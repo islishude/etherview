@@ -19,6 +19,9 @@
   loading, deep links and cursor pages, applied/skipped tuples with raw
   signatures, transaction-time delegate calldata identity, clearing without
   stale fallback, bilingual keyboard accessibility, and 390px overflow safety.
+  Search covers exact navigation and same-symbol candidates with their source
+  and full address. The appearance matrix includes search in both languages
+  and themes at 390, 768 and 1440 pixels.
   On a restricted macOS automation host that denies Chromium's Mach
   bootstrap rendezvous, first rerun the unchanged target outside the process
   sandbox with approval. If that is unavailable, use
@@ -42,9 +45,10 @@
 Private tools in P60, CSV exports in P40, and their Web surfaces in P50 extend
 the existing gates. HTTP cases prove SIWE ownership, Origin/CSRF, bounded
 subscription inputs and JSON-before-CSV failures. PostgreSQL cases use fresh
-migrations and real Core/Token publication to check first-activity delivery,
-replay suppression, account/session lifecycle, watch limits and CSV snapshots.
-The fresh schema contains no notification history or durable notification queue.
+migrations and real Core/Token publication to check pending enrollment,
+finality, restart, replay suppression, account/session lifecycle, watch
+limits and CSV eligibility. A lost sender lock leaves an unknown attempt.
+A withdrawn watch must cancel a queued delivery without revealing credentials.
 
 Web Push transport tests decrypt encrypted payloads and verify VAPID, TTL 0,
 single-attempt failures, redirect rejection and hostile-network bounds.
@@ -64,8 +68,11 @@ CSV bounds remain 31 days, 10,000 combined rows, 16 MiB and 15 seconds, includin
 exact uint256 values and continuous Core/Token coverage. All-type exports cover
 transactions, ERC-20, ERC-721 and ERC-1155 in one snapshot, with per-row types,
 self-transfer deduplication, direction/time boundaries and combined limits.
-Reorg snapshot tests prove
-that one exported file stays on its original canonical view.
+The shared gap regression checks complete suffix exports, whole-range
+transaction exports and an explicit Token gap across scanner and CSV pages.
+A same-hash repair, Token withdrawal or session revocation during generation
+must return zero bytes. Both production layouts reject orphan notifications,
+decrypt a finalized replacement and verify the CSV cutoff.
 
 ## Suspended route imports
 

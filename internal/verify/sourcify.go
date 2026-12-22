@@ -38,7 +38,6 @@ var (
 )
 
 type SourcifyOptions struct {
-	Credentials                *SourcifyCredentials
 	UnsafeAllowPrivateNetworks bool
 	BaseURL                    string
 	Timeout                    time.Duration
@@ -50,7 +49,6 @@ type SourcifyOptions struct {
 }
 
 type SourcifyClient struct {
-	credentials      *SourcifyCredentials
 	baseURL          *url.URL
 	http             *http.Client
 	maxRequestBytes  int
@@ -111,21 +109,6 @@ type SourcifyJob struct {
 	VerificationID string               `json:"verificationId"`
 	Contract       *SourcifyJobContract `json:"contract,omitempty"`
 	ErrorCode      string               `json:"error_code,omitempty"`
-}
-
-// VerificationTarget is the exact canonical code and optional creation
-// identity that a caller resolved from local PostgreSQL facts. External
-// adapters may compare data against it, but they never get to select or replace
-// these fields. GenesisPredeploy authorizes an absent creation identity only
-// when the repository can revalidate the exact authenticated Genesis code.
-type VerificationTarget struct {
-	ChainID          uint64
-	Address          string
-	CodeHash         string
-	AtBlockHash      string
-	CreationBytecode string
-	RuntimeBytecode  string
-	GenesisPredeploy bool `json:"genesis_predeploy,omitempty"`
 }
 
 // BindConstructorArguments validates a locally resolved target, removes only
@@ -290,8 +273,7 @@ func newSourcifyClient(
 		return nil, errors.New("sourcify workflow retry or polling limits are invalid")
 	}
 	return &SourcifyClient{
-		credentials: options.Credentials,
-		baseURL:     parsed,
+		baseURL: parsed,
 		http: restrictedOutboundClient(
 			unsafeHTTPClient, timeout, resolver, unsafeAllowPrivateNetworks,
 		),
@@ -323,12 +305,13 @@ func (c *SourcifyClient) RunV2(
 			return c.doJSON(ctx, http.MethodPost, endpoint, payload, http.StatusAccepted, &ticket)
 		}
 	case JobSourcifyFromEtherscan:
-		endpoint, payload, err := c.etherscanSubmission(raw)
+		chain, address, err := validateSourcifyEtherscanSubmission(raw)
 		if err != nil {
 			return SourcifyWorkflowResult{}, err
 		}
+		endpoint := c.endpoint(fmt.Sprintf("/v2/verify/etherscan/%s/%s", chain, strings.ToLower(address)))
 		submit = func() error {
-			return c.doJSON(ctx, http.MethodPost, endpoint, payload, http.StatusAccepted, &ticket)
+			return c.doJSON(ctx, http.MethodPost, endpoint, struct{}{}, http.StatusAccepted, &ticket)
 		}
 	default:
 		return SourcifyWorkflowResult{}, errors.New("invalid Sourcify workflow kind")
@@ -420,26 +403,15 @@ func validateSourcifyMetadataSubmission(
 	return submission.ChainID, submission.Address, sources, metadata, nil
 }
 
-func (c *SourcifyClient) etherscanSubmission(raw json.RawMessage) (*url.URL, any, error) {
-	request, err := decodeSourcifyEtherscanRequest(raw)
-	if err != nil {
-		return nil, nil, errSourcifyCredential
-	}
-	key, err := c.credentials.open(request)
-	if err != nil {
-		return nil, nil, errSourcifyCredential
-	}
-	payload := struct {
-		APIKey string `json:"apiKey,omitempty"`
-	}{APIKey: key}
-	return c.endpoint(fmt.Sprintf(
-		"/v2/verify/etherscan/%s/%s", request.ChainID, strings.ToLower(request.Address),
-	)), payload, nil
-}
-
 func validateSourcifyEtherscanSubmission(raw json.RawMessage) (string, string, error) {
-	submission, err := decodeSourcifyEtherscanRequest(raw)
-	if err != nil {
+	var submission struct {
+		ChainID string `json:"chain_id"`
+		Address string `json:"address"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) > 4096 || validateUniqueJSON(raw) != nil || decoder.Decode(&submission) != nil ||
+		!canonicalChainID(submission.ChainID) || !fixedHex(submission.Address, 20) {
 		return "", "", errors.New("invalid sourcify Etherscan submission")
 	}
 	return submission.ChainID, submission.Address, nil

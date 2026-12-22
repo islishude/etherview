@@ -22,7 +22,6 @@ SELECT trace.input, trace.output
 		  AND trace.created_address = $2
 		  AND trace.call_type IN ('CREATE', 'CREATE2')
 		  AND NOT trace.reverted
-		  AND trace.canonical
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -76,7 +75,6 @@ WITH first_cut AS (
 		      AND event.diamond_address = $4
 		      AND event.block_number <= $2::numeric
 		      AND event.stage_version = $5
-		      AND event.canonical
 		      AND (
 		          event.block_hash = $3 OR EXISTS (
 		              SELECT 1
@@ -103,7 +101,7 @@ WITH first_cut AS (
 		          AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
 		        UNION ALL
 		        SELECT 1
-		        FROM normalized_traces AS trace
+		        FROM canonical_normalized_traces AS trace
 		        JOIN published_block_stage_results AS published
 		          ON published.chain_id = trace.chain_id
 		         AND published.block_number = trace.block_number
@@ -117,7 +115,6 @@ WITH first_cut AS (
 		          AND trace.created_address = $4
 		          AND trace.call_type IN ('CREATE', 'CREATE2')
 		          AND NOT trace.reverted
-		          AND trace.canonical
 		    ) AS at_first_cut
 		    FROM first_cut
 		)
@@ -162,7 +159,7 @@ SELECT EXISTS (
 		     AND canonical.number = code.block_number
 		     AND canonical.block_hash = code.block_hash
 		    WHERE code.chain_id = $1::numeric AND code.address = $2
-		      AND code.block_number <= $3::numeric AND code.canonical
+		      AND code.block_number <= $3::numeric
 		)
 `
 
@@ -181,6 +178,7 @@ SELECT EXISTS (
 			  AND verified.address = $2
 			  AND verified.abi IS NOT NULL
 			  AND verified.valid_from_block <= $3::numeric
+			  AND verification_deployment_at(verified.verification_job_id, $3::numeric)
 			  AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= $3::numeric)
 			  AND verified.abi @> '[{"type":"function","name":"facets","inputs":[]}]'::jsonb
 			  AND verified.abi @> '[{"type":"function","name":"facetAddresses","inputs":[]}]'::jsonb
@@ -201,18 +199,18 @@ SELECT DISTINCT ON (trace.transaction_hash, trace.trace_path)
 		       trace.transaction_hash, trace.transaction_index, trace.trace_path, trace.created_address,
 		       trace.input, verified.constructor_arguments, verified.abi,
 		       verified.code_hash
-		FROM normalized_traces AS trace
+		FROM canonical_normalized_traces AS trace
 		JOIN contract_code_observations AS code
 		  ON code.chain_id = trace.chain_id
 		 AND code.block_number = trace.block_number
 		 AND code.block_hash = trace.block_hash
 		 AND code.address = trace.created_address
-		 AND code.canonical
 		JOIN verified_contracts AS verified
 		  ON verified.chain_id = trace.chain_id
 		 AND verified.address = trace.created_address
 		 AND verified.code_hash = code.code_hash
 		 AND verified.valid_from_block <= trace.block_number
+		 AND verification_deployment_at(verified.verification_job_id, trace.block_number)
 		 AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= trace.block_number)
 		 AND verified.abi IS NOT NULL
 		JOIN verification_results AS result
@@ -226,7 +224,6 @@ SELECT DISTINCT ON (trace.transaction_hash, trace.trace_path)
 		  AND trace.call_type IN ('CREATE', 'CREATE2')
 		  AND trace.created_address IS NOT NULL
 		  AND NOT trace.reverted
-		  AND trace.canonical
 		ORDER BY trace.transaction_hash, trace.trace_path, verified.valid_from_block DESC
 `
 
@@ -272,53 +269,31 @@ func (q *Queries) EnrichInlineLoadABIConstructorsStatement1(ctx context.Context,
 
 const enrichInlineLoadABILogsStatement1 = `-- name: EnrichInlineLoadABILogsStatement1 :many
 SELECT log.log_index, log.tx_hash, log.address, log.raw,
-		       attribution.execution_address, EXISTS (SELECT 1 FROM blocks b WHERE b.chain_id=log.chain_id AND b.hash=log.block_hash AND b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb) AS amsterdam
+		       attribution.execution_address, attribution.execution_code_hash,
+		       EXISTS (SELECT 1 FROM blocks b WHERE b.chain_id=log.chain_id AND b.hash=log.block_hash AND b.slot_number_raw IS NOT NULL AND b.slot_number_raw <> 'null'::jsonb) AS amsterdam
 		FROM logs AS log
-		LEFT JOIN trace_log_attributions AS attribution
+		LEFT JOIN published_trace_log_attributions AS attribution
 		  ON attribution.chain_id = log.chain_id
 		 AND attribution.block_number = log.block_number
 		 AND attribution.block_hash = log.block_hash
 		 AND attribution.transaction_hash = log.tx_hash
 		 AND attribution.log_index = log.log_index
-		 AND attribution.canonical
-		 AND EXISTS (
-		     SELECT 1
-		     FROM published_block_stage_results AS published
-		     WHERE published.chain_id = attribution.chain_id
-		       AND published.block_hash = attribution.block_hash
-		       AND published.stage = $1
-		       AND published.stage_version = $2
-		       AND published.state = 'complete'
-		 )
-		WHERE log.chain_id = $3::numeric AND log.block_number = $4::numeric AND log.block_hash = $5
+		WHERE log.chain_id = $1::numeric AND log.block_number = $2::numeric AND log.block_hash = $3
 		ORDER BY log.log_index
 `
 
-type EnrichInlineLoadABILogsStatement1Params struct {
-	Stage        string         `db:"stage" json:"stage"`
-	StageVersion int32          `db:"stage_version" json:"stage_version"`
-	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber  pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash    []byte         `db:"block_hash" json:"block_hash"`
-}
-
 type EnrichInlineLoadABILogsStatement1Row struct {
-	LogIndex         int64  `db:"log_index" json:"log_index"`
-	TxHash           []byte `db:"tx_hash" json:"tx_hash"`
-	Address          []byte `db:"address" json:"address"`
-	Raw              []byte `db:"raw" json:"raw"`
-	ExecutionAddress []byte `db:"execution_address" json:"execution_address"`
-	Amsterdam        bool   `db:"amsterdam" json:"amsterdam"`
+	LogIndex          int64  `db:"log_index" json:"log_index"`
+	TxHash            []byte `db:"tx_hash" json:"tx_hash"`
+	Address           []byte `db:"address" json:"address"`
+	Raw               []byte `db:"raw" json:"raw"`
+	ExecutionAddress  []byte `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash []byte `db:"execution_code_hash" json:"execution_code_hash"`
+	Amsterdam         bool   `db:"amsterdam" json:"amsterdam"`
 }
 
-func (q *Queries) EnrichInlineLoadABILogsStatement1(ctx context.Context, arg EnrichInlineLoadABILogsStatement1Params) ([]EnrichInlineLoadABILogsStatement1Row, error) {
-	rows, err := q.db.Query(ctx, enrichInlineLoadABILogsStatement1,
-		arg.Stage,
-		arg.StageVersion,
-		arg.ChainID,
-		arg.BlockNumber,
-		arg.BlockHash,
-	)
+func (q *Queries) EnrichInlineLoadABILogsStatement1(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]EnrichInlineLoadABILogsStatement1Row, error) {
+	rows, err := q.db.Query(ctx, enrichInlineLoadABILogsStatement1, chainID, blockNumber, blockHash)
 	if err != nil {
 		return nil, err
 	}
@@ -332,6 +307,7 @@ func (q *Queries) EnrichInlineLoadABILogsStatement1(ctx context.Context, arg Enr
 			&i.Address,
 			&i.Raw,
 			&i.ExecutionAddress,
+			&i.ExecutionCodeHash,
 			&i.Amsterdam,
 		); err != nil {
 			return nil, err
@@ -345,15 +321,13 @@ func (q *Queries) EnrichInlineLoadABILogsStatement1(ctx context.Context, arg Enr
 }
 
 const enrichInlineLoadABITracesStatement1 = `-- name: EnrichInlineLoadABITracesStatement1 :many
-SELECT transaction_hash, transaction_index, trace_path, execution_address,
+SELECT transaction_hash, transaction_index, trace_path, parent_path, call_type, to_address, reverted, execution_address,
 		       execution_code_hash, input, output, direct_reverted
-		FROM normalized_traces AS trace
+		FROM canonical_normalized_traces AS trace
 		WHERE trace.chain_id = $1::numeric
 		  AND trace.block_number = $2::numeric
 		  AND trace.block_hash = $3
-		  AND trace.canonical
-		  AND trace.execution_address IS NOT NULL
-		  AND trace.execution_resolution IN ('direct', 'eip7702_delegate', 'unavailable')
+		  AND (trace.execution_address IS NOT NULL OR trace.call_type = 'DELEGATECALL')
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -375,14 +349,18 @@ type EnrichInlineLoadABITracesStatement1Params struct {
 }
 
 type EnrichInlineLoadABITracesStatement1Row struct {
-	TransactionHash   []byte `db:"transaction_hash" json:"transaction_hash"`
-	TransactionIndex  int64  `db:"transaction_index" json:"transaction_index"`
-	TracePath         string `db:"trace_path" json:"trace_path"`
-	ExecutionAddress  []byte `db:"execution_address" json:"execution_address"`
-	ExecutionCodeHash []byte `db:"execution_code_hash" json:"execution_code_hash"`
-	Input             []byte `db:"input" json:"input"`
-	Output            []byte `db:"output" json:"output"`
-	DirectReverted    bool   `db:"direct_reverted" json:"direct_reverted"`
+	TransactionHash   []byte  `db:"transaction_hash" json:"transaction_hash"`
+	TransactionIndex  int64   `db:"transaction_index" json:"transaction_index"`
+	TracePath         string  `db:"trace_path" json:"trace_path"`
+	ParentPath        *string `db:"parent_path" json:"parent_path"`
+	CallType          string  `db:"call_type" json:"call_type"`
+	ToAddress         []byte  `db:"to_address" json:"to_address"`
+	Reverted          bool    `db:"reverted" json:"reverted"`
+	ExecutionAddress  []byte  `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash []byte  `db:"execution_code_hash" json:"execution_code_hash"`
+	Input             []byte  `db:"input" json:"input"`
+	Output            []byte  `db:"output" json:"output"`
+	DirectReverted    bool    `db:"direct_reverted" json:"direct_reverted"`
 }
 
 func (q *Queries) EnrichInlineLoadABITracesStatement1(ctx context.Context, arg EnrichInlineLoadABITracesStatement1Params) ([]EnrichInlineLoadABITracesStatement1Row, error) {
@@ -404,6 +382,10 @@ func (q *Queries) EnrichInlineLoadABITracesStatement1(ctx context.Context, arg E
 			&i.TransactionHash,
 			&i.TransactionIndex,
 			&i.TracePath,
+			&i.ParentPath,
+			&i.CallType,
+			&i.ToAddress,
+			&i.Reverted,
 			&i.ExecutionAddress,
 			&i.ExecutionCodeHash,
 			&i.Input,
@@ -435,7 +417,6 @@ SELECT change.selector, change.action, change.facet_address
 		WHERE event.chain_id = $1::numeric
 		  AND event.diamond_address = $2
 		  AND event.block_number <= $3::numeric
-		  AND event.canonical
 		  AND event.stage_version = $4
 		  AND (
 		      event.block_hash = $5 OR EXISTS (
@@ -509,7 +490,6 @@ WITH selected_snapshots AS (
 		       AND snapshot.block_number <= $4::numeric
 		       AND snapshot.detection_state = 'confirmed'
 		       AND snapshot.completeness = 'complete'
-		       AND snapshot.canonical
 		     ORDER BY snapshot.block_number DESC, snapshot.id DESC
 		     LIMIT 1)
 		    UNION
@@ -524,7 +504,6 @@ WITH selected_snapshots AS (
 		       AND snapshot.block_number < $4::numeric
 		       AND snapshot.detection_state = 'confirmed'
 		       AND snapshot.completeness = 'complete'
-		       AND snapshot.canonical
 		     ORDER BY snapshot.block_number DESC, snapshot.id DESC
 		     LIMIT 1)
 		), candidates AS (
@@ -536,7 +515,7 @@ WITH selected_snapshots AS (
 		      AND facet.code_hash IS NOT NULL
 		    UNION
 		    SELECT change.facet_address
-		    FROM diamond_cut_events AS event
+		    FROM canonical_diamond_cut_events AS event
 		    JOIN diamond_selector_changes AS change
 		      ON change.chain_id = event.chain_id
 		     AND change.block_hash = event.block_hash
@@ -545,7 +524,6 @@ WITH selected_snapshots AS (
 		    WHERE event.chain_id = $2::numeric
 		      AND event.block_hash = $5
 		      AND event.diamond_address = $3
-		      AND event.canonical
 		      AND event.stage_version = $6
 		      AND change.action IN (0, 1)
 		      AND change.facet_address <> decode(repeat('00', 20), 'hex')
@@ -605,7 +583,6 @@ SELECT facet.code_hash
 		  AND snapshot.diamond_address = $2
 		  AND snapshot.block_number <= $3::numeric
 		  AND snapshot.detection_state = 'confirmed'
-		  AND snapshot.canonical
 		  AND facet.facet_address = $4
 		  AND facet.facet_kind = 'facet'
 		  AND facet.code_exists
@@ -641,7 +618,7 @@ SELECT inclusion.tx_hash, inclusion.tx_index, inclusion.raw,
 		       root.to_address, root.execution_address,
 		       root.execution_code_hash, root.execution_resolution, root.input
 		FROM transaction_inclusions AS inclusion
-		LEFT JOIN transaction_execution_code_resolutions AS resolution
+		LEFT JOIN canonical_transaction_execution_code_resolutions AS resolution
 		  ON resolution.chain_id = inclusion.chain_id
 		 AND resolution.block_number = inclusion.block_number
 		 AND resolution.block_hash = inclusion.block_hash
@@ -649,7 +626,6 @@ SELECT inclusion.tx_hash, inclusion.tx_index, inclusion.raw,
 		 AND resolution.transaction_index = inclusion.tx_index
 		 AND resolution.context_address =
 		     decode(substring(inclusion.raw->>'to' from 3), 'hex')
-		 AND resolution.canonical
 		 AND EXISTS (
 		     SELECT 1 FROM published_block_stage_results AS published
 		     WHERE published.chain_id = resolution.chain_id
@@ -659,14 +635,13 @@ SELECT inclusion.tx_hash, inclusion.tx_index, inclusion.raw,
 		       AND published.stage_version = $2
 		       AND published.state = 'complete'
 		 )
-		LEFT JOIN normalized_traces AS root
+		LEFT JOIN canonical_normalized_traces AS root
 		  ON root.chain_id = inclusion.chain_id
 		 AND root.block_number = inclusion.block_number
 		 AND root.block_hash = inclusion.block_hash
 		 AND root.transaction_hash = inclusion.tx_hash
 		 AND root.transaction_index = inclusion.tx_index
 		 AND root.trace_path = ''
-		 AND root.canonical
 		 AND EXISTS (
 		     SELECT 1 FROM published_block_stage_results AS published
 		     WHERE published.chain_id = root.chain_id
@@ -842,7 +817,7 @@ func (q *Queries) EnrichInlineLoadLogCandidatesStatement1(ctx context.Context, c
 
 const enrichInlineLoadProxyABIBindingStatement1 = `-- name: EnrichInlineLoadProxyABIBindingStatement1 :one
 WITH published_proxy_candidates AS (
-		    SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.canonical, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state, generation.id AS observation_generation_id,
+		    SELECT observation.chain_id, observation.proxy_address, observation.block_number, observation.block_hash, observation.proxy_code_hash, observation.proxy_kind, observation.implementation_address, observation.beacon_address, observation.implementation_code_hash, observation.confidence, observation.details, observation.stage_version, observation.proxy_pattern, observation.standard_version, observation.admin_address, observation.admin_code_hash, observation.beacon_code_hash, observation.immutable_args, observation.evidence_state, generation.id AS observation_generation_id,
 		           generation.durable_job_id, generation.job_generation
 		    FROM proxy_observations AS observation
 		    JOIN canonical_blocks AS canonical
@@ -866,11 +841,10 @@ WITH published_proxy_candidates AS (
 			      AND observation.proxy_address = $2::bytea
 			      AND observation.proxy_code_hash = $3::bytea
 		      AND observation.stage_version = $4
-		      AND observation.canonical
 		      AND observation.confidence IN ('verified', 'high')
 		      AND observation.block_number <= $5::numeric
 		), resolved_candidates AS (
-		    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.canonical, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.observation_generation_id, raw.durable_job_id, raw.job_generation, resolution.id AS artifact_resolution_id,
+		    SELECT raw.chain_id, raw.proxy_address, raw.block_number, raw.block_hash, raw.proxy_code_hash, raw.proxy_kind, raw.implementation_address, raw.beacon_address, raw.implementation_code_hash, raw.confidence, raw.details, raw.stage_version, raw.proxy_pattern, raw.standard_version, raw.admin_address, raw.admin_code_hash, raw.beacon_code_hash, raw.immutable_args, raw.evidence_state, raw.observation_generation_id, raw.durable_job_id, raw.job_generation, resolution.id AS artifact_resolution_id,
 		           resolution.proxy_kind AS resolved_kind,
 		           resolution.proxy_pattern AS resolved_pattern,
 		           resolution.implementation_address AS resolved_implementation,
@@ -923,7 +897,7 @@ WITH published_proxy_candidates AS (
 		        AND raw.implementation_code_hash IS NOT NULL
 		    )
 		), selected_proxy AS (
-		    SELECT candidate.chain_id, candidate.proxy_address, candidate.block_number, candidate.block_hash, candidate.proxy_code_hash, candidate.proxy_kind, candidate.implementation_address, candidate.beacon_address, candidate.implementation_code_hash, candidate.confidence, candidate.canonical, candidate.details, candidate.stage_version, candidate.proxy_pattern, candidate.standard_version, candidate.admin_address, candidate.admin_code_hash, candidate.beacon_code_hash, candidate.immutable_args, candidate.evidence_state, candidate.observation_generation_id, candidate.durable_job_id, candidate.job_generation, candidate.artifact_resolution_id, candidate.resolved_kind, candidate.resolved_pattern, candidate.resolved_implementation, candidate.resolved_implementation_hash, candidate.resolved_beacon, candidate.resolved_beacon_hash,
+		    SELECT candidate.chain_id, candidate.proxy_address, candidate.block_number, candidate.block_hash, candidate.proxy_code_hash, candidate.proxy_kind, candidate.implementation_address, candidate.beacon_address, candidate.implementation_code_hash, candidate.confidence, candidate.details, candidate.stage_version, candidate.proxy_pattern, candidate.standard_version, candidate.admin_address, candidate.admin_code_hash, candidate.beacon_code_hash, candidate.immutable_args, candidate.evidence_state, candidate.observation_generation_id, candidate.durable_job_id, candidate.job_generation, candidate.artifact_resolution_id, candidate.resolved_kind, candidate.resolved_pattern, candidate.resolved_implementation, candidate.resolved_implementation_hash, candidate.resolved_beacon, candidate.resolved_beacon_hash,
 		           CASE WHEN candidate.artifact_resolution_id IS NULL
 		                THEN candidate.proxy_pattern
 		                ELSE candidate.resolved_pattern END AS effective_pattern,
@@ -965,7 +939,6 @@ WITH published_proxy_candidates AS (
 		     AND published.state = 'complete'
 		    WHERE proxy.effective_pattern = 'beacon'
 		      AND observation.stage_version = $4
-		      AND observation.canonical
 		      AND observation.confidence IN ('verified', 'high')
 		      AND observation.block_number <= $5::numeric
 		    ORDER BY observation.block_number DESC, generation.id DESC
@@ -978,6 +951,7 @@ WITH published_proxy_candidates AS (
 (CASE WHEN proxy.effective_pattern = 'beacon'
 		                   THEN beacon.implementation_code_hash
 		                   ELSE proxy.effective_implementation_hash END)::bytea AS implementation_code_hash,
+(proxy.effective_pattern = 'clone' AND proxy.evidence_state = 'exact')::boolean AS fixed_implementation,
 (proxy.proxy_kind = 'cwia'
 		        AND proxy.effective_pattern = 'clone'
 		        AND proxy.evidence_state = 'exact')::boolean AS exact_cwia_evidence
@@ -1000,6 +974,7 @@ type EnrichInlineLoadProxyABIBindingStatement1Params struct {
 type EnrichInlineLoadProxyABIBindingStatement1Row struct {
 	ImplementationAddress  []byte `db:"implementation_address" json:"implementation_address"`
 	ImplementationCodeHash []byte `db:"implementation_code_hash" json:"implementation_code_hash"`
+	FixedImplementation    bool   `db:"fixed_implementation" json:"fixed_implementation"`
 	ExactCwiaEvidence      bool   `db:"exact_cwia_evidence" json:"exact_cwia_evidence"`
 }
 
@@ -1013,7 +988,12 @@ func (q *Queries) EnrichInlineLoadProxyABIBindingStatement1(ctx context.Context,
 		arg.BlockHash,
 	)
 	var i EnrichInlineLoadProxyABIBindingStatement1Row
-	err := row.Scan(&i.ImplementationAddress, &i.ImplementationCodeHash, &i.ExactCwiaEvidence)
+	err := row.Scan(
+		&i.ImplementationAddress,
+		&i.ImplementationCodeHash,
+		&i.FixedImplementation,
+		&i.ExactCwiaEvidence,
+	)
 	return i, err
 }
 
@@ -1033,6 +1013,7 @@ SELECT artifact.artifact_kind, artifact.standard_version,
 		  AND artifact.address = $2
 		  AND artifact.code_hash = $3
 		  AND artifact.valid_from_block <= $4::numeric
+		  AND verification_deployment_at(artifact.verification_job_id, $4::numeric)
 		  AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= $4::numeric)
 		ORDER BY artifact.valid_from_block DESC, artifact.verification_job_id
 		LIMIT 1
@@ -1169,6 +1150,7 @@ SELECT address, abi
 		  AND code_hash = $2
 		  AND abi IS NOT NULL
 		  AND (address <> $3 OR valid_from_block > $4::numeric OR
+		       NOT verification_deployment_at(verification_job_id, $4::numeric) OR
 		       (valid_to_block IS NOT NULL AND valid_to_block < $4::numeric))
 		ORDER BY (match_type = 'full') DESC, (address = $3) DESC, created_at DESC,
 		         request_digest ASC, verification_job_id ASC, address
@@ -1250,11 +1232,10 @@ func (q *Queries) EnrichInlineLoadSignatureABIBindingStatement1(ctx context.Cont
 
 const enrichInlineLoadStateDiffCandidatesStatement1 = `-- name: EnrichInlineLoadStateDiffCandidatesStatement1 :many
 SELECT DISTINCT address
-		FROM transaction_state_changes AS change
+		FROM canonical_transaction_state_changes AS change
 		WHERE change.chain_id = $1::numeric
 		  AND change.block_number = $2::numeric
 		  AND change.block_hash = $3
-		  AND change.canonical
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -1313,11 +1294,10 @@ func (q *Queries) EnrichInlineLoadStateDiffCandidatesStatement1(ctx context.Cont
 
 const enrichInlineLoadTraceCandidatesStatement1 = `-- name: EnrichInlineLoadTraceCandidatesStatement1 :many
 SELECT call_type, from_address, to_address, created_address, reverted
-		FROM normalized_traces AS trace
+		FROM canonical_normalized_traces AS trace
 		WHERE trace.chain_id = $1::numeric
 		  AND trace.block_number = $2::numeric
 		  AND trace.block_hash = $3
-		  AND trace.canonical
 		  AND EXISTS (
 		      SELECT 1
 		      FROM published_block_stage_results AS published
@@ -1416,6 +1396,7 @@ SELECT abi, valid_from_block::text, valid_to_block
 		WHERE chain_id = $1::numeric AND address = $2 AND code_hash = $3
 		  AND abi IS NOT NULL
 		  AND valid_from_block <= $4::numeric
+		  AND verification_deployment_at(verification_job_id, $4::numeric)
 		  AND (valid_to_block IS NULL OR valid_to_block >= $4::numeric)
 		ORDER BY (match_type = 'full') DESC, valid_from_block DESC,
 		         request_digest ASC, verification_job_id ASC
@@ -1451,10 +1432,10 @@ const enrichInlinePersistABIBindingStatement1 = `-- name: EnrichInlinePersistABI
 INSERT INTO contract_abis (
 			chain_id, address, code_hash, source, confidence, abi,
 			valid_from_block, valid_to_block, block_number, block_hash,
-			source_address, source_code_hash, selector_scope, canonical
+			source_address, source_code_hash, selector_scope
 		) VALUES (
 			$1::numeric, $2, $3, $4, $5, $6::jsonb,
-			$7::numeric, $8::numeric, $9::numeric, $10, $11, $12, $13, TRUE
+			$7::numeric, $8::numeric, $9::numeric, $10, $11, $12, $13
 		)
 		ON CONFLICT (
 			chain_id, address, code_hash, source, source_address,
@@ -1466,8 +1447,7 @@ INSERT INTO contract_abis (
 			valid_to_block = EXCLUDED.valid_to_block,
 			block_number = EXCLUDED.block_number,
 			source_address = EXCLUDED.source_address,
-			source_code_hash = EXCLUDED.source_code_hash,
-			canonical = TRUE
+			source_code_hash = EXCLUDED.source_code_hash
 `
 
 type EnrichInlinePersistABIBindingStatement1Params struct {
@@ -1511,11 +1491,11 @@ INSERT INTO abi_decodings (
 			object_index, target_address, target_code_hash, abi_kind, status,
 			signature, source, confidence, source_address, source_code_hash,
 			event_definition, arguments, candidates, warning, return_status, return_arguments,
-			decoding_kind, canonical
+			decoding_kind
 		) VALUES (
 			$1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, $9, $10,
 			$11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18::jsonb, $19,
-			$20, $21::jsonb, $22, TRUE
+			$20, $21::jsonb, $22
 		)
 `
 
@@ -1576,17 +1556,12 @@ const enrichInlinePersistDiamondCutRecordStatement1 = `-- name: EnrichInlinePers
 INSERT INTO diamond_cut_events AS current (
 		    chain_id, block_number, block_hash, transaction_hash,
 		    transaction_index, log_index, diamond_address, init_address,
-		    init_calldata, cuts, stage_version, canonical
+		    init_calldata, cuts, stage_version
 		)
 		SELECT $1::numeric, $2::numeric, $3, $4, $5::bigint, $6::bigint,
-		       $7, $8, $9, $10::jsonb, $11,
-		       EXISTS (
-		           SELECT 1 FROM canonical_blocks
-		           WHERE chain_id = $1::numeric AND number = $2::numeric
-		             AND block_hash = $3
-		       )
+		       $7, $8, $9, $10::jsonb, $11
 		ON CONFLICT (chain_id, block_hash, log_index, stage_version)
-		DO UPDATE SET canonical = EXCLUDED.canonical
+		DO UPDATE SET block_number = EXCLUDED.block_number
 		WHERE current.block_number = EXCLUDED.block_number
 		  AND current.transaction_hash = EXCLUDED.transaction_hash
 		  AND current.transaction_index = EXCLUDED.transaction_index
@@ -1681,20 +1656,15 @@ INSERT INTO diamond_loupe_snapshots AS current (
 		    chain_id, diamond_address, block_number, block_hash, stage_version,
 		    detection_state, completeness, validation, standard_diamond_cut,
 		    standard_diamond_cut_facet, loupe_interface_reported, truncated,
-		    truncation_reason, warnings, canonical, durable_job_id, job_generation
+		    truncation_reason, warnings, durable_job_id, job_generation
 		)
 		SELECT $1::numeric, $2, $3::numeric, $4, $5, $6, $7, $8, $9,
 		       $10, $11, $12, $13, $14::jsonb,
-		       EXISTS (
-		           SELECT 1 FROM canonical_blocks
-		           WHERE chain_id = $1::numeric AND number = $3::numeric
-		             AND block_hash = $4
-		       ),
 		       $15, $16::bigint
 		ON CONFLICT (
 		    chain_id, diamond_address, block_hash, stage_version,
 		    durable_job_id, job_generation
-		) DO UPDATE SET canonical = EXCLUDED.canonical
+		) DO UPDATE SET block_number = EXCLUDED.block_number
 		WHERE current.block_number = EXCLUDED.block_number
 		  AND current.detection_state = EXCLUDED.detection_state
 		  AND current.completeness = EXCLUDED.completeness
@@ -1819,10 +1789,10 @@ INSERT INTO transaction_effective_execution_identities (
 			    chain_id, block_number, block_hash, transaction_hash,
 			    transaction_index, context_address, execution_address,
 			    execution_code_hash, resolution, evidence_source,
-			    root_trace_path, canonical
+			    root_trace_path
 			) VALUES (
 			    $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8,
-			    $9, $10, $11, TRUE
+			    $9, $10, $11
 			)
 `
 
@@ -1835,7 +1805,7 @@ type EnrichInlinePersistEffectiveTransactionExecutionsStatement2Params struct {
 	ContextAddress    []byte         `db:"context_address" json:"context_address"`
 	ExecutionAddress  []byte         `db:"execution_address" json:"execution_address"`
 	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
-	Resolution        pgtype.Text    `db:"resolution" json:"resolution"`
+	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
 	RootTracePath     *string        `db:"root_trace_path" json:"root_trace_path"`
 }
@@ -1915,7 +1885,6 @@ SELECT
 		        WHERE observation.chain_id = $1::numeric
 			          AND observation.proxy_address = $2::bytea
 		          AND observation.block_number <= $3::numeric
-		          AND observation.canonical
 		        UNION ALL
 		        SELECT 1
 		        FROM published_diamond_loupe_snapshots AS snapshot
@@ -1926,7 +1895,6 @@ SELECT
 		        WHERE snapshot.chain_id = $1::numeric
 			          AND snapshot.diamond_address = $2::bytea
 		          AND snapshot.block_number <= $3::numeric
-		          AND snapshot.canonical
 		    ),
 		    EXISTS (
 		        SELECT 1
@@ -1938,7 +1906,6 @@ SELECT
 		        WHERE observation.chain_id = $1::numeric
 			          AND observation.beacon_address = $2::bytea
 		          AND observation.block_number <= $3::numeric
-		          AND observation.canonical
 		        UNION ALL
 		        SELECT 1
 		        FROM beacon_implementation_observations AS observation
@@ -1949,7 +1916,6 @@ SELECT
 		        WHERE observation.chain_id = $1::numeric
 		          AND observation.beacon_address = $2
 		          AND observation.block_number <= $3::numeric
-		          AND observation.canonical
 		    )
 `
 
@@ -1967,8 +1933,8 @@ func (q *Queries) EnrichInlineProxyOrBeaconHistoryStatement1(ctx context.Context
 
 const enrichInlineResolveABICodeIdentityStatement1 = `-- name: EnrichInlineResolveABICodeIdentityStatement1 :one
 SELECT observation.block_number::text, observation.code_hash
-		FROM contract_code_observations AS observation
-		WHERE observation.chain_id = $1::numeric AND observation.address = $2 AND observation.canonical
+		FROM canonical_contract_code_observations AS observation
+		WHERE observation.chain_id = $1::numeric AND observation.address = $2
 		  AND observation.block_number <= $3::numeric
 		ORDER BY observation.block_number DESC, observation.observed_at DESC
 		LIMIT 1
@@ -1988,8 +1954,8 @@ func (q *Queries) EnrichInlineResolveABICodeIdentityStatement1(ctx context.Conte
 
 const enrichInlineResolveABICodeIdentityStatement2 = `-- name: EnrichInlineResolveABICodeIdentityStatement2 :one
 SELECT min(block_number)::numeric AS next_block_number
-		FROM contract_code_observations
-		WHERE chain_id = $1::numeric AND address = $2 AND canonical
+		FROM canonical_contract_code_observations
+		WHERE chain_id = $1::numeric AND address = $2
 		  AND block_number > $3::numeric AND code_hash <> $4
 `
 
@@ -2024,7 +1990,6 @@ SELECT EXISTS (
 		      AND snapshot.diamond_address = $2
 		      AND snapshot.block_number <= $3::numeric
 		      AND snapshot.detection_state = 'confirmed'
-		      AND snapshot.canonical
 		)
 `
 
@@ -2038,12 +2003,11 @@ func (q *Queries) EnrichInlineResolveDiamondABIRouteStatement1(ctx context.Conte
 const enrichInlineResolveDiamondABIRouteStatement2 = `-- name: EnrichInlineResolveDiamondABIRouteStatement2 :one
 SELECT EXISTS (
 			    SELECT 1
-			    FROM diamond_cut_events AS event
+			    FROM canonical_diamond_cut_events AS event
 			    WHERE event.chain_id = $1::numeric
 			      AND event.block_hash = $2
 			      AND event.diamond_address = $3
 			      AND event.transaction_index = $4::bigint
-			      AND event.canonical
 			      AND event.stage_version = $5
 			)
 `
@@ -2091,7 +2055,6 @@ SELECT change.action, change.facet_address
 		WHERE event.chain_id = $1::numeric
 		  AND event.diamond_address = $2
 		  AND change.selector = $3
-		  AND event.canonical
 		  AND (
 		      event.block_number < $4::numeric OR
 		      (event.block_number = $4::numeric AND
@@ -2131,11 +2094,10 @@ func (q *Queries) EnrichInlineResolveDiamondABIRouteStatement3(ctx context.Conte
 
 const enrichInlineResolveDiamondABIRouteStatement4 = `-- name: EnrichInlineResolveDiamondABIRouteStatement4 :one
 SELECT EXISTS (
-		    SELECT 1 FROM diamond_cut_events AS event
+		    SELECT 1 FROM canonical_diamond_cut_events AS event
 		    WHERE event.chain_id = $1::numeric
 		      AND event.block_hash = $2
 		      AND event.diamond_address = $3
-		      AND event.canonical
 		      AND event.stage_version = $4
 		)
 `
@@ -2172,7 +2134,6 @@ SELECT snapshot.completeness, selector.facet_address
 		  AND snapshot.diamond_address = $3
 		  AND snapshot.block_number <= $4::numeric
 		  AND snapshot.detection_state = 'confirmed'
-		  AND snapshot.canonical
 		ORDER BY snapshot.block_number DESC, snapshot.id DESC
 		LIMIT 1
 `
@@ -2203,13 +2164,12 @@ func (q *Queries) EnrichInlineResolveDiamondABIRouteStatement5(ctx context.Conte
 
 const enrichInlineResolveTransactionStartCodeStatement1 = `-- name: EnrichInlineResolveTransactionStartCodeStatement1 :many
 SELECT transaction_index, before_value, after_value
-		FROM transaction_state_changes
+		FROM canonical_transaction_state_changes
 		WHERE chain_id = $1::numeric
 		  AND block_number = $2::numeric
 		  AND block_hash = $3
 		  AND address = $4
 		  AND field_kind = 'code'
-		  AND canonical
 		ORDER BY transaction_index
 `
 
@@ -2261,7 +2221,6 @@ SELECT observation.code_hash, observation.code
 			WHERE observation.chain_id = $1::numeric
 			  AND observation.address = $2
 			  AND observation.block_number < $3::numeric
-			  AND observation.canonical
 			ORDER BY observation.block_number DESC, observation.observed_at DESC,
 			         observation.code_hash DESC
 			LIMIT 1
@@ -2289,7 +2248,6 @@ SELECT observation.code_hash, observation.code
 		WHERE observation.chain_id = $1::numeric
 		  AND observation.address = $2
 		  AND observation.block_number < $3::numeric
-		  AND observation.canonical
 		ORDER BY observation.block_number DESC, observation.observed_at DESC,
 		         observation.code_hash DESC
 		LIMIT 1

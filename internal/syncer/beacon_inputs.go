@@ -30,7 +30,7 @@ func (c *BeaconCollector) Run(ctx context.Context) error {
 func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 	q := dbgen.New(c.DB)
 	chain := dbaccess.NumericFromUint64(c.ChainID)
-	job, err := q.BlockInputClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain, []string{"consensus", "requests", "blob"})
+	job, err := q.BlockInputClaim(ctx, dbgen.BlockInputClaimParams{LeaseMs: (c.Timeout + time.Second).Milliseconds(), ChainID: chain, Kinds: []string{"consensus", "requests", "blob"}})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -41,7 +41,7 @@ func (c *BeaconCollector) CollectOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	finish := dbgen.BlockInputFinishParams{ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Kind: job.Kind, Generation: job.Generation, Attempts: job.Attempts}
+	finish := dbgen.BlockInputFinishParams{ChainID: chain, BlockNumber: job.BlockNumber, BlockHash: job.BlockHash, Kind: job.Kind, Generation: job.Generation, Attempts: job.Attempts, ClaimToken: job.ClaimToken}
 	block := decodeAcquisitionBlock(raw, job.BlockNumber, job.BlockHash)
 	if block == nil {
 		finish.ErrorCode = "consensus_execution_identity"

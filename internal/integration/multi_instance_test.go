@@ -31,9 +31,16 @@ type replicaHeadSource struct {
 	release chan struct{}
 }
 
-func (s *replicaHeadSource) Head(context.Context) (uint64, error) { return s.bundle.Number() }
-func (s *replicaHeadSource) Finality(context.Context) (*store.BlockRef, *store.BlockRef, error) {
-	return nil, nil, nil
+func (s *replicaHeadSource) ObserveHead(ctx context.Context) (syncer.HeadObservation, error) {
+	b, err := s.BundleByNumber(ctx, ethrpc.PurposeHead, s.bundle.Block.NumberU64())
+	if err != nil {
+		return syncer.HeadObservation{}, err
+	}
+	return syncer.HeadObservation{
+		Reference: store.BlockRef{Number: b.Block.NumberU64(), Hash: b.Block.Hash(), ParentHash: b.Block.ParentHash()},
+		Fetch:     func(context.Context) (chainbundle.Bundle, error) { return b, nil },
+		Finality:  func(context.Context) (*store.BlockRef, *store.BlockRef, error) { return nil, nil, nil },
+	}, nil
 }
 func (s *replicaHeadSource) BundleByNumber(ctx context.Context, _ ethrpc.Purpose, _ uint64) (chainbundle.Bundle, error) {
 	if s.entered != nil {
@@ -46,7 +53,7 @@ func (s *replicaHeadSource) BundleByNumber(ctx context.Context, _ ethrpc.Purpose
 	}
 	return s.bundle, nil
 }
-func TestLiveSyncReplicasFenceLostSessionAndDelayedHead(t *testing.T) {
+func TestLiveSyncReplicasFenceExpiredTermAndDelayedHead(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -57,8 +64,12 @@ func TestLiveSyncReplicasFenceLostSessionAndDelayedHead(t *testing.T) {
 	b0 := testBundle(0, testHash(1), testHash(0), testHash(10), "replica-0")
 	b1 := testBundle(1, testHash(2), b0.Block.Hash(), testHash(11), "replica-1")
 	b2 := testBundle(2, testHash(3), b1.Block.Hash(), testHash(12), "replica-2")
-	commitCanonical(t, ctx, repo, b0)
-	commitCanonical(t, ctx, repo, b1)
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{b0, b1}); err != nil {
+		t.Fatal(err)
+	}
 	slow := &replicaHeadSource{bundle: b1, entered: make(chan struct{}), release: make(chan struct{})}
 	makeService := func(src *replicaHeadSource) *syncer.Service {
 		return &syncer.Service{ChainID: "1", Workers: 1, Source: src, Repository: repo, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", StartBlock: 0, MaxReorgDepth: 128, Repository: repo}, Tracker: &syncer.Tracker{}}
@@ -78,7 +89,7 @@ func TestLiveSyncReplicasFenceLostSessionAndDelayedHead(t *testing.T) {
 	if err != nil || before.Number != 1 {
 		t.Fatalf("contender changed head: %v %v", before, err)
 	}
-	terminateRuntimeSession(t, ctx, db, "etherview:live-head:1")
+	execFixture(t, ctx, db, `UPDATE chain_writers SET expires_at=clock_timestamp() WHERE chain_id=1`)
 	if err := makeService(&replicaHeadSource{bundle: b2}).Cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -87,12 +98,12 @@ func TestLiveSyncReplicasFenceLostSessionAndDelayedHead(t *testing.T) {
 		t.Fatalf("new tip=%v err=%v", tip, err)
 	}
 	close(slow.release)
-	if err := <-done; err == nil {
-		t.Fatal("lost live session accepted delayed response")
+	if err := <-done; !errors.Is(err, store.ErrWriterLost) {
+		t.Fatalf("stale writer accepted delayed response: %v", err)
 	}
 	tip, _, err = repo.CanonicalTip(ctx, "1")
 	if err != nil || tip.Number != 2 {
-		t.Fatalf("stale live session changed tip=%v err=%v", tip, err)
+		t.Fatalf("stale writer changed tip=%v err=%v", tip, err)
 	}
 }
 
@@ -276,9 +287,9 @@ func TestMetadataReplicasSerializeIdenticalEnqueue(t *testing.T) {
 		INSERT INTO token_events (
 			chain_id, block_number, block_hash, log_index, sub_index,
 			transaction_hash, token_address, standard, event_kind,
-			from_address, to_address, token_id, amount, canonical, confidence, raw
+			from_address, to_address, token_id, amount, confidence, raw
 		) VALUES (1, 0, $1, 0, 0, $2, $3, 'erc721', 'transfer',
-			$4, $5, 42, 1, TRUE, 'high', '{}')`,
+			$4, $5, 42, 1, 'high', '{}')`,
 		mustBytes(t, blockHash), mustBytes(t, bundle.Block.Transactions()[0].Hash()),
 		mustBytes(t, token), mustBytes(t, testAddress(923)), mustBytes(t, testAddress(924))); err != nil {
 		t.Fatalf("insert NFT event candidate: %v", err)

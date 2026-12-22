@@ -58,6 +58,9 @@ type executorCanonicalSource struct {
 	err     error
 }
 
+func (source *executorCanonicalSource) CanonicalAnchor(_ context.Context, _ string, number uint64) (store.Anchor, error) {
+	return store.Anchor{Number: number, Hash: source.blocks[number].Hash, Attachment: 1}, source.err
+}
 func (source *executorCanonicalSource) CanonicalBlock(_ context.Context, chainID string, number uint64) (store.BlockRef, bool, error) {
 	source.chains = append(source.chains, chainID)
 	source.numbers = append(source.numbers, number)
@@ -74,6 +77,10 @@ type executorReplayQueue struct {
 	enqueueErr     error
 	requeued       []enrich.Job
 	requeueErrByID map[string]error
+}
+
+func (*executorReplayQueue) RefreshHolders(context.Context, string, int64) error {
+	return errors.New("unexpected holder refresh")
 }
 
 func (queue *executorReplayQueue) Enqueue(_ context.Context, request enrich.EnqueueRequest) (enrich.EnqueueResult, error) {

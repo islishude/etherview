@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	goens "github.com/ensdomains/go-ens/v4"
 	"github.com/ethereum/go-ethereum/common"
@@ -17,6 +18,8 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/enscontract"
+	"github.com/islishude/etherview/internal/ensread"
 	"github.com/islishude/etherview/internal/enssync"
 	"github.com/islishude/etherview/internal/enssync/ensfixture"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -171,9 +174,34 @@ func TestENSV2RealContractsDiscoveryAndSharedPaths(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM ens_history_subjects h JOIN ens_history_events e USING(source_id,block_hash,log_index) WHERE h.node=$1 AND e.event_name='LabelRegistered'`, 0, walletName[:])
 	// Repair a persisted dynamic-instance association with no new block logs.
 	// The restarted collector initially knows only manifest deployments.
+	execFixture(t, ctx, db, `DELETE FROM ens_history_subjects h USING ens_history_events e
+ WHERE (h.source_id,h.block_hash,h.log_index)=(e.source_id,e.block_hash,e.log_index)
+ AND h.node=$1 AND e.event_name='Linked'`, aliasName[:])
 	execFixture(t, ctx, db, `INSERT INTO ens_history_pending(source_id,block_hash,log_index)
  SELECT e.source_id,e.block_hash,e.log_index FROM ens_history_events e JOIN ens_sync_events l USING(source_id,block_hash,log_index)
  WHERE l.emitter=$1 AND e.event_name='Linked' ON CONFLICT DO NOTHING`, real.Resolver.Bytes())
+	if err := repo.RegisterPolicy(ctx, enssync.EffectivePolicy{TargetChainID: "1", CoinType: "60", Digest: manifest.Policy, SourceID: result.SourceID}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := ensread.New(&ensReadOnlyDB{Pool: db}, ensread.Options{ChainID: 1, Policy: manifest.Policy, MaxBatch: 100, SnapshotTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(name string) enscontract.HistoryEventsRequest {
+		t.Helper()
+		page, _, err := reader.NameHistory(ctx, enscontract.HistoryRequest{Name: name, Limit: 1})
+		if err != nil || page.Snapshot == "" {
+			t.Fatalf("history for %s: %+v %v", name, page, err)
+		}
+		return enscontract.HistoryEventsRequest{Name: name, Snapshot: page.Snapshot, Limit: 100,
+			TransactionHash: block.Block.Transactions()[0].Hash().Hex(), BlockHash: block.Block.Hash().Hex()}
+	}
+	alias := snapshot("wallet.alias.eth")
+	original := snapshot("wallet.alice.eth")
+	before, _, err := reader.NameHistoryEvents(ctx, alias)
+	if err != nil || len(before.Items) != 1 || before.Items[0].EventName != "SubregistryUpdated" {
+		t.Fatalf("pending alias: %+v %v", before, err)
+	}
 	restarted, err := enssync.NewCollector(repo, manifest, pool, enssync.CollectorOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -182,4 +210,16 @@ func TestENSV2RealContractsDiscoveryAndSharedPaths(t *testing.T) {
 		t.Fatal(e)
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM ens_history_pending p JOIN ens_history_events e USING(source_id,block_hash,log_index) WHERE e.event_name='Linked'`, 0)
+	// Late attribution changes the alias at the same block. Its shared
+	// resolver and transaction do not invalidate the other name.
+	if _, _, err := reader.NameHistoryEvents(ctx, alias); !errors.Is(err, enscontract.ErrSnapshotInvalid) {
+		t.Fatalf("alias snapshot after attribution: %v", err)
+	}
+	if events, _, err := reader.NameHistoryEvents(ctx, original); err != nil || len(events.Items) == 0 {
+		t.Fatalf("unaffected name: %+v %v", events, err)
+	}
+	if events, _, err := reader.NameHistoryEvents(ctx, snapshot(alias.Name)); err != nil || len(events.Items) != 2 ||
+		events.Items[0].EventName != "Linked" || events.Items[1].LogIndex != before.Items[0].LogIndex {
+		t.Fatalf("refreshed alias: %+v %v", events, err)
+	}
 }

@@ -12,11 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/islishude/etherview/internal/testpgx"
-
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/contractartifact"
 	"github.com/islishude/etherview/internal/derivedverify"
+	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/testpgx"
 	"github.com/islishude/etherview/internal/verify"
 )
 
@@ -60,44 +62,35 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	replacementFactoryCodeHash := keccak256(replacementFactoryRuntime)
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
+			chain_id, address, block_number, block_hash, code_hash, code
 		) VALUES
-			(1, $1, 1, $2, $3, $4, TRUE),
-			(1, $1, 2, $5, $3, $4, TRUE),
-			(1, $6, 1, $2, $7, $8, TRUE),
-			(1, $1, 3, $9, $10, $11, TRUE),
-			(1, $12, 3, $9, $7, $8, TRUE)`,
+			(1, $1, 1, $2, $3, $4),
+			(1, $1, 2, $5, $3, $4),
+			(1, $6, 1, $2, $7, $8),
+			(1, $1, 3, $9, $10, $11),
+			(1, $12, 3, $9, $7, $8)`,
 		factoryAddress, factoryBlock.Block.Hash().Bytes(), factoryCodeHash, factoryRuntime,
 		childBlock.Block.Hash().Bytes(), childAddress, childCodeHash, childRuntime,
 		replacementBlock.Block.Hash().Bytes(), replacementFactoryCodeHash,
 		replacementFactoryRuntime, wrongEpochChildAddress,
 	)
-	execFixture(t, ctx, db, `
-		INSERT INTO normalized_traces (
-			chain_id, block_number, block_hash, transaction_hash,
-			transaction_index, trace_path, parent_path, depth, call_type,
-			from_address, created_address, value, gas, gas_used, input, output,
-			error, reverted, canonical
-		) VALUES (
-			1, 1, $1, $2, 0, '1', '', 1, 'CREATE', $3, $4,
-			0, 50000, 21000, $5, $6, NULL, FALSE, TRUE
-		)`,
-		factoryBlock.Block.Hash().Bytes(), factoryBlock.Block.Transactions()[0].Hash().Bytes(),
-		factoryAddress, childAddress, childCreation, childRuntime,
-	)
-	execFixture(t, ctx, db, `
-		INSERT INTO normalized_traces (
-			chain_id, block_number, block_hash, transaction_hash,
-			transaction_index, trace_path, parent_path, depth, call_type,
-			from_address, created_address, value, gas, gas_used, input, output,
-			error, reverted, canonical
-		) VALUES (
-			1, 3, $1, $2, 0, '0', '', 1, 'CREATE', $3, $4,
-			0, 50000, 21000, $5, $6, NULL, FALSE, TRUE
-		)`,
-		replacementBlock.Block.Hash().Bytes(), replacementBlock.Block.Transactions()[0].Hash().Bytes(),
-		factoryAddress, wrongEpochChildAddress, childCreation, childRuntime,
-	)
+	forwardWorker, err := derivedverify.NewForwardWorker(db, derivedverify.ForwardOptions{
+		WorkerID: "derived-forward", LeaseDuration: time.Minute,
+		PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishTraceFixture(t, ctx, db, factoryBlock, factoryCreationTrace(t, factoryBlock.Block.Transactions()[0],
+		factoryAddress, childCreation, childRuntime, childAddress), enrich.ReplaySource{})
+	publishTraceFixture(t, ctx, db, replacementBlock, factoryCreationTrace(t, replacementBlock.Block.Transactions()[0],
+		factoryAddress, childCreation, childRuntime, wrongEpochChildAddress), enrich.ReplaySource{})
+	// These events predate compilation. The first scan must find both blocks through backfill.
+	for range 2 {
+		if processed, err := forwardWorker.ProcessOne(ctx); err != nil || !processed {
+			t.Fatalf("dispatch pre-verification trace: processed=%t error=%v", processed, err)
+		}
+	}
 
 	generation, compilerDigest, executorDigest := insertVerifierV2Compiler(t, ctx, db)
 	repository, err := verify.NewPostgresRepository(db, verify.RepositoryOptions{
@@ -198,10 +191,10 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	grandchildCodeHash := keccak256(grandchildRuntime)
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
+			chain_id, address, block_number, block_hash, code_hash, code
 		) VALUES
-			(1, $1, 4, $2, $3, $4, TRUE),
-			(1, $5, 4, $2, $6, $7, TRUE)`,
+			(1, $1, 4, $2, $3, $4),
+			(1, $5, 4, $2, $6, $7)`,
 		grandchildAddress, forwardBlock.Block.Hash().Bytes(), grandchildCodeHash, grandchildRuntime,
 		factoryAddress, factoryCodeHash, factoryRuntime,
 	)
@@ -211,42 +204,19 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	).Scan(&reattachedEpoch); err != nil || reattachedEpoch != "4" {
 		t.Fatalf("A-to-B-to-A creator epoch = %q, error = %v", reattachedEpoch, err)
 	}
-	execFixture(t, ctx, db, `
-		INSERT INTO normalized_traces (
-			chain_id, block_number, block_hash, transaction_hash,
-			transaction_index, trace_path, parent_path, depth, call_type,
-			from_address, created_address, value, gas, gas_used, input, output,
-			error, reverted, canonical
-		) VALUES (
-			1, 4, $1, $2, 0, '0', '', 1, 'CREATE', $3, $4,
-			0, 50000, 21000, $5, $6, NULL, FALSE, TRUE
-		)`,
-		forwardBlock.Block.Hash().Bytes(), forwardBlock.Block.Transactions()[0].Hash().Bytes(),
-		childAddress, grandchildAddress, grandchildCreation, grandchildRuntime,
-	)
-	var traceJobID int64
-	if err := db.QueryRow(ctx, `
-		INSERT INTO durable_jobs (
-			chain_id, kind, stage, stage_version, idempotency_key, payload
-		) VALUES (1, 'enrichment', 'trace', 4, 'derived-forward-fixture',
-			jsonb_build_object('block_number', '4', 'block_hash', $1::text))
-		RETURNING id`, forwardBlock.Block.Hash().Hex()).Scan(&traceJobID); err != nil {
-		t.Fatal(err)
+	forwardTrace := factoryCreationTrace(t, forwardBlock.Block.Transactions()[0],
+		childAddress, grandchildCreation, grandchildRuntime, grandchildAddress)
+	publishTraceFixture(t, ctx, db, forwardBlock, forwardTrace, enrich.ReplaySource{})
+	traceJobAt := func(number int) int64 {
+		t.Helper()
+		var id int64
+		if err := db.QueryRow(ctx, `SELECT durable_job_id FROM current_block_stage_results
+			WHERE chain_id=1 AND block_number=$1 AND stage='trace' AND stage_version=4`, number).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
 	}
-	execFixture(t, ctx, db, `
-		INSERT INTO durable_stage_publications (
-			job_id, job_generation, chain_id, block_number, block_hash,
-			stage, stage_version, state, details
-		) VALUES ($1, 1, 1, 4, $2, 'trace', 4, 'complete', '{"frames":1}')`,
-		traceJobID, forwardBlock.Block.Hash().Bytes(),
-	)
-	forwardWorker, err := derivedverify.NewForwardWorker(db, derivedverify.ForwardOptions{
-		WorkerID: "derived-forward", LeaseDuration: time.Minute,
-		PollInterval: time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	traceJobID := traceJobAt(4)
 	processed, err = forwardWorker.ProcessOne(ctx)
 	if err != nil || !processed {
 		t.Fatalf("dispatch forward derived block: processed=%t error=%v", processed, err)
@@ -254,6 +224,9 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	processed, err = worker.ProcessOne(ctx)
 	if err != nil || !processed {
 		t.Fatalf("process forward derived scan: processed=%t error=%v", processed, err)
+	}
+	if processed, err := worker.ProcessOne(ctx); err != nil || !processed {
+		t.Fatalf("settle transitive grandchild scan: processed=%t error=%v", processed, err)
 	}
 	assertRowCount(t, ctx, db, `
 		SELECT count(*)
@@ -270,6 +243,39 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		forwardBlock.Block.Hash().Bytes(),
 	)
 
+	var compilationID string
+	if err := db.QueryRow(ctx, `
+		SELECT id::text FROM verification_compilation_units
+		WHERE source_job_id = (
+			SELECT verification_job_id FROM verified_contracts
+			WHERE chain_id = 1 AND address = $1 AND code_hash = $2
+		)`, factoryAddress, factoryCodeHash).Scan(&compilationID); err != nil {
+		t.Fatal(err)
+	}
+
+	preparedCandidates := make([]verify.CandidateArtifact, len(unit.Candidates))
+	for index, candidate := range unit.Candidates {
+		preparedCandidates[index], err = verify.RestoreCandidateArtifact(candidate)
+		if err != nil {
+			t.Fatalf("restore prepared candidate %d: %v", index, err)
+		}
+	}
+	prepareMatch := func(creation, runtime []byte) verify.PreparedDerivedMatch {
+		t.Helper()
+		prepared, status, err := verify.PrepareDerivedMatch(preparedCandidates, unit.StandardJSON,
+			verify.MatchInput{Creation: hexutil.Encode(creation), Runtime: hexutil.Encode(runtime)})
+		if err != nil || status != "matched" {
+			t.Fatalf("prepare repeated derived match: status=%s error=%v", status, err)
+		}
+		return prepared
+	}
+	preparedGrandchild := prepareMatch(grandchildCreation, grandchildRuntime)
+	oldTrace := verify.DerivedTraceIdentity{
+		CompilationID: compilationID, BlockNumber: 4, BlockHash: forwardBlock.Block.Hash().Bytes(),
+		Transaction: forwardBlock.Block.Transactions()[0].Hash().Bytes(), TracePath: "0.0",
+		TraceJob: traceJobID, TraceGeneration: 1,
+	}
+
 	// The same block hash at a newer published trace generation is distinct
 	// forward evidence. It revives a recoverable failed scan and rewinds a cursor
 	// that has already advanced beyond the source block.
@@ -280,13 +286,28 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 			cursor_trace_path = 'z', attempt_count = max_attempts,
 			last_error = 'attempts_exhausted'
 		WHERE creator_address = $1`, childAddress)
-	execFixture(t, ctx, db, `
-		INSERT INTO durable_stage_publications (
-			job_id, job_generation, chain_id, block_number, block_hash,
-			stage, stage_version, state, details
-		) VALUES ($1, 2, 1, 4, $2, 'trace', 4, 'complete', '{"frames":1}')`,
-		traceJobID, forwardBlock.Block.Hash().Bytes(),
-	)
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := enrich.ReplaySource{Kind: "repair", Key: "recheck-factory-creation"}
+	if _, err = queue.Enqueue(ctx, enrich.EnqueueRequest{ChainID: "1", Stage: enrich.TraceStage,
+		BlockNumber: 4, BlockHash: forwardBlock.Block.Hash(), Replay: replay}); err != nil {
+		t.Fatal(err)
+	}
+	checkGrandchild := func(want contractartifact.Resolution) {
+		t.Helper()
+		got, found, err := repository.VerifiedContract(ctx, 1, hexutil.Encode(grandchildAddress))
+		if err != nil || !found || got.Resolution != string(want) {
+			t.Errorf("grandchild resolution=%q want=%q found=%v err=%v", got.Resolution, want, found, err)
+		}
+	}
+	checkGrandchild(contractartifact.ResolutionCodeHash)
+	publishTraceFixture(t, ctx, db, forwardBlock, forwardTrace, replay)
+	if _, err := repository.CompleteDerived(ctx, oldTrace, preparedGrandchild); !errors.Is(err, verify.ErrDerivedEvidenceStale) {
+		t.Fatalf("late match against a retired trace generation: %v", err)
+	}
+	checkGrandchild(contractartifact.ResolutionCodeHash)
 	processed, err = forwardWorker.ProcessOne(ctx)
 	if err != nil || !processed {
 		t.Fatalf("dispatch replayed trace generation: processed=%t error=%v", processed, err)
@@ -315,6 +336,7 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	if err != nil || !processed {
 		t.Fatalf("settle replayed trace generation: processed=%t error=%v", processed, err)
 	}
+	checkGrandchild(contractartifact.ResolutionExactAddress)
 	childArtifact, found, err := repository.VerifiedContract(
 		ctx, 1, "0x"+hex.EncodeToString(childAddress),
 	)
@@ -333,36 +355,12 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		SELECT count(*) FROM verified_contracts
 		WHERE chain_id = 1 AND address = $1`, 0, wrongEpochChildAddress)
 
-	var compilationID string
-	if err := db.QueryRow(ctx, `
-		SELECT id::text FROM verification_compilation_units
-		WHERE source_job_id = (
-			SELECT verification_job_id FROM verified_contracts
-			WHERE chain_id = 1 AND address = $1 AND code_hash = $2
-		)`, factoryAddress, factoryCodeHash).Scan(&compilationID); err != nil {
-		t.Fatal(err)
-	}
-
 	// Trace publication may precede the proxy generation that persists the
 	// created address's exact runtime. The later proxy generation must wake the
 	// pending attempt without an operator backfill.
-	execFixture(t, ctx, db, `
-		INSERT INTO normalized_traces (
-			chain_id, block_number, block_hash, transaction_hash,
-			transaction_index, trace_path, parent_path, depth, call_type,
-			from_address, created_address, value, gas, gas_used, input, output,
-			error, reverted, canonical
-		) VALUES (
-			1, 4, $1, $2, 0, 'pending', '0', 2, 'CREATE', $3, $4,
-			0, 50000, 21000, $5, $6, NULL, FALSE, TRUE
-		)`, forwardBlock.Block.Hash().Bytes(), forwardBlock.Block.Transactions()[0].Hash().Bytes(),
-		childAddress, pendingGrandchildAddress, grandchildCreation, grandchildRuntime)
-	execFixture(t, ctx, db, `
-		INSERT INTO durable_stage_publications (
-			job_id, job_generation, chain_id, block_number, block_hash,
-			stage, stage_version, state, details
-		) VALUES ($1, 3, 1, 4, $2, 'trace', 4, 'complete', '{"frames":2}')`,
-		traceJobID, forwardBlock.Block.Hash().Bytes())
+	publishTraceFixture(t, ctx, db, forwardBlock, factoryCreationTrace(t, forwardBlock.Block.Transactions()[0],
+		childAddress, grandchildCreation, grandchildRuntime, grandchildAddress, pendingGrandchildAddress),
+		enrich.ReplaySource{Kind: "repair", Key: "late-child"})
 	processed, err = forwardWorker.ProcessOne(ctx)
 	if err != nil || !processed {
 		t.Fatalf("dispatch pending-runtime trace generation: processed=%t error=%v", processed, err)
@@ -377,8 +375,8 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		  AND status = 'pending_runtime'`, 1, compilationID, pendingGrandchildAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, 4, $2, $3, $4, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, 4, $2, $3, $4)`,
 		pendingGrandchildAddress, forwardBlock.Block.Hash().Bytes(), grandchildCodeHash,
 		grandchildRuntime)
 	directChildSubmission := verifierV2AddressSubmission(
@@ -448,25 +446,10 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	identity := verify.DerivedTraceIdentity{
 		CompilationID: compilationID, BlockNumber: 1,
 		BlockHash:   factoryBlock.Block.Hash().Bytes(),
-		Transaction: factoryBlock.Block.Transactions()[0].Hash().Bytes(), TracePath: "1",
+		Transaction: factoryBlock.Block.Transactions()[0].Hash().Bytes(), TracePath: "0.0",
+		TraceJob: traceJobAt(1), TraceGeneration: 1,
 	}
-	preparedCandidates := make([]verify.CandidateArtifact, len(unit.Candidates))
-	for index, candidate := range unit.Candidates {
-		preparedCandidates[index], err = verify.RestoreCandidateArtifact(candidate)
-		if err != nil {
-			t.Fatalf("restore prepared candidate %d: %v", index, err)
-		}
-	}
-	preparedChild, preparedStatus, err := verify.PrepareDerivedMatch(
-		preparedCandidates, unit.StandardJSON,
-		verify.MatchInput{
-			Creation: "0x" + hex.EncodeToString(childCreation),
-			Runtime:  "0x" + hex.EncodeToString(childRuntime),
-		},
-	)
-	if err != nil || preparedStatus != "matched" {
-		t.Fatalf("prepare repeated derived match: status=%s error=%v", preparedStatus, err)
-	}
+	preparedChild := prepareMatch(childCreation, childRuntime)
 	firstJobID, err := repository.CompleteDerived(ctx, identity, preparedChild)
 	if err != nil {
 		t.Fatalf("repeat derived publication: %v", err)
@@ -478,7 +461,7 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	execFixture(t, ctx, db, `
 		UPDATE normalized_traces SET input = decode('6099', 'hex')
 		WHERE chain_id = 1 AND block_hash = $1 AND transaction_hash = $2
-		  AND trace_path = '1'`,
+		  AND trace_path = '0.0'`,
 		factoryBlock.Block.Hash().Bytes(), factoryBlock.Block.Transactions()[0].Hash().Bytes())
 	if _, err := repository.CompleteDerived(ctx, identity, preparedChild); !errors.Is(err, verify.ErrDerivedEvidenceStale) {
 		t.Fatalf("changed evidence publication error = %v", err)
@@ -486,7 +469,7 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	execFixture(t, ctx, db, `
 		UPDATE normalized_traces SET input = $3
 		WHERE chain_id = 1 AND block_hash = $1 AND transaction_hash = $2
-		  AND trace_path = '1'`,
+		  AND trace_path = '0.0'`,
 		factoryBlock.Block.Hash().Bytes(), factoryBlock.Block.Transactions()[0].Hash().Bytes(), childCreation)
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM verification_jobs
@@ -514,37 +497,31 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		t.Fatalf("replacement factory reused old artifact: found=%t error=%v", found, err)
 	}
 
+	var matchedVersion string
+	if err := db.QueryRow(ctx, `SELECT xmin::text FROM derived_verification_attempts
+		WHERE created_address=$1 AND status='matched'`, childAddress).Scan(&matchedVersion); err != nil {
+		t.Fatal(err)
+	}
 	execFixture(t, ctx, db, `
-		UPDATE normalized_traces SET canonical = FALSE
-		WHERE chain_id = 1 AND block_hash = $1 AND transaction_hash = $2 AND trace_path = '1'`,
-		factoryBlock.Block.Hash().Bytes(), factoryBlock.Block.Transactions()[0].Hash().Bytes(),
-	)
-	execFixture(t, ctx, db, `
-		UPDATE contract_code_observations SET canonical = FALSE
-		WHERE chain_id = 1 AND address = $1 AND block_hash = $2`,
-		childAddress, factoryBlock.Block.Hash().Bytes(),
+		DELETE FROM canonical_blocks WHERE chain_id=1 AND block_hash=$1`, factoryBlock.Block.Hash().Bytes(),
 	)
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM derived_verification_attempts
-		WHERE created_address = $1 AND status = 'stale'
-		  AND stale_from_status = 'matched'`, 1, childAddress)
+		SELECT count(*) FROM canonical_derived_verification_attempts
+		WHERE created_address = $1 AND status = 'matched'`, 0, childAddress)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM derived_verification_attempts
+		WHERE created_address=$1 AND xmin::text=$2`, 1, childAddress, matchedVersion)
 	if _, found, err := repository.VerifiedContract(ctx, 1, "0x"+hex.EncodeToString(childAddress)); err != nil || found {
 		t.Fatalf("orphan derived publication remained current: found=%t error=%v", found, err)
 	}
 	execFixture(t, ctx, db, `
-		UPDATE normalized_traces SET canonical = TRUE
-		WHERE chain_id = 1 AND block_hash = $1 AND transaction_hash = $2 AND trace_path = '1'`,
-		factoryBlock.Block.Hash().Bytes(), factoryBlock.Block.Transactions()[0].Hash().Bytes(),
-	)
-	execFixture(t, ctx, db, `
-		UPDATE contract_code_observations SET canonical = TRUE
-		WHERE chain_id = 1 AND address = $1 AND block_hash = $2`,
-		childAddress, factoryBlock.Block.Hash().Bytes(),
+		INSERT INTO canonical_blocks(chain_id, number, block_hash, attachment, bundle_revision)
+		SELECT a.chain_id, a.number, a.block_hash, a.attached_seq, s.revision
+		FROM canonical_attachments a JOIN core_bundle_seals s USING (chain_id,block_hash)
+		WHERE a.chain_id=1 AND a.block_hash=$1 AND a.detached_seq IS NULL`, factoryBlock.Block.Hash().Bytes(),
 	)
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM derived_verification_attempts
-		WHERE created_address = $1 AND status = 'matched'
-		  AND stale_from_status IS NULL`, 1, childAddress)
+		SELECT count(*) FROM canonical_derived_verification_attempts
+		WHERE created_address = $1 AND status = 'matched'`, 1, childAddress)
 	if _, found, err := repository.VerifiedContract(ctx, 1, "0x"+hex.EncodeToString(childAddress)); err != nil || !found {
 		t.Fatalf("reattached derived publication did not recover: found=%t error=%v", found, err)
 	}
@@ -607,12 +584,12 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 			chain_id, block_number, block_hash, transaction_hash,
 			transaction_index, trace_path, parent_path, depth, call_type,
 			from_address, created_address, value, gas, gas_used, input, output,
-			error, reverted, canonical
+			error, reverted
 		)
 		SELECT 1, 4, $1, $2, 0,
 		       'page.' || lpad(series::text, 4, '0'), '0', 2, 'CREATE',
 		       $3, $4, 0, 50000, 21000, decode('6099', 'hex'), $5,
-		       NULL, FALSE, TRUE
+		       NULL, FALSE
 		FROM generate_series(1, 500) AS series`,
 		forwardBlock.Block.Hash().Bytes(), forwardBlock.Block.Transactions()[0].Hash().Bytes(),
 		childAddress, grandchildAddress, grandchildRuntime,
@@ -662,26 +639,6 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		t.Fatal("pagination completed without exercising the heartbeat")
 	}
 
-	// A detach racing the non-match write cannot leave a live attempt after the
-	// canonicality trigger has already run.
-	execFixture(t, ctx, db, `
-		UPDATE normalized_traces SET canonical = FALSE
-		WHERE chain_id = 1 AND block_hash = $1 AND transaction_hash = $2
-		  AND trace_path = '0'`,
-		replacementBlock.Block.Hash().Bytes(), replacementBlock.Block.Transactions()[0].Hash().Bytes())
-	var racedStatus string
-	if err := db.QueryRow(ctx, testpgx.Statement("DerivedVerifyRecordAttempt"),
-		"00000000-0000-0000-0000-000000000099", "1", "3",
-		replacementBlock.Block.Hash().Bytes(), replacementBlock.Block.Transactions()[0].Hash().Bytes(),
-		"0", factoryAddress, wrongEpochChildAddress, "CREATE", compilationID, "no_match",
-	).Scan(&racedStatus); err != nil || racedStatus != "stale" {
-		t.Fatalf("record detached attempt status=%q error=%v", racedStatus, err)
-	}
-	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM derived_verification_attempts
-		WHERE id = '00000000-0000-0000-0000-000000000099'::uuid
-		  AND status = 'stale' AND stale_from_status = 'no_match'`, 1)
-
 	// Re-verifying the same runtime after an A-to-B-to-A code replacement creates
 	// a distinct source epoch. Its created-contract projection cannot reuse the
 	// first A epoch's attempts merely because address and code hash are equal.
@@ -714,6 +671,55 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		len(secondFactoryArtifact.DerivedChildren) != 0 {
 		t.Fatalf("second factory epoch projection: found=%t artifact=%+v error=%v", found, secondFactoryArtifact, err)
 	}
+
+	// A detach racing the non-match write cannot leave a live attempt after the
+	// canonicality trigger has already run.
+	traceJob := traceJobAt(3)
+	ancestor := mustBlockRef(t, childBlock)
+	if err := core.ApplyReorg(ctx, "1", store.Reorg{
+		Ancestor: ancestor, Detached: []store.BlockRef{mustBlockRef(t, forwardBlock), mustBlockRef(t, replacementBlock)},
+		Checkpoint: store.NewCoreCheckpoint(ancestor), Reason: "detach before recording non-match",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var racedStatus string
+	if err := db.QueryRow(ctx, testpgx.Statement("DerivedVerifyRecordAttempt"),
+		"00000000-0000-0000-0000-000000000099", "1", "3",
+		replacementBlock.Block.Hash().Bytes(), replacementBlock.Block.Transactions()[0].Hash().Bytes(),
+		"0.0", factoryAddress, wrongEpochChildAddress, "CREATE", compilationID, "no_match", traceJob, 1,
+	).Scan(&racedStatus); err != nil || racedStatus != "stale" {
+		t.Fatalf("record detached attempt status=%q error=%v", racedStatus, err)
+	}
+	assertRowCount(t, ctx, db, `
+		SELECT count(*) FROM derived_verification_attempts
+		WHERE id = '00000000-0000-0000-0000-000000000099'::uuid
+		  AND status = 'no_match'`, 1)
+}
+
+func factoryCreationTrace(t *testing.T, tx *types.Transaction, creator, input, runtime []byte, children ...[]byte) json.RawMessage {
+	t.Helper()
+	var root map[string]any
+	if err := json.Unmarshal(traceStageCallTracerResponse(t, tx), &root); err != nil {
+		t.Fatal(err)
+	}
+	creates := make([]map[string]any, 0, len(children))
+	for _, child := range children {
+		creates = append(creates, map[string]any{
+			"type": "CREATE", "from": hexutil.Encode(creator), "to": hexutil.Encode(child),
+			"input": hexutil.Encode(input), "output": hexutil.Encode(runtime),
+			"gas": "0x1000", "gasUsed": "0x100", "value": "0x0",
+		})
+	}
+	root["calls"] = []map[string]any{{
+		"type": "CALL", "from": tx.To().Hex(), "to": hexutil.Encode(creator),
+		"gas": "0x5000", "gasUsed": "0x3000", "value": "0x0",
+		"input": "0x", "output": "0x", "calls": creates,
+	}}
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 type derivedObservationRecorder struct {

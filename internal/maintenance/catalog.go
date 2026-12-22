@@ -16,14 +16,13 @@ import (
 )
 
 type CatalogCleanupResult struct {
-	Ran           bool
-	MinGeneration int64
-	Deleted       int64
-	ENSDeleted    int64
+	Ran        bool
+	Deleted    int64
+	ENSDeleted int64
 }
 
 type CatalogCleaner interface {
-	Sweep(context.Context, uint64, int64, int, time.Time) (CatalogCleanupResult, error)
+	Sweep(context.Context, uint64, int, time.Time) (CatalogCleanupResult, error)
 }
 
 type PostgresCatalogCleaner struct {
@@ -40,26 +39,21 @@ func NewPostgresCatalogCleaner(db dbaccess.Database) (*PostgresCatalogCleaner, e
 func (cleaner *PostgresCatalogCleaner) Sweep(
 	ctx context.Context,
 	chainID uint64,
-	retentionGenerations int64,
 	deleteBatch int,
 	now time.Time,
 ) (CatalogCleanupResult, error) {
-	if chainID == 0 || retentionGenerations < 1000 || retentionGenerations > 10_000_000 ||
+	if chainID == 0 ||
 		deleteBatch <= 0 || deleteBatch > math.MaxInt32 || now.IsZero() {
 		return CatalogCleanupResult{}, errors.New("catalog maintenance sweep options are invalid")
 	}
 	result := CatalogCleanupResult{}
 	err := dbaccess.WithTransaction(ctx, cleaner.db, func(queries *dbgen.Queries) error {
-		locked, err := queries.TrySearchCatalogMaintenanceLock(ctx, fmt.Sprintf("%d", chainID))
+		locked, err := queries.TryCatalogMaintenanceLock(ctx, fmt.Sprintf("%d", chainID))
 		if err != nil {
 			return err
 		}
 		if !locked {
 			return nil
-		}
-		minimum, err := queries.PruneSearchCatalog(ctx, dbaccess.NumericFromUint64(chainID), retentionGenerations)
-		if err != nil {
-			return err
 		}
 		deleted, err := queries.DeleteExpiredAdapterObservations(
 			ctx,
@@ -80,7 +74,7 @@ func (cleaner *PostgresCatalogCleaner) Sweep(
 			return err
 		}
 		result = CatalogCleanupResult{
-			Ran: true, MinGeneration: minimum, Deleted: deleted,
+			Ran: true, Deleted: deleted,
 			ENSDeleted: effectiveDeleted + observationsDeleted,
 		}
 		return nil
@@ -92,27 +86,23 @@ func (cleaner *PostgresCatalogCleaner) Sweep(
 }
 
 type CatalogHousekeeperOptions struct {
-	ServiceName          string
-	ChainID              uint64
-	Interval             time.Duration
-	RetryInterval        time.Duration
-	RetentionGenerations int64
-	AdapterDeleteBatch   int
-	Now                  func() time.Time
+	ServiceName        string
+	ChainID            uint64
+	Interval           time.Duration
+	RetryInterval      time.Duration
+	AdapterDeleteBatch int
+	Now                func() time.Time
 }
 
 func (options *CatalogHousekeeperOptions) defaults() {
 	if options.ServiceName == "" {
-		options.ServiceName = "search-catalog-maintenance"
+		options.ServiceName = "catalog-maintenance"
 	}
 	if options.Interval <= 0 {
 		options.Interval = 15 * time.Minute
 	}
 	if options.RetryInterval <= 0 {
 		options.RetryInterval = min(options.Interval, 30*time.Second)
-	}
-	if options.RetentionGenerations == 0 {
-		options.RetentionGenerations = 100_000
 	}
 	if options.AdapterDeleteBatch == 0 {
 		options.AdapterDeleteBatch = 1_000
@@ -140,7 +130,6 @@ func NewCatalogHousekeeper(
 	options.ServiceName = strings.TrimSpace(options.ServiceName)
 	if options.ServiceName == "" || len(options.ServiceName) > 128 || options.ChainID == 0 ||
 		options.RetryInterval > options.Interval ||
-		options.RetentionGenerations < 1000 || options.RetentionGenerations > 10_000_000 ||
 		options.AdapterDeleteBatch <= 0 || options.AdapterDeleteBatch > 10_000 {
 		return nil, errors.New("catalog housekeeper options are invalid")
 	}
@@ -166,7 +155,6 @@ func (housekeeper *CatalogHousekeeper) Run(ctx context.Context) error {
 		result, err := housekeeper.cleaner.Sweep(
 			ctx,
 			housekeeper.options.ChainID,
-			housekeeper.options.RetentionGenerations,
 			housekeeper.options.AdapterDeleteBatch,
 			housekeeper.options.Now().UTC(),
 		)
@@ -174,7 +162,6 @@ func (housekeeper *CatalogHousekeeper) Run(ctx context.Context) error {
 			if result.Ran {
 				housekeeper.logger.InfoContext(ctx, "catalog maintenance sweep completed",
 					"event", "catalog_maintenance_completed", "component", housekeeper.Name(),
-					"minimum_generation", result.MinGeneration,
 					"deleted_observations", result.Deleted,
 					"deleted_ens_records", result.ENSDeleted,
 				)

@@ -105,10 +105,6 @@ WITH removed_request_items AS (
     DELETE FROM transaction_effective_execution_identities WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
 ), delete_token_deltas AS (
     DELETE FROM token_balance_deltas WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
-), delete_holder_balances AS (
-    DELETE FROM erc20_holder_balances WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
-), delete_holder_snapshots AS (
-    DELETE FROM erc20_holder_snapshots WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
 ), delete_nft_metadata_updates AS (
     DELETE FROM nft_metadata_update_observations WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
 ), delete_token_events AS (
@@ -127,6 +123,9 @@ WITH removed_request_items AS (
     DELETE FROM erc4337_user_operation_events WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
 ), delete_user_operation_participants AS (
     DELETE FROM erc4337_user_operation_participants WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
+), delete_execution_inputs AS (
+ DELETE FROM block_inputs WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)::bytea
+    AND kind IN ('trace@4','state_diff@3','full_prestate@1')
 ), delete_bal_acquisitions AS (
  DELETE FROM bal_acquisitions WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)::bytea
 ), delete_native_balance_publications AS (

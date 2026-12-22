@@ -32,16 +32,52 @@ recipe lock without installing an API compiler runtime.
   The server derives code, code hash, block hash, and creation input from
   canonical PostgreSQL facts, verifies the stored runtime hash, then returns
   the durable verification-job UUID as the compatibility GUID. Source submit
-  uses POST and source status permits GET or POST. Proxy submission uses POST
-  and proxy status uses GET. Proxy jobs pin the exact canonical proxy mapping
-  and require source publications for both code identities; a verification worker
-  performs no compilation for them and atomically publishes an immutable
-  binding only after rechecking canonicality and both sources.
+  uses POST and source status permits GET or POST.
 
-- Native and compatibility verification both resolve the current canonical
-  code, block, runtime bytecode, and creation input from PostgreSQL; native
-  callers cannot submit those identities. An optional constructor-argument
-  suffix is stripped only after exact comparison with the canonical creation
+- Native proxy jobs pin the exact canonical mapping and
+  require verified implementation source. An exact clone relation can bind
+  without shell source. Other proxies require their own verified source too.
+  The worker rechecks the mapping and required publications before committing
+  a binding without compilation.
+
+- `POST /api/v1/contracts/{address}/proxy/verification` accepts an empty
+  JSON object or an `expected_implementation` address. The request is
+  limited to 1024 bytes and requires a `contract:verify` key. The writer resolves
+  the current binding before admission to the verification queue. A missing canonical mapping returns 503. A
+  mismatched implementation or missing source returns 409 before admission.
+  A queued job returns 202. A still-current binding returns 200 with its
+  original successful job.
+
+- `GET /api/v1/verifier/jobs/{id}` accepts the same key and reads native
+  job IDs and historical proxy GUIDs. A successful proxy outcome identifies the proxy and
+  implementation addresses and code hashes, the mechanism, pattern,
+  observation hash and publication block. Internal generation identifiers
+  stay in PostgreSQL. After a change, the historical job keeps its original
+  evidence. Read `GET /api/v1/contracts/{address}/proxy` to check the current
+  binding. Browser polling continues to receive only a status summary.
+
+- [Tool preflight](etherscan-v2-compatibility.md#source-verification-preflight)
+  checks the current deployment on the writer. Only that deployment's own
+  verification can cause a client to skip submission. Native display and
+  decoding can still reuse same-code artifacts with explicit attribution.
+
+- Native verification resolves the target directly on the PostgreSQL writer.
+  Tool adapters and automatic discovery use the same resolver. It selects
+  the last successful creation in transaction and numeric frame order, or
+  authenticated Genesis. A top-level receipt requires no Trace publication.
+  A nested CREATE or CREATE2 requires the current complete `trace@4`
+  generation. A pending replay cannot expose an earlier creation as current.
+  Native and browser address submissions may supply a
+  `creation_transaction_hash`. After choosing the deployment, the same
+  query checks the receipt or frame against the transaction inclusion at
+  that block number, hash and index. A hint for another deployment, a
+  Genesis account or an unpublished creation returns
+  `verification_target_unavailable` before admission. This lookup needs
+  only the local creation evidence and runtime observation. It does not
+  require a historical factory scan. The job pins the resolved position,
+  so providing the matching hint leaves its identity unchanged.
+  An optional constructor-argument suffix is stripped only after exact
+  comparison with the canonical creation
   input. Both boundaries reject empty runtime bytecode or a code hash that
   differs from its Keccak-256 digest. A durable submission
   digest covers the exact request payload and the server-derived public sandbox
@@ -51,7 +87,20 @@ recipe lock without installing an API compiler runtime.
   digest before execution, and expired leases
   stop at their persisted attempt budget. Successful worker output is
   publishable only when the completion transaction finds an exact canonical
-  code observation for the request's chain, address, code hash, and block hash.
+  code observation for the request's chain, address, runtime, code hash and
+  block hash. The durable request pins the separate code and creation
+  attachments and Core revisions, plus the transaction position and any
+  trace path, job and generation. Publication locks and checks that evidence
+  again. A repair or reattachment changes the admission digest even if the
+  bytecode is identical. A newer creation without a corresponding runtime
+  observation leaves the target unavailable.
+
+  At read time, `verification_deployment_at` checks these pins in the reader's
+  snapshot. A different intervening runtime or a later successful creation
+  ends the address binding, including CREATE2 with identical runtime bytes.
+  An earlier block can still resolve the original verification job. The new
+  deployment may reuse a same-code artifact with its original provenance.
+  Exact address status requires verification of the new deployment.
   A stale target becomes a stable terminal failure, while successful results are
   immutable provenance rows projected deterministically to the verified
   contract read model. The fresh-database baseline creates the final publication
@@ -83,7 +132,17 @@ recipe lock without installing an API compiler runtime.
   uniqueness, and result construction occur once without a database snapshot;
   the final short transaction rechecks the canonical block, trace, creator code
   epoch, child runtime, immutable compilation identity, and prepared digests.
-  Public creation provenance is exact-address and additive: submitted source
+  Factory scans and public provenance read `published_creation_traces`.
+  Each scan carries the Trace job and generation through matching. A late
+  result cannot claim a replacement frame at the same path. Derived jobs pin
+  that generation, transaction index, frame path and block attachment just
+  as direct address verification does.
+
+  Queuing a replay withdraws the dependent address binding. Replacing a
+  frame removes its match attempts in the same transaction. Immutable jobs,
+  results and compilation units remain available for code-hash reuse. The
+  new Trace publication schedules a scan that can establish a fresh binding.
+  Public creation provenance is exact-address and additive. Submitted source
   origin remains submitted, children are scoped to the source compilation/code
   epoch, and code-hash artifact reuse never claims target-address creation.
 
@@ -164,8 +223,7 @@ recipe lock without installing an API compiler runtime.
   uploaded files or credentials. Results show progress and outcome first, with
   technical details collapsed. Session changes cancel requests and discard
   private query data; result reads expose target identity and match evidence
-  rather than sources or compiler artifacts. Existing source publication
-  consent and the optional upstream Etherscan key remain separate.
+  rather than sources or compiler artifacts. External publication requires separate consent.
   The Web verification page uses service cards and defaults the Sourcify workspace
   to importing existing sources into Etherview. The API resolves a canonical
   local target, closes its snapshot and enqueues a `sourcify_import` job. The
@@ -189,12 +247,12 @@ recipe lock without installing an API compiler runtime.
   All actions use the generated same-origin client. Job views
   identify Sourcify results separately from local verification and show the
   external verification ID without implying local source or ABI publication.
-  Forms label Etherview authentication separately from the optional Etherscan
-  API key used only for imports. The latter is encrypted before durable enqueue
-  with keys derived from the API role's pepper, recovered only for the Sourcify
-  request, omitted from all job responses, and cleared from the form and
-  completed mutation variables. A keyed fingerprint preserves active-job
-  deduplication despite randomized encryption.
+  Etherscan imports accept a chain ID and address only. The server rejects
+  third-party keys and credential envelopes at admission and before an
+  outbound request. The request digest uses the same serialized input as
+  other verification jobs. The verification worker has no use for the
+  API-key pepper. It sends an empty JSON object to Sourcify, which owns
+  any upstream access needed to retrieve the source.
   Its HTTPS client checks public-network addresses by default. The independent
   `sourcify.unsafe_allow_private_networks` development override defaults off outside
   Preview. Preview enables it for Fake-IP/private destinations while retaining

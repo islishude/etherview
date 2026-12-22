@@ -242,8 +242,10 @@ func TestCLIOperatorLabelsAreCanonicalChainScopedAndSearchable(t *testing.T) {
 	transactionHash = chainOne.Block.Transactions()[0].Hash()
 	commitCanonical(t, ctx, repository, chainOne)
 	chainTwo := testBundle(0, testHash(83_000), testHash(0), testHash(83_100), "label-chain-two")
-	chainTwoRef := mustBlockRef(t, chainTwo)
-	if err := repository.CommitCanonical(ctx, "2", chainTwo, store.NewCoreCheckpoint(chainTwoRef)); err != nil {
+	if err := repository.ConfigureIndex(ctx, "2", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.CommitCanonicalSegment(ctx, "2", []chainbundle.Bundle{chainTwo}); err != nil {
 		t.Fatal(err)
 	}
 	var schema string
@@ -313,7 +315,7 @@ func TestCLIOperatorLabelsAreCanonicalChainScopedAndSearchable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range labels {
-		results, _, searchErr := readerOne.Search(ctx, item.label, "", 20)
+		results, searchErr := readerOne.Search(ctx, item.label, 20)
 		found := false
 		for _, result := range results {
 			if string(result.Kind) == item.kind && strings.EqualFold(result.Key, item.key) {
@@ -332,7 +334,7 @@ func TestCLIOperatorLabelsAreCanonicalChainScopedAndSearchable(t *testing.T) {
 		{blockHash.String(), "CLI block hash label"},
 		{transactionHash.String(), "CLI transaction label"},
 	} {
-		results, _, searchErr := readerOne.Search(ctx, exact.query, "", 20)
+		results, searchErr := readerOne.Search(ctx, exact.query, 20)
 		if searchErr != nil || len(results) != 1 || results[0].Label != exact.label {
 			t.Fatalf("exact search %q results=%+v error=%v", exact.query, results, searchErr)
 		}
@@ -341,11 +343,11 @@ func TestCLIOperatorLabelsAreCanonicalChainScopedAndSearchable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainTwoResults, _, err := readerTwo.Search(ctx, "Chain two address", "", 20)
+	chainTwoResults, err := readerTwo.Search(ctx, "Chain two address", 20)
 	if err != nil || len(chainTwoResults) != 1 || !strings.EqualFold(chainTwoResults[0].Key, labels[0].key) {
 		t.Fatalf("chain-two search results=%+v error=%v", chainTwoResults, err)
 	}
-	chainOneResults, _, err := readerOne.Search(ctx, "Chain two address", "", 20)
+	chainOneResults, err := readerOne.Search(ctx, "Chain two address", 20)
 	if err != nil || len(chainOneResults) != 0 {
 		t.Fatalf("chain-one leaked chain-two label results=%+v error=%v", chainOneResults, err)
 	}

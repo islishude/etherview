@@ -60,6 +60,9 @@ const resources = {
       geasSources: "Geas source files",
       runtimeEntrypoint: "Runtime entrypoint",
       creationEntrypoint: "Creation entrypoint (optional)",
+      creationHash: "Creation transaction hash (optional)",
+      invalidCreationHash:
+        "Enter 0x followed by 64 hexadecimal digits for the creation transaction.",
       contractName: "Contract name (optional)",
       invalidJSON: "Standard JSON input is not valid JSON.",
       duplicateJSONKey: "Standard JSON input contains a duplicate key and was not submitted.",
@@ -131,11 +134,6 @@ const resources = {
       method: "Sourcify submission method",
       sources: "Submit source files",
       etherscan: "Import from Etherscan",
-      etherscanAPIKey: "Etherscan API Key (optional)",
-      etherscanKeyNotice:
-        "Used only for this import and sent to the configured Sourcify service. Encrypted in the server's job storage; never included in job responses. Cleared from this form after submission finishes.",
-      invalidEtherscanKey:
-        "Use an Etherscan API Key of at most 256 printable ASCII characters without spaces, or leave it empty.",
       chainID: "Chain ID",
       publicationNotice:
         "Submitting sends the source files and metadata to the external Sourcify service for verification and public publication. Etherscan import asks Sourcify to retrieve and publish the contract sources from Etherscan.",
@@ -157,7 +155,7 @@ const resources = {
       filesHelp:
         "Include the compiler metadata JSON and all source files. Each upload replaces only its own selection; edit source paths to match those in metadata. Up to 1024 files and a 5 MiB JSON request.",
       etherscanHelp:
-        "Sourcify retrieves sources for this chain and address from Etherscan. This does not import a verified contract into Etherview.",
+        "Sourcify retrieves the source from Etherscan using the chain and address. If it needs your own key, publish directly on Sourcify, then import the result here.",
       submitSources: "Publish sources to Sourcify",
       submitEtherscan: "Import from Etherscan and publish to Sourcify",
       reading: "Reading files…",
@@ -217,6 +215,8 @@ const resources = {
       geasSources: "Geas 源码文件",
       runtimeEntrypoint: "运行时入口文件",
       creationEntrypoint: "创建入口文件（可选）",
+      creationHash: "创建交易哈希（可选）",
+      invalidCreationHash: "创建交易哈希应以 0x 开头，后接 64 位十六进制数字。",
       contractName: "合约名称（可选）",
       invalidJSON: "Standard JSON 输入不是有效 JSON。",
       duplicateJSONKey: "Standard JSON 输入包含重复键，未进行提交。",
@@ -284,11 +284,6 @@ const resources = {
       method: "Sourcify 提交方式",
       sources: "提交源码文件",
       etherscan: "从 Etherscan 导入",
-      etherscanAPIKey: "Etherscan API Key（可选）",
-      etherscanKeyNotice:
-        "仅用于本次导入，会发送给配置的 Sourcify 服务。服务端任务存储中只保存密文，任务查询不会返回此密钥；提交结束后会清空表单中的密钥。",
-      invalidEtherscanKey:
-        "Etherscan API Key 最多 256 个可打印 ASCII 字符，不能含空格；不提供时请留空。",
       chainID: "链 ID",
       publicationNotice:
         "提交会将源码和 metadata 发送至外部 Sourcify 服务进行验证并公开发布。从 Etherscan 导入会请求 Sourcify 获取并发布 Etherscan 上的合约源码。",
@@ -309,7 +304,7 @@ const resources = {
       filesHelp:
         "请包含编译器 metadata JSON 和全部源码。每个上传区仅替换各自的文件；请编辑源码路径，使其与 metadata 中的路径一致。最多 1024 个文件，完整 JSON 请求不超过 5 MiB。",
       etherscanHelp:
-        "Sourcify 会从 Etherscan 获取该链和地址的源码。此操作不会向 Etherview 导入已验证合约。",
+        "Sourcify 会按链和地址从 Etherscan 获取源码。如需使用自己的密钥，请直接在 Sourcify 发布后再导入。",
       submitSources: "向 Sourcify 发布源码",
       submitEtherscan: "从 Etherscan 导入并发布至 Sourcify",
       reading: "正在读取文件…",

@@ -1,6 +1,7 @@
 package contractartifact
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -76,42 +77,44 @@ func (resolver *Resolver) ResolveCurrent(
 	chainID string,
 	address []byte,
 ) (Result, bool, error) {
+	var result Result
+	var found bool
+	err := dbaccess.WithTransactionOptions(ctx, resolver.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(queries *dbgen.Queries) error {
+		var err error
+		result, found, err = ResolveCurrentInSnapshot(ctx, queries, chainID, address)
+		return err
+	})
+	if err != nil {
+		return Result{}, false, err
+	}
+	return result, found, nil
+}
+
+// ResolveCurrentInSnapshot lets callers read the deployment and related
+// publication facts from the same repeatable-read transaction.
+func ResolveCurrentInSnapshot(ctx context.Context, queries *dbgen.Queries, chainID string, address []byte) (Result, bool, error) {
 	if chainID == "" || len(address) != 20 {
 		return Result{}, false, errors.New("contract artifact identity is invalid")
 	}
-	tx, err := resolver.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return Result{}, false, fmt.Errorf("begin contract artifact snapshot: %w", err)
+	var chain pgtype.Numeric
+	if err := chain.Scan(chainID); err != nil {
+		return Result{}, false, err
 	}
-	defer dbaccess.Rollback(ctx, tx)
-
-	result := Result{Target: Target{ChainID: chainID, Address: append([]byte(nil), address...)}}
-	var contextNumber string
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).ContractArtifactCurrentTarget(ctx, queryValue0, address)
-		if err != nil {
-			return err
-		}
-		result.Target.CodeHash = queryRow.CodeHash
-		result.Target.BlockNumber = queryRow.ObservationBlockNumber
-		result.Target.BlockHash = queryRow.BlockHash
-		contextNumber = queryRow.TipNumber
-		return nil
-	}()
+	row, err := queries.ContractArtifactCurrentTarget(ctx, chain, address)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Result{}, false, nil
 	}
 	if err != nil {
 		return Result{}, false, fmt.Errorf("resolve current contract code identity: %w", err)
 	}
-	if len(result.Target.CodeHash) != 32 || len(result.Target.BlockHash) != 32 {
+	if len(row.CodeHash) != 32 || len(row.BlockHash) != 32 {
 		return Result{}, false, errors.New("stored current contract code identity is invalid")
 	}
-	return resolveArtifactSourceTx(ctx, tx, result, contextNumber)
+	target := Target{
+		ChainID: chainID, Address: bytes.Clone(address), CodeHash: row.CodeHash,
+		BlockNumber: row.ObservationBlockNumber, BlockHash: row.BlockHash,
+	}
+	return resolveArtifactSource(ctx, queries, Result{Target: target}, row.TipNumber)
 }
 
 // ResolveAtBlock resolves only the canonical code identity and exact-address
@@ -162,12 +165,19 @@ func (resolver *Resolver) ResolveAtBlock(
 		result.Target.BlockNumber != contextNumber || sourceContext != contextNumber {
 		return Result{}, false, errors.New("stored historical contract code identity is invalid")
 	}
-	return resolveArtifactSourceTx(ctx, tx, result, sourceContext)
+	result, found, err := resolveArtifactSource(ctx, dbgen.New(tx), result, sourceContext)
+	if err != nil {
+		return Result{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Result{}, false, fmt.Errorf("commit contract artifact snapshot: %w", err)
+	}
+	return result, found, nil
 }
 
-func resolveArtifactSourceTx(
+func resolveArtifactSource(
 	ctx context.Context,
-	tx pgx.Tx,
+	queries *dbgen.Queries,
 	result Result,
 	contextNumber string,
 ) (Result, bool, error) {
@@ -182,7 +192,7 @@ func resolveArtifactSourceTx(
 		if err := queryValue1.Scan(contextNumber); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(tx).ContractArtifactArtifactSource(ctx, dbgen.ContractArtifactArtifactSourceParams{ChainID: queryValue0, Address: result.Target.Address, CodeHash: result.Target.CodeHash, MaxValidFromBlock: queryValue1})
+		queryRow, err := queries.ContractArtifactArtifactSource(ctx, dbgen.ContractArtifactArtifactSourceParams{ChainID: queryValue0, Address: result.Target.Address, CodeHash: result.Target.CodeHash, MaxValidFromBlock: queryValue1})
 		if err != nil {
 			return err
 		}
@@ -220,15 +230,12 @@ func resolveArtifactSourceTx(
 		return nil
 	}()
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err := tx.Commit(ctx); err != nil {
-			return Result{}, false, fmt.Errorf("commit contract artifact snapshot: %w", err)
-		}
 		return result, false, nil
 	}
 	if err != nil {
 		return Result{}, false, fmt.Errorf("resolve verified contract artifact: %w", err)
 	}
-	if len(result.Source.Address) != 20 || len(result.Source.CodeHash) != 32 ||
+	if len(result.Source.Address) != 20 || !bytes.Equal(result.Source.CodeHash, result.Target.CodeHash) ||
 		len(result.Source.RequestDigest) != 32 || !result.Source.CreatedAt.Valid {
 		return Result{}, false, errors.New("stored verified contract artifact identity is invalid")
 	}
@@ -236,9 +243,6 @@ func resolveArtifactSourceTx(
 		result.Resolution = ResolutionExactAddress
 	} else {
 		result.Resolution = ResolutionCodeHash
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Result{}, false, fmt.Errorf("commit contract artifact snapshot: %w", err)
 	}
 	return result, true, nil
 }

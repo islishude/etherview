@@ -149,7 +149,7 @@ func (r *Reader) fetchAccount(ctx context.Context, ref CanonicalRef, op string, 
 		var result hexutil.Bytes
 		err = endpoint.CallContext(ctx, &result, "eth_call", map[string]any{"to": address, "data": hexutil.Bytes(data)}, selector)
 		if err == nil && len(result) != 32 {
-			return input, errors.New("decode fixed-block ERC-20 uint256 result")
+			return accountInput{}, stateUnavailable(nil)
 		}
 		input.TokenValue = new(big.Int).SetBytes(result).String()
 	default:

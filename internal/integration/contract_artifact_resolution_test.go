@@ -40,8 +40,8 @@ func TestVerifiedArtifactResolvesSameCodeWithoutChangingSourceIdentity(t *testin
 	} {
 		execFixture(t, ctx, db, `
 			INSERT INTO contract_code_observations (
-				chain_id, address, block_number, block_hash, code_hash, code, canonical
-			) VALUES (1, $1, $2, $3, $4, $5, TRUE)`,
+				chain_id, address, block_number, block_hash, code_hash, code
+			) VALUES (1, $1, $2, $3, $4, $5)`,
 			fixture.address, fixture.number, fixture.blockHash, codeHash, runtime,
 		)
 	}

@@ -42,7 +42,6 @@ export function SourcifyVerificationForm({
   const identity = usePrivateIdentity();
   const [mode, setMode] = useState<"sources" | "etherscan">("sources");
   const [address, setAddress] = useState(initialAddress);
-  const [etherscanAPIKey, setEtherscanAPIKey] = useState("");
   const [consent, setConsent] = useState(false);
   const [formError, setFormError] = useState<string>();
   const submission = useSubmitSourcifyVerification(onSubmitted);
@@ -87,7 +86,6 @@ export function SourcifyVerificationForm({
   }, [initialAddress]);
 
   useEffect(() => {
-    setEtherscanAPIKey("");
     setConsent(false);
   }, [identity]);
 
@@ -100,10 +98,6 @@ export function SourcifyVerificationForm({
       return;
     }
     const target = { chain_id: chainID, address };
-    if (mode === "etherscan" && etherscanAPIKey && !/^[!-~]{1,256}$/.test(etherscanAPIKey)) {
-      setFormError(t("sourcify.invalidEtherscanKey"));
-      return;
-    }
     let sourceFiles: Record<string, string> = {};
     if (mode === "sources") {
       if (uploadError || !sources.files.length || !metadata.files.length) {
@@ -123,12 +117,8 @@ export function SourcifyVerificationForm({
     submission.mutate(
       mode === "sources"
         ? { kind: "sources", body: { ...target, files: sourceFiles } }
-        : {
-            kind: "etherscan",
-            body: { ...target, ...(etherscanAPIKey ? { etherscan_api_key: etherscanAPIKey } : {}) },
-          },
+        : { kind: "etherscan", body: target },
     );
-    setEtherscanAPIKey("");
   };
 
   return (
@@ -149,7 +139,6 @@ export function SourcifyVerificationForm({
                 value={mode}
                 onChange={(event) => {
                   setMode(event.target.value as typeof mode);
-                  setEtherscanAPIKey("");
                   setConsent(false);
                   setFormError(undefined);
                 }}
@@ -211,26 +200,7 @@ export function SourcifyVerificationForm({
                 <small className="wide">{t("sourcify.filesHelp")}</small>
               </>
             ) : (
-              <>
-                <p className="quiet wide">{t("sourcify.etherscanHelp")}</p>
-                <Label className="field-control wide" htmlFor="sourcify-etherscan-api-key">
-                  <span>{t("sourcify.etherscanAPIKey")}</span>
-                  <Input
-                    id="sourcify-etherscan-api-key"
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={busy}
-                    maxLength={256}
-                    value={etherscanAPIKey}
-                    onChange={(event) => {
-                      setEtherscanAPIKey(event.target.value);
-                      setConsent(false);
-                    }}
-                  />
-                  <small>{t("sourcify.etherscanKeyNotice")}</small>
-                </Label>
-              </>
+              <p className="quiet wide">{t("sourcify.etherscanHelp")}</p>
             )}
 
             <Label className="checkbox-control wide">

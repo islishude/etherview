@@ -3,9 +3,13 @@
 package runtimee2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 
 	"github.com/ethereum/go-ethereum/accounts"
@@ -87,4 +91,71 @@ func (h *harness) statusAdminCookie(ctx context.Context) *http.Cookie {
 	}
 	h.statusCookie = cookie
 	return cookie
+}
+
+func (h *harness) assertSessionRevocation(ctx context.Context, first runtimeWatchSession) {
+	h.t.Helper()
+	second := h.loginWallet(ctx, h.fixture.sponsorKey)
+	admin := runtimeWatchSession{cookie: h.statusAdminCookie(ctx)}
+	session := func(s runtimeWatchSession) gen.AuthSession {
+		data, _ := h.watchRequest(ctx, s, "GET", "/auth/session", nil)
+		var result gen.AuthSessionResponse
+		if err := json.Unmarshal(data, &result); err != nil {
+			h.t.Fatal(err)
+		}
+		return result.Data
+	}
+	admin.csrf = *session(admin).CsrfToken
+	user := session(second).User
+	if user == nil || user.Role != "user" || first.cookie.Value == second.cookie.Value {
+		h.t.Fatal("missing two independent user sessions")
+	}
+	if os.Getenv("ETHERVIEW_BROWSER_SMOKE") == "1" {
+		cmd := exec.CommandContext(ctx, "node", "scripts/runtime-smoke.mjs", h.baseURL, h.fixture.selfHash)
+		cmd.Dir = filepath.Join(h.root, "web")
+		payload, err := json.Marshal([]*http.Cookie{first.cookie, admin.cookie})
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		cmd.Stdin = bytes.NewReader(payload)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			h.t.Fatalf("embedded browser smoke: %v %s", err, out)
+		}
+		h.t.Log("embedded client navigation, copy, appearance, wallet and role gates passed")
+	}
+	path := "/admin/users/" + user.Id.String()
+	for _, role := range []gen.UserRole{"admin", "user"} {
+		h.watchRequest(ctx, admin, "PATCH", path, gen.AdminUserUpdate{Role: &role})
+		for _, s := range []runtimeWatchSession{first, second} {
+			current := session(s)
+			if current.User == nil || current.User.Id != user.Id || current.User.Role != role {
+				h.t.Fatal("role did not propagate to live session")
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.baseURL+"/api/v1/status", nil)
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			req.AddCookie(s.cookie)
+			res, err := h.http.Do(req)
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			var status gen.StatusResponse
+			err = json.NewDecoder(res.Body).Decode(&status)
+			_ = res.Body.Close()
+			if err != nil || (role == "admin" && (res.StatusCode != 200 || status.Data.IndexedBlock != "4" || !status.Data.CoreReady)) || (role == "user" && (res.StatusCode != 403 || status.Data.IndexedBlock != "")) {
+				h.t.Fatalf("status disclosure for %s: %d %v", role, res.StatusCode, err)
+			}
+		}
+	}
+	for _, want := range []string{"2", "0"} {
+		data, _ := h.watchRequest(ctx, admin, "POST", path+"/sessions/revoke", nil)
+		var revoked gen.SessionRevocationResponse
+		if err := json.Unmarshal(data, &revoked); err != nil || revoked.Data.RevokedSessions != want {
+			h.t.Fatalf("session revoke=%s want %s", revoked.Data.RevokedSessions, want)
+		}
+	}
+	if session(first).Authenticated || session(second).Authenticated || !session(admin).Authenticated {
+		h.t.Fatal("session revocation crossed account boundary")
+	}
 }

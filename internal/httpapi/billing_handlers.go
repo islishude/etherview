@@ -21,7 +21,6 @@ import (
 	"github.com/islishude/etherview/internal/apiops"
 	"github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/billing"
-	"github.com/islishude/etherview/internal/etherscanops"
 )
 
 const (
@@ -74,7 +73,7 @@ func (h *Handler) billingConfig(w http.ResponseWriter, r *http.Request) {
 		Scheme:            gen.BillingConfigSchemeExact,
 		X402Version:       gen.BillingConfigX402VersionN2,
 		CreditDecimals:    gen.N6, PaymentChains: []gen.BillingPaymentChain{},
-		Operations: make([]gen.BillingOperationPrice, 0, len(etherscanops.EligibleIDs())),
+		Operations: []gen.BillingOperationPrice{},
 	}
 	if !data.ApiBillingEnabled {
 		writeJSON(w, http.StatusOK, gen.BillingConfigResponse{Data: data, Meta: h.meta(r)})
@@ -97,17 +96,16 @@ func (h *Handler) billingConfig(w http.ResponseWriter, r *http.Request) {
 		data.PaymentChains = append(data.PaymentChains, public)
 	}
 
-	prices, err := etherscanops.Prices(h.cfg.Billing.BasePriceAtomic)
+	prices, err := apiops.UsagePrices(h.cfg.Billing.BasePriceAtomic)
 	if err != nil {
 		h.handleBillingFailure(w, r, "map public billing configuration", err)
 		return
 	}
 	base := gen.Quantity(h.cfg.Billing.BasePriceAtomic)
 	data.BasePriceAtomic = &base
-	for _, operation := range etherscanops.EligibleIDs() {
-		spec, _ := etherscanops.Lookup(operation)
+	for _, spec := range apiops.UsageOperations() {
 		data.Operations = append(data.Operations, gen.BillingOperationPrice{
-			Operation: operation, AmountAtomic: gen.Quantity(prices[operation]), ComplexityWeight: int(spec.ComplexityWeight),
+			Operation: spec.ID, AmountAtomic: gen.Quantity(prices[spec.ID]), ComplexityWeight: int(spec.ComplexityWeight),
 		})
 	}
 	writeJSON(w, http.StatusOK, gen.BillingConfigResponse{Data: data, Meta: h.meta(r)})
@@ -284,7 +282,7 @@ func (h *Handler) writeBillingPaymentPage(
 			h.handleBillingFailure(w, r, "encode billing payment cursor", err)
 			return
 		}
-		meta.NextCursor = &cursor
+		meta.NextCursor = h.nextCursor(cursor)
 	}
 	writeJSON(w, http.StatusOK, gen.BillingPaymentListResponse{Data: models, Meta: meta})
 }
@@ -550,8 +548,11 @@ func (h *Handler) decodeBillingPageCursor(
 	userID string,
 	filter normalizedBillingFilter,
 ) (*billing.PageAfter, bool) {
-	raw, present := singleBillingQueryValue(values, "cursor")
-	if !present {
+	raw, ok := h.pageToken(w, r, values, "cursor")
+	if !ok {
+		return nil, false
+	}
+	if raw == "" {
 		return nil, true
 	}
 	var cursor billingPageCursor

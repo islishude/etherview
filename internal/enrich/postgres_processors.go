@@ -130,18 +130,10 @@ func (processor *PostgresTokenProcessor) processTokenTx(ctx context.Context, tx 
 			parsedEvents++
 		}
 	}
-	holderRequeued := false
-	if job.Generation > 1 {
-		holderRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, HolderStage)
-		if err != nil {
-			return StageResult{}, err
-		}
-	}
 	return StageResult{
 		State: ResultComplete,
 		Details: map[string]string{
 			"events": strconv.Itoa(parsedEvents), "malformed_logs": strconv.Itoa(malformedLogs),
-			"holder_requeued": strconv.FormatBool(holderRequeued),
 		},
 	}, nil
 }
@@ -329,19 +321,11 @@ func (processor *PostgresTokenProcessor) persistDetectedTokenBlockTx(
 			parsedEvents++
 		}
 	}
-	holderRequeued := false
-	if job.Generation > 1 {
-		holderRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, HolderStage)
-		if err != nil {
-			return StageResult{}, err
-		}
-	}
 	return StageResult{
 		State: ResultComplete,
 		Details: map[string]string{
 			"contracts": strconv.Itoa(len(detections)), "events": strconv.Itoa(parsedEvents),
-			"malformed_logs":  strconv.Itoa(malformedLogs),
-			"holder_requeued": strconv.FormatBool(holderRequeued),
+			"malformed_logs": strconv.Itoa(malformedLogs),
 		},
 	}, nil
 }
@@ -911,27 +895,21 @@ func jsonValuePresent(raw json.RawMessage) bool {
 }
 
 func lockCanonicalBlock(ctx context.Context, tx pgx.Tx, job Job) (bool, error) {
-	var locked int
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(tx).EnrichLegacyLockCanonicalBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
-		if err != nil {
-			return err
-		}
-		locked = int(queryRow)
-		return nil
-	}()
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return false, err
+	}
+	_, err := dbgen.New(tx).EnrichLegacyLockCanonicalBlock(ctx, dbgen.EnrichLegacyLockCanonicalBlockParams{
+		ChainID: chain, Number: dbaccess.NumericFromUint64(job.BlockNumber), BlockHash: job.BlockHash[:],
+		ExpectedAttachment: job.attachment, ExpectedRevision: job.revision,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("lock canonical block: %w", err)
 	}
-	return locked == 1, nil
+	return true, nil
 }
 
 func commitStageResult(ctx context.Context, tx pgx.Tx, job Job, result StageResult) (StageResult, error) {

@@ -13,75 +13,58 @@ import (
 
 const adjustBillingAccount = `-- name: AdjustBillingAccount :one
 WITH locked AS (
-    SELECT user_id, chain_id, total_credit_atomic, total_debit_atomic, reserved_atomic, created_at, updated_at
-    FROM billing_accounts
-    WHERE user_id = $1::uuid
-      AND chain_id = $2::numeric
-      AND (
-          $3 = 'credit'
-          OR total_credit_atomic - total_debit_atomic - reserved_atomic
-              >= $4::numeric
-      )
-    FOR UPDATE
-), updated AS (
-    UPDATE billing_accounts AS account
-    SET total_credit_atomic = account.total_credit_atomic +
-            CASE WHEN $3 = 'credit'
-                THEN $4::numeric ELSE 0 END,
-        total_debit_atomic = account.total_debit_atomic +
-            CASE WHEN $3 = 'debit'
-                THEN $4::numeric ELSE 0 END,
-        updated_at = $5
-    FROM locked
-    WHERE account.user_id = locked.user_id
-      AND account.chain_id = locked.chain_id
-    RETURNING account.user_id, account.chain_id, account.total_credit_atomic, account.total_debit_atomic, account.reserved_atomic, account.created_at, account.updated_at
+    SELECT a.user_id,a.chain_id
+    FROM billing_accounts a
+    JOIN users actor ON actor.chain_id=a.chain_id AND actor.id=$1::uuid
+      AND actor.status='active' AND actor.role='admin'
+    WHERE a.user_id=$2::uuid AND a.chain_id=$3::numeric
+      AND ($4::text='credit' OR
+           a.total_credit_atomic-a.total_debit_atomic-a.reserved_atomic>=$5::numeric)
+    FOR UPDATE OF a FOR SHARE OF actor
 ), entry AS (
-    INSERT INTO billing_account_entries (
-        id, user_id, chain_id, direction, kind,
-        amount_atomic, source_id, reason, occurred_at
-    )
-    SELECT $6::uuid, user_id, chain_id,
-           $3, 'adjustment', $4::numeric,
-           $7::uuid, $8, $5
-    FROM updated
+    INSERT INTO billing_account_entries(id,user_id,chain_id,direction,kind,amount_atomic,source_id,reason,occurred_at,actor_id,request_id)
+    SELECT $6::uuid,user_id,chain_id,$4,'adjustment',
+           $5,$7::uuid,$8,$9,
+           $1,$10::text
+    FROM locked
+    ON CONFLICT(chain_id,actor_id,request_id) DO NOTHING
+    RETURNING id, user_id, chain_id, direction, kind, amount_atomic, source_id, actor_id, request_id, reason, occurred_at
 )
-SELECT user_id, chain_id, total_credit_atomic, total_debit_atomic, reserved_atomic, created_at, updated_at FROM updated
+UPDATE billing_accounts a
+SET total_credit_atomic=a.total_credit_atomic+CASE WHEN e.direction='credit' THEN e.amount_atomic ELSE 0 END,
+    total_debit_atomic=a.total_debit_atomic+CASE WHEN e.direction='debit' THEN e.amount_atomic ELSE 0 END,
+    updated_at=e.occurred_at
+FROM entry e WHERE a.user_id=e.user_id AND a.chain_id=e.chain_id
+RETURNING a.user_id, a.chain_id, a.total_credit_atomic, a.total_debit_atomic, a.reserved_atomic, a.created_at, a.updated_at
 `
 
 type AdjustBillingAccountParams struct {
+	ActorID      pgtype.UUID        `db:"actor_id" json:"actor_id"`
 	UserID       pgtype.UUID        `db:"user_id" json:"user_id"`
 	ChainID      pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Direction    interface{}        `db:"direction" json:"direction"`
+	Direction    string             `db:"direction" json:"direction"`
 	AmountAtomic pgtype.Numeric     `db:"amount_atomic" json:"amount_atomic"`
-	OccurredAt   pgtype.Timestamptz `db:"occurred_at" json:"occurred_at"`
 	EntryID      pgtype.UUID        `db:"entry_id" json:"entry_id"`
 	SourceID     pgtype.UUID        `db:"source_id" json:"source_id"`
 	Reason       *string            `db:"reason" json:"reason"`
+	OccurredAt   pgtype.Timestamptz `db:"occurred_at" json:"occurred_at"`
+	RequestID    string             `db:"request_id" json:"request_id"`
 }
 
-type AdjustBillingAccountRow struct {
-	UserID            pgtype.UUID        `db:"user_id" json:"user_id"`
-	ChainID           pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TotalCreditAtomic pgtype.Numeric     `db:"total_credit_atomic" json:"total_credit_atomic"`
-	TotalDebitAtomic  pgtype.Numeric     `db:"total_debit_atomic" json:"total_debit_atomic"`
-	ReservedAtomic    pgtype.Numeric     `db:"reserved_atomic" json:"reserved_atomic"`
-	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-}
-
-func (q *Queries) AdjustBillingAccount(ctx context.Context, arg AdjustBillingAccountParams) (AdjustBillingAccountRow, error) {
+func (q *Queries) AdjustBillingAccount(ctx context.Context, arg AdjustBillingAccountParams) (BillingAccount, error) {
 	row := q.db.QueryRow(ctx, adjustBillingAccount,
+		arg.ActorID,
 		arg.UserID,
 		arg.ChainID,
 		arg.Direction,
 		arg.AmountAtomic,
-		arg.OccurredAt,
 		arg.EntryID,
 		arg.SourceID,
 		arg.Reason,
+		arg.OccurredAt,
+		arg.RequestID,
 	)
-	var i AdjustBillingAccountRow
+	var i BillingAccount
 	err := row.Scan(
 		&i.UserID,
 		&i.ChainID,
@@ -192,7 +175,7 @@ func (q *Queries) ClaimBillingTopupIntent(ctx context.Context, arg ClaimBillingT
 
 const commitBillingUsage = `-- name: CommitBillingUsage :one
 WITH candidate AS (
-    SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
+    SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
     FROM billing_usage_charges
     WHERE id = $1::uuid
       AND reservation_owner = $2::uuid
@@ -207,7 +190,7 @@ WITH candidate AS (
     FROM candidate
     WHERE account.user_id = candidate.user_id
       AND account.chain_id = candidate.chain_id
-    RETURNING candidate.id, candidate.reservation_owner, candidate.user_id, candidate.api_key_prefix, candidate.chain_id, candidate.method, candidate.operation, candidate.resource_digest, candidate.amount_atomic, candidate.state, candidate.failure_code, candidate.response_digest, candidate.response_bytes, candidate.reservation_expires_at, candidate.committed_at, candidate.released_at, candidate.expired_at, candidate.created_at, candidate.updated_at
+    RETURNING candidate.request_id, candidate.price_weight, candidate.id, candidate.reservation_owner, candidate.user_id, candidate.api_key_prefix, candidate.chain_id, candidate.method, candidate.operation, candidate.resource_digest, candidate.amount_atomic, candidate.state, candidate.failure_code, candidate.response_digest, candidate.response_bytes, candidate.reservation_expires_at, candidate.committed_at, candidate.released_at, candidate.expired_at, candidate.created_at, candidate.updated_at
 ), entry AS (
     INSERT INTO billing_account_entries (
         id, user_id, chain_id, direction, kind,
@@ -225,9 +208,9 @@ WITH candidate AS (
         updated_at = $3
     FROM account_update
     WHERE charge.id = account_update.id
-    RETURNING charge.id, charge.reservation_owner, charge.user_id, charge.api_key_prefix, charge.chain_id, charge.method, charge.operation, charge.resource_digest, charge.amount_atomic, charge.state, charge.failure_code, charge.response_digest, charge.response_bytes, charge.reservation_expires_at, charge.committed_at, charge.released_at, charge.expired_at, charge.created_at, charge.updated_at
+    RETURNING charge.request_id, charge.price_weight, charge.id, charge.reservation_owner, charge.user_id, charge.api_key_prefix, charge.chain_id, charge.method, charge.operation, charge.resource_digest, charge.amount_atomic, charge.state, charge.failure_code, charge.response_digest, charge.response_bytes, charge.reservation_expires_at, charge.committed_at, charge.released_at, charge.expired_at, charge.created_at, charge.updated_at
 )
-SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at FROM updated
+SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at FROM updated
 `
 
 type CommitBillingUsageParams struct {
@@ -240,6 +223,8 @@ type CommitBillingUsageParams struct {
 }
 
 type CommitBillingUsageRow struct {
+	RequestID            string             `db:"request_id" json:"request_id"`
+	PriceWeight          int64              `db:"price_weight" json:"price_weight"`
 	ID                   pgtype.UUID        `db:"id" json:"id"`
 	ReservationOwner     pgtype.UUID        `db:"reservation_owner" json:"reservation_owner"`
 	UserID               pgtype.UUID        `db:"user_id" json:"user_id"`
@@ -272,6 +257,8 @@ func (q *Queries) CommitBillingUsage(ctx context.Context, arg CommitBillingUsage
 	)
 	var i CommitBillingUsageRow
 	err := row.Scan(
+		&i.RequestID,
+		&i.PriceWeight,
 		&i.ID,
 		&i.ReservationOwner,
 		&i.UserID,
@@ -384,108 +371,6 @@ func (q *Queries) CreateBillingTopupIntent(ctx context.Context, arg CreateBillin
 	return i, err
 }
 
-const creditBillingTopup = `-- name: CreditBillingTopup :one
-WITH candidate AS (
-    SELECT payment.id, payment.topup_intent_id, payment.user_id,
-           payment.chain_id,
-           intent.credit_amount_atomic AS amount_atomic
-    FROM billing_payments AS payment
-    JOIN billing_topup_intents AS intent ON intent.id = payment.topup_intent_id
-    WHERE payment.id = $1::uuid
-      AND COALESCE(payment.verification_owner, payment.reservation_owner) = $2::uuid
-      AND payment.purpose = 'account_topup'
-      AND payment.state = 'settling'
-      AND payment.failure_code IS NULL
-      AND payment.user_id IS NOT NULL
-      AND intent.state = 'settling'
-      AND intent.active_payment_id = payment.id
-      AND (intent.submission_transaction_hash IS NULL OR intent.submission_transaction_hash = $3)
-      AND intent.user_id = payment.user_id
-    FOR UPDATE OF payment, intent
-), payment_update AS (
-    UPDATE billing_payments AS payment
-    SET state = 'settled', transaction_hash = $3,
-        settled_at = $4, updated_at = $4
-    FROM candidate
-    WHERE payment.id = candidate.id
-    RETURNING candidate.id, candidate.topup_intent_id, candidate.user_id, candidate.chain_id, candidate.amount_atomic
-), intent_update AS (
-    UPDATE billing_topup_intents AS intent
-    SET state = 'credited', failure_code = NULL,
-        transaction_hash = $3,
-        credited_at = $4, updated_at = $4
-    FROM payment_update
-    WHERE intent.id = payment_update.topup_intent_id
-    RETURNING payment_update.id, payment_update.topup_intent_id, payment_update.user_id, payment_update.chain_id, payment_update.amount_atomic
-), account_update AS (
-    UPDATE billing_accounts AS account
-    SET total_credit_atomic = account.total_credit_atomic + intent_update.amount_atomic,
-        updated_at = $4
-    FROM intent_update
-    WHERE account.user_id = intent_update.user_id
-      AND account.chain_id = intent_update.chain_id
-    RETURNING account.user_id, account.chain_id, account.total_credit_atomic, account.total_debit_atomic, account.reserved_atomic, account.created_at, account.updated_at, intent_update.id AS payment_id,
-              intent_update.amount_atomic AS topup_amount_atomic
-), entry AS (
-    INSERT INTO billing_account_entries (
-        id, user_id, chain_id, direction, kind,
-        amount_atomic, source_id, occurred_at
-    )
-    SELECT $5::uuid, user_id, chain_id,
-           'credit', 'topup', topup_amount_atomic, payment_id, $4
-    FROM account_update
-), event AS (
-    INSERT INTO billing_payment_events (
-        payment_id, from_state, to_state, code, actor, transaction_hash, occurred_at
-    )
-    SELECT payment_id, 'settling', 'settled', 'payment_settled', 'runtime',
-           $3, $4
-    FROM account_update
-)
-SELECT user_id, chain_id, total_credit_atomic,
-       total_debit_atomic, reserved_atomic, created_at, updated_at
-FROM account_update
-`
-
-type CreditBillingTopupParams struct {
-	PaymentID        pgtype.UUID        `db:"payment_id" json:"payment_id"`
-	ReservationOwner pgtype.UUID        `db:"reservation_owner" json:"reservation_owner"`
-	TransactionHash  []byte             `db:"transaction_hash" json:"transaction_hash"`
-	TransitionedAt   pgtype.Timestamptz `db:"transitioned_at" json:"transitioned_at"`
-	EntryID          pgtype.UUID        `db:"entry_id" json:"entry_id"`
-}
-
-type CreditBillingTopupRow struct {
-	UserID            pgtype.UUID        `db:"user_id" json:"user_id"`
-	ChainID           pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TotalCreditAtomic pgtype.Numeric     `db:"total_credit_atomic" json:"total_credit_atomic"`
-	TotalDebitAtomic  pgtype.Numeric     `db:"total_debit_atomic" json:"total_debit_atomic"`
-	ReservedAtomic    pgtype.Numeric     `db:"reserved_atomic" json:"reserved_atomic"`
-	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-}
-
-func (q *Queries) CreditBillingTopup(ctx context.Context, arg CreditBillingTopupParams) (CreditBillingTopupRow, error) {
-	row := q.db.QueryRow(ctx, creditBillingTopup,
-		arg.PaymentID,
-		arg.ReservationOwner,
-		arg.TransactionHash,
-		arg.TransitionedAt,
-		arg.EntryID,
-	)
-	var i CreditBillingTopupRow
-	err := row.Scan(
-		&i.UserID,
-		&i.ChainID,
-		&i.TotalCreditAtomic,
-		&i.TotalDebitAtomic,
-		&i.ReservedAtomic,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const ensureBillingAccount = `-- name: EnsureBillingAccount :one
 WITH inserted AS (
     INSERT INTO billing_accounts (
@@ -588,7 +473,7 @@ func (q *Queries) ExpireBillingTopupPayments(ctx context.Context, chainID pgtype
 
 const expireBillingUsageReservations = `-- name: ExpireBillingUsageReservations :one
 WITH candidates AS (
-    SELECT charge.id, charge.reservation_owner, charge.user_id, charge.api_key_prefix, charge.chain_id, charge.method, charge.operation, charge.resource_digest, charge.amount_atomic, charge.state, charge.failure_code, charge.response_digest, charge.response_bytes, charge.reservation_expires_at, charge.committed_at, charge.released_at, charge.expired_at, charge.created_at, charge.updated_at
+    SELECT charge.request_id, charge.price_weight, charge.id, charge.reservation_owner, charge.user_id, charge.api_key_prefix, charge.chain_id, charge.method, charge.operation, charge.resource_digest, charge.amount_atomic, charge.state, charge.failure_code, charge.response_digest, charge.response_bytes, charge.reservation_expires_at, charge.committed_at, charge.released_at, charge.expired_at, charge.created_at, charge.updated_at
     FROM billing_usage_charges AS charge
     WHERE charge.chain_id = $1::numeric
       AND charge.state = 'reserved'
@@ -780,6 +665,80 @@ func (q *Queries) FailBillingTopupSettlement(ctx context.Context, arg FailBillin
 	return payment_id, err
 }
 
+const findBillingAdjustment = `-- name: FindBillingAdjustment :one
+SELECT e.id, e.user_id, e.chain_id, e.direction, e.kind, e.amount_atomic, e.source_id, e.actor_id, e.request_id, e.reason, e.occurred_at FROM billing_account_entries e JOIN users actor ON actor.id=e.actor_id
+WHERE e.chain_id=$1::numeric AND e.actor_id=$2::uuid
+  AND e.request_id=$3::text AND actor.role='admin' AND actor.status='active'
+`
+
+func (q *Queries) FindBillingAdjustment(ctx context.Context, chainID pgtype.Numeric, actorID pgtype.UUID, requestID string) (BillingAccountEntry, error) {
+	row := q.db.QueryRow(ctx, findBillingAdjustment, chainID, actorID, requestID)
+	var i BillingAccountEntry
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.ChainID,
+		&i.Direction,
+		&i.Kind,
+		&i.AmountAtomic,
+		&i.SourceID,
+		&i.ActorID,
+		&i.RequestID,
+		&i.Reason,
+		&i.OccurredAt,
+	)
+	return i, err
+}
+
+const findBillingUsageRequest = `-- name: FindBillingUsageRequest :one
+SELECT c.request_id, c.price_weight, c.id, c.reservation_owner, c.user_id, c.api_key_prefix, c.chain_id, c.method, c.operation, c.resource_digest, c.amount_atomic, c.state, c.failure_code, c.response_digest, c.response_bytes, c.reservation_expires_at, c.committed_at, c.released_at, c.expired_at, c.created_at, c.updated_at FROM billing_usage_charges c
+JOIN users u ON u.id=c.user_id AND u.chain_id=c.chain_id AND u.status='active'
+JOIN api_keys k ON k.owner_user_id=u.id AND k.revoked_at IS NULL AND k.scopes @> ARRAY['api:read']::text[]
+WHERE c.chain_id=$1::numeric AND c.user_id=$2::uuid
+  AND c.request_id=$3 AND k.prefix=$4
+`
+
+type FindBillingUsageRequestParams struct {
+	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	UserID       pgtype.UUID    `db:"user_id" json:"user_id"`
+	RequestID    string         `db:"request_id" json:"request_id"`
+	ApiKeyPrefix string         `db:"api_key_prefix" json:"api_key_prefix"`
+}
+
+func (q *Queries) FindBillingUsageRequest(ctx context.Context, arg FindBillingUsageRequestParams) (BillingUsageCharge, error) {
+	row := q.db.QueryRow(ctx, findBillingUsageRequest,
+		arg.ChainID,
+		arg.UserID,
+		arg.RequestID,
+		arg.ApiKeyPrefix,
+	)
+	var i BillingUsageCharge
+	err := row.Scan(
+		&i.RequestID,
+		&i.PriceWeight,
+		&i.ID,
+		&i.ReservationOwner,
+		&i.UserID,
+		&i.ApiKeyPrefix,
+		&i.ChainID,
+		&i.Method,
+		&i.Operation,
+		&i.ResourceDigest,
+		&i.AmountAtomic,
+		&i.State,
+		&i.FailureCode,
+		&i.ResponseDigest,
+		&i.ResponseBytes,
+		&i.ReservationExpiresAt,
+		&i.CommittedAt,
+		&i.ReleasedAt,
+		&i.ExpiredAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getBillingAccount = `-- name: GetBillingAccount :one
 SELECT user_id, chain_id, total_credit_atomic, total_debit_atomic, reserved_atomic, created_at, updated_at
 FROM billing_accounts
@@ -843,7 +802,7 @@ func (q *Queries) GetBillingTopupIntent(ctx context.Context, iD pgtype.UUID, cha
 }
 
 const getBillingUsageCharge = `-- name: GetBillingUsageCharge :one
-SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
+SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
 FROM billing_usage_charges
 WHERE id = $1::uuid
   AND chain_id = $2::numeric
@@ -853,6 +812,8 @@ func (q *Queries) GetBillingUsageCharge(ctx context.Context, iD pgtype.UUID, cha
 	row := q.db.QueryRow(ctx, getBillingUsageCharge, iD, chainID)
 	var i BillingUsageCharge
 	err := row.Scan(
+		&i.RequestID,
+		&i.PriceWeight,
 		&i.ID,
 		&i.ReservationOwner,
 		&i.UserID,
@@ -1046,7 +1007,7 @@ func (q *Queries) ListAdminBillingTopupIntents(ctx context.Context, arg ListAdmi
 }
 
 const listAdminBillingUsage = `-- name: ListAdminBillingUsage :many
-SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
+SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
 FROM billing_usage_charges
 WHERE chain_id = $1::numeric
   AND (
@@ -1082,6 +1043,8 @@ func (q *Queries) ListAdminBillingUsage(ctx context.Context, arg ListAdminBillin
 	for rows.Next() {
 		var i BillingUsageCharge
 		if err := rows.Scan(
+			&i.RequestID,
+			&i.PriceWeight,
 			&i.ID,
 			&i.ReservationOwner,
 			&i.UserID,
@@ -1189,7 +1152,7 @@ func (q *Queries) ListUserBillingTopupIntents(ctx context.Context, arg ListUserB
 }
 
 const listUserBillingUsage = `-- name: ListUserBillingUsage :many
-SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
+SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
 FROM billing_usage_charges
 WHERE chain_id = $1::numeric
   AND user_id = $2::uuid
@@ -1228,6 +1191,8 @@ func (q *Queries) ListUserBillingUsage(ctx context.Context, arg ListUserBillingU
 	for rows.Next() {
 		var i BillingUsageCharge
 		if err := rows.Scan(
+			&i.RequestID,
+			&i.PriceWeight,
 			&i.ID,
 			&i.ReservationOwner,
 			&i.UserID,
@@ -1612,7 +1577,7 @@ func (q *Queries) ReconcileBillingTopupSettled(ctx context.Context, arg Reconcil
 
 const releaseBillingUsage = `-- name: ReleaseBillingUsage :one
 WITH candidate AS (
-    SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
+    SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
     FROM billing_usage_charges
     WHERE id = $1::uuid
       AND reservation_owner = $2::uuid
@@ -1625,16 +1590,16 @@ WITH candidate AS (
     FROM candidate
     WHERE account.user_id = candidate.user_id
       AND account.chain_id = candidate.chain_id
-    RETURNING candidate.id, candidate.reservation_owner, candidate.user_id, candidate.api_key_prefix, candidate.chain_id, candidate.method, candidate.operation, candidate.resource_digest, candidate.amount_atomic, candidate.state, candidate.failure_code, candidate.response_digest, candidate.response_bytes, candidate.reservation_expires_at, candidate.committed_at, candidate.released_at, candidate.expired_at, candidate.created_at, candidate.updated_at
+    RETURNING candidate.request_id, candidate.price_weight, candidate.id, candidate.reservation_owner, candidate.user_id, candidate.api_key_prefix, candidate.chain_id, candidate.method, candidate.operation, candidate.resource_digest, candidate.amount_atomic, candidate.state, candidate.failure_code, candidate.response_digest, candidate.response_bytes, candidate.reservation_expires_at, candidate.committed_at, candidate.released_at, candidate.expired_at, candidate.created_at, candidate.updated_at
 ), updated AS (
     UPDATE billing_usage_charges AS charge
     SET state = 'released', failure_code = $4,
         released_at = $3, updated_at = $3
     FROM account_update
     WHERE charge.id = account_update.id
-    RETURNING charge.id, charge.reservation_owner, charge.user_id, charge.api_key_prefix, charge.chain_id, charge.method, charge.operation, charge.resource_digest, charge.amount_atomic, charge.state, charge.failure_code, charge.response_digest, charge.response_bytes, charge.reservation_expires_at, charge.committed_at, charge.released_at, charge.expired_at, charge.created_at, charge.updated_at
+    RETURNING charge.request_id, charge.price_weight, charge.id, charge.reservation_owner, charge.user_id, charge.api_key_prefix, charge.chain_id, charge.method, charge.operation, charge.resource_digest, charge.amount_atomic, charge.state, charge.failure_code, charge.response_digest, charge.response_bytes, charge.reservation_expires_at, charge.committed_at, charge.released_at, charge.expired_at, charge.created_at, charge.updated_at
 )
-SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at FROM updated
+SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at FROM updated
 `
 
 type ReleaseBillingUsageParams struct {
@@ -1645,6 +1610,8 @@ type ReleaseBillingUsageParams struct {
 }
 
 type ReleaseBillingUsageRow struct {
+	RequestID            string             `db:"request_id" json:"request_id"`
+	PriceWeight          int64              `db:"price_weight" json:"price_weight"`
 	ID                   pgtype.UUID        `db:"id" json:"id"`
 	ReservationOwner     pgtype.UUID        `db:"reservation_owner" json:"reservation_owner"`
 	UserID               pgtype.UUID        `db:"user_id" json:"user_id"`
@@ -1675,6 +1642,8 @@ func (q *Queries) ReleaseBillingUsage(ctx context.Context, arg ReleaseBillingUsa
 	)
 	var i ReleaseBillingUsageRow
 	err := row.Scan(
+		&i.RequestID,
+		&i.PriceWeight,
 		&i.ID,
 		&i.ReservationOwner,
 		&i.UserID,
@@ -1715,26 +1684,27 @@ WITH eligible AS (
     FOR UPDATE OF account
 ), inserted AS (
     INSERT INTO billing_usage_charges (
-        id, reservation_owner, user_id, api_key_prefix, chain_id,
+        request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id,
         method, operation, resource_digest, amount_atomic, state,
         reservation_expires_at, created_at, updated_at
     )
     SELECT
-        $5::uuid,
-        $6::uuid,
+        $5,$6::bigint,$7::uuid,
+        $8::uuid,
         eligible.user_id,
         $1,
         eligible.chain_id,
-        $7,
-        $8,
         $9,
-        $4::numeric,
-        'reserved',
         $10,
         $11,
-        $11
+        $4::numeric,
+        'reserved',
+        $12,
+        $13,
+        $13
     FROM eligible
-    RETURNING id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
+    ON CONFLICT(chain_id,user_id,request_id) DO NOTHING
+    RETURNING request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at
 ), updated AS (
     UPDATE billing_accounts AS account
     SET reserved_atomic = account.reserved_atomic + inserted.amount_atomic,
@@ -1745,7 +1715,7 @@ WITH eligible AS (
 
 
 )
-SELECT id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at FROM inserted
+SELECT request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id, method, operation, resource_digest, amount_atomic, state, failure_code, response_digest, response_bytes, reservation_expires_at, committed_at, released_at, expired_at, created_at, updated_at FROM inserted
 `
 
 type ReserveBillingUsageParams struct {
@@ -1753,6 +1723,8 @@ type ReserveBillingUsageParams struct {
 	UserID               pgtype.UUID        `db:"user_id" json:"user_id"`
 	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	AmountAtomic         pgtype.Numeric     `db:"amount_atomic" json:"amount_atomic"`
+	RequestID            string             `db:"request_id" json:"request_id"`
+	PriceWeight          int64              `db:"price_weight" json:"price_weight"`
 	ID                   pgtype.UUID        `db:"id" json:"id"`
 	ReservationOwner     pgtype.UUID        `db:"reservation_owner" json:"reservation_owner"`
 	Method               string             `db:"method" json:"method"`
@@ -1763,6 +1735,8 @@ type ReserveBillingUsageParams struct {
 }
 
 type ReserveBillingUsageRow struct {
+	RequestID            string             `db:"request_id" json:"request_id"`
+	PriceWeight          int64              `db:"price_weight" json:"price_weight"`
 	ID                   pgtype.UUID        `db:"id" json:"id"`
 	ReservationOwner     pgtype.UUID        `db:"reservation_owner" json:"reservation_owner"`
 	UserID               pgtype.UUID        `db:"user_id" json:"user_id"`
@@ -1790,6 +1764,8 @@ func (q *Queries) ReserveBillingUsage(ctx context.Context, arg ReserveBillingUsa
 		arg.UserID,
 		arg.ChainID,
 		arg.AmountAtomic,
+		arg.RequestID,
+		arg.PriceWeight,
 		arg.ID,
 		arg.ReservationOwner,
 		arg.Method,
@@ -1800,6 +1776,8 @@ func (q *Queries) ReserveBillingUsage(ctx context.Context, arg ReserveBillingUsa
 	)
 	var i ReserveBillingUsageRow
 	err := row.Scan(
+		&i.RequestID,
+		&i.PriceWeight,
 		&i.ID,
 		&i.ReservationOwner,
 		&i.UserID,

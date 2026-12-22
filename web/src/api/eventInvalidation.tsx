@@ -67,21 +67,27 @@ export function ChainEventInvalidation() {
             (types.includes("names") && namesInvalidated),
         );
       }
+      // A reorg or a gap in the stream can orphan even a same-height result.
+      // Reset cancels the old read and refetches active home observers once.
+      const withdrawHome = types.includes("reorg");
+      if (withdrawHome) void queryClient.resetQueries({ queryKey: ["home"], exact: true });
       void queryClient.invalidateQueries({
         predicate: (query) =>
+          !(withdrawHome && query.queryKey[0] === "home") &&
           query.meta?.refreshPolicy === "live" &&
           types.some((type) => shouldInvalidateFromChainEvent(type, query.meta)),
       });
     };
     const schedule = (types: readonly ChainEventType[]) => {
       for (const type of types) pending.add(type);
-      if (types.includes("reorg") && scheduled !== undefined) {
+      const urgent = types.includes("reorg") || withdrawNames;
+      if (urgent && scheduled !== undefined) {
         clearTimeout(scheduled);
         scheduled = undefined;
       }
       if (scheduled !== undefined || disposed) return;
       // EventSource replay delivers separate tasks; a microtask cannot batch it.
-      scheduled = setTimeout(flush, types.includes("reorg") ? 0 : 250);
+      scheduled = setTimeout(flush, urgent ? 0 : 250);
     };
     const connect = () => {
       if (disposed) return;
@@ -90,7 +96,8 @@ export function ChainEventInvalidation() {
       for (const type of eventTypes) {
         current.addEventListener(type, (event) => {
           if (disposed || current !== source) return;
-          observeEvent(queryClient, (event as MessageEvent).lastEventId ?? "");
+          if (observeEvent(queryClient, (event as MessageEvent).lastEventId ?? ""))
+            schedule(eventTypes);
           if (type === "names") {
             try {
               const payload: unknown = JSON.parse((event as MessageEvent).data);

@@ -43,25 +43,7 @@ WHERE exhausted_job.kind = 'enrichment'
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      exhausted_job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = sqlc.arg('stage_version')::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (exhausted_job.status = 'queued' AND exhausted_job.available_at <= clock_timestamp())
       OR (exhausted_job.status = 'leased' AND exhausted_job.lease_expires_at <= clock_timestamp())
@@ -119,25 +101,7 @@ WHERE exhausted_job.id = sqlc.arg('i_d')
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      exhausted_job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = sqlc.arg('stage_version')::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (exhausted_job.status = 'queued' AND exhausted_job.available_at <= clock_timestamp())
       OR (exhausted_job.status = 'leased' AND exhausted_job.lease_expires_at <= clock_timestamp())
@@ -191,25 +155,7 @@ WHERE candidate_job.kind = 'enrichment'
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      candidate_job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = candidate_job.chain_id
-                AND dependency.block_hash = decode(substr(candidate_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = candidate_job.chain_id
-                AND dependency.block_hash = decode(substr(candidate_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = sqlc.arg('stage_version')::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (candidate_job.status = 'queued' AND candidate_job.available_at <= clock_timestamp())
       OR (candidate_job.status = 'leased' AND candidate_job.lease_expires_at <= clock_timestamp())
@@ -283,31 +229,15 @@ WHERE job.id = sqlc.arg('id')
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = job.chain_id
-                AND dependency.block_hash = decode(substr(job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = job.chain_id
-                AND dependency.block_hash = decode(substr(job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = sqlc.arg('proxy_stage_version')::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (job.status = 'queued' AND job.available_at <= clock_timestamp())
       OR (job.status = 'leased' AND job.lease_expires_at <= clock_timestamp())
   )
 RETURNING job.id, job.chain_id::text AS chain_id, job.stage, job.stage_version,
-          job.attempts, job.max_attempts, job.payload, job.leased_generation::bigint AS requested_generation;
+          job.attempts, job.max_attempts, job.payload, job.leased_generation::bigint AS requested_generation,
+          COALESCE(job.block_attachment,0)::bigint AS claimed_attachment,
+          COALESCE(job.bundle_revision,0)::bigint AS claimed_revision;
 
 -- name: EnrichTryPublicationLock :one
 SELECT pg_try_advisory_xact_lock(-(sqlc.arg('job_id')::bigint));

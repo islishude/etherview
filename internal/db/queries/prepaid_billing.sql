@@ -192,68 +192,6 @@ WITH payment_update AS (
 )
 SELECT payment_id FROM intent_update;
 
--- name: CreditBillingTopup :one
-WITH candidate AS (
-    SELECT payment.id, payment.topup_intent_id, payment.user_id,
-           payment.chain_id,
-           intent.credit_amount_atomic AS amount_atomic
-    FROM billing_payments AS payment
-    JOIN billing_topup_intents AS intent ON intent.id = payment.topup_intent_id
-    WHERE payment.id = sqlc.arg('payment_id')::uuid
-      AND COALESCE(payment.verification_owner, payment.reservation_owner) = sqlc.arg('reservation_owner')::uuid
-      AND payment.purpose = 'account_topup'
-      AND payment.state = 'settling'
-      AND payment.failure_code IS NULL
-      AND payment.user_id IS NOT NULL
-      AND intent.state = 'settling'
-      AND intent.active_payment_id = payment.id
-      AND (intent.submission_transaction_hash IS NULL OR intent.submission_transaction_hash = sqlc.arg('transaction_hash'))
-      AND intent.user_id = payment.user_id
-    FOR UPDATE OF payment, intent
-), payment_update AS (
-    UPDATE billing_payments AS payment
-    SET state = 'settled', transaction_hash = sqlc.arg('transaction_hash'),
-        settled_at = sqlc.arg('transitioned_at'), updated_at = sqlc.arg('transitioned_at')
-    FROM candidate
-    WHERE payment.id = candidate.id
-    RETURNING candidate.*
-), intent_update AS (
-    UPDATE billing_topup_intents AS intent
-    SET state = 'credited', failure_code = NULL,
-        transaction_hash = sqlc.arg('transaction_hash'),
-        credited_at = sqlc.arg('transitioned_at'), updated_at = sqlc.arg('transitioned_at')
-    FROM payment_update
-    WHERE intent.id = payment_update.topup_intent_id
-    RETURNING payment_update.*
-), account_update AS (
-    UPDATE billing_accounts AS account
-    SET total_credit_atomic = account.total_credit_atomic + intent_update.amount_atomic,
-        updated_at = sqlc.arg('transitioned_at')
-    FROM intent_update
-    WHERE account.user_id = intent_update.user_id
-      AND account.chain_id = intent_update.chain_id
-    RETURNING account.*, intent_update.id AS payment_id,
-              intent_update.amount_atomic AS topup_amount_atomic
-), entry AS (
-    INSERT INTO billing_account_entries (
-        id, user_id, chain_id, direction, kind,
-        amount_atomic, source_id, occurred_at
-    )
-    SELECT sqlc.arg('entry_id')::uuid, user_id, chain_id,
-           'credit', 'topup', topup_amount_atomic, payment_id, sqlc.arg('transitioned_at')
-    FROM account_update
-), event AS (
-    INSERT INTO billing_payment_events (
-        payment_id, from_state, to_state, code, actor, transaction_hash, occurred_at
-    )
-    SELECT payment_id, 'settling', 'settled', 'payment_settled', 'runtime',
-           sqlc.arg('transaction_hash'), sqlc.arg('transitioned_at')
-    FROM account_update
-)
-SELECT user_id, chain_id, total_credit_atomic,
-       total_debit_atomic, reserved_atomic, created_at, updated_at
-FROM account_update;
-
 -- name: ReconcileBillingTopupFailed :one
 WITH candidate AS (
     SELECT payment.id, payment.topup_intent_id, payment.failure_code,
@@ -515,6 +453,13 @@ WHERE chain_id = sqlc.arg('chain_id')::numeric
 
 ;
 
+-- name: FindBillingUsageRequest :one
+SELECT c.* FROM billing_usage_charges c
+JOIN users u ON u.id=c.user_id AND u.chain_id=c.chain_id AND u.status='active'
+JOIN api_keys k ON k.owner_user_id=u.id AND k.revoked_at IS NULL AND k.scopes @> ARRAY['api:read']::text[]
+WHERE c.chain_id=sqlc.arg(chain_id)::numeric AND c.user_id=sqlc.arg(user_id)::uuid
+  AND c.request_id=sqlc.arg(request_id) AND k.prefix=sqlc.arg(api_key_prefix);
+
 -- name: ReserveBillingUsage :one
 WITH eligible AS (
     SELECT account.user_id, account.chain_id
@@ -532,12 +477,12 @@ WITH eligible AS (
     FOR UPDATE OF account
 ), inserted AS (
     INSERT INTO billing_usage_charges (
-        id, reservation_owner, user_id, api_key_prefix, chain_id,
+        request_id, price_weight, id, reservation_owner, user_id, api_key_prefix, chain_id,
         method, operation, resource_digest, amount_atomic, state,
         reservation_expires_at, created_at, updated_at
     )
     SELECT
-        sqlc.arg('id')::uuid,
+        sqlc.arg(request_id),sqlc.arg(price_weight)::bigint,sqlc.arg('id')::uuid,
         sqlc.arg('reservation_owner')::uuid,
         eligible.user_id,
         sqlc.arg('api_key_prefix'),
@@ -551,6 +496,7 @@ WITH eligible AS (
         sqlc.arg('created_at'),
         sqlc.arg('created_at')
     FROM eligible
+    ON CONFLICT(chain_id,user_id,request_id) DO NOTHING
     RETURNING *
 ), updated AS (
     UPDATE billing_accounts AS account
@@ -666,40 +612,34 @@ LIMIT sqlc.arg('page_limit');
 
 -- name: AdjustBillingAccount :one
 WITH locked AS (
-    SELECT *
-    FROM billing_accounts
-    WHERE user_id = sqlc.arg('user_id')::uuid
-      AND chain_id = sqlc.arg('chain_id')::numeric
-      AND (
-          sqlc.arg('direction') = 'credit'
-          OR total_credit_atomic - total_debit_atomic - reserved_atomic
-              >= sqlc.arg('amount_atomic')::numeric
-      )
-    FOR UPDATE
-), updated AS (
-    UPDATE billing_accounts AS account
-    SET total_credit_atomic = account.total_credit_atomic +
-            CASE WHEN sqlc.arg('direction') = 'credit'
-                THEN sqlc.arg('amount_atomic')::numeric ELSE 0 END,
-        total_debit_atomic = account.total_debit_atomic +
-            CASE WHEN sqlc.arg('direction') = 'debit'
-                THEN sqlc.arg('amount_atomic')::numeric ELSE 0 END,
-        updated_at = sqlc.arg('occurred_at')
-    FROM locked
-    WHERE account.user_id = locked.user_id
-      AND account.chain_id = locked.chain_id
-    RETURNING account.*
+    SELECT a.user_id,a.chain_id
+    FROM billing_accounts a
+    JOIN users actor ON actor.chain_id=a.chain_id AND actor.id=sqlc.arg(actor_id)::uuid
+      AND actor.status='active' AND actor.role='admin'
+    WHERE a.user_id=sqlc.arg(user_id)::uuid AND a.chain_id=sqlc.arg(chain_id)::numeric
+      AND (sqlc.arg(direction)::text='credit' OR
+           a.total_credit_atomic-a.total_debit_atomic-a.reserved_atomic>=sqlc.arg(amount_atomic)::numeric)
+    FOR UPDATE OF a FOR SHARE OF actor
 ), entry AS (
-    INSERT INTO billing_account_entries (
-        id, user_id, chain_id, direction, kind,
-        amount_atomic, source_id, reason, occurred_at
-    )
-    SELECT sqlc.arg('entry_id')::uuid, user_id, chain_id,
-           sqlc.arg('direction'), 'adjustment', sqlc.arg('amount_atomic')::numeric,
-           sqlc.arg('source_id')::uuid, sqlc.arg('reason'), sqlc.arg('occurred_at')
-    FROM updated
+    INSERT INTO billing_account_entries(id,user_id,chain_id,direction,kind,amount_atomic,source_id,reason,occurred_at,actor_id,request_id)
+    SELECT sqlc.arg(entry_id)::uuid,user_id,chain_id,sqlc.arg(direction),'adjustment',
+           sqlc.arg(amount_atomic),sqlc.arg(source_id)::uuid,sqlc.arg(reason),sqlc.arg(occurred_at),
+           sqlc.arg(actor_id),sqlc.arg(request_id)::text
+    FROM locked
+    ON CONFLICT(chain_id,actor_id,request_id) DO NOTHING
+    RETURNING *
 )
-SELECT * FROM updated;
+UPDATE billing_accounts a
+SET total_credit_atomic=a.total_credit_atomic+CASE WHEN e.direction='credit' THEN e.amount_atomic ELSE 0 END,
+    total_debit_atomic=a.total_debit_atomic+CASE WHEN e.direction='debit' THEN e.amount_atomic ELSE 0 END,
+    updated_at=e.occurred_at
+FROM entry e WHERE a.user_id=e.user_id AND a.chain_id=e.chain_id
+RETURNING a.*;
+
+-- name: FindBillingAdjustment :one
+SELECT e.* FROM billing_account_entries e JOIN users actor ON actor.id=e.actor_id
+WHERE e.chain_id=sqlc.arg(chain_id)::numeric AND e.actor_id=sqlc.arg(actor_id)::uuid
+  AND e.request_id=sqlc.arg(request_id)::text AND actor.role='admin' AND actor.status='active';
 
 -- name: ExpireBillingUsageReservations :one
 WITH candidates AS (

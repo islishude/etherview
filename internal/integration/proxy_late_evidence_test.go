@@ -159,9 +159,9 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 		Status: "queued", Requested: 2, Claimed: 1, Completed: 1,
 	})
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM transaction_state_changes
+		SELECT count(*) FROM canonical_transaction_state_changes
 		WHERE chain_id = 1 AND block_hash = $1 AND field_kind = 'storage'
-		  AND storage_key = $2 AND canonical`, 1,
+		  AND storage_key = $2`, 1,
 		mustBytes(t, reference.Hash), common.HexToHash("0x01").Bytes())
 
 	service.raw = proxyStateDiffResponse(t, proxyStateDiffFixture{
@@ -194,8 +194,8 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 		Status: "queued", Requested: 4,
 	})
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM transaction_state_changes
-		WHERE chain_id = 1 AND block_hash = $1 AND canonical
+		SELECT count(*) FROM canonical_transaction_state_changes
+		WHERE chain_id = 1 AND block_hash = $1
 		  AND (field_kind = 'code' OR
 		       (field_kind = 'storage' AND storage_key IN ($2, $3, $4)))`, 4,
 		mustBytes(t, reference.Hash), enrich.EIP1967ImplementationSlot.Bytes(),
@@ -314,9 +314,9 @@ func TestPublishedOrdinaryCallReplaysProxyWithoutInventingProxy(t *testing.T) {
 		INSERT INTO normalized_traces (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
 			trace_path, parent_path, depth, call_type, from_address, to_address,
-			value, gas, gas_used, input, output, reverted, canonical
+			value, gas, gas_used, input, output, reverted
 		) VALUES (1, 0, $1, $2, 0, '0', '', 1, 'CALL', $3, $4,
-			0, 100, 50, '', '', FALSE, TRUE)`,
+			0, 100, 50, '', '', FALSE)`,
 		mustBytes(t, reference.Hash), transaction.Hash().Bytes(), transaction.To().Bytes(), internalTarget.Bytes())
 	manualReplay, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
 		Stage: enrich.ProxyStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number,

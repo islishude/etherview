@@ -43,7 +43,7 @@ func (f *fakeWatchlist) DeletePushSubscription(_ context.Context, user, session,
 	f.users = append(f.users, user)
 	return nil
 }
-func (f *fakeWatchlist) Export(_ context.Context, user string, _ gen.AddressExportRequest) (watchlist.Export, error) {
+func (f *fakeWatchlist) Export(_ context.Context, user, _ string, _ gen.AddressExportRequest) (watchlist.Export, error) {
 	f.users = append(f.users, user)
 	return watchlist.Export{Bytes: []byte("block_number\r\n1\r\n"), BlockNumber: "1", BlockHash: "0x" + strings.Repeat("11", 32)}, f.exportErr
 }

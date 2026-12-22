@@ -97,38 +97,6 @@ SELECT
         WHERE chain_id = sqlc.arg('chain_id')::numeric AND number = sqlc.arg('observed_block_number')::numeric AND block_hash = sqlc.arg('identity_hash')
     );
 
--- name: MetadataCurrentNFTImage :one
-SELECT EXISTS (
-    SELECT 1
-    FROM external_metadata AS metadata
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = metadata.chain_id
-     AND canonical.number = metadata.observed_block_number
-     AND canonical.block_hash = metadata.observed_block_hash
-    WHERE metadata.chain_id = sqlc.arg('chain_id')::numeric
-      AND metadata.resource_kind = 'nft'
-      AND metadata.token_address = sqlc.arg('token_address')
-      AND metadata.token_id = sqlc.arg('token_id')::numeric
-      AND metadata.observed_block_number = sqlc.arg('observed_block_number')::numeric
-      AND metadata.observed_block_hash = sqlc.arg('observed_block_hash')
-      AND metadata.state = 'available'
-      AND jsonb_typeof(metadata.document -> 'image') = 'string'
-      AND btrim(metadata.document ->> 'image') = sqlc.arg('document')
-      AND NOT EXISTS (
-          SELECT 1
-          FROM external_metadata AS newer
-          JOIN canonical_blocks AS newer_canonical
-            ON newer_canonical.chain_id = newer.chain_id
-           AND newer_canonical.number = newer.observed_block_number
-           AND newer_canonical.block_hash = newer.observed_block_hash
-          WHERE newer.chain_id = metadata.chain_id
-            AND newer.resource_kind = 'nft'
-            AND newer.token_address = metadata.token_address
-            AND newer.token_id = metadata.token_id
-            AND newer.observed_block_number > metadata.observed_block_number
-      )
-);
-
 -- name: MetadataExhaustMetadataJobs :exec
 WITH exhausted AS (
     UPDATE durable_jobs
@@ -355,33 +323,6 @@ WHERE log.chain_id = sqlc.arg('chain_id')::numeric
         AND update.log_index = log.log_index
   )
 ORDER BY log.block_number, log.log_index
-LIMIT 1;
-
--- name: MetadataSelectCanonicalNFTImage :one
-SELECT
-metadata.state,
-COALESCE((CASE
-           WHEN jsonb_typeof(metadata.document -> 'image') = 'string'
-           THEN metadata.document ->> 'image'
-           ELSE NULL
-       END),'')::text AS image,
-metadata.observed_block_number::text,
-metadata.observed_block_hash,
-(CASE
-           WHEN jsonb_typeof(metadata.document -> 'image') = 'string'
-           THEN metadata.document ->> 'image'
-           ELSE NULL
-       END IS NOT NULL)::boolean AS image_present
-FROM external_metadata AS metadata
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = metadata.chain_id
- AND canonical.number = metadata.observed_block_number
- AND canonical.block_hash = metadata.observed_block_hash
-WHERE metadata.chain_id = sqlc.arg('chain_id')::numeric
-  AND metadata.resource_kind = 'nft'
-  AND metadata.token_address = sqlc.arg('token_address')
-  AND metadata.token_id = sqlc.arg('token_id')::numeric
-ORDER BY metadata.observed_block_number DESC, metadata.observed_block_hash
 LIMIT 1;
 
 -- name: MetadataSelectCanonicalNFTMetadata :one

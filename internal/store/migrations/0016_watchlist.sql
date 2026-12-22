@@ -21,8 +21,10 @@ CREATE TABLE address_watches (
     kinds text[] NOT NULL,
     direction text NOT NULL,
     enabled boolean DEFAULT true NOT NULL,
-    start_number numeric(78,0) NOT NULL,
-    start_hash bytea NOT NULL,
+    effective_version bigint NOT NULL DEFAULT 1,
+    start_number numeric(78,0),
+    CHECK ((start_number IS NULL) = (start_hash IS NULL)),
+    start_hash bytea,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT address_watches_address_check CHECK ((octet_length(address) = 20)),
     CONSTRAINT address_watches_direction_check CHECK ((direction = ANY (ARRAY['in'::text, 'out'::text, 'both'::text]))),
@@ -43,10 +45,70 @@ CREATE TABLE push_subscriptions (
     p256dh text NOT NULL CHECK(length(p256dh)=87),
     auth text NOT NULL CHECK(length(auth)=22),
     language text NOT NULL CHECK (language IN ('en','zh')),
-    start_number numeric(78,0) NOT NULL,
-    start_hash bytea NOT NULL CHECK (octet_length(start_hash)=32),
+    start_number numeric(78,0),
+    CHECK ((start_number IS NULL) = (start_hash IS NULL)),
+    start_hash bytea CHECK (octet_length(start_hash)=32),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+
+-- Each watch and device starts after both enrollment boundaries. Token
+-- families share one input publication, independent of ordinary transactions.
+CREATE TABLE push_scans (
+    watch_id uuid NOT NULL REFERENCES address_watches(id) ON DELETE CASCADE,
+    subscription_id uuid NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+    token boolean NOT NULL,
+    watch_version bigint NOT NULL,
+    next_number numeric(78,0),
+    after_source text NOT NULL DEFAULT '',
+    revision bigint,
+    generation bigint,
+    PRIMARY KEY(watch_id, subscription_id, token)
+);
+
+-- Retain deduplication and outcomes independently of mutable permissions.
+-- No private label, endpoint, session secret or message body is copied here.
+CREATE TABLE push_deliveries (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    chain_id numeric(78,0) NOT NULL REFERENCES chains(chain_id),
+    watch_id uuid NOT NULL,
+    watch_version bigint NOT NULL,
+    subscription_id uuid NOT NULL,
+    block_number numeric(78,0) NOT NULL,
+    block_hash bytea NOT NULL,
+    attachment bigint NOT NULL,
+    bundle_revision bigint NOT NULL,
+    source_key text NOT NULL,
+    source_kind text NOT NULL,
+    source_generation bigint NOT NULL,
+    outcome text NOT NULL DEFAULT 'pending'
+        CHECK (outcome IN ('pending','unknown','sent','failed','expired','cancelled')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (watch_id, watch_version, subscription_id, block_hash, source_key, source_kind)
+);
+
+CREATE INDEX address_watches_pending ON address_watches(chain_id,id) WHERE enabled AND start_number IS NULL;
+CREATE INDEX push_subscriptions_pending ON push_subscriptions(id) WHERE start_number IS NULL;
+CREATE INDEX push_deliveries_pending ON push_deliveries(chain_id,id) WHERE outcome='pending';
+CREATE INDEX push_scans_progress ON push_scans(token,next_number);
+CREATE INDEX push_scans_subscription ON push_scans(subscription_id);
+
+-- Enrollment uses the last successful live observation, never the backfill tip.
+CREATE VIEW watch_live_tips AS
+SELECT c.chain_id,c.number,c.block_hash
+FROM sync_runtime_status s
+JOIN core_coverage_ranges r ON r.chain_id=s.chain_id AND r.range_end=s.latest_number
+JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end
+WHERE s.ready AND s.last_poll_at >= now()-interval '1 minute';
+
+CREATE VIEW watch_finality AS
+SELECT c.chain_id,c.number,c.block_hash,b.timestamp,r.range_start
+FROM chain_finality f
+JOIN canonical_blocks c ON c.chain_id=f.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
+JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
+JOIN core_coverage_ranges r ON r.chain_id=c.chain_id AND c.number BETWEEN r.range_start AND r.range_end
+WHERE NOT EXISTS (SELECT FROM sync_runtime_status s WHERE s.chain_id=c.chain_id
+    AND s.last_error_code IN ('finalized_reorg','reorg_too_deep','no_common_ancestor','source_inconsistent'));
 
 -- Indexes
 

@@ -226,12 +226,12 @@ WITH source_generation AS MATERIALIZED (
 ), carried_negative_evidence AS (
     INSERT INTO proxy_detection_evidence (
         chain_id, address, block_number, block_hash, stage_version, code_hash,
-        candidate_kind, detection_state, reason, canonical,
+        candidate_kind, detection_state, reason,
         durable_job_id, job_generation, details
     )
     SELECT source.chain_id, source.address, source.block_number,
            source.block_hash, source.stage_version, source.code_hash,
-           source.candidate_kind, source.detection_state, source.reason, TRUE,
+           source.candidate_kind, source.detection_state, source.reason,
            sqlc.narg('durable_job_id')::bigint, sqlc.narg('job_generation')::bigint, source.details
     FROM proxy_detection_evidence AS source
     JOIN source_generation
@@ -402,13 +402,12 @@ INSERT INTO block_statistics (
     base_fee_per_gas, blob_gas_used, burned_wei, block_timestamp,
     block_interval_seconds, transactions_per_second, excess_blob_gas,
     blob_base_fee_per_gas, blob_burned_wei, execution_gas_fee_wei,
-    priority_fee_wei, failed_transaction_count, contract_creation_count,
-    canonical
+    priority_fee_wei, failed_transaction_count, contract_creation_count
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_count'), sqlc.arg('gas_used')::numeric, sqlc.arg('gas_limit')::numeric, sqlc.narg('base_fee_per_gas')::numeric,
     sqlc.narg('blob_gas_used')::numeric, sqlc.narg('burned_wei')::numeric, sqlc.arg('block_timestamp')::numeric, sqlc.narg('block_interval_seconds')::numeric, sqlc.narg('transactions_per_second')::numeric,
     sqlc.narg('excess_blob_gas')::numeric, sqlc.narg('blob_base_fee_per_gas')::numeric, sqlc.narg('blob_burned_wei')::numeric, sqlc.arg('execution_gas_fee_wei')::numeric, sqlc.arg('priority_fee_wei')::numeric,
-    sqlc.arg('failed_transaction_count'), sqlc.arg('contract_creation_count'), true
+    sqlc.arg('failed_transaction_count'), sqlc.arg('contract_creation_count')
 )
 ON CONFLICT (chain_id, block_number, block_hash) DO UPDATE SET
     transaction_count = EXCLUDED.transaction_count,
@@ -427,7 +426,6 @@ ON CONFLICT (chain_id, block_number, block_hash) DO UPDATE SET
     priority_fee_wei = EXCLUDED.priority_fee_wei,
     failed_transaction_count = EXCLUDED.failed_transaction_count,
     contract_creation_count = EXCLUDED.contract_creation_count,
-    canonical = true,
     computed_at = now();
 
 -- name: EnrichLegacyInsertDurablePublication :one
@@ -445,19 +443,19 @@ INSERT INTO eip7702_authorizations (
     chain_id, block_number, block_hash, transaction_hash, transaction_index,
     authorization_index, authorization_chain_id, authorization_nonce,
     delegate_address, y_parity, r, s, authority, signature_status,
-    application_status, skip_reason, canonical
+    application_status, skip_reason, previous_delegate
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index'), sqlc.arg('authorization_index'), sqlc.arg('authorization_chain_id')::numeric, sqlc.arg('authorization_nonce')::numeric,
-    sqlc.arg('delegate_address'), sqlc.arg('yparity'), sqlc.arg('r'), sqlc.arg('s'), sqlc.arg('authority'), sqlc.arg('signature_status'), sqlc.arg('application_status'), sqlc.narg('skip_reason'), true
+    sqlc.arg('delegate_address'), sqlc.arg('yparity'), sqlc.arg('r'), sqlc.arg('s'), sqlc.arg('authority'), sqlc.arg('signature_status'), sqlc.arg('application_status'), sqlc.narg('skip_reason'), sqlc.narg('previous_delegate')
 );
 
 -- name: EnrichLegacyInsertExecutionCodeResolution :exec
 INSERT INTO transaction_execution_code_resolutions (
     chain_id, block_number, block_hash, transaction_hash, transaction_index,
     context_address, execution_address, execution_code_hash, resolution,
-    evidence_source, canonical
+    evidence_source
 ) VALUES (
-    sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index'), sqlc.arg('context_address'), sqlc.arg('execution_address'), sqlc.arg('execution_code_hash'), sqlc.arg('resolution'), sqlc.arg('evidence_source'), true
+    sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index'), sqlc.arg('context_address'), sqlc.arg('execution_address'), sqlc.arg('execution_code_hash'), sqlc.arg('resolution'), sqlc.arg('evidence_source')
 );
 
 -- name: EnrichLegacyInsertProxyArtifactResolution :one
@@ -558,28 +556,28 @@ WHERE current.durable_job_id IS NULL
 -- name: EnrichLegacyInsertStateChange :exec
 INSERT INTO transaction_state_changes (
     chain_id, block_number, block_hash, transaction_hash, transaction_index,
-    address, field_kind, storage_key, before_value, after_value, canonical
+    address, field_kind, storage_key, before_value, after_value
 ) VALUES (
-    sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index'), sqlc.arg('address'), sqlc.arg('field_kind'), sqlc.arg('storage_key'), sqlc.narg('before_value'), sqlc.narg('after_value'), true
+    sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index'), sqlc.arg('address'), sqlc.arg('field_kind'), sqlc.arg('storage_key'), sqlc.narg('before_value'), sqlc.narg('after_value')
 );
 
 -- name: EnrichLegacyInsertTokenDelta :exec
 INSERT INTO token_balance_deltas (
     chain_id, block_number, block_hash, log_index, sub_index,
-    token_address, owner_address, token_id, delta, canonical
-) VALUES (sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('log_index'), sqlc.arg('sub_index'), sqlc.arg('token_address'), sqlc.arg('owner_address'), sqlc.narg('token_id')::numeric, sqlc.arg('delta')::numeric, true)
+    token_address, owner_address, token_id, delta
+) VALUES (sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('log_index'), sqlc.arg('sub_index'), sqlc.arg('token_address'), sqlc.arg('owner_address'), sqlc.narg('token_id')::numeric, sqlc.arg('delta')::numeric)
 ON CONFLICT (
     chain_id, block_number, block_hash, log_index, sub_index, token_address, owner_address
-) DO UPDATE SET token_id = EXCLUDED.token_id, delta = EXCLUDED.delta, canonical = true;
+) DO UPDATE SET token_id = EXCLUDED.token_id, delta = EXCLUDED.delta;
 
 -- name: EnrichLegacyInsertTokenEvent :exec
 INSERT INTO token_events (
     chain_id, block_number, block_hash, log_index, sub_index, transaction_hash,
     token_address, standard, event_kind, operator, from_address, to_address,
-    token_id, amount, canonical, confidence, raw
+    token_id, amount, confidence, raw
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('log_index'), sqlc.arg('sub_index'), sqlc.arg('transaction_hash'), sqlc.arg('token_address'), sqlc.arg('standard'), sqlc.arg('event_kind'), sqlc.arg('operator'), sqlc.arg('from_address'), sqlc.arg('to_address'),
-    sqlc.narg('token_id')::numeric, sqlc.narg('amount')::numeric, true, sqlc.arg('confidence'), sqlc.arg('raw')::jsonb
+    sqlc.narg('token_id')::numeric, sqlc.narg('amount')::numeric, sqlc.arg('confidence'), sqlc.arg('raw')::jsonb
 )
 ON CONFLICT (chain_id, block_number, block_hash, log_index, sub_index) DO UPDATE SET
     transaction_hash = EXCLUDED.transaction_hash,
@@ -591,7 +589,6 @@ ON CONFLICT (chain_id, block_number, block_hash, log_index, sub_index) DO UPDATE
     to_address = EXCLUDED.to_address,
     token_id = EXCLUDED.token_id,
     amount = EXCLUDED.amount,
-    canonical = true,
     confidence = EXCLUDED.confidence,
     raw = EXCLUDED.raw;
 
@@ -601,19 +598,19 @@ INSERT INTO normalized_traces (
     trace_path, parent_path, depth, call_type, from_address, to_address,
     created_address, value, gas, gas_used, input, output, error,
     direct_reverted, reverted, execution_address, execution_code_hash,
-    execution_resolution, canonical
+    execution_resolution
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('transaction_index'), sqlc.arg('trace_path'), sqlc.narg('parent_path'), sqlc.arg('depth'), sqlc.arg('call_type'), sqlc.arg('from_address'), sqlc.arg('to_address'),
     sqlc.arg('created_address'), sqlc.narg('value')::numeric, sqlc.narg('gas')::numeric, sqlc.narg('gas_used')::numeric, sqlc.arg('input'), sqlc.arg('output'), sqlc.narg('error'), sqlc.arg('direct_reverted'), sqlc.arg('reverted'),
-    sqlc.arg('execution_address'), sqlc.arg('execution_code_hash'), sqlc.arg('execution_resolution'), true
+    sqlc.arg('execution_address'), sqlc.arg('execution_code_hash'), sqlc.arg('execution_resolution')
 );
 
 -- name: EnrichLegacyInsertTraceLogAttribution :exec
 INSERT INTO trace_log_attributions (
     chain_id, block_number, block_hash, transaction_hash, log_index,
-    trace_path, call_type, execution_address, canonical
+    trace_path, call_type, execution_address
 ) VALUES (
-    sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('log_index'), sqlc.arg('trace_path'), sqlc.arg('call_type'), sqlc.arg('execution_address'), TRUE
+    sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('log_index'), sqlc.arg('trace_path'), sqlc.arg('call_type'), sqlc.arg('execution_address')
 );
 
 -- name: EnrichLegacyInsertUUPSImplementationObservationGeneration :execrows
@@ -627,9 +624,11 @@ INSERT INTO uups_implementation_observation_generations (
 ON CONFLICT DO NOTHING;
 
 -- name: EnrichLegacyLockCanonicalBlock :one
-SELECT 1 AS locked
+SELECT 1::bigint AS locked
 FROM canonical_blocks
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND number = sqlc.arg('number')::numeric AND block_hash = sqlc.arg('block_hash')
+  AND (sqlc.narg(expected_attachment)::bigint IS NULL OR
+       (attachment=sqlc.narg(expected_attachment) AND bundle_revision=sqlc.narg(expected_revision)::bigint))
 FOR KEY SHARE;
 
 -- name: EnrichLegacyLockPublicationJob :exec
@@ -678,6 +677,7 @@ SELECT target.address, target.target_kind, sqlc.arg('source')::text AS source,
 		 AND artifact.standard_version = '5.6.1'
 		 AND artifact.runtime_immutable_address = target.address
 		 AND artifact.valid_from_block <= target.block_number
+		 AND verification_deployment_at(artifact.verification_job_id, target.block_number)
 		LEFT JOIN verified_contracts AS verified
 		  ON verified.chain_id = artifact.chain_id
 		 AND verified.address = artifact.address
@@ -925,11 +925,10 @@ SELECT EXISTS (
 SELECT resolution.transaction_hash, resolution.context_address,
        resolution.execution_address, resolution.execution_code_hash,
        resolution.resolution, resolution.evidence_source
-FROM transaction_execution_code_resolutions AS resolution
+FROM canonical_transaction_execution_code_resolutions AS resolution
 WHERE resolution.chain_id = sqlc.arg('chain_id')::numeric
   AND resolution.block_number = sqlc.arg('block_number')::numeric
   AND resolution.block_hash = sqlc.arg('block_hash')
-  AND resolution.canonical
   AND EXISTS (
       SELECT 1
       FROM published_block_stage_results AS published
@@ -961,13 +960,12 @@ ORDER BY tx_index;
 INSERT INTO beacon_implementation_observations AS current (
     chain_id, beacon_address, block_number, block_hash, beacon_code_hash,
     implementation_address, implementation_code_hash, stage_version,
-    confidence, canonical, details
+    confidence, details
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('beacon_address'), sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('beacon_code_hash'),
-    sqlc.arg('implementation_address'), sqlc.arg('implementation_code_hash'), sqlc.arg('stage_version'), sqlc.arg('confidence'), TRUE, sqlc.arg('details')::jsonb
+    sqlc.arg('implementation_address'), sqlc.arg('implementation_code_hash'), sqlc.arg('stage_version'), sqlc.arg('confidence'), sqlc.arg('details')::jsonb
 )
 ON CONFLICT (chain_id, beacon_address, block_hash, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical,
     details = current.details || EXCLUDED.details
 WHERE current.block_number = EXCLUDED.block_number
   AND current.beacon_code_hash = EXCLUDED.beacon_code_hash
@@ -995,28 +993,26 @@ WHERE current.durable_job_id IS NULL
 
 -- name: EnrichLegacyUpsertProxyCodeObservation :execrows
 INSERT INTO contract_code_observations AS current (
-    chain_id, address, block_number, block_hash, code_hash, code, canonical
-) VALUES (sqlc.arg('chain_id')::numeric, sqlc.arg('address'), sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('code_hash'), sqlc.arg('code'), TRUE)
+    chain_id, address, block_number, block_hash, code_hash, code
+) VALUES (sqlc.arg('chain_id')::numeric, sqlc.arg('address'), sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('code_hash'), sqlc.arg('code'))
 ON CONFLICT (chain_id, address, block_hash) DO UPDATE SET
-    code = COALESCE(current.code, EXCLUDED.code),
-    canonical = EXCLUDED.canonical
+    code = COALESCE(current.code, EXCLUDED.code)
 WHERE current.code_hash = EXCLUDED.code_hash
   AND (current.code IS NULL OR current.code = EXCLUDED.code);
 
 -- name: EnrichLegacyUpsertProxyDetectionEvidence :execrows
 INSERT INTO proxy_detection_evidence AS current (
     chain_id, address, block_number, block_hash, stage_version, code_hash,
-    candidate_kind, detection_state, reason, canonical,
+    candidate_kind, detection_state, reason,
     durable_job_id, job_generation, details
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('address'), sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('stage_version'), sqlc.arg('code_hash'),
-    sqlc.arg('candidate_kind'), sqlc.arg('detection_state'), sqlc.arg('reason'), TRUE, sqlc.narg('durable_job_id')::bigint, sqlc.narg('job_generation')::bigint, sqlc.arg('details')::jsonb
+    sqlc.arg('candidate_kind'), sqlc.arg('detection_state'), sqlc.arg('reason'), sqlc.narg('durable_job_id')::bigint, sqlc.narg('job_generation')::bigint, sqlc.arg('details')::jsonb
 )
 ON CONFLICT (
     chain_id, address, block_hash, stage_version, candidate_kind,
     durable_job_id, job_generation
 ) DO UPDATE SET
-    canonical = EXCLUDED.canonical,
     details = current.details || EXCLUDED.details
 WHERE current.block_number = EXCLUDED.block_number
   AND current.code_hash = EXCLUDED.code_hash
@@ -1026,13 +1022,13 @@ WHERE current.block_number = EXCLUDED.block_number
 -- name: EnrichLegacyUpsertProxyInitializationEvent :execrows
 INSERT INTO proxy_initialization_events AS current (
     chain_id, block_number, block_hash, log_index, transaction_hash,
-    contract_address, version, stage_version, canonical
+    contract_address, version, stage_version
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('log_index')::bigint, sqlc.arg('transaction_hash'),
-    sqlc.arg('contract_address'), sqlc.arg('version')::numeric, sqlc.arg('stage_version'), TRUE
+    sqlc.arg('contract_address'), sqlc.arg('version')::numeric, sqlc.arg('stage_version')
 )
 ON CONFLICT (chain_id, block_hash, log_index, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical
+    block_number = EXCLUDED.block_number
 WHERE current.block_number = EXCLUDED.block_number
   AND current.transaction_hash = EXCLUDED.transaction_hash
   AND current.contract_address = EXCLUDED.contract_address
@@ -1044,14 +1040,13 @@ INSERT INTO proxy_observations AS current (
     proxy_code_hash, proxy_kind, proxy_pattern, standard_version,
     implementation_address, admin_address, admin_code_hash,
     beacon_address, beacon_code_hash, immutable_args,
-    implementation_code_hash, confidence, evidence_state, canonical, details
+    implementation_code_hash, confidence, evidence_state, details
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('proxy_address'), sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('stage_version'),
     sqlc.arg('proxy_code_hash'), sqlc.arg('proxy_kind'), sqlc.arg('proxy_pattern'), sqlc.narg('standard_version'), sqlc.arg('implementation_address'), sqlc.arg('admin_address'), sqlc.arg('admin_code_hash'),
-    sqlc.arg('beacon_address'), sqlc.arg('beacon_code_hash'), sqlc.arg('immutable_args'), sqlc.arg('implementation_code_hash'), sqlc.arg('confidence'), sqlc.arg('evidence_state'), TRUE, sqlc.arg('details')::jsonb
+    sqlc.arg('beacon_address'), sqlc.arg('beacon_code_hash'), sqlc.arg('immutable_args'), sqlc.arg('implementation_code_hash'), sqlc.arg('confidence'), sqlc.arg('evidence_state'), sqlc.arg('details')::jsonb
 )
 ON CONFLICT (chain_id, proxy_address, block_hash, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical,
     details = current.details || EXCLUDED.details
 WHERE current.block_number = EXCLUDED.block_number
   AND current.proxy_code_hash = EXCLUDED.proxy_code_hash
@@ -1071,13 +1066,13 @@ WHERE current.block_number = EXCLUDED.block_number
 -- name: EnrichLegacyUpsertProxyUpgradeEvent :execrows
 INSERT INTO proxy_upgrade_events AS current (
     chain_id, block_number, block_hash, log_index, transaction_hash,
-    emitter_address, event_kind, target_address, stage_version, canonical
+    emitter_address, event_kind, target_address, stage_version
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('log_index')::bigint, sqlc.arg('transaction_hash'),
-    sqlc.arg('emitter_address'), sqlc.arg('event_kind'), sqlc.arg('target_address'), sqlc.arg('stage_version'), TRUE
+    sqlc.arg('emitter_address'), sqlc.arg('event_kind'), sqlc.arg('target_address'), sqlc.arg('stage_version')
 )
 ON CONFLICT (chain_id, block_hash, log_index, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical
+    block_number = EXCLUDED.block_number
 WHERE current.block_number = EXCLUDED.block_number
   AND current.transaction_hash = EXCLUDED.transaction_hash
   AND current.emitter_address = EXCLUDED.emitter_address
@@ -1153,15 +1148,15 @@ INSERT INTO uups_implementation_observations AS current (
     chain_id, implementation_address, block_number, block_hash,
     implementation_code_hash, verification_job_id, stage_version,
     standard_version, probe_state, rejection_reason, proxiable_uuid,
-    upgrade_interface_version, canonical
+    upgrade_interface_version
 ) VALUES (
     sqlc.arg('chain_id')::numeric, sqlc.arg('implementation_address'), sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'),
-    sqlc.arg('implementation_code_hash'), sqlc.arg('verification_job_id')::uuid, sqlc.arg('stage_version'), sqlc.arg('standard_version'), sqlc.arg('probe_state'), sqlc.narg('rejection_reason'), sqlc.arg('proxiable_uuid'), sqlc.narg('upgrade_interface_version'), TRUE
+    sqlc.arg('implementation_code_hash'), sqlc.arg('verification_job_id')::uuid, sqlc.arg('stage_version'), sqlc.arg('standard_version'), sqlc.arg('probe_state'), sqlc.narg('rejection_reason'), sqlc.arg('proxiable_uuid'), sqlc.narg('upgrade_interface_version')
 )
 ON CONFLICT (
     chain_id, implementation_address, block_hash,
     stage_version, verification_job_id
-) DO UPDATE SET canonical = EXCLUDED.canonical
+) DO UPDATE SET block_number = EXCLUDED.block_number
 WHERE current.block_number = EXCLUDED.block_number
   AND current.implementation_code_hash = EXCLUDED.implementation_code_hash
   AND current.standard_version = EXCLUDED.standard_version

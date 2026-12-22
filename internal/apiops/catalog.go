@@ -3,7 +3,10 @@
 // consume these values rather than infer policy from hostile request paths.
 package apiops
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 const DefaultBillableResponseBytes int64 = 8 << 20
 
@@ -63,12 +66,15 @@ type ParameterSpec struct {
 }
 
 type Spec struct {
-	ID               ID
-	Method           string
-	OpenAPIPath      string
-	MuxPattern       string
-	Parameters       []ParameterSpec
+	ID          ID
+	Method      string
+	OpenAPIPath string
+	MuxPattern  string
+	Parameters  []ParameterSpec
+	// BillingEligible describes legacy native payments. Prepaid developer
+	// reads use Usage. The two payment mechanisms have separate ledgers.
 	BillingEligible  bool
+	Usage            Usage
 	MaxResponseBytes int64
 }
 
@@ -151,6 +157,97 @@ var catalog = []Spec{
 	spec("getBlockRequests", "GET", "/blocks/{id}/requests", false, pathParameter("id", ParameterBlockIdentifier), cursorParameter(), limitParameter("50"), queryParameter("request_type", ParameterText)),
 	spec("getBlockConsensus", "GET", "/blocks/{id}/consensus", false, pathParameter("id", ParameterBlockIdentifier)),
 	spec("getBlockBlobs", "GET", "/blocks/{id}/blobs", false, pathParameter("id", ParameterBlockIdentifier)),
+	developerRead("listDeveloperTransactions", usage("account", "txlist", 5, "paged records or large artifact"), "/developer/transactions",
+		activityParameters(
+			queryParameter("from", ParameterAddress),
+			queryParameter("to", ParameterAddress),
+			queryParameter("operator", ParameterText),
+		)...),
+	developerRead("listDeveloperInternalTransactions", usage("account", "txlistinternal", 10, "derived joins, coverage checks or batch lookup"), "/developer/internal-transactions",
+		activityParameters(
+			queryParameter("from", ParameterAddress),
+			queryParameter("to", ParameterAddress),
+			queryParameter("operator", ParameterText),
+			queryParameter("transaction_hash", ParameterHash),
+		)...),
+	developerRead("listDeveloperERC20Transfers", usage("account", "tokentx", 10, "derived joins, coverage checks or batch lookup"), "/developer/erc20-transfers",
+		activityParameters(
+			queryParameter("from", ParameterAddress),
+			queryParameter("to", ParameterAddress),
+			queryParameter("operator", ParameterText),
+			queryParameter("contract", ParameterAddress),
+		)...),
+	developerRead("listDeveloperERC721Transfers", usage("account", "tokennfttx", 10, "derived joins, coverage checks or batch lookup"), "/developer/erc721-transfers",
+		activityParameters(
+			queryParameter("from", ParameterAddress),
+			queryParameter("to", ParameterAddress),
+			queryParameter("operator", ParameterText),
+			queryParameter("contract", ParameterAddress),
+		)...),
+	developerRead("listDeveloperERC1155Transfers", usage("account", "token1155tx", 10, "derived joins, coverage checks or batch lookup"), "/developer/erc1155-transfers",
+		activityParameters(
+			queryParameter("from", ParameterAddress),
+			queryParameter("to", ParameterAddress),
+			queryParameter("operator", ParameterText),
+			queryParameter("contract", ParameterAddress),
+		)...),
+	developerRead("listDeveloperWithdrawals", usage("account", "txsBeaconWithdrawal", 5, "paged records or large artifact"), "/developer/withdrawals",
+		activityParameters()...),
+	developerRead("listDeveloperLogs", usage("logs", "getLogs", 50, "bounded scan of up to 100000 blocks"), "/developer/logs",
+		activityParameters(
+			queryParameter("topic0", ParameterHash),
+			queryParameter("topic0_1_opr", ParameterText),
+			queryParameter("topic0_2_opr", ParameterText),
+			queryParameter("topic0_3_opr", ParameterText),
+			queryParameter("topic1", ParameterHash),
+			queryParameter("topic1_2_opr", ParameterText),
+			queryParameter("topic1_3_opr", ParameterText),
+			queryParameter("topic2", ParameterHash),
+			queryParameter("topic2_3_opr", ParameterText),
+			queryParameter("topic3", ParameterHash),
+		)...),
+	developerRead("getDeveloperContractABI", usage("contract", "getabi", 1, "single record or published aggregate"), "/developer/contracts/{address}/abi",
+		pathParameter("address", ParameterAddress)),
+	developerRead("getDeveloperContractSource", usage("contract", "getsourcecode", 5, "paged records or large artifact"), "/developer/contracts/{address}/source",
+		pathParameter("address", ParameterAddress)),
+	developerRead("getDeveloperContractCreations", usage("contract", "getcontractcreation", 10, "derived joins, coverage checks or batch lookup"), "/developer/contracts/creations",
+		boundedTextParameter("addresses", true, 42, 214, false)),
+	developerRead("getDeveloperFirstFunding", usage("account", "fundedby", 10, "derived joins, coverage checks or batch lookup"), "/developer/addresses/{address}/first-funding",
+		pathParameter("address", ParameterAddress)),
+	developerRead("getDeveloperTransactionStatus", usage("transaction", "getstatus", 1, "single record or published aggregate"), "/developer/transactions/{hash}/status",
+		pathParameter("hash", ParameterHash)),
+	developerRead("getDeveloperReceiptStatus", usage("transaction", "gettxreceiptstatus", 1, "single record or published aggregate"), "/developer/transactions/{hash}/receipt-status",
+		pathParameter("hash", ParameterHash)),
+	developerRead("getDeveloperTokenInfo", usage("token", "tokeninfo", 2, "exact state or bounded composite lookup"), "/developer/tokens/{address}",
+		pathParameter("address", ParameterAddress)),
+	developerRead("listDeveloperTokenHolders", usage("token", "tokenholderlist", 5, "paged records or large artifact"), "/developer/tokens/{address}/holders",
+		pathParameter("address", ParameterAddress), cursorParameter(), holderLimitParameter(), holderReleaseParameter()),
+	developerRead("getDeveloperTokenHolderCount", usage("token", "tokenholdercount", 1, "single record or published aggregate"), "/developer/tokens/{address}/holders/count",
+		pathParameter("address", ParameterAddress), holderReleaseParameter()),
+	developerRead("listDeveloperERC20Holdings", usage("account", "addresstokenbalance", 100, "asset candidates and batch state reconciliation"), "/developer/addresses/{address}/erc20-holdings",
+		pathParameter("address", ParameterAddress), cursorParameter(), limitParameter("25")),
+	developerRead("listDeveloperERC721Holdings", usage("account", "addresstokennftbalance", 100, "asset candidates and batch state reconciliation"), "/developer/addresses/{address}/erc721-holdings",
+		pathParameter("address", ParameterAddress), cursorParameter(), limitParameter("25")),
+	developerRead("listDeveloperERC721Inventory", usage("account", "addresstokennftinventory", 100, "asset candidates and batch state reconciliation"), "/developer/addresses/{address}/erc721-holdings/{contract}/inventory",
+		pathParameter("address", ParameterAddress), pathParameter("contract", ParameterAddress), cursorParameter(), limitParameter("25")),
+	developerRead("getDeveloperBalance", usage("account", "balance", 2, "exact state or bounded composite lookup"), "/developer/addresses/{address}/balance",
+		pathParameter("address", ParameterAddress)),
+	developerRead("getDeveloperBalances", usage("account", "balancemulti", 40, "up to 20 exact account balances"), "/developer/balances",
+		boundedTextParameter("addresses", true, 0, 859, false)),
+	developerRead("getDeveloperTokenBalance", usage("account", "tokenbalance", 2, "exact state or bounded composite lookup"), "/developer/tokens/{address}/balances/{owner}",
+		pathParameter("address", ParameterAddress), pathParameter("owner", ParameterAddress)),
+	developerRead("getDeveloperTokenSupply", usage("stats", "tokensupply", 2, "exact state or bounded composite lookup"), "/developer/tokens/{address}/supply",
+		pathParameter("address", ParameterAddress)),
+	developerRead("getDeveloperBlobContent", usage("blob", "getblob", 5, "fixed-size large blob artifact with archive integrity validation"), "/developer/blocks/{hash}/blobs/{index}/content",
+		pathParameter("hash", ParameterHash), pathParameter("index", ParameterUint256)),
+	developerRead("getDeveloperBlockByTime", usage("block", "getblocknobytime", 2, "exact state or bounded composite lookup"), "/developer/blocks/by-time",
+		requiredQueryParameter("closest", ParameterText), requiredQueryParameter("timestamp", ParameterUint256)),
+	developerRead("listDeveloperBeneficiaryBlocks", usage("account", "getminedblocks", 5, "paged records or large artifact"), "/developer/addresses/{address}/blocks",
+		pathParameter("address", ParameterAddress), cursorParameter(), limitParameter("25"), ParameterSpec{Name: "sort", In: ParameterQuery, Type: ParameterText, Repetition: RepetitionReject, HasDefault: true, DefaultValue: "desc"}),
+	developerRead("getDeveloperBlockCounts", usage("block", "getblocktxnscount", 1, "single record or published aggregate"), "/developer/stats/blocks/{number}/counts",
+		pathParameter("number", ParameterUint256)),
+	developerRead("getDeveloperBlockCountdown", usage("block", "getblockcountdown", 2, "exact state or bounded composite lookup"), "/developer/stats/blocks/{target}/countdown",
+		pathParameter("target", ParameterUint256)),
 	spec("getBrowserBlobContent", "GET", "/blocks/{hash}/blobs/{index}/content", false, pathParameter("hash", ParameterHash), pathParameter("index", ParameterUint256)),
 	spec("listBlocks", "GET", "/blocks", true,
 		cursorParameter(), limitParameter("25")),
@@ -249,9 +346,9 @@ var catalog = []Spec{
 		cursorParameter(), limitParameter("25")),
 	spec("listTokenHolders", "GET", "/tokens/{address}/holders", true,
 		pathParameter("address", ParameterAddress),
-		cursorParameter(), holderLimitParameter()),
+		cursorParameter(), holderLimitParameter(), holderReleaseParameter()),
 	spec("getTokenHolderCount", "GET", "/tokens/{address}/holders/count", true,
-		pathParameter("address", ParameterAddress)),
+		pathParameter("address", ParameterAddress), holderReleaseParameter()),
 	spec("getNFTOwner", "GET", "/nfts/{address}/{token_id}", true,
 		pathParameter("address", ParameterAddress),
 		pathParameter("token_id", ParameterUint256)),
@@ -274,12 +371,10 @@ var catalog = []Spec{
 		chartIntervalParameter(),
 		requiredQueryParameter("to_time", ParameterRFC3339)),
 	spec("search", "GET", "/search", true,
-		cursorParameter(),
-		limitParameter("20"),
+		searchLimitParameter(),
 		boundedTextParameter("q", true, 1, 256, true)),
 	spec("streamHeadEvents", "GET", "/events", false),
-	spec("getHomeSnapshot", "GET", "/home", false, boundedTextParameter("min_event_id", false, 0, 19, false)),
-	spec("streamHomeSnapshots", "GET", "/home/stream", false),
+	spec("getHomeSnapshot", "GET", "/home", false, boundedTextParameter("min_event_id", false, 0, 56, false)),
 	spec("getVerifierJob", "GET", "/verifier/jobs/{id}", true,
 		pathParameter("id", ParameterUUID)),
 	spec("getVerifiedContract", "GET", "/contracts/{address}/verification", false,
@@ -296,6 +391,8 @@ var catalog = []Spec{
 		pathParameter("address", ParameterAddress),
 		cursorParameter(), limitParameter("20")),
 	spec("submitAddressVerification", "POST", "/contracts/{address}/verification", false,
+		pathParameter("address", ParameterAddress)),
+	spec("submitProxyVerification", "POST", "/contracts/{address}/proxy/verification", false,
 		pathParameter("address", ParameterAddress)),
 	spec("importSourcifyContract", "POST", "/contracts/{address}/verification/sourcify", false,
 		pathParameter("address", ParameterAddress)),
@@ -327,6 +424,20 @@ func spec(
 		Parameters:      slices.Clone(parameters),
 		BillingEligible: eligible, MaxResponseBytes: maximum,
 	}
+}
+
+func activityParameters(filters ...ParameterSpec) []ParameterSpec {
+	params := []ParameterSpec{queryParameter("from_block", ParameterUint256), queryParameter("to_block", ParameterUint256), queryParameter("address", ParameterAddress)}
+	params = append(params, filters...)
+	params = append(params, ParameterSpec{Name: "sort", In: ParameterQuery, Type: ParameterText, Repetition: RepetitionReject, HasDefault: true, DefaultValue: "desc"}, cursorParameter(), limitParameter("25"))
+	slices.SortFunc(params, func(a, b ParameterSpec) int { return strings.Compare(a.Name, b.Name) })
+	return params
+}
+
+func developerRead(id string, read Usage, path string, parameters ...ParameterSpec) Spec {
+	operation := spec(id, "GET", path, false, parameters...)
+	operation.Usage = read
+	return operation
 }
 
 func pathParameter(name string, parameterType ParameterType) ParameterSpec {
@@ -370,6 +481,20 @@ func limitParameter(defaultValue string) ParameterSpec {
 	parameter.Minimum = 1
 	parameter.HasMaximum = true
 	parameter.Maximum = 100
+	return parameter
+}
+
+func holderReleaseParameter() ParameterSpec {
+	p := queryParameter("release_id", ParameterText)
+	p.MaximumBytes = 19
+	return p
+}
+
+const MaxSearchSuggestions = 20
+
+func searchLimitParameter() ParameterSpec {
+	parameter := limitParameter("20")
+	parameter.Maximum = MaxSearchSuggestions
 	return parameter
 }
 

@@ -11,107 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countDirtyAnalyticsHours = `-- name: CountDirtyAnalyticsHours :one
-SELECT CASE WHEN EXISTS(
-    SELECT 1 FROM chart_source_hours h
-    JOIN chart_rollup_dirty_hours d USING(chain_id,bucket_start)
-    LEFT JOIN chart_hourly_rollups r USING(chain_id,bucket_start)
-    WHERE h.chain_id=$1::numeric
-      AND h.bucket_start<$2::timestamptz
-      AND h.bucket_start+interval '1 hour'>$3::timestamptz
-      AND h.first_block<=$4::numeric AND r.bucket_start IS NULL
-) THEN '1' ELSE '0' END::text AS dirty_count
-`
-
-type CountDirtyAnalyticsHoursParams struct {
-	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	ToTime         pgtype.Timestamptz `db:"to_time" json:"to_time"`
-	FromTime       pgtype.Timestamptz `db:"from_time" json:"from_time"`
-	MaxBlockNumber pgtype.Numeric     `db:"max_block_number" json:"max_block_number"`
-}
-
-func (q *Queries) CountDirtyAnalyticsHours(ctx context.Context, arg CountDirtyAnalyticsHoursParams) (string, error) {
-	row := q.db.QueryRow(ctx, countDirtyAnalyticsHours,
-		arg.ChainID,
-		arg.ToTime,
-		arg.FromTime,
-		arg.MaxBlockNumber,
-	)
-	var dirty_count string
-	err := row.Scan(&dirty_count)
-	return dirty_count, err
-}
-
-const countMissingAnalyticsRollups = `-- name: CountMissingAnalyticsRollups :one
-SELECT CASE WHEN EXISTS(
-    SELECT 1 FROM chart_source_hours h LEFT JOIN chart_hourly_rollups r USING(chain_id,bucket_start)
-    WHERE h.chain_id=$1::numeric
-      AND h.bucket_start<$2::timestamptz
-      AND h.bucket_start+interval '1 hour'>$3::timestamptz
-      AND h.first_block<=$4::numeric
-      AND (r.bucket_start IS NULL OR LEAST(h.last_block,$4::numeric)>r.to_block)
-) THEN '1' ELSE '0' END::text AS missing_count
-`
-
-type CountMissingAnalyticsRollupsParams struct {
-	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	ToTime         pgtype.Timestamptz `db:"to_time" json:"to_time"`
-	FromTime       pgtype.Timestamptz `db:"from_time" json:"from_time"`
-	MaxBlockNumber pgtype.Numeric     `db:"max_block_number" json:"max_block_number"`
-}
-
-func (q *Queries) CountMissingAnalyticsRollups(ctx context.Context, arg CountMissingAnalyticsRollupsParams) (string, error) {
-	row := q.db.QueryRow(ctx, countMissingAnalyticsRollups,
-		arg.ChainID,
-		arg.ToTime,
-		arg.FromTime,
-		arg.MaxBlockNumber,
-	)
-	var missing_count string
-	err := row.Scan(&missing_count)
-	return missing_count, err
-}
-
-const countPendingAnalyticsSources = `-- name: CountPendingAnalyticsSources :one
-SELECT CASE WHEN EXISTS(
-    SELECT 1 FROM chart_source_hours h WHERE h.chain_id=$1::numeric
-      AND h.bucket_start<$2::timestamptz
-      AND h.bucket_start+interval '1 hour'>$3::timestamptz
-      AND h.first_pending<=$4::numeric
-) THEN '1' ELSE '0' END::text AS pending_count
-`
-
-type CountPendingAnalyticsSourcesParams struct {
-	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	ToTime         pgtype.Timestamptz `db:"to_time" json:"to_time"`
-	FromTime       pgtype.Timestamptz `db:"from_time" json:"from_time"`
-	MaxBlockNumber pgtype.Numeric     `db:"max_block_number" json:"max_block_number"`
-}
-
-func (q *Queries) CountPendingAnalyticsSources(ctx context.Context, arg CountPendingAnalyticsSourcesParams) (string, error) {
-	row := q.db.QueryRow(ctx, countPendingAnalyticsSources,
-		arg.ChainID,
-		arg.ToTime,
-		arg.FromTime,
-		arg.MaxBlockNumber,
-	)
-	var pending_count string
-	err := row.Scan(&pending_count)
-	return pending_count, err
-}
-
 const getAnalyticsCoverage = `-- name: GetAnalyticsCoverage :one
 SELECT backfill.available_from,
        backfill.available_to,
-       COALESCE(backfill.complete, false)::boolean AS complete,
+       ((totals.total_blocks>0 AND totals.total_blocks=totals.completed_blocks AND NOT EXISTS (
+           SELECT FROM chart_rollup_dirty_hours dirty
+           JOIN chain_finality f ON f.chain_id=dirty.chain_id
+           JOIN chart_source_blocks tip ON tip.chain_id=f.chain_id AND tip.block_number=f.finalized_number
+           WHERE dirty.chain_id=totals.chain_id AND dirty.bucket_start<tip.bucket_start
+       )) IS TRUE)::boolean AS complete,
        COALESCE((SELECT dirty_hours FROM chart_dirty_totals WHERE chain_id=$1::numeric),0)::text AS dirty_hours,
        CASE
-           WHEN COALESCE(backfill.total_blocks, 0) = 0 THEN '0'::text
+           WHEN COALESCE(totals.total_blocks, 0) = 0 THEN '0'::text
            ELSE trim(trailing '.' FROM trim(trailing '0' FROM
-               round(backfill.completed_blocks::numeric * 100 / backfill.total_blocks, 18)::text
+               round(totals.completed_blocks::numeric * 100 / totals.total_blocks, 18)::text
            ))::text
        END AS progress
 FROM (SELECT 1) AS singleton
+LEFT JOIN chart_source_totals totals ON totals.chain_id=$1::numeric
 LEFT JOIN chart_rollup_backfill AS backfill
   ON backfill.chain_id = $1::numeric
 `
@@ -137,115 +54,67 @@ func (q *Queries) GetAnalyticsCoverage(ctx context.Context, chainID pgtype.Numer
 	return i, err
 }
 
-const getAnalyticsSnapshot = `-- name: GetAnalyticsSnapshot :one
-SELECT canonical.number::text AS block_number, canonical.block_hash,
-       (rollup.bucket_start + interval '1 hour')::timestamptz AS completed_to
-FROM chart_hourly_rollups AS rollup
-JOIN canonical_blocks AS canonical
- ON canonical.chain_id = rollup.chain_id AND canonical.number = rollup.to_block
-WHERE rollup.chain_id = $1::numeric
-ORDER BY canonical.number DESC, rollup.bucket_start DESC
-LIMIT 1
-`
-
-type GetAnalyticsSnapshotRow struct {
-	BlockNumber string             `db:"block_number" json:"block_number"`
-	BlockHash   []byte             `db:"block_hash" json:"block_hash"`
-	CompletedTo pgtype.Timestamptz `db:"completed_to" json:"completed_to"`
-}
-
-func (q *Queries) GetAnalyticsSnapshot(ctx context.Context, chainID pgtype.Numeric) (GetAnalyticsSnapshotRow, error) {
-	row := q.db.QueryRow(ctx, getAnalyticsSnapshot, chainID)
-	var i GetAnalyticsSnapshotRow
-	err := row.Scan(&i.BlockNumber, &i.BlockHash, &i.CompletedTo)
-	return i, err
-}
-
 const listAnalyticsHours = `-- name: ListAnalyticsHours :many
-WITH requested AS (
-    SELECT (CASE $1::text
-               WHEN 'hour' THEN date_trunc('hour', bucket_start, 'UTC')
-               WHEN 'day' THEN date_trunc('day', bucket_start, 'UTC')
-               WHEN 'week' THEN date_trunc('week', bucket_start, 'UTC')
-               WHEN 'month' THEN date_trunc('month', bucket_start, 'UTC')
-           END)::timestamptz AS bucket_start,
-           from_block, to_block, block_count, transaction_count,
-           failed_transaction_count, contract_creation_count, gas_used,
-           gas_limit, block_interval_samples, block_interval_seconds,
-           base_fee_samples, base_fee_per_gas_sum, execution_gas_fee_wei,
-           priority_fee_wei, burned_wei, blob_gas_used, blob_base_fee_samples,
-           blob_base_fee_per_gas_sum, blob_burned_wei, erc20_transfer_count,
-           nft_transfer_count
-    FROM chart_hourly_rollups
-    WHERE chain_id = $2::numeric
-      AND bucket_start < $3::timestamptz
-      AND bucket_start + interval '1 hour' > $4::timestamptz
+WITH windows AS (
+    SELECT unnest($1::text[]) AS metric,
+           unnest($2::timestamptz[]) AS from_time,
+           unnest($3::timestamptz[]) AS to_time
+), ranges AS MATERIALIZED (
+    SELECT w.metric, w.from_time, w.to_time, rule.rule_version FROM windows w JOIN chart_metric_rules rule USING(metric)
+), hours AS (
+    SELECT r.metric, r.bucket_start, r.from_block, r.to_block, r.numerator, r.denominator
+    FROM ranges w JOIN chart_hourly_rollups r USING(metric,rule_version)
+    WHERE r.chain_id=$4::numeric
+      AND r.bucket_start>=w.from_time AND r.bucket_start<w.to_time
+    UNION ALL
+    -- Only expand the requested part of a proven blockless interval.
+    SELECT r.metric, generate_series(greatest(r.bucket_start+interval '1 hour',w.from_time),
+                           least(r.successor_hour,w.to_time)-interval '1 hour',
+                           interval '1 hour') AS bucket_start,
+           r.to_block, r.to_block+1, 0, 0
+    FROM ranges w JOIN chart_hourly_rollups r USING(metric,rule_version)
+    WHERE r.chain_id=$4::numeric
+      AND r.successor_hour-r.bucket_start>interval '1 hour'
+      AND r.successor_hour>w.from_time AND r.bucket_start<w.to_time
+), requested AS (
+    SELECT metric, date_trunc($5::text,bucket_start,'UTC')::timestamptz AS bucket_start,
+           from_block, to_block, numerator, denominator
+    FROM hours
 )
-SELECT bucket_start,
-       min(from_block)::text AS from_block,
-       max(to_block)::text AS to_block,
-       sum(block_count)::bigint AS block_count,
-       sum(transaction_count)::text AS transaction_count,
-       sum(failed_transaction_count)::text AS failed_transaction_count,
-       sum(contract_creation_count)::text AS contract_creation_count,
-       sum(gas_used)::text AS gas_used,
-       sum(gas_limit)::text AS gas_limit,
-       sum(block_interval_samples)::bigint AS block_interval_samples,
-       sum(block_interval_seconds)::text AS block_interval_seconds,
-       sum(base_fee_samples)::bigint AS base_fee_samples,
-       sum(base_fee_per_gas_sum)::text AS base_fee_per_gas_sum,
-       sum(execution_gas_fee_wei)::text AS execution_gas_fee_wei,
-       sum(priority_fee_wei)::text AS priority_fee_wei,
-       sum(burned_wei)::text AS burned_wei,
-       sum(blob_gas_used)::text AS blob_gas_used,
-       sum(blob_base_fee_samples)::bigint AS blob_base_fee_samples,
-       sum(blob_base_fee_per_gas_sum)::text AS blob_base_fee_per_gas_sum,
-       sum(blob_burned_wei)::text AS blob_burned_wei,
-       sum(erc20_transfer_count)::text AS erc20_transfer_count,
-       sum(nft_transfer_count)::text AS nft_transfer_count
+SELECT metric, bucket_start, count(*) AS source_hours,
+       min(from_block)::text AS from_block, max(to_block)::text AS to_block,
+       sum(numerator)::text AS numerator, coalesce(sum(denominator),0)::text AS denominator
 FROM requested
-GROUP BY bucket_start
-ORDER BY bucket_start
+GROUP BY metric,bucket_start
+ORDER BY metric,bucket_start
 `
 
 type ListAnalyticsHoursParams struct {
-	BucketInterval string             `db:"bucket_interval" json:"bucket_interval"`
-	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	ToTime         pgtype.Timestamptz `db:"to_time" json:"to_time"`
-	FromTime       pgtype.Timestamptz `db:"from_time" json:"from_time"`
+	Metrics        []string             `db:"metrics" json:"metrics"`
+	Starts         []pgtype.Timestamptz `db:"starts" json:"starts"`
+	Ends           []pgtype.Timestamptz `db:"ends" json:"ends"`
+	ChainID        pgtype.Numeric       `db:"chain_id" json:"chain_id"`
+	BucketInterval string               `db:"bucket_interval" json:"bucket_interval"`
 }
 
 type ListAnalyticsHoursRow struct {
-	BucketStart            pgtype.Timestamptz `db:"bucket_start" json:"bucket_start"`
-	FromBlock              string             `db:"from_block" json:"from_block"`
-	ToBlock                string             `db:"to_block" json:"to_block"`
-	BlockCount             int64              `db:"block_count" json:"block_count"`
-	TransactionCount       string             `db:"transaction_count" json:"transaction_count"`
-	FailedTransactionCount string             `db:"failed_transaction_count" json:"failed_transaction_count"`
-	ContractCreationCount  string             `db:"contract_creation_count" json:"contract_creation_count"`
-	GasUsed                string             `db:"gas_used" json:"gas_used"`
-	GasLimit               string             `db:"gas_limit" json:"gas_limit"`
-	BlockIntervalSamples   int64              `db:"block_interval_samples" json:"block_interval_samples"`
-	BlockIntervalSeconds   string             `db:"block_interval_seconds" json:"block_interval_seconds"`
-	BaseFeeSamples         int64              `db:"base_fee_samples" json:"base_fee_samples"`
-	BaseFeePerGasSum       string             `db:"base_fee_per_gas_sum" json:"base_fee_per_gas_sum"`
-	ExecutionGasFeeWei     string             `db:"execution_gas_fee_wei" json:"execution_gas_fee_wei"`
-	PriorityFeeWei         string             `db:"priority_fee_wei" json:"priority_fee_wei"`
-	BurnedWei              string             `db:"burned_wei" json:"burned_wei"`
-	BlobGasUsed            string             `db:"blob_gas_used" json:"blob_gas_used"`
-	BlobBaseFeeSamples     int64              `db:"blob_base_fee_samples" json:"blob_base_fee_samples"`
-	BlobBaseFeePerGasSum   string             `db:"blob_base_fee_per_gas_sum" json:"blob_base_fee_per_gas_sum"`
-	BlobBurnedWei          string             `db:"blob_burned_wei" json:"blob_burned_wei"`
-	Erc20TransferCount     string             `db:"erc20_transfer_count" json:"erc20_transfer_count"`
-	NftTransferCount       string             `db:"nft_transfer_count" json:"nft_transfer_count"`
+	Metric      string             `db:"metric" json:"metric"`
+	BucketStart pgtype.Timestamptz `db:"bucket_start" json:"bucket_start"`
+	SourceHours int64              `db:"source_hours" json:"source_hours"`
+	FromBlock   string             `db:"from_block" json:"from_block"`
+	ToBlock     string             `db:"to_block" json:"to_block"`
+	Numerator   string             `db:"numerator" json:"numerator"`
+	Denominator string             `db:"denominator" json:"denominator"`
 }
 
+// Each series has its own bounds, including in a single overview query.
 func (q *Queries) ListAnalyticsHours(ctx context.Context, arg ListAnalyticsHoursParams) ([]ListAnalyticsHoursRow, error) {
 	rows, err := q.db.Query(ctx, listAnalyticsHours,
-		arg.BucketInterval,
+		arg.Metrics,
+		arg.Starts,
+		arg.Ends,
 		arg.ChainID,
-		arg.ToTime,
-		arg.FromTime,
+		arg.BucketInterval,
 	)
 	if err != nil {
 		return nil, err
@@ -255,28 +124,66 @@ func (q *Queries) ListAnalyticsHours(ctx context.Context, arg ListAnalyticsHours
 	for rows.Next() {
 		var i ListAnalyticsHoursRow
 		if err := rows.Scan(
+			&i.Metric,
 			&i.BucketStart,
+			&i.SourceHours,
 			&i.FromBlock,
 			&i.ToBlock,
-			&i.BlockCount,
-			&i.TransactionCount,
-			&i.FailedTransactionCount,
-			&i.ContractCreationCount,
-			&i.GasUsed,
-			&i.GasLimit,
-			&i.BlockIntervalSamples,
-			&i.BlockIntervalSeconds,
-			&i.BaseFeeSamples,
-			&i.BaseFeePerGasSum,
-			&i.ExecutionGasFeeWei,
-			&i.PriorityFeeWei,
-			&i.BurnedWei,
-			&i.BlobGasUsed,
-			&i.BlobBaseFeeSamples,
-			&i.BlobBaseFeePerGasSum,
-			&i.BlobBurnedWei,
-			&i.Erc20TransferCount,
-			&i.NftTransferCount,
+			&i.Numerator,
+			&i.Denominator,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAnalyticsSnapshots = `-- name: ListAnalyticsSnapshots :many
+SELECT rule.metric, canonical.number::text AS block_number, canonical.block_hash,
+       rollup.successor_hour AS completed_to,
+       (SELECT min(first.bucket_start)::timestamptz FROM chart_hourly_rollups first
+         WHERE first.chain_id=rollup.chain_id AND first.metric=rule.metric
+           AND first.rule_version=rule.rule_version) AS available_from
+FROM chart_metric_rules rule
+CROSS JOIN LATERAL (
+    SELECT r.chain_id, r.to_block, r.successor_hour
+    FROM chart_hourly_rollups r
+    WHERE r.chain_id=$1::numeric
+      AND r.metric=rule.metric AND r.rule_version=rule.rule_version
+    ORDER BY r.bucket_start DESC LIMIT 1
+) rollup
+JOIN canonical_blocks AS canonical
+  ON canonical.chain_id=rollup.chain_id AND canonical.number=rollup.to_block
+WHERE rule.metric=ANY($2::text[])
+`
+
+type ListAnalyticsSnapshotsRow struct {
+	Metric        string             `db:"metric" json:"metric"`
+	BlockNumber   string             `db:"block_number" json:"block_number"`
+	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
+	CompletedTo   pgtype.Timestamptz `db:"completed_to" json:"completed_to"`
+	AvailableFrom pgtype.Timestamptz `db:"available_from" json:"available_from"`
+}
+
+func (q *Queries) ListAnalyticsSnapshots(ctx context.Context, chainID pgtype.Numeric, metrics []string) ([]ListAnalyticsSnapshotsRow, error) {
+	rows, err := q.db.Query(ctx, listAnalyticsSnapshots, chainID, metrics)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAnalyticsSnapshotsRow{}
+	for rows.Next() {
+		var i ListAnalyticsSnapshotsRow
+		if err := rows.Scan(
+			&i.Metric,
+			&i.BlockNumber,
+			&i.BlockHash,
+			&i.CompletedTo,
+			&i.AvailableFrom,
 		); err != nil {
 			return nil, err
 		}

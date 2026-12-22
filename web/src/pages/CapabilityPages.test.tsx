@@ -802,6 +802,7 @@ describe("P50 capability pages", () => {
             metrics: [
               {
                 metric: "transactions",
+                to_time: "2026-07-20T09:00:00Z",
                 current_value: hugeBurn,
                 previous_value: "1",
                 change_percent: "5",
@@ -809,6 +810,7 @@ describe("P50 capability pages", () => {
               },
               {
                 metric: "average-tps",
+                to_time: "2026-07-20T10:00:00Z",
                 current_value: "1.416666666666666667",
                 previous_value: "1",
                 change_percent: "41.666667",
@@ -816,6 +818,7 @@ describe("P50 capability pages", () => {
               },
               {
                 metric: "execution-fees",
+                to_time: "2026-07-20T10:00:00Z",
                 current_value: "1000000000000000000",
                 previous_value: "1",
                 change_percent: "1",
@@ -823,6 +826,7 @@ describe("P50 capability pages", () => {
               },
               {
                 metric: "gas-utilization",
+                to_time: "2026-07-20T10:00:00Z",
                 current_value: "72.5",
                 previous_value: "70",
                 change_percent: "3.571429",
@@ -841,6 +845,7 @@ describe("P50 capability pages", () => {
 
     expect(await screen.findByRole("heading", { name: "Overview stats" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Activity" })).toBeVisible();
+    expect(document.querySelector('time[datetime="2026-07-20T09:00:00Z"]')).toBeVisible();
     expect(screen.getByRole("heading", { name: "Blocks & capacity" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Fees & burn" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Blob" })).toBeVisible();
@@ -885,7 +890,7 @@ describe("P50 capability pages", () => {
     renderExplorer("/charts");
 
     expect(await screen.findByText("Historical analytics are being rebuilt")).toBeVisible();
-    expect(screen.getByText(/21 UTC hour buckets/)).toBeVisible();
+    expect(screen.getByText(/21 UTC hours await finality or recalculation/)).toBeVisible();
     expect(screen.queryByText("0", { exact: true })).not.toBeInTheDocument();
     expect(
       fetcher.mock.calls.some(([input]) => String(input).includes("/stats/charts/transactions")),
@@ -936,7 +941,6 @@ describe("P50 capability pages", () => {
             historical_state: false,
             mempool: true,
             nft_metadata: false,
-            pricing: true,
             sourcify: false,
             trace: true,
             verification: false,

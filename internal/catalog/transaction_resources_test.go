@@ -16,7 +16,7 @@ import (
 func transactionResourceIdentityStep(blockHash []byte) catalogQueryStep {
 	return catalogQueryStep{
 		contains: "FROM transaction_inclusions AS inclusion",
-		rows:     catalogRows(4, []any{"100", blockHash, int64(7), true}),
+		rows:     catalogRows(6, []any{"100", blockHash, int64(7), true, int64(10), int64(1)}),
 	}
 }
 
@@ -112,7 +112,7 @@ func TestTransactionInternalTransactionsPreserveUnavailableAndEmptyStates(t *tes
 				transactionResourceStageStep(test.state, 3),
 			}
 			if test.query {
-				steps = append(steps, catalogQueryStep{contains: "FROM normalized_traces AS trace", rows: catalogRows(7)})
+				steps = append(steps, catalogQueryStep{contains: "FROM canonical_normalized_traces AS trace", rows: catalogRows(7)})
 			}
 			catalog, backend := openCatalog(t, steps...)
 			page, err := catalog.TransactionInternalTransactions(context.Background(), TransactionResourceRequest{
@@ -131,7 +131,7 @@ func TestTransactionStateChangesPreserveNullableValuesAndBindInclusion(t *testin
 	txHash := bytesOf(0xbb, 32)
 	reader, backend := openCatalog(t,
 		transactionResourceIdentityStep(blockHash), transactionResourceStageStep("complete", 9),
-		catalogQueryStep{contains: "FROM transaction_state_changes", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_state_changes", rows: catalogRows(5,
 			[]any{bytesOf(1, 20), "balance", nil, nil, "0"},
 			[]any{bytesOf(2, 20), "storage", bytesOf(3, 32), "", nil},
 		), check: func(args []any) error {
@@ -168,7 +168,7 @@ func TestTransactionStateChangesRejectMissingEvidence(t *testing.T) {
 		want        error
 		wantMessage string
 	}{
-		{"unknown transaction", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(4)}}, ErrNotFound, ""},
+		{"unknown transaction", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(6)}}, ErrNotFound, ""},
 		{"missing generation", []catalogQueryStep{transactionResourceIdentityStep(bytesOf(1, 32)),
 			{contains: "CatalogTransactionStageState", rows: catalogRows(2, []any{"complete", nil})}}, nil, "read transaction stage state: invalid stored query value"},
 		{"both values null", []catalogQueryStep{transactionResourceIdentityStep(bytesOf(1, 32)), transactionResourceStageStep("complete", 1),
@@ -206,7 +206,7 @@ func TestTransactionLogsRequireMatchingWireIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row := []any{int64(0), raw, log.Address.Bytes(), "decoded", nil, nil, "high", nil, nil, nil, log.Address.Bytes(), nil, nil, nil, nil, nil, false, nil, int64(len(raw))}
+			row := []any{int64(0), raw, log.Address.Bytes(), "decoded", nil, nil, "high", nil, nil, nil, log.Address.Bytes(), nil, nil, nil, nil, nil, nil, false, nil, int64(len(raw))}
 			reader, backend := openCatalog(t, transactionResourceIdentityStep(block.Bytes()),
 				catalogQueryStep{contains: "CatalogTransactionLogIndices", rows: catalogRows(1, []any{int64(0)})},
 				catalogQueryStep{contains: "CatalogTransactionLogs", rows: catalogRows(len(row), row)})

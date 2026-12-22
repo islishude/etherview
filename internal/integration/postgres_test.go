@@ -255,7 +255,7 @@ func TestConcurrentSyncStartupConfiguresOneCoreCoverageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !exists || coverage.ConfiguredStart != 0 || len(coverage.Ranges) != 0 {
+	if !exists || coverage.ConfiguredStart != 0 || coverage.Lowest != nil || coverage.Highest != nil {
 		t.Fatalf("concurrent core coverage = %+v exists=%t", coverage, exists)
 	}
 }

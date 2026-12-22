@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ func TestDatabasePoolsApplyWriterAndReaderSessionBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { writer.Close() })
-	reader, err := openReadDatabase(context.Background(), cfg)
+	reader, err := openReadDatabase(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +71,7 @@ func TestReadDatabaseStartupValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { writer.Close() })
-	reader, err := openReadDatabase(context.Background(), cfg)
+	reader, err := openReadDatabase(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,21 +85,52 @@ func TestReadDatabaseStartupValidation(t *testing.T) {
 	if err := store.BindChainIdentity(context.Background(), writer, chainID, genesis); err != nil {
 		t.Fatalf("bind writer identity: %v", err)
 	}
-	writerIdentity := store.ChainIdentity{ChainID: chainID, GenesisHash: genesis}
-	if err := validateReadDatabaseIdentity(context.Background(), reader, writerIdentity); err != nil {
+	writerIdentity, err := store.ReadChainIdentity(t.Context(), writer, chainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := writerIdentity
+	other.DatasetID = "26d399ba-731b-41d6-8d97-4b40568c6188"
+	if err := validateDatabaseIdentity(t.Context(), reader, other); err == nil {
+		t.Fatal("mismatched reader dataset was accepted")
+	}
+	if err := validateDatabaseIdentity(context.Background(), reader, writerIdentity); err != nil {
 		t.Fatalf("matching reader identity: %v", err)
 	}
-	writerIdentity.GenesisHash = mustIntegrationHash(
+	// A service session excludes recovery. A replacement physical
+	// connection cannot switch to a restored copy under the old process.
+	var pin atomic.Pointer[store.ChainIdentity]
+	pin.Store(&writerIdentity)
+	serviceConfig := cfg
+	serviceConfig.MinConnections = 0
+	serviceConfig.MaxConnections = 1
+	service, err := openDatabaseWithOptions(t.Context(), serviceConfig, "etherview-writer", false, &pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if _, err := store.RotateRestoredDataset(t.Context(), writer, writerIdentity, store.BlockRef{}); !errors.Is(err, store.ErrDatasetInUse) {
+		t.Fatalf("rotation during serve: %v", err)
+	}
+	if _, err := writer.Exec(t.Context(), "UPDATE chains SET dataset_id=$1::text::uuid WHERE chain_id=$2::text::numeric", other.DatasetID, chainID); err != nil {
+		t.Fatal(err)
+	}
+	service.Reset()
+	if err := service.Ping(t.Context()); err == nil {
+		t.Fatal("service reconnected across datasets")
+	}
+	wrongGenesis := other
+	wrongGenesis.GenesisHash = mustIntegrationHash(
 		t,
 		"0x00000000000000000000000000000000000000000000000000000000000000a2",
 	)
-	if err := validateReadDatabaseIdentity(context.Background(), reader, writerIdentity); err == nil {
+	if err := validateDatabaseIdentity(context.Background(), reader, wrongGenesis); err == nil {
 		t.Fatal("mismatched reader genesis was accepted")
 	}
 
 	emptySchemaConfig := cfg
 	emptySchemaConfig.URL = databaseURLWithSearchPath(t, databaseURL, "pg_catalog")
-	incompatibleReader, err := openReadDatabase(context.Background(), emptySchemaConfig)
+	incompatibleReader, err := openReadDatabase(context.Background(), emptySchemaConfig, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

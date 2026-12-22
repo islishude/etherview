@@ -42,8 +42,6 @@ func newCoreJSONBatchWriter[T any](
 
 type coreBatchQuery func(context.Context, pgtype.Numeric, []byte) error
 
-type coreCanonicalBatchQuery func(context.Context, bool, pgtype.Numeric, []byte) error
-
 func newCoreQueryBatchWriter[T any](ctx context.Context, chainID string, execute coreBatchQuery, operation string) *coreJSONBatchWriter[T] {
 	var chain pgtype.Numeric
 	parseErr := chain.Scan(chainID)
@@ -342,22 +340,24 @@ func putWithdrawalRowsTx(
 }
 
 type canonicalBlockWriteRow struct {
-	Number string `json:"number"`
-	Hash   string `json:"hash"`
+	Seq      int64  `json:"seq"`
+	Revision int64  `json:"revision,omitempty"`
+	Number   string `json:"number"`
+	Hash     string `json:"hash"`
 }
 
 func insertCanonicalBlocksTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	chainID string,
-	references []BlockRef,
+	references []BlockRef, revisions []int64, seq int64,
 ) error {
 	writer := newCoreQueryBatchWriter[canonicalBlockWriteRow](
 		ctx, chainID, dbgen.New(tx).StoreInsertCanonicalBlocksBatch,
 		"insert canonical blocks",
 	)
-	for _, reference := range references {
-		if err := writer.add(canonicalBlockWriteRow{
+	for index, reference := range references {
+		if err := writer.add(canonicalBlockWriteRow{Seq: seq, Revision: revisions[index],
 			Number: decimal(reference.Number),
 			Hash:   encodeCoreBytes(reference.Hash[:]),
 		}, coreWriteRowOverhead); err != nil {
@@ -371,7 +371,7 @@ func deleteCanonicalBlocksTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	chainID string,
-	references []BlockRef,
+	references []BlockRef, seq int64,
 ) error {
 	var affected int64
 	writer := newCoreJSONBatchWriter[canonicalBlockWriteRow](
@@ -393,7 +393,7 @@ func deleteCanonicalBlocksTx(
 		},
 	)
 	for _, reference := range references {
-		if err := writer.add(canonicalBlockWriteRow{
+		if err := writer.add(canonicalBlockWriteRow{Seq: seq,
 			Number: decimal(reference.Number),
 			Hash:   encodeCoreBytes(reference.Hash[:]),
 		}, coreWriteRowOverhead); err != nil {
@@ -419,41 +419,14 @@ func setBlockJournalsCanonicalBatchTx(
 	references []BlockRef,
 	canonical bool,
 ) error {
-	return writeHashBatchTx(
-		ctx, chainID, references, canonical,
-		dbgen.New(tx).StoreSetBlockJournalsCanonicalBatch,
-		"set block journal canonical state",
-	)
-}
-
-func setDerivedCanonicalBatchTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	chainID string,
-	references []BlockRef,
-	canonical bool,
-) error {
-	return writeHashBatchTx(
-		ctx, chainID, references, canonical,
-		dbgen.New(tx).StoreSetDerivedCanonicalBatch,
-		"set derived canonical state",
-	)
-}
-
-func writeHashBatchTx(
-	ctx context.Context,
-	chainID string,
-	references []BlockRef,
-	canonical bool,
-	query coreCanonicalBatchQuery,
-	operation string,
-) error {
 	var chain pgtype.Numeric
 	if err := chain.Scan(chainID); err != nil {
 		return err
 	}
+	const operation = "set block journal canonical state"
+	queries := dbgen.New(tx)
 	writer := newCoreJSONBatchWriter[string](operation, func(payload json.RawMessage) error {
-		if err := query(ctx, canonical, chain, payload); err != nil {
+		if err := queries.StoreSetBlockJournalsCanonicalBatch(ctx, canonical, chain, payload); err != nil {
 			return fmt.Errorf("%s: %w", operation, err)
 		}
 		return nil

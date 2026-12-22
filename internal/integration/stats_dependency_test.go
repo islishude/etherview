@@ -14,7 +14,7 @@ import (
 	"github.com/islishude/etherview/internal/store"
 )
 
-func TestStatsQueueWaitsForSparseCanonicalParent(t *testing.T) {
+func TestStatsQueueWaitsForCanonicalParentAtLeftEdge(t *testing.T) {
 	for _, start := range []uint64{0, 7} {
 		t.Run(fmt.Sprint(start), func(t *testing.T) {
 			db := newMigratedPostgres(t)
@@ -59,9 +59,7 @@ func TestStatsQueueWaitsForSparseCanonicalParent(t *testing.T) {
 			if err != nil || !found || lease.Job.Stage != enrich.TokenStage {
 				t.Fatalf("independent claim=%+v found=%t err=%v", lease, found, err)
 			}
-			if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{parent}); err != nil {
-				t.Fatal(err)
-			}
+			prependHistory(t, ctx, repository, []chainbundle.Bundle{parent})
 			// Retaining the exact parent fact alone is insufficient: it must be canonical.
 			execFixture(t, ctx, db, `DELETE FROM canonical_blocks WHERE chain_id = 1 AND number = $1`, start)
 			if found, err := worker.ProcessOne(ctx); err != nil || found {

@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/chainbundle"
+	dbaccess "github.com/islishude/etherview/internal/db"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/syncer"
 )
@@ -53,5 +56,95 @@ func TestAcquisitionRejectsMismatchedStoredBlock(t *testing.T) {
 			assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions WHERE block_hash=$1 AND code='invalid'`, 1, tc.hash.Bytes())
 			assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE block_hash=$1 AND error_code='consensus_execution_identity' AND evidence IS NULL`, 1, tc.hash.Bytes())
 		})
+	}
+}
+
+// No dispatcher, computation job or worker is running. Publication of the
+// outbox message and acquisition of its inputs have independent lifetimes.
+func TestExecutionInputsBeforeJobsAndAcrossRepair(t *testing.T) {
+	ctx := t.Context()
+	db, repo, _, block := balanceReplayBlock(t, true)
+	schedule := syncer.ExecutionInputs{DB: db, ChainID: "1", Trace: true, StateDiff: true}
+	q := dbgen.New(db)
+	chain := dbaccess.NumericFromUint64(1)
+	claim := func() dbgen.BlockInputClaimRow {
+		t.Helper()
+		if found, err := schedule.Schedule(ctx); err != nil || !found {
+			t.Fatalf("schedule found=%v err=%v", found, err)
+		}
+		if found, err := schedule.Schedule(ctx); err != nil || found {
+			t.Fatalf("duplicate schedule found=%v err=%v", found, err)
+		}
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs`, 2)
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM bal_acquisitions WHERE block_number=1 AND code='pending'`, 1)
+		j, err := q.BlockInputClaim(ctx, dbgen.BlockInputClaimParams{LeaseMs: 60000, ChainID: chain, Kinds: []string{"trace@4"}, PreferRecent: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	before := claim()
+	execFixture(t, ctx, db, `UPDATE block_inputs SET evidence='{"endpoint":"old"}' WHERE kind='state_diff@3'`)
+	if err := repo.RefreshCanonical(ctx, "1", block, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	after := claim()
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE evidence IS NOT NULL`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM execution_input_history WHERE evidence->>'endpoint'='old'`, 1)
+	finish := dbgen.BlockInputFinishParams{ChainID: chain, BlockHash: before.BlockHash, BlockNumber: before.BlockNumber,
+		Kind: before.Kind, Attempts: before.Attempts, Generation: before.Generation, ClaimToken: before.ClaimToken, Evidence: []byte(`{"endpoint":"fresh"}`)}
+	if n, err := q.BlockInputFinish(ctx, finish); err != nil || n != 0 {
+		t.Fatalf("late reply changed %d rows: %v", n, err)
+	}
+	finish.ClaimToken = after.ClaimToken
+	if n, err := q.BlockInputFinish(ctx, finish); err != nil || n != 1 {
+		t.Fatalf("new reply changed %d rows: %v", n, err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM browsing_coverage WHERE stage IN ('trace','state_diff','native_balance')`, 0)
+}
+
+// Head acquisition must be possible before enrichment dispatch, without
+// starving a previously scheduled historical block.
+func TestExecutionInputsServeHeadAndBacklog(t *testing.T) {
+	ctx := t.Context()
+	db, repo, _, block := balanceReplayBlock(t, true)
+	schedule := syncer.ExecutionInputs{DB: db, ChainID: "1", Trace: true}
+	if _, err := schedule.Schedule(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx := testAddress(2)
+	blocks := make([]chainbundle.Bundle, 0, 2)
+	for number := uint64(2); number <= 3; number++ {
+		next, err := newIntegrationBundle(integrationBundleOptions{Number: number, ParentHash: block.Block.Hash(), Amsterdam: true, Transactions: []integrationTransactionOptions{{To: &tx}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocks = append(blocks, next)
+		block = next
+	}
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", blocks); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := schedule.Schedule(ctx); err != nil || !found {
+		t.Fatalf("head scheduling found=%v err=%v", found, err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE kind='state_diff@3'`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM transactional_outbox WHERE published_at IS NULL AND topic='core.block.canonical'`, 2)
+	q := dbgen.New(db)
+	chain := dbaccess.NumericFromUint64(1)
+	for _, want := range []int64{3, 1, 2} {
+		recent := want == 3
+		trace, err := q.BlockInputClaim(ctx, dbgen.BlockInputClaimParams{LeaseMs: 60000, ChainID: chain, Kinds: []string{"trace@4"}, PreferRecent: recent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bal, err := q.BALDemandClaim(ctx, 60000, chain, recent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trace.BlockNumber.Int.Int64() != want || bal.BlockNumber.Int.Int64() != want {
+			t.Fatalf("trace=%v BAL=%v want height %d", trace.BlockNumber, bal.BlockNumber, want)
+		}
 	}
 }

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"slices"
-	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -27,34 +25,10 @@ func (r *MemoryRepository) ConfigureIndex(_ context.Context, chainID string, con
 		}
 		return nil
 	}
-	references, err := memoryCanonicalReferences(chain)
-	if err != nil {
-		return err
+	if len(chain.canonical) != 0 {
+		return fmt.Errorf("%w: configure the index before publishing blocks", ErrConflict)
 	}
-	ranges, err := coverageRangesFromRefs(references, configuredStart)
-	if err != nil {
-		return err
-	}
-	start := configuredStart
-	chain.configuredStart = &start
-	chain.coverage = ranges
-	coverage, err := memoryCoverageLocked(chain)
-	if err != nil {
-		chain.configuredStart = nil
-		chain.coverage = nil
-		return err
-	}
-	if coverage.Contiguous != nil {
-		checkpoint := NewCoreCheckpoint(*coverage.Contiguous)
-		if err := checkMemoryCheckpoint(chain, checkpoint, true); err != nil {
-			chain.configuredStart = nil
-			chain.coverage = nil
-			return err
-		}
-		setMemoryCheckpoint(chain, checkpoint)
-	} else {
-		delete(chain.checkpoints, CoreCheckpoint)
-	}
+	chain.configuredStart = &configuredStart
 	return nil
 }
 
@@ -70,14 +44,25 @@ func (r *MemoryRepository) Coverage(_ context.Context, chainID string) (CoreCove
 		return CoreCoverage{}, false, nil
 	}
 	coverage, err := memoryCoverageLocked(chain)
-	return cloneCoverage(coverage), true, err
+	return coverage, true, err
 }
 
-func (r *MemoryRepository) CommitCanonicalSegment(
-	_ context.Context,
-	chainID string,
-	bundles []chainbundle.Bundle,
-) (CoreCoverage, error) {
+func (r *MemoryRepository) CommitCanonicalSegment(_ context.Context, chainID string, bundles []chainbundle.Bundle) (CoreCoverage, error) {
+	return r.commitSegment(chainID, bundles, nil, nil)
+}
+
+func (r *MemoryRepository) AppendAfter(_ context.Context, chainID string, tip Anchor, bundles []chainbundle.Bundle) (CoreCoverage, error) {
+	return r.commitSegment(chainID, bundles, &tip, nil)
+}
+
+func (r *MemoryRepository) CommitBackfillSegment(_ context.Context, lease BackfillLease, bundles []chainbundle.Bundle) (CoreCoverage, error) {
+	if err := validateBackfillLease(lease); err != nil {
+		return CoreCoverage{}, err
+	}
+	return r.commitSegment(lease.ChainID, bundles, nil, &lease)
+}
+
+func (r *MemoryRepository) commitSegment(chainID string, bundles []chainbundle.Bundle, tip *Anchor, lease *BackfillLease) (CoreCoverage, error) {
 	chainID, err := normalizeChainID(chainID)
 	if err != nil {
 		return CoreCoverage{}, err
@@ -93,6 +78,9 @@ func (r *MemoryRepository) CommitCanonicalSegment(
 		return CoreCoverage{}, ErrIndexNotConfigured
 	}
 	first, last := references[0], references[len(references)-1]
+	if tip != nil && (chain.coverage == nil || chain.coverage.End != tip.Number || first.Number <= tip.Number || chain.anchor(tip.Number) != *tip) {
+		return CoreCoverage{}, ErrConflict
+	}
 	if first.Number < *chain.configuredStart {
 		return CoreCoverage{}, fmt.Errorf("%w: segment starts before configured height %d", ErrConflict, *chain.configuredStart)
 	}
@@ -123,7 +111,7 @@ func (r *MemoryRepository) CommitCanonicalSegment(
 			return CoreCoverage{}, fmt.Errorf("%w: upper canonical boundary does not descend from segment", ErrConflict)
 		}
 	}
-	nextRanges, err := normalizeCoverageRanges(append(append([]BlockRange(nil), chain.coverage...), BlockRange{Start: first.Number, End: last.Number}))
+	next, err := extendWindow(chain.coverage, BlockRange{Start: first.Number, End: last.Number}, lease)
 	if err != nil {
 		return CoreCoverage{}, err
 	}
@@ -136,134 +124,39 @@ func (r *MemoryRepository) CommitCanonicalSegment(
 		nextCanonical[reference.Number] = reference.Hash
 	}
 	shadow := *chain
-	shadow.blocks, shadow.canonical, shadow.coverage = nextBlocks, nextCanonical, nextRanges
+	shadow.blocks, shadow.canonical, shadow.coverage = nextBlocks, nextCanonical, &next
 	coverage, err := memoryCoverageLocked(&shadow)
 	if err != nil {
 		return CoreCoverage{}, err
 	}
 	var checkpoint *Checkpoint
-	if coverage.Contiguous != nil {
-		value := NewCoreCheckpoint(*coverage.Contiguous)
+	if coverage.FromStart() {
+		value := NewCoreCheckpoint(*coverage.Highest)
 		if err := checkMemoryCheckpoint(chain, value, false); err != nil {
 			return CoreCoverage{}, err
 		}
 		checkpoint = &value
 	}
-	chain.blocks, chain.canonical, chain.coverage = nextBlocks, nextCanonical, nextRanges
+	if lease != nil {
+		current, exists := memoryLease(chain)
+		if !exists || !sameLeaseOwner(current, *lease) || !current.ExpiresAt.After(time.Now()) {
+			return CoreCoverage{}, ErrLeaseLost
+		}
+		if next.Start == lease.Range.Start {
+			chain.backfillLease = nil
+		}
+	}
+	chain.seq++
+	for _, ref := range references {
+		if chain.slots[ref.Number] == 0 {
+			chain.slots[ref.Number] = chain.seq
+		}
+	}
+	chain.blocks, chain.canonical, chain.coverage = nextBlocks, nextCanonical, &next
 	if checkpoint != nil {
 		setMemoryCheckpoint(chain, *checkpoint)
 	}
-	return cloneCoverage(coverage), nil
-}
-
-func (r *MemoryRepository) ReplaceHighestCanonicalSegment(
-	_ context.Context,
-	chainID string,
-	replacement SparseCanonicalReplacement,
-) (CoreCoverage, error) {
-	chainID, err := normalizeChainID(chainID)
-	if err != nil {
-		return CoreCoverage{}, err
-	}
-	attached, copies, err := validateSparseCanonicalReplacement(replacement)
-	if err != nil {
-		return CoreCoverage{}, err
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	chain := r.chains[chainID]
-	if chain == nil || chain.configuredStart == nil {
-		return CoreCoverage{}, ErrIndexNotConfigured
-	}
-	if err := validateHighestDisconnectedRange(chain.coverage, *chain.configuredStart, replacement.Range); err != nil {
-		return CoreCoverage{}, err
-	}
-	tip, exists, err := memoryTip(chain)
-	if err != nil {
-		return CoreCoverage{}, err
-	}
-	if !exists || tip.Number != replacement.Range.End || tip.Hash != replacement.Detached[0].Hash {
-		return CoreCoverage{}, fmt.Errorf("%w: replacement range is not the canonical tip", ErrConflict)
-	}
-	for _, detached := range replacement.Detached {
-		canonical, exists, err := memoryCanonicalRef(chain, detached.Number)
-		if err != nil {
-			return CoreCoverage{}, err
-		}
-		if !exists || !sameBlockIdentity(canonical, detached) {
-			return CoreCoverage{}, fmt.Errorf("%w: detached block %d is not canonical", ErrConflict, detached.Number)
-		}
-	}
-	if replacement.Ancestor != nil {
-		canonicalAbove := 0
-		for number := range chain.canonical {
-			if number > replacement.Ancestor.Number {
-				canonicalAbove++
-			}
-		}
-		if canonicalAbove != len(replacement.Detached) {
-			return CoreCoverage{}, fmt.Errorf("%w: generalized replacement does not detach every canonical block above its ancestor", ErrConflict)
-		}
-	}
-	if chain.finality != nil && chain.finality.Finalized != nil {
-		if replacement.Ancestor != nil && replacement.Ancestor.Number < chain.finality.Finalized.Number {
-			return CoreCoverage{}, fmt.Errorf("%w: replacement ancestor is below finalized height", ErrConflict)
-		}
-		if replacement.Ancestor == nil && replacement.Range.Start <= chain.finality.Finalized.Number {
-			return CoreCoverage{}, fmt.Errorf("%w: replacement starts at or below finalized height", ErrConflict)
-		}
-	}
-	for _, reference := range attached {
-		if reference.Number <= replacement.Range.End || replacement.Ancestor != nil {
-			continue
-		}
-		if _, exists := chain.canonical[reference.Number]; exists {
-			return CoreCoverage{}, fmt.Errorf("%w: attached height %d is already canonical", ErrConflict, reference.Number)
-		}
-	}
-
-	nextBlocks := make(map[string]chainbundle.Bundle, len(chain.blocks)+len(copies))
-	maps.Copy(nextBlocks, chain.blocks)
-	nextCanonical := make(map[uint64]common.Hash, len(chain.canonical)+len(attached))
-	maps.Copy(nextCanonical, chain.canonical)
-	for _, detached := range replacement.Detached {
-		delete(nextCanonical, detached.Number)
-	}
-	for index, reference := range attached {
-		nextBlocks[memoryHashKey(reference.Hash)] = copies[index]
-		nextCanonical[reference.Number] = reference.Hash
-	}
-	nextRanges, err := coverageRangesAfterSparseReplacement(chain.coverage, replacement, attached)
-	if err != nil {
-		return CoreCoverage{}, err
-	}
-	shadow := *chain
-	shadow.blocks, shadow.canonical, shadow.coverage = nextBlocks, nextCanonical, nextRanges
-	coverage, err := memoryCoverageLocked(&shadow)
-	if err != nil {
-		return CoreCoverage{}, err
-	}
-	var checkpoint *Checkpoint
-	if coverage.Contiguous != nil {
-		value := NewCoreCheckpoint(*coverage.Contiguous)
-		if err := checkMemoryCheckpoint(chain, value, replacement.Ancestor != nil); err != nil {
-			return CoreCoverage{}, err
-		}
-		checkpoint = &value
-	}
-
-	chain.blocks, chain.canonical, chain.coverage = nextBlocks, nextCanonical, nextRanges
-	for _, detached := range replacement.Detached {
-		markMemoryJournals(chain, detached.Hash, false)
-	}
-	for _, reference := range attached {
-		markMemoryJournals(chain, reference.Hash, true)
-	}
-	if checkpoint != nil {
-		setMemoryCheckpoint(chain, *checkpoint)
-	}
-	return cloneCoverage(coverage), nil
+	return coverage, nil
 }
 
 func (r *MemoryRepository) ClaimBackfillRange(
@@ -291,20 +184,11 @@ func (r *MemoryRepository) ClaimBackfillRange(
 	if target.Start < *chain.configuredStart {
 		return BackfillLease{}, false, fmt.Errorf("%w: backfill range starts before configured height %d", ErrConflict, *chain.configuredStart)
 	}
-	if rangeIntersectsCoverage(chain.coverage, target) {
+	if !canPrepend(chain.coverage, target) || chain.backfillLease != nil && chain.backfillLease.ExpiresAt.After(now) {
 		return BackfillLease{}, false, nil
 	}
-	for key, lease := range chain.backfillLeases {
-		if !lease.ExpiresAt.After(now) {
-			delete(chain.backfillLeases, key)
-			continue
-		}
-		if rangesOverlap(lease.Range, target) {
-			return BackfillLease{}, false, nil
-		}
-	}
 	lease := newBackfillLease(chainID, target, owner, now, ttl)
-	chain.backfillLeases[memoryLeaseKey(target)] = lease
+	chain.backfillLease = &lease
 	return lease, true, nil
 }
 
@@ -325,12 +209,12 @@ func (r *MemoryRepository) RenewBackfillRange(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	chain := r.chains[chainID]
-	current, exists := memoryLease(chain, lease.Range)
+	current, exists := memoryLease(chain)
 	if !exists || !sameLeaseOwner(current, lease) || !current.ExpiresAt.After(now) {
 		return BackfillLease{}, ErrLeaseLost
 	}
 	current.ExpiresAt = now.Add(ttl)
-	chain.backfillLeases[memoryLeaseKey(lease.Range)] = current
+	chain.backfillLease = &current
 	return current, nil
 }
 
@@ -342,104 +226,27 @@ func (r *MemoryRepository) ReleaseBackfillRange(_ context.Context, lease Backfil
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	chain := r.chains[chainID]
-	current, exists := memoryLease(chain, lease.Range)
+	current, exists := memoryLease(chain)
 	if !exists || !sameLeaseOwner(current, lease) || !current.ExpiresAt.After(time.Now().UTC()) {
 		return ErrLeaseLost
 	}
-	delete(chain.backfillLeases, memoryLeaseKey(lease.Range))
+	chain.backfillLease = nil
 	return nil
-}
-
-func (r *MemoryRepository) CompleteBackfillRange(_ context.Context, lease BackfillLease) error {
-	if err := validateBackfillLease(lease); err != nil {
-		return err
-	}
-	chainID, _ := normalizeChainID(lease.ChainID)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	chain := r.chains[chainID]
-	current, exists := memoryLease(chain, lease.Range)
-	if !exists || !sameLeaseOwner(current, lease) || !current.ExpiresAt.After(time.Now().UTC()) {
-		return ErrLeaseLost
-	}
-	if !rangeCovered(chain.coverage, lease.Range) {
-		return fmt.Errorf("%w: backfill range is not fully covered", ErrConflict)
-	}
-	delete(chain.backfillLeases, memoryLeaseKey(lease.Range))
-	return nil
-}
-
-func memoryCanonicalReferences(chain *memoryChain) ([]BlockRef, error) {
-	numbers := make([]uint64, 0, len(chain.canonical))
-	for number := range chain.canonical {
-		numbers = append(numbers, number)
-	}
-	slices.Sort(numbers)
-	references := make([]BlockRef, 0, len(numbers))
-	for _, number := range numbers {
-		reference, exists, err := memoryCanonicalRef(chain, number)
-		if err != nil {
-			return nil, err
-		}
-		if !exists {
-			return nil, fmt.Errorf("canonical block %d disappeared", number)
-		}
-		references = append(references, reference)
-	}
-	return references, nil
 }
 
 func memoryCoverageLocked(chain *memoryChain) (CoreCoverage, error) {
-	if chain == nil || chain.configuredStart == nil {
-		return CoreCoverage{}, ErrIndexNotConfigured
-	}
-	if err := validateNormalizedCoverageRanges(chain.coverage); err != nil {
-		return CoreCoverage{}, err
-	}
-	coverage := CoreCoverage{
-		ConfiguredStart: *chain.configuredStart,
-		Ranges:          append([]BlockRange(nil), chain.coverage...),
-	}
-	if len(chain.coverage) == 0 {
-		return coverage, nil
-	}
-	highest, exists, err := memoryCanonicalRef(chain, chain.coverage[len(chain.coverage)-1].End)
-	if err != nil || !exists {
-		if err == nil {
-			err = fmt.Errorf("coverage highest canonical block is missing")
-		}
-		return CoreCoverage{}, err
-	}
-	coverage.Highest = &highest
-	if chain.coverage[0].Start == *chain.configuredStart {
-		contiguous, exists, err := memoryCanonicalRef(chain, chain.coverage[0].End)
-		if err != nil || !exists {
-			if err == nil {
-				err = fmt.Errorf("coverage checkpoint canonical block is missing")
-			}
-			return CoreCoverage{}, err
-		}
-		coverage.Contiguous = &contiguous
-	}
-	return coverage, nil
+	return readEdges(*chain.configuredStart, chain.coverage, func(height uint64) (BlockRef, bool, error) {
+		return memoryCanonicalRef(chain, height)
+	})
 }
 
-func memoryLeaseKey(blockRange BlockRange) string {
-	return strconv.FormatUint(blockRange.Start, 10) + ":" + strconv.FormatUint(blockRange.End, 10)
-}
-
-func memoryLease(chain *memoryChain, blockRange BlockRange) (BackfillLease, bool) {
-	if chain == nil || chain.backfillLeases == nil {
+func memoryLease(chain *memoryChain) (BackfillLease, bool) {
+	if chain == nil || chain.backfillLease == nil {
 		return BackfillLease{}, false
 	}
-	lease, exists := chain.backfillLeases[memoryLeaseKey(blockRange)]
-	return lease, exists
+	return *chain.backfillLease, true
 }
 
 func sameLeaseOwner(left, right BackfillLease) bool {
 	return left.ChainID == right.ChainID && left.Range == right.Range && left.Owner == right.Owner && left.Token == right.Token
-}
-
-func sameBlockIdentity(left, right BlockRef) bool {
-	return left.Number == right.Number && left.Hash == right.Hash && left.ParentHash == right.ParentHash
 }

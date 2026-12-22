@@ -13,10 +13,36 @@ Initialize the current baseline with both features off. The schema retains
 account credit. The baseline does not import historical accountless payments.
 Configure `features.api_billing`, the CAIP-2 network,
 asset, reservation TTLs, and positive `billing.base_price_atomic` first.
-Every V2 query price is its catalog complexity weight times this base; the public
+Each developer price is its catalog complexity weight times this base. The public
 billing configuration lists the complete schedule. The former `billing.operations`
 map is rejected. Whole-token UI input is converted exactly to atomic units.
-Native `/api/v1` reads remain free regardless of this catalog.
+Ordinary explorer reads remain free. The [developer GETs](../architecture/api.md#developer-reads)
+under `/api/v1/developer/` require `X-API-Key` with `api:read` even when
+billing is disabled. When billing is enabled, check the usage rows by operation ID.
+The 28 prices include ABI and source preflight at weights 1 and 5.
+Use both `api:read` and `contract:verify` for the complete tool workflow.
+Only historical bills use `etherview.token.tokenbalance` and
+`etherview.token.tokensupply`. New reads use `etherview.account.tokenbalance`
+and `etherview.stats.tokensupply`. Blob content and `etherview.account.getminedblocks` cost five
+base units each. The time lookup and countdown cost two each. Check
+`etherview.block.getblocktxnscount` for a one-unit debit on a successful
+native Core count, including when optional counts are absent. A user key
+with insufficient credit receives HTTP 402.
+Operator keys retain the per-key quota and spend no credit.
+
+For [funding, receipt and asset queries](../architecture/api.md#funding-execution-and-assets),
+compare the operation and reserved amount with the [billing weights](../architecture/billing.md#prepaid-credit-and-top-up-identity).
+A failed transaction with a proven receipt status incurs a debit. Missing
+evidence, empty holdings and stale cursors must release the reservation.
+
+Remove the retired market quote settings from YAML and Helm values.
+These include `features.pricing` and the `adapters` keys `price_base_url`,
+`price_freshness`, `fetch_timeout`, `max_response_bytes`, `max_redirects`
+and `failure_ttl`. Remove the corresponding `ETHERVIEW_FEATURE_PRICING`,
+`ETHERVIEW_PRICE_BASE_URL`, `ETHERVIEW_ADAPTER_PRICE_FRESHNESS`,
+`ETHERVIEW_ADAPTER_FETCH_TIMEOUT`, `ETHERVIEW_ADAPTER_MAX_RESPONSE_BYTES`,
+`ETHERVIEW_ADAPTER_MAX_REDIRECTS` and `ETHERVIEW_ADAPTER_FAILURE_TTL`
+overrides. Keep `billing.base_price_atomic` and payment options unchanged.
 
 Enable `features.x402_topups` only after SIWE and user-owned API keys are
 enabled. Configure the public origin, top-up bounds, recipient, ordered
@@ -37,7 +63,7 @@ Validate the complete catalog-derived price schedule before enabling billing.
 Enable top-ups and validate both EIP-3009 and Permit2 using the
 [staging acceptance procedure](../testing/billing.md#real-prepaid-x402-ethereum-sepolia-gate).
 There is no per-operation price map or incremental action-pricing rollout. Facilitator failure prevents only new top-ups. Existing account credit
-continues to serve priced `/v2/api` requests because consumption has no
+continues to serve developer reads and tool preflights because consumption has no
 facilitator dependency.
 
 A top-up in `settling` with `settlement_unknown` requires independent
@@ -63,8 +89,18 @@ replace a known pending hash. Usage maintenance releases only expired
 reservations; it never refunds a committed debit, including when the process
 crashes after commit but before response delivery. Administrator corrections
 use the authenticated adjustment endpoint with an explicit reason.
+Assign a unique `X-Request-ID` to each adjustment. After a lost response,
+repeat the same actor, account, direction, atomic amount, reason and ID.
+Compare the balance with the writer entry for that administrator and ID.
+Use the [developer request ID](../architecture/api.md#developer-reads) to
+inspect a lost usage response before authorizing another paid call.
 
-For rollback, first block new V2 traffic at ingress and disable new top-ups,
+Settling intents outlive their quotes. Keep the original network route,
+facilitator credentials and journal available until every payment resolves.
+An unresolved result stays eligible for authenticated lookup. Preserve
+payment, authorization, account and usage rows during explorer reindexing.
+
+For rollback, block new `/v2/api` and `/api/v1/developer/` traffic at ingress and disable new top-ups,
 then drain or reconcile active usage and settlement work. Disable
 `features.api_billing` and clear `billing.base_price_atomic` together if required.
 Do not use a missing price as a traffic stop: missing query prices are errors.

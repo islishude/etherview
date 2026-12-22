@@ -313,6 +313,7 @@ type abiObservation struct {
 	directReverted    bool
 	malformed         string
 	executionCodeHash *common.Hash
+	delegate          abidecode.DelegateRoute
 	identity          abidecode.Identity
 	identityResolved  bool
 }
@@ -331,6 +332,17 @@ func loadABIObservations(
 	traces, err := loadABITraces(ctx, tx, job)
 	if err != nil {
 		return nil, err
+	}
+	roots := make(map[uint64]*abiObservation, len(transactions))
+	for i := range transactions {
+		roots[transactions[i].transactionIndex] = &transactions[i]
+	}
+	for _, trace := range traces {
+		if trace.objectKind == abiObjectTraceCalldata && trace.objectIndex == "" {
+			if root := roots[trace.transactionIndex]; root != nil && root.target == trace.target {
+				root.delegate = trace.delegate
+			}
+		}
 	}
 	constructors, err := loadABIConstructors(ctx, tx, job)
 	if err != nil {
@@ -460,14 +472,11 @@ func storedTransactionInclusion(
 }
 
 func loadABILogs(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, error) {
-	rows, err := func() ([]dbgen.EnrichInlineLoadABILogsStatement1Row, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichInlineLoadABILogsStatement1(ctx, dbgen.EnrichInlineLoadABILogsStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: TraceStage.Name, StageVersion: int32(TraceStage.Version)})
-	}()
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return nil, err
+	}
+	rows, err := dbgen.New(tx).EnrichInlineLoadABILogsStatement1(ctx, chain, dbaccess.NumericFromUint64(job.BlockNumber), job.BlockHash[:])
 	if err != nil {
 		return nil, fmt.Errorf("query ABI logs: %w", err)
 	}
@@ -517,13 +526,16 @@ func loadABILogs(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, err
 				continue
 			} // Receipt processing identifies this protocol log independently of contract ABIs.
 		}
-		data := common.CopyBytes(wire.Data)
-		topics := append([]common.Hash(nil), wire.Topics...)
-		result = append(result, abiObservation{
+		observation := abiObservation{
 			objectKind: abiObjectLog, transactionHash: transactionHash,
 			transactionIndex: uint64(wire.TxIndex),
-			objectIndex:      strconv.FormatInt(logIndex, 10), target: target, topics: topics, data: data,
-		})
+			objectIndex:      strconv.FormatInt(logIndex, 10), target: target,
+			topics: wire.Topics, data: wire.Data,
+		}
+		if storedRow.ExecutionCodeHash != nil {
+			observation.executionCodeHash = new(common.BytesToHash(storedRow.ExecutionCodeHash))
+		}
+		result = append(result, observation)
 	}
 
 	return result, nil
@@ -563,6 +575,9 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 	}
 
 	var result []abiObservation
+	// Paths sort after their own parent. Index only the current transaction.
+	parents := make(map[string]int)
+	var transaction int64
 	for _, storedRow := range rows {
 		var transactionHashBytes, targetBytes, codeHashBytes, input, output []byte
 		var transactionIndex int64
@@ -577,6 +592,18 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 			input = storedRow.Input
 			output = storedRow.Output
 			directReverted = storedRow.DirectReverted
+		}
+		if transaction != transactionIndex {
+			clear(parents)
+			transaction = transactionIndex
+		}
+		if storedRow.CallType == "DELEGATECALL" && !storedRow.Reverted && storedRow.ParentPath != nil {
+			if i, ok := parents[*storedRow.ParentPath]; ok {
+				parent := &result[i]
+				if bytes.Equal(storedRow.ToAddress, parent.target[:]) {
+					parent.delegate.Observe(common.BytesToAddress(targetBytes), common.BytesToHash(codeHashBytes), bytes.Equal(input, parent.input))
+				}
+			}
 		}
 		if len(targetBytes) == 0 {
 			continue
@@ -605,6 +632,7 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 			codeHash := common.BytesToHash(codeHashBytes)
 			observation.executionCodeHash = &codeHash
 		}
+		parents[tracePath] = len(result)
 		result = append(result, observation)
 		if directReverted && len(output) > 0 {
 			revert := abiObservation{
@@ -767,8 +795,9 @@ func resolveABICodeIdentity(ctx context.Context, tx pgx.Tx, job Job, address com
 }
 
 type persistedABIBinding struct {
-	binding abidecode.Binding
-	abi     []byte
+	fixedImplementation bool
+	binding             abidecode.Binding
+	abi                 []byte
 }
 
 func loadABIBindings(
@@ -904,7 +933,7 @@ func loadVerifiedABIBinding(
 
 func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target abidecode.Identity, codeRange abiBlockRange) (persistedABIBinding, bool, error) {
 	var implementationAddressBytes, implementationCodeHashBytes []byte
-	var allowCodeHashArtifact bool
+	var allowCodeHashArtifact, fixedImplementation bool
 	err := func() error {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(target.ChainID); err != nil {
@@ -918,6 +947,7 @@ func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target abidecode.Identi
 		implementationAddressBytes = queryRow.ImplementationAddress
 		implementationCodeHashBytes = queryRow.ImplementationCodeHash
 		allowCodeHashArtifact = queryRow.ExactCwiaEvidence
+		fixedImplementation = queryRow.FixedImplementation
 		return nil
 	}()
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -947,12 +977,13 @@ func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target abidecode.Identi
 	exact, found, err := loadVerifiedABIBinding(
 		ctx, tx, target, implementationAddress, implementationCodeHash, baseRange, abicontract.SourceProxyImplementation,
 	)
-	if err != nil || found || !allowCodeHashArtifact {
-		return exact, found, err
+	if err == nil && !found && allowCodeHashArtifact {
+		exact, found, err = loadProxyCodeHashABIBinding(
+			ctx, tx, target, implementationAddress, implementationCodeHash, baseRange,
+		)
 	}
-	return loadProxyCodeHashABIBinding(
-		ctx, tx, target, implementationAddress, implementationCodeHash, baseRange,
-	)
+	exact.fixedImplementation = fixedImplementation
+	return exact, found, err
 }
 
 func loadProxyCodeHashABIBinding(
@@ -1191,14 +1222,19 @@ type decodedABIObservation struct {
 	returns      []abidecode.DecodedArgument
 }
 
-func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Identity, observation abiObservation) decodedABIObservation {
+func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Identity, observation abiObservation, mutableProxy bool) decodedABIObservation {
 	switch observation.objectKind {
 	case abiObjectTransactionCalldata:
-		return decodedABIObservation{
-			result: registry.DecodeCalldata(identity, observation.input), returnStatus: abidecode.ReturnNotApplicable,
+		decoded := registry.DecodeCalldata(identity, observation.input)
+		if mutableProxy && decoded.NeedsDelegate() {
+			decoded = observation.delegate.Decode(registry, identity, observation.input, nil).Input
 		}
+		return decodedABIObservation{result: decoded, returnStatus: abidecode.ReturnNotApplicable}
 	case abiObjectTraceCalldata:
 		decoded := registry.DecodeCall(identity, observation.input, observation.output, observation.directReverted)
+		if mutableProxy && decoded.Input.NeedsDelegate() {
+			decoded = observation.delegate.Decode(registry, identity, observation.input, observation.output)
+		}
 		if decoded.Warning != "" {
 			if decoded.Input.Warning == "" {
 				decoded.Input.Warning = decoded.Warning
@@ -1219,7 +1255,14 @@ func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Ident
 	case abiObjectTraceRevert:
 		return decodedABIObservation{result: registry.DecodeRevert(identity, observation.input), returnStatus: abidecode.ReturnNotApplicable}
 	case abiObjectLog:
-		return decodedABIObservation{result: registry.DecodeLog(identity, observation.topics, observation.data), returnStatus: abidecode.ReturnNotApplicable}
+		decoded := registry.DecodeLog(identity, observation.topics, observation.data)
+		if mutableProxy && decoded.Source == abicontract.SourceProxyImplementation {
+			decoded = abidecode.DecodeResult{
+				Kind: abidecode.KindEvent, Status: abidecode.DecodeAmbiguous,
+				Warning: "no execution frame identifies the implementation for this log",
+			}
+		}
+		return decodedABIObservation{result: decoded, returnStatus: abidecode.ReturnNotApplicable}
 	default:
 		return decodedABIObservation{
 			result:       abidecode.DecodeResult{Status: abidecode.DecodeUnknown, Warning: "unsupported ABI observation kind"},

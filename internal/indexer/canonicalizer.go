@@ -138,7 +138,10 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 		if candidateRef.Number != c.StartBlock {
 			return ApplyResult{}, fmt.Errorf("%w: expected start block %d, got %d", ErrGap, c.StartBlock, candidateRef.Number)
 		}
-		if err := c.commitCanonicalBundles(ctx, []chainbundle.Bundle{candidate}, []store.BlockRef{candidateRef}); err != nil {
+		if err := c.Repository.ConfigureIndex(ctx, c.ChainID, c.StartBlock); err != nil {
+			return ApplyResult{}, err
+		}
+		if _, err := c.Repository.CommitCanonicalSegment(ctx, c.ChainID, []chainbundle.Bundle{candidate}); err != nil {
 			return ApplyResult{}, fmt.Errorf("commit initial canonical block: %w", err)
 		}
 		return ApplyResult{
@@ -148,19 +151,12 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 		}, nil
 	}
 	oldTip := tip
-	var sparseTop *store.BlockRange
-	var coverage store.CoreCoverage
-	if authoritativeHead {
-		coverage, _, err = c.Repository.Coverage(ctx, c.ChainID)
-		if err != nil {
-			return ApplyResult{}, fmt.Errorf("read canonical coverage for live head: %w", err)
-		}
-		if len(coverage.Ranges) > 0 {
-			top := coverage.Ranges[len(coverage.Ranges)-1]
-			if top.Start != coverage.ConfiguredStart && tip.Number == top.End {
-				sparseTop = &top
-			}
-		}
+	anchor, err := c.Repository.CanonicalAnchor(ctx, c.ChainID, tip.Number)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if anchor.Hash != tip.Hash {
+		return ApplyResult{}, store.ErrConflict
 	}
 	canonical, canonicalExists, err := c.Repository.CanonicalBlock(ctx, c.ChainID, candidateRef.Number)
 	if err != nil {
@@ -168,37 +164,29 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	}
 	if canonicalExists && canonical.Hash == candidateRef.Hash {
 		if authoritativeHead && candidateRef.Number < tip.Number {
-			if sparseTop != nil && candidateRef.Number < sparseTop.Start {
-				return c.truncateSparseHead(ctx, oldTip, canonical, coverage, *sparseTop)
-			}
-			return c.truncateHead(ctx, oldTip, canonical)
+			return c.truncateHead(ctx, oldTip, canonical, anchor)
 		}
-		if sparseTop == nil || !c.shouldResolveSparseHead(coverage, candidateRef, tip) {
-			return ApplyResult{Disposition: DispositionAlreadyKnown, OldTip: &oldTip, NewTip: tip}, nil
-		}
+		return ApplyResult{Disposition: DispositionAlreadyKnown, OldTip: &oldTip, NewTip: tip}, nil
 	}
 	if candidateRef.Number < tip.Number && !authoritativeHead {
 		return ApplyResult{}, fmt.Errorf("%w: candidate %d, canonical tip %d", ErrStaleHead, candidateRef.Number, tip.Number)
 	}
-	forwardGap := uint64(0)
-	if candidateRef.Number > tip.Number {
-		forwardGap = candidateRef.Number - tip.Number
-		if forwardGap > c.maxReorgDepth() {
-			return ApplyResult{}, fmt.Errorf(
-				"%w: candidate gap %d exceeds bounded ancestry work %d",
-				ErrGap, forwardGap, c.maxReorgDepth(),
-			)
-		}
+	if candidateRef.Number > tip.Number && candidateRef.Number-tip.Number > c.maxReorgDepth() {
+		return ApplyResult{}, ErrGap
 	}
-	resolvingKnownSparseHead := sparseTop != nil && canonicalExists && canonical.Hash == candidateRef.Hash
-
+	if candidateRef.Number < tip.Number && tip.Number-candidateRef.Number > c.maxReorgDepth() {
+		return ApplyResult{}, ErrReorgTooDeep
+	}
+	finality, _, err := c.Repository.Finality(ctx, c.ChainID)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("read finality before ancestry traversal: %w", err)
+	}
+	var old priorBranch
 	backward := []chainbundle.Bundle{candidate}
 	cursor := candidate
 	var ancestor store.BlockRef
-	var finalized *store.BlockRef
-	finalityLoaded := false
-	parentFetches := uint64(0)
-	maximumParentFetches := c.maximumAncestryFetches(forwardGap)
+	// Every validated parent decreases the height by one. The lower bound
+	// below limits work even when neither branch has a local parent.
 	for {
 		cursorRef, err := store.RefFromBundle(cursor)
 		if err != nil {
@@ -209,51 +197,34 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 			if err != nil {
 				return ApplyResult{}, fmt.Errorf("read canonical ancestor candidate %d: %w", cursorRef.Number, err)
 			}
-			insideKnownSparseRange := resolvingKnownSparseHead && cursorRef.Number >= sparseTop.Start
-			if exists && canonical.Hash == cursorRef.Hash && !insideKnownSparseRange {
+			distanceBelowTip := tip.Number - cursorRef.Number
+			if distanceBelowTip > c.maxReorgDepth() {
+				return ApplyResult{}, ErrReorgTooDeep
+			}
+			if finality.Finalized != nil && cursorRef.Number < finality.Finalized.Number {
+				return ApplyResult{}, ErrFinalizedReorg
+			}
+			if !exists && authoritativeHead {
+				canonical, err = old.follow(ctx, c, cursor, cursorRef)
+				if err != nil {
+					return ApplyResult{}, err
+				}
+				exists = true
+			}
+			if exists && canonical.Hash == cursorRef.Hash {
 				ancestor = canonical
 				backward = backward[:len(backward)-1]
 				break
 			}
-			distanceBelowTip := tip.Number - cursorRef.Number
 			if distanceBelowTip >= c.maxReorgDepth() {
-				return ApplyResult{}, fmt.Errorf(
-					"%w: alternate block %d requires depth greater than %d",
-					ErrReorgTooDeep, cursorRef.Number, c.maxReorgDepth(),
-				)
+				return ApplyResult{}, ErrReorgTooDeep
 			}
-			if !finalityLoaded {
-				current, exists, finalityErr := c.Repository.Finality(ctx, c.ChainID)
-				if finalityErr != nil {
-					return ApplyResult{}, fmt.Errorf("read finality before ancestry traversal: %w", finalityErr)
-				}
-				if exists {
-					finalized = current.Finalized
-				}
-				finalityLoaded = true
+			if finality.Finalized != nil && cursorRef.Number == finality.Finalized.Number {
+				return ApplyResult{}, ErrFinalizedReorg
 			}
-			if finalized != nil && cursorRef.Number <= finalized.Number {
-				return ApplyResult{}, fmt.Errorf(
-					"%w: alternate block %d reaches finalized block %d",
-					ErrFinalizedReorg, cursorRef.Number, finalized.Number,
-				)
-			}
-		}
-		if sparseTop != nil && cursorRef.Number == sparseTop.Start && !resolvingKnownSparseHead {
-			return c.replaceSparseHead(ctx, oldTip, candidateRef, *sparseTop, backward)
 		}
 		if cursorRef.Number == 0 || cursorRef.Number <= c.StartBlock {
 			return ApplyResult{}, fmt.Errorf("%w above configured start block %d", ErrNoCommonAncestor, c.StartBlock)
-		}
-		if parentFetches >= maximumParentFetches {
-			boundary := ErrReorgTooDeep
-			if cursorRef.Number > tip.Number {
-				boundary = ErrGap
-			}
-			return ApplyResult{}, fmt.Errorf(
-				"%w: ancestry traversal reached %d parent bundles",
-				boundary, maximumParentFetches,
-			)
 		}
 		parent, exists, err := c.parentBundle(ctx, cursorRef.ParentHash, authoritativeHead)
 		if err != nil {
@@ -270,7 +241,6 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 		}
 		backward = append(backward, parent)
 		cursor = parent
-		parentFetches++
 	}
 
 	attachedBundles := reverseBundles(backward)
@@ -278,13 +248,8 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	for index, bundle := range attachedBundles {
 		attachedRefs[index], _ = store.RefFromBundle(bundle)
 	}
-	if sparseTop != nil && ancestor.Number < sparseTop.Start {
-		return c.replaceSparseHeadThroughAncestor(
-			ctx, oldTip, candidateRef, ancestor, *sparseTop, coverage, attachedBundles, attachedRefs,
-		)
-	}
 	if ancestor.Hash == tip.Hash {
-		if err := c.commitCanonicalBundles(ctx, attachedBundles, attachedRefs); err != nil {
+		if _, err := c.Repository.AppendAfter(ctx, c.ChainID, anchor, attachedBundles); err != nil {
 			return ApplyResult{}, fmt.Errorf("commit canonical extension through %d: %w", candidateRef.Number, err)
 		}
 		return ApplyResult{
@@ -300,19 +265,27 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	if err := c.validateReorgBoundary(ctx, ancestor, depth); err != nil {
 		return ApplyResult{}, err
 	}
-	detached, err := c.detachedBranch(ctx, tip, ancestor)
+	boundary := ancestor
+	if len(old.proof) > 0 {
+		boundary, _ = store.RefFromBundle(old.proof[0])
+	}
+	detached, err := c.detachedBranch(ctx, tip, boundary)
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	reorg := store.Reorg{
-		Ancestor:   ancestor,
-		Detached:   detached,
-		Attached:   attachedBundles,
-		Checkpoint: c.checkpoint(candidateRef),
-		Reason:     "canonical head ancestry changed",
+	reorg := store.Reorg{ExpectedTip: &anchor,
+		Ancestor:     ancestor,
+		BeforeWindow: reverseBundles(old.proof),
+		Detached:     detached,
+		Attached:     attachedBundles,
+		Checkpoint:   c.checkpoint(candidateRef),
+		Reason:       "canonical head ancestry changed",
 	}
 	if err := c.Repository.ApplyReorg(ctx, c.ChainID, reorg); err != nil {
 		return ApplyResult{}, fmt.Errorf("apply canonical reorg: %w", err)
+	}
+	if len(old.proof) > 0 {
+		attachedRefs = append([]store.BlockRef{ancestor}, attachedRefs...)
 	}
 	return ApplyResult{
 		Disposition: DispositionReorganized,
@@ -324,141 +297,6 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	}, nil
 }
 
-func (c *Canonicalizer) replaceSparseHead(
-	ctx context.Context,
-	oldTip, candidate store.BlockRef,
-	covered store.BlockRange,
-	backward []chainbundle.Bundle,
-) (ApplyResult, error) {
-	if covered.End < covered.Start {
-		return ApplyResult{}, fmt.Errorf("%w: sparse range ends before it starts", ErrSourceInconsistent)
-	}
-	distance := covered.End - covered.Start
-	if distance >= c.maxReorgDepth() {
-		return ApplyResult{}, fmt.Errorf(
-			"%w: sparse depth exceeds %d",
-			ErrReorgTooDeep, c.maxReorgDepth(),
-		)
-	}
-	depth := distance + 1
-	if err := c.validateSparseRangeBoundary(ctx, covered, depth); err != nil {
-		return ApplyResult{}, err
-	}
-	detached := make([]store.BlockRef, 0, depth)
-	for number := covered.End; ; number-- {
-		reference, exists, err := c.Repository.CanonicalBlock(ctx, c.ChainID, number)
-		if err != nil {
-			return ApplyResult{}, fmt.Errorf("read sparse canonical block %d: %w", number, err)
-		}
-		if !exists {
-			return ApplyResult{}, fmt.Errorf("%w: sparse canonical range is missing height %d", ErrGap, number)
-		}
-		detached = append(detached, reference)
-		if number == covered.Start {
-			break
-		}
-	}
-	attachedBundles := reverseBundles(backward)
-	attached := make([]store.BlockRef, len(attachedBundles))
-	for index := range attachedBundles {
-		attached[index], _ = store.RefFromBundle(attachedBundles[index])
-	}
-	replacement := store.SparseCanonicalReplacement{
-		Range: covered, Detached: detached, Attached: attachedBundles,
-		Reason: "authoritative live head replaced an isolated canonical range",
-	}
-	if _, err := c.Repository.ReplaceHighestCanonicalSegment(ctx, c.ChainID, replacement); err != nil {
-		return ApplyResult{}, fmt.Errorf("replace sparse canonical live range: %w", err)
-	}
-	return ApplyResult{
-		Disposition: DispositionReorganized,
-		OldTip:      &oldTip, NewTip: candidate,
-		Detached: detached, Attached: attached,
-	}, nil
-}
-
-func (c *Canonicalizer) replaceSparseHeadThroughAncestor(
-	ctx context.Context,
-	oldTip, candidate, ancestor store.BlockRef,
-	covered store.BlockRange,
-	coverage store.CoreCoverage,
-	attachedBundles []chainbundle.Bundle,
-	attached []store.BlockRef,
-) (ApplyResult, error) {
-	depth, err := coveredDepthAbove(oldTip, ancestor, coverage, c.maxReorgDepth())
-	if err != nil {
-		return ApplyResult{}, err
-	}
-	if err := c.validateReorgBoundary(ctx, ancestor, depth); err != nil {
-		return ApplyResult{}, err
-	}
-	detached, err := c.detachedCoveredAbove(ctx, oldTip, ancestor, coverage, depth)
-	if err != nil {
-		return ApplyResult{}, err
-	}
-	ancestorCopy := ancestor
-	replacement := store.SparseCanonicalReplacement{
-		Range: covered, Ancestor: &ancestorCopy,
-		Detached: detached, Attached: attachedBundles,
-		Reason: "authoritative live ancestry repaired canonical coverage across a gap",
-	}
-	if _, err := c.Repository.ReplaceHighestCanonicalSegment(ctx, c.ChainID, replacement); err != nil {
-		return ApplyResult{}, fmt.Errorf("replace sparse canonical coverage through ancestor: %w", err)
-	}
-	return ApplyResult{
-		Disposition: DispositionReorganized,
-		OldTip:      &oldTip, NewTip: candidate, Ancestor: &ancestorCopy,
-		Detached: detached, Attached: attached,
-	}, nil
-}
-
-func (c *Canonicalizer) truncateSparseHead(
-	ctx context.Context,
-	oldTip, newTip store.BlockRef,
-	coverage store.CoreCoverage,
-	covered store.BlockRange,
-) (ApplyResult, error) {
-	depth, err := coveredDepthAbove(oldTip, newTip, coverage, c.maxReorgDepth())
-	if err != nil {
-		return ApplyResult{}, err
-	}
-	if err := c.validateReorgBoundary(ctx, newTip, depth); err != nil {
-		return ApplyResult{}, err
-	}
-	detached, err := c.detachedCoveredAbove(ctx, oldTip, newTip, coverage, depth)
-	if err != nil {
-		return ApplyResult{}, err
-	}
-	ancestor := newTip
-	replacement := store.SparseCanonicalReplacement{
-		Range: covered, Ancestor: &ancestor, Detached: detached,
-		Reason: "authoritative head moved below disconnected live coverage",
-	}
-	if _, err := c.Repository.ReplaceHighestCanonicalSegment(ctx, c.ChainID, replacement); err != nil {
-		return ApplyResult{}, fmt.Errorf("truncate disconnected live coverage: %w", err)
-	}
-	return ApplyResult{
-		Disposition: DispositionReorganized,
-		OldTip:      &oldTip, NewTip: newTip, Ancestor: &ancestor, Detached: detached,
-	}, nil
-}
-
-func (c *Canonicalizer) shouldResolveSparseHead(
-	coverage store.CoreCoverage,
-	candidate, tip store.BlockRef,
-) bool {
-	if len(coverage.Ranges) < 2 || candidate.Number != tip.Number {
-		return false
-	}
-	top := coverage.Ranges[len(coverage.Ranges)-1]
-	previous := coverage.Ranges[len(coverage.Ranges)-2]
-	if top.End != tip.Number || top.Start <= previous.End || previous.End == ^uint64(0) {
-		return false
-	}
-	gap := top.Start - previous.End - 1
-	return gap <= c.maxReorgDepth()
-}
-
 func (c *Canonicalizer) maxReorgDepth() uint64 {
 	if c.MaxReorgDepth == 0 {
 		return 128
@@ -466,135 +304,53 @@ func (c *Canonicalizer) maxReorgDepth() uint64 {
 	return c.MaxReorgDepth
 }
 
-func (c *Canonicalizer) maximumAncestryFetches(forwardGap uint64) uint64 {
-	maximum := c.maxReorgDepth()
-	if ^uint64(0)-maximum < forwardGap {
-		return ^uint64(0)
-	}
-	return maximum + forwardGap
+// priorBranch follows the parents of the old left edge when a fork predates
+// the public window. The store rechecks the proof against L at publication.
+type priorBranch struct {
+	cursor store.BlockRef
+	proof  []chainbundle.Bundle // L-1 down to the common ancestor
 }
 
-func (c *Canonicalizer) validateSparseRangeBoundary(
-	ctx context.Context,
-	covered store.BlockRange,
-	depth uint64,
-) error {
-	if depth > c.maxReorgDepth() {
-		return fmt.Errorf(
-			"%w: sparse depth %d exceeds %d",
-			ErrReorgTooDeep, depth, c.maxReorgDepth(),
-		)
+func (old *priorBranch) follow(ctx context.Context, c *Canonicalizer, candidate chainbundle.Bundle, ref store.BlockRef) (store.BlockRef, error) {
+	if ref.Number < c.StartBlock {
+		return store.BlockRef{}, ErrNoCommonAncestor
 	}
-	finality, exists, err := c.Repository.Finality(ctx, c.ChainID)
-	if err != nil {
-		return fmt.Errorf("read finality for sparse reorg: %w", err)
+	if len(old.proof) == 0 {
+		coverage, _, err := c.Repository.Coverage(ctx, c.ChainID)
+		if err != nil {
+			return store.BlockRef{}, err
+		}
+		if coverage.Lowest == nil || ref.Number >= coverage.Lowest.Number {
+			return store.BlockRef{}, ErrGap
+		}
+		old.cursor = *coverage.Lowest
 	}
-	if exists && finality.Finalized != nil && covered.Start <= finality.Finalized.Number {
-		return fmt.Errorf(
-			"%w: sparse range starts at %d at or below finalized block %d",
-			ErrFinalizedReorg, covered.Start, finality.Finalized.Number,
-		)
-	}
-	return nil
-}
-
-func coveredDepthAbove(
-	tip, ancestor store.BlockRef,
-	coverage store.CoreCoverage,
-	limit uint64,
-) (uint64, error) {
-	if ancestor.Number > tip.Number {
-		return 0, fmt.Errorf("%w: sparse ancestor is above the canonical tip", ErrSourceInconsistent)
-	}
-	total := uint64(0)
-	for _, covered := range coverage.Ranges {
-		end := min(covered.End, tip.Number)
-		if end <= ancestor.Number {
-			continue
-		}
-		start := covered.Start
-		if start <= ancestor.Number {
-			start = ancestor.Number + 1
-		}
-		if end < start {
-			continue
-		}
-		span := end - start + 1
-		if total > limit || span > limit-total {
-			return 0, fmt.Errorf("%w: covered depth exceeds %d", ErrReorgTooDeep, limit)
-		}
-		total += span
-	}
-	return total, nil
-}
-
-func (c *Canonicalizer) detachedCoveredAbove(
-	ctx context.Context,
-	tip, ancestor store.BlockRef,
-	coverage store.CoreCoverage,
-	expectedDepth uint64,
-) ([]store.BlockRef, error) {
-	detached := make([]store.BlockRef, 0, expectedDepth)
-	for rangeIndex := len(coverage.Ranges); rangeIndex > 0; rangeIndex-- {
-		covered := coverage.Ranges[rangeIndex-1]
-		end := min(covered.End, tip.Number)
-		if end <= ancestor.Number {
-			continue
-		}
-		start := covered.Start
-		if start <= ancestor.Number {
-			start = ancestor.Number + 1
-		}
-		for number := end; ; number-- {
-			reference, exists, err := c.Repository.CanonicalBlock(ctx, c.ChainID, number)
+	for old.cursor.Number > ref.Number {
+		parent := candidate
+		if old.cursor.ParentHash != ref.Hash {
+			bundle, found, err := c.parentBundle(ctx, old.cursor.ParentHash, false)
 			if err != nil {
-				return nil, fmt.Errorf("read covered canonical block %d for sparse reorg: %w", number, err)
+				return store.BlockRef{}, err
 			}
-			if !exists {
-				return nil, fmt.Errorf("%w: sparse coverage is missing canonical height %d", ErrGap, number)
+			if !found {
+				return store.BlockRef{}, ErrGap
 			}
-			if len(detached) > 0 && detached[len(detached)-1].Number == reference.Number+1 &&
-				detached[len(detached)-1].ParentHash != reference.Hash {
-				return nil, fmt.Errorf("%w: canonical ancestry breaks at height %d", ErrSourceInconsistent, detached[len(detached)-1].Number)
+			if err := chainbundle.Validate(bundle); err != nil {
+				return store.BlockRef{}, ErrSourceInconsistent
 			}
-			detached = append(detached, reference)
-			if number == start {
-				break
-			}
+			parent = bundle
 		}
+		next, err := store.RefFromBundle(parent)
+		if err != nil || next.Hash != old.cursor.ParentHash || next.Number != old.cursor.Number-1 {
+			return store.BlockRef{}, ErrSourceInconsistent
+		}
+		old.proof = append(old.proof, parent)
+		old.cursor = next
 	}
-	if len(detached) == 0 || detached[0].Number != tip.Number || detached[0].Hash != tip.Hash {
-		return nil, fmt.Errorf("%w: highest covered canonical range does not match the tip", ErrGap)
-	}
-	if uint64(len(detached)) != expectedDepth {
-		return nil, fmt.Errorf("%w: covered detach depth changed during traversal", ErrSourceInconsistent)
-	}
-	return detached, nil
+	return old.cursor, nil
 }
 
-func (c *Canonicalizer) commitCanonicalBundles(
-	ctx context.Context,
-	bundles []chainbundle.Bundle,
-	references []store.BlockRef,
-) error {
-	if len(bundles) == 0 {
-		return nil
-	}
-	if _, configured, err := c.Repository.Coverage(ctx, c.ChainID); err != nil {
-		return fmt.Errorf("read canonical coverage before commit: %w", err)
-	} else if configured {
-		_, err := c.Repository.CommitCanonicalSegment(ctx, c.ChainID, bundles)
-		return err
-	}
-	for index, bundle := range bundles {
-		if err := c.Repository.CommitCanonical(ctx, c.ChainID, bundle, c.checkpoint(references[index])); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *Canonicalizer) truncateHead(ctx context.Context, oldTip, newTip store.BlockRef) (ApplyResult, error) {
+func (c *Canonicalizer) truncateHead(ctx context.Context, oldTip, newTip store.BlockRef, anchor store.Anchor) (ApplyResult, error) {
 	if newTip.Number > oldTip.Number {
 		return ApplyResult{}, fmt.Errorf("%w: truncated tip is above the current tip", ErrSourceInconsistent)
 	}
@@ -606,7 +362,7 @@ func (c *Canonicalizer) truncateHead(ctx context.Context, oldTip, newTip store.B
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	reorg := store.Reorg{
+	reorg := store.Reorg{ExpectedTip: &anchor,
 		Ancestor:   newTip,
 		Detached:   detached,
 		Checkpoint: c.checkpoint(newTip),
@@ -643,70 +399,11 @@ func (c *Canonicalizer) UpdateFinality(ctx context.Context, safe, finalized *sto
 	if c == nil || c.Repository == nil {
 		return errors.New("canonicalizer repository is nil")
 	}
-	tip, exists, err := c.Repository.CanonicalTip(ctx, c.ChainID)
-	if err != nil {
-		return fmt.Errorf("read canonical tip: %w", err)
-	}
-	if !exists {
-		return errors.New("cannot update finality before canonical indexing starts")
-	}
-	resolved := store.Finality{UpdatedAt: c.now()}
-	var ancestryFloor *store.BlockRef
-	for name, requested := range map[string]*store.BlockRef{"safe": safe, "finalized": finalized} {
-		if requested == nil {
-			continue
-		}
-		if requested.Number > tip.Number {
-			return fmt.Errorf("%s height %d exceeds canonical tip %d", name, requested.Number, tip.Number)
-		}
-		canonical, exists, err := c.Repository.CanonicalBlock(ctx, c.ChainID, requested.Number)
-		if err != nil {
-			return fmt.Errorf("resolve %s block: %w", name, err)
-		}
-		if !exists || canonical.Hash != requested.Hash {
-			return fmt.Errorf("%w: %s block is not canonical", store.ErrConflict, name)
-		}
-		switch name {
-		case "safe":
-			resolved.Safe = &canonical
-		case "finalized":
-			resolved.Finalized = &canonical
-		}
-		if ancestryFloor == nil || canonical.Number < ancestryFloor.Number {
-			candidate := canonical
-			ancestryFloor = &candidate
-		}
-	}
-	if ancestryFloor != nil {
-		if err := c.validateCanonicalAncestry(ctx, tip, *ancestryFloor); err != nil {
-			return err
-		}
-	}
-	return c.Repository.UpdateFinality(ctx, c.ChainID, resolved)
-}
-
-func (c *Canonicalizer) validateCanonicalAncestry(ctx context.Context, tip, floor store.BlockRef) error {
-	child := tip
-	for child.Number > floor.Number {
-		parent, exists, err := c.Repository.CanonicalBlock(ctx, c.ChainID, child.Number-1)
-		if err != nil {
-			return fmt.Errorf("read canonical finality ancestor %d: %w", child.Number-1, err)
-		}
-		if !exists {
-			return fmt.Errorf("%w: canonical finality ancestry has a gap at height %d", ErrGap, child.Number-1)
-		}
-		if child.ParentHash != parent.Hash {
-			return fmt.Errorf(
-				"%w: canonical block %d parent %s does not match block %d hash %s",
-				ErrSourceInconsistent, child.Number, child.ParentHash, parent.Number, parent.Hash,
-			)
-		}
-		child = parent
-	}
-	if child.Hash != floor.Hash {
-		return fmt.Errorf("%w: finality floor is not an ancestor of the canonical tip", store.ErrConflict)
-	}
-	return nil
+	// Canonical membership entails ancestry inside the single linked window.
+	// The store checks both markers under the same lock as fork choice.
+	return c.Repository.UpdateFinality(ctx, c.ChainID, store.Finality{
+		Safe: safe, Finalized: finalized, UpdatedAt: c.now(),
+	})
 }
 
 func (c *Canonicalizer) parentBundle(

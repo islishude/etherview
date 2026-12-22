@@ -68,7 +68,7 @@ func TestEnrichRoleRequiresRPC(t *testing.T) {
 
 func TestEnrichmentDispatcherAlwaysSchedulesABIStage(t *testing.T) {
 	t.Parallel()
-	if got, want := enrichmentDispatchStages(config.FeatureConfig{}), []enrich.StageID{enrich.ProxyStage, enrich.ABIStage, enrich.TokenStage, enrich.HolderStage, enrich.StatsStage, enrich.NativeBalanceStage}; !slices.Equal(got, want) {
+	if got, want := enrichmentDispatchStages(config.FeatureConfig{}), []enrich.StageID{enrich.ProxyStage, enrich.ABIStage, enrich.TokenStage, enrich.StatsStage, enrich.NativeBalanceStage}; !slices.Equal(got, want) {
 		t.Fatalf("core enrichment stages=%v want=%v", got, want)
 	}
 	got := enrichmentDispatchStages(config.FeatureConfig{Trace: true, StateDiff: true, UserOperations: true})
@@ -108,6 +108,7 @@ func TestTraceWorkerSelectionAndDispatch(t *testing.T) {
 			slices.Contains(stages, enrich.StateDiffStage) != features.StateDiff ||
 			!slices.Contains(stages, enrich.NativeBalanceStage) ||
 			!slices.Contains(syncComponents, "11-bal-acquisition") ||
+			!slices.Contains(syncComponents, "11-execution-inputs") ||
 			slices.Contains(syncComponents, "16-trace-inputs") != active ||
 			slices.Contains(workerComponents, "37-trace-enrichment-01") != active ||
 			slices.Contains(workerComponents, "04-optional-nats-wake") != active ||
@@ -262,19 +263,19 @@ func TestProductionRoleGraphIsFeatureAwareAndExact(t *testing.T) {
 		wake  bool
 		want  []string
 	}{
-		{name: "api", role: components.RoleAPI, want: []string{"00-operations-http", "02-durable-metrics", "07-sync-capabilities", "08-runtime-event-relay", "09-home-snapshot-feed", "20-public-api"}},
+		{name: "api", role: components.RoleAPI, want: []string{"00-operations-http", "02-durable-metrics", "07-sync-capabilities", "08-runtime-event-relay", "20-public-api"}},
 		{name: "api NATS", role: components.RoleAPI, setup: func(cfg *config.Config) {
 			cfg.Adapters.NATSURL = "nats://127.0.0.1:4222"
-		}, want: []string{"00-operations-http", "02-durable-metrics", "04-optional-nats-wake", "07-sync-capabilities", "08-runtime-event-relay", "09-home-snapshot-feed", "20-public-api"}},
+		}, want: []string{"00-operations-http", "02-durable-metrics", "04-optional-nats-wake", "07-sync-capabilities", "08-runtime-event-relay", "20-public-api"}},
 		{name: "api with OTLP", role: components.RoleAPI, setup: func(cfg *config.Config) {
 			cfg.Observability.OTLPTraceEndpoint = "https://otel.example:4318"
-		}, want: []string{"00-operations-http", "02-durable-metrics", "03-opentelemetry-traces", "07-sync-capabilities", "08-runtime-event-relay", "09-home-snapshot-feed", "20-public-api"}},
-		{name: "sync", role: components.RoleSync, want: []string{"00-operations-http", "02-durable-metrics", "06-rpc-recovery", "10-core-sync", "11-bal-acquisition", "11-balance-acquisition", "11-stage-state-inputs", "12-genesis-state", "13-core-repair"}},
+		}, want: []string{"00-operations-http", "02-durable-metrics", "03-opentelemetry-traces", "07-sync-capabilities", "08-runtime-event-relay", "20-public-api"}},
+		{name: "sync", role: components.RoleSync, want: []string{"00-operations-http", "02-durable-metrics", "06-rpc-recovery", "10-core-sync", "11-bal-acquisition", "11-balance-acquisition", "11-execution-inputs", "11-stage-state-inputs", "12-genesis-state", "13-core-repair"}},
 		{name: "sync optional", role: components.RoleSync, wake: true, setup: func(cfg *config.Config) {
 			cfg.Features.Mempool = true
-		}, want: []string{"00-operations-http", "02-durable-metrics", "05-new-head-wake", "06-rpc-recovery", "10-core-sync", "11-bal-acquisition", "11-balance-acquisition", "11-stage-state-inputs", "12-genesis-state", "13-core-repair", "15-pending-mempool"}},
+		}, want: []string{"00-operations-http", "02-durable-metrics", "05-new-head-wake", "06-rpc-recovery", "10-core-sync", "11-bal-acquisition", "11-balance-acquisition", "11-execution-inputs", "11-stage-state-inputs", "12-genesis-state", "13-core-repair", "15-pending-mempool"}},
 		{name: "enrich", role: components.RoleEnrich, want: []string{
-			"00-operations-http", "02-durable-metrics", "30-enrichment-outbox",
+			"00-operations-http", "02-durable-metrics", "30-enrichment-outbox", "34-holder-releases",
 			"35-core-enrichment-01", "35-core-enrichment-02",
 			"35-core-enrichment-03", "35-core-enrichment-04",
 		}},
@@ -288,7 +289,7 @@ func TestProductionRoleGraphIsFeatureAwareAndExact(t *testing.T) {
 		}},
 		{name: "API submits without execution", role: components.RoleAPI, setup: func(cfg *config.Config) {
 			cfg.Features.Verification = true
-		}, want: []string{"00-operations-http", "02-durable-metrics", "07-sync-capabilities", "08-runtime-event-relay", "09-home-snapshot-feed", "20-public-api"}},
+		}, want: []string{"00-operations-http", "02-durable-metrics", "07-sync-capabilities", "08-runtime-event-relay", "20-public-api"}},
 		{name: "verification with solc-js", role: components.RoleVerification, setup: func(cfg *config.Config) {
 			cfg.Features.Verification = true
 		}, want: []string{
@@ -308,7 +309,7 @@ func TestProductionRoleGraphIsFeatureAwareAndExact(t *testing.T) {
 			"44-historical-analytics-rollup",
 			"45-maintenance-01", "45-maintenance-02",
 			"45-maintenance-03", "45-maintenance-04",
-			"46-search-catalog-maintenance",
+			"46-catalog-maintenance",
 		}},
 		{
 			name: "maintenance with user authentication cleanup",
@@ -321,7 +322,7 @@ func TestProductionRoleGraphIsFeatureAwareAndExact(t *testing.T) {
 				"44-historical-analytics-rollup",
 				"45-maintenance-01", "45-maintenance-02",
 				"45-maintenance-03", "45-maintenance-04",
-				"46-search-catalog-maintenance",
+				"46-catalog-maintenance",
 				"47-user-auth-cleanup",
 			},
 		},
@@ -336,7 +337,7 @@ func TestProductionRoleGraphIsFeatureAwareAndExact(t *testing.T) {
 				"44-historical-analytics-rollup",
 				"45-maintenance-01", "45-maintenance-02",
 				"45-maintenance-03", "45-maintenance-04",
-				"46-search-catalog-maintenance",
+				"46-catalog-maintenance",
 				"48-x402-billing-expiry",
 				"49-prepaid-billing-expiry",
 			},
@@ -353,7 +354,7 @@ func TestProductionRoleGraphIsFeatureAwareAndExact(t *testing.T) {
 				"44-historical-analytics-rollup",
 				"45-maintenance-01", "45-maintenance-02",
 				"45-maintenance-03", "45-maintenance-04",
-				"46-search-catalog-maintenance",
+				"46-catalog-maintenance",
 				"47-user-auth-cleanup",
 				"48-x402-billing-expiry",
 				"49-prepaid-billing-expiry",
@@ -392,7 +393,7 @@ func TestProductionWorkerCountControlsDurableRoleGraphs(t *testing.T) {
 		want []string
 	}{
 		{role: components.RoleEnrich, want: []string{
-			"00-operations-http", "02-durable-metrics", "30-enrichment-outbox",
+			"00-operations-http", "02-durable-metrics", "30-enrichment-outbox", "34-holder-releases",
 			"35-core-enrichment-01", "35-core-enrichment-02",
 		}},
 		{role: components.RoleTrace, want: []string{
@@ -414,7 +415,7 @@ func TestProductionWorkerCountControlsDurableRoleGraphs(t *testing.T) {
 			"00-operations-http", "02-durable-metrics",
 			"44-historical-analytics-rollup",
 			"45-maintenance-01", "45-maintenance-02",
-			"46-search-catalog-maintenance",
+			"46-catalog-maintenance",
 		}},
 	}
 	for _, test := range tests {
@@ -579,15 +580,6 @@ func TestVerificationCompilerUsesCompleteConfiguration(t *testing.T) {
 	}
 }
 
-type appVerificationTargetResolver struct{}
-
-func (appVerificationTargetResolver) ResolveVerificationTarget(
-	context.Context,
-	string,
-) (verify.VerificationTarget, error) {
-	return verify.VerificationTarget{}, nil
-}
-
 func TestDisabledVerificationAndSourcifyRemainAbsentCapabilities(t *testing.T) {
 	t.Parallel()
 	var disabledVerification *verify.Service
@@ -619,7 +611,7 @@ func TestDisabledVerificationAndSourcifyRemainAbsentCapabilities(t *testing.T) {
 		Reader:                &appStatusReader{},
 		VerificationReader:    reader,
 		VerificationSubmitter: submitter,
-		VerificationTargets:   appVerificationTargetResolver{},
+		VerificationTargets:   verify.TargetResolver{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -732,7 +724,7 @@ type appCatalogCleaner struct {
 	err   error
 }
 
-func (cleaner *appCatalogCleaner) Sweep(context.Context, uint64, int64, int, time.Time) (maintenance.CatalogCleanupResult, error) {
+func (cleaner *appCatalogCleaner) Sweep(context.Context, uint64, int, time.Time) (maintenance.CatalogCleanupResult, error) {
 	select {
 	case cleaner.calls <- struct{}{}:
 	default:
@@ -746,7 +738,7 @@ func TestCatalogHousekeeperRegistrationReadinessAndShutdown(t *testing.T) {
 	registry := components.NewRegistry()
 	if err := registerCatalogHousekeeper(registry, cleaner, nil, maintenance.CatalogHousekeeperOptions{
 		ChainID: 1, Interval: 50 * time.Millisecond, RetryInterval: time.Millisecond,
-		RetentionGenerations: 1000, AdapterDeleteBatch: 1,
+		AdapterDeleteBatch: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +752,7 @@ func TestCatalogHousekeeperRegistrationReadinessAndShutdown(t *testing.T) {
 	if _, ok := services[0].(*maintenance.CatalogHousekeeper); !ok {
 		t.Fatalf("catalog housekeeper service type=%T", services[0])
 	}
-	if services[0].Name() != "search-catalog-maintenance" {
+	if services[0].Name() != "catalog-maintenance" {
 		t.Fatalf("catalog housekeeper service name=%q", services[0].Name())
 	}
 
@@ -818,11 +810,12 @@ func TestValidateMaintenanceOperationStage(t *testing.T) {
 		{"reindex", "native_balance", true},
 		{"reindex", "stats", true},
 		{"reindex", "trace", true},
+		{"reindex", "holder", false},
 		{"reindex", "core", false},
 		{"reindex", "", false},
 		{"unknown", "core", false},
 	} {
-		err := maintenance.ValidateOperationStage(maintenance.Operation(test.operation), test.stage, false)
+		err := maintenance.ValidateOperationStage(maintenance.Operation(test.operation), test.stage, false, false)
 		if (err == nil) != test.valid {
 			t.Fatalf("operation=%q stage=%q valid=%v error=%v", test.operation, test.stage, test.valid, err)
 		}

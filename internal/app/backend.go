@@ -15,7 +15,10 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/google/uuid"
 	dbaccess "github.com/islishude/etherview/internal/db"
+	"github.com/islishude/etherview/internal/decimal"
+	"github.com/islishude/etherview/internal/ethrpc"
 
 	pgx "github.com/jackc/pgx/v5"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
@@ -113,6 +116,8 @@ func (b *Backend) Admin(ctx context.Context, cfg config.Config, resource, action
 		return b.adminAPIKey(ctx, db, cfg, action, args)
 	case "label":
 		return b.adminLabel(ctx, db, cfg, action, args)
+	case "dataset":
+		return b.adminDataset(ctx, db, cfg, action, args)
 	case "repair":
 		return b.adminRepair(ctx, db, cfg, action, args)
 	case "user":
@@ -377,7 +382,7 @@ func (b *Backend) Repair(ctx context.Context, cfg config.Config, operation strin
 		return fmt.Errorf("%s requires --from, --to, and --reason", operation)
 	}
 	normalizedStage := strings.ToLower(strings.TrimSpace(*stage))
-	if err := maintenance.ValidateOperationStage(maintenance.Operation(operation), normalizedStage, *onlyMissing); err != nil {
+	if err := maintenance.ValidateOperationStage(maintenance.Operation(operation), normalizedStage, *onlyMissing, *allowFinalized); err != nil {
 		return err
 	}
 	db, err := openDatabase(ctx, cfg.Database)
@@ -443,4 +448,50 @@ func writeIndentedJSON(writer io.Writer, value any) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(value)
+}
+
+func (b *Backend) adminDataset(ctx context.Context, db *pgxpool.Pool, cfg config.Config, action string, args []string) error {
+	if action != "rotate" {
+		return errors.New("expected admin dataset rotate")
+	}
+	fs := flag.NewFlagSet("admin dataset rotate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	id := fs.String("expected-id", "", "dataset UUID recorded in the backup")
+	height := fs.String("finalized-number", "", "trusted finalized height")
+	hash := fs.String("finalized-hash", "", "trusted finalized hash")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return errors.New("invalid dataset rotation arguments")
+	}
+	genesis, err := ethrpc.ParseHash(cfg.Chain.GenesisHash)
+	if err != nil {
+		return errors.New("dataset rotation requires the configured genesis hash")
+	}
+	expected, err := uuid.Parse(*id)
+	if err != nil || expected.String() != *id {
+		return errors.New("expected-id must be a dataset UUID")
+	}
+	number, err := decimal.ParseUint64(*height)
+	if err != nil {
+		return errors.New("invalid finalized number")
+	}
+	finalized, err := ethrpc.ParseHash(*hash)
+	if err != nil {
+		return errors.New("invalid finalized hash")
+	}
+	identity := store.ChainIdentity{ChainID: strconv.FormatUint(cfg.Chain.ID, 10), GenesisHash: genesis, DatasetID: *id}
+	next, err := store.RotateRestoredDataset(ctx, db, identity, store.BlockRef{Number: number, Hash: finalized})
+	switch {
+	case errors.Is(err, store.ErrDatasetInUse):
+		return store.ErrDatasetInUse
+	case errors.Is(err, store.ErrDatasetMismatch):
+		return store.ErrDatasetMismatch
+	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrFinalityRegress):
+		return errors.New("trusted anchor conflicts with restored history or finality")
+	case err != nil:
+		return errors.New("dataset rotation failed, check the restored identity before retrying")
+	}
+	return json.NewEncoder(b.output()).Encode(map[string]string{
+		"chain_id": identity.ChainID, "genesis_hash": genesis.Hex(), "previous_dataset_id": *id, "dataset_id": next,
+		"finalized_number": *height, "finalized_hash": finalized.Hex(),
+	})
 }

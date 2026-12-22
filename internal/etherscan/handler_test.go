@@ -15,7 +15,6 @@ import (
 
 	"github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/billing"
-	"github.com/islishude/etherview/internal/etherscanops"
 )
 
 type fakeBackend struct {
@@ -65,164 +64,6 @@ func (b *fakeBackend) Execute(_ context.Context, request Request) (any, error) {
 	return b.result, b.err
 }
 
-type compatibilityActionCase struct {
-	module         string
-	action         string
-	requiredMethod string
-	keyed          bool
-	values         url.Values
-}
-
-func (c compatibilityActionCase) key() string { return c.module + "." + c.action }
-
-// compatibilityActionCases is an explicit public-surface inventory. Keeping
-// this separate from supported makes a route addition or removal fail until
-// its HTTP and production-backend behavior is deliberately covered.
-func compatibilityActionCases() []compatibilityActionCase {
-	const guid = "123e4567-e89b-42d3-a456-426614174000"
-	return []compatibilityActionCase{
-		{module: "blob", action: "getblob", values: url.Values{"blockhash": {testHash(7)}, "index": {"0"}}},
-		{module: "account", action: "balance", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "balancemulti", values: url.Values{"address": {testSender + "," + testRecipient}}},
-		{module: "account", action: "txlist", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "txlistinternal", values: url.Values{"txhash": {testHash(7)}}},
-		{module: "account", action: "tokentx", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "tokennfttx", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "token1155tx", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "tokenbalance", values: url.Values{"contractaddress": {testContract}, "address": {testSender}}},
-		{module: "account", action: "getminedblocks", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "txsBeaconWithdrawal", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "addresstokenbalance", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "addresstokennftbalance", values: url.Values{"address": {testSender}}},
-		{module: "account", action: "addresstokennftinventory", values: url.Values{"address": {testSender}, "contractaddress": {testContract}}},
-		{module: "account", action: "fundedby", values: url.Values{"address": {testSender}}},
-
-		{module: "contract", action: "getabi", values: url.Values{"address": {testContract}}},
-		{module: "contract", action: "getsourcecode", values: url.Values{"address": {testContract}}},
-		{module: "contract", action: "getcontractcreation", values: url.Values{"contractaddresses": {testContract}}},
-		{
-			module: "contract", action: "verifysourcecode", requiredMethod: http.MethodPost, keyed: true,
-			values: url.Values{
-				"contractaddress": {testContract}, "sourceCode": {"contract A{}"},
-				"codeformat": {"solidity-single-file"}, "contractname": {"A"}, "compilerversion": {"v0.8.30"},
-			},
-		},
-		{module: "contract", action: "checkverifystatus", keyed: true, values: url.Values{"guid": {guid}}},
-		{module: "contract", action: "verifyproxycontract", requiredMethod: http.MethodPost, keyed: true, values: url.Values{"address": {testContract}}},
-		{module: "contract", action: "checkproxyverification", requiredMethod: http.MethodGet, keyed: true, values: url.Values{"guid": {guid}}},
-
-		{module: "transaction", action: "getstatus", values: url.Values{"txhash": {testHash(7)}}},
-		{module: "transaction", action: "gettxreceiptstatus", values: url.Values{"txhash": {testHash(7)}}},
-		{module: "logs", action: "getLogs", values: url.Values{"address": {testContract}}},
-		{module: "block", action: "getblocknobytime", values: url.Values{"timestamp": {"100"}, "closest": {"before"}}},
-		{module: "block", action: "getblockcountdown", values: url.Values{"blockno": {"20"}}},
-		{module: "block", action: "getblocktxnscount", values: url.Values{"blockno": {"20"}}},
-		{module: "stats", action: "ethsupply", values: url.Values{}},
-		{module: "stats", action: "ethprice", values: url.Values{}},
-		{module: "stats", action: "tokensupply", values: url.Values{"contractaddress": {testContract}}},
-		{module: "token", action: "tokensupply", values: url.Values{"contractaddress": {testContract}}},
-		{module: "token", action: "tokenbalance", values: url.Values{"contractaddress": {testContract}, "address": {testSender}}},
-		{module: "token", action: "tokeninfo", values: url.Values{"contractaddress": {testContract}}},
-		{module: "token", action: "tokenholderlist", values: url.Values{"contractaddress": {testContract}}},
-		{module: "token", action: "tokenholdercount", values: url.Values{"contractaddress": {testContract}}},
-	}
-}
-
-func TestCompatibilityActionMapMatchesBackendDispatch(t *testing.T) {
-	t.Parallel()
-	cases := compatibilityActionCases()
-	seen := make(map[string]struct{}, len(cases))
-	backend := testPostgresBackend(t, fakeDatabase(t), PostgresOptions{ChainID: 1})
-
-	for _, test := range cases {
-		key := test.key()
-		if _, duplicate := seen[key]; duplicate {
-			t.Fatalf("duplicate compatibility action %s", key)
-		}
-		seen[key] = struct{}{}
-
-		actions, moduleExists := supported[test.module]
-		spec, actionExists := actions[test.action]
-		if !moduleExists || !actionExists {
-			t.Errorf("golden action %s is absent from the handler map", key)
-			continue
-		}
-		if spec.method != test.requiredMethod || spec.keyed != test.keyed {
-			t.Errorf("%s handler policy method=%q keyed=%t, want method=%q keyed=%t", key, spec.method, spec.keyed, test.requiredMethod, test.keyed)
-		}
-		if err := validateValues(test.values, spec); err != nil {
-			t.Errorf("%s golden values do not pass handler validation: %v", key, err)
-			continue
-		}
-
-		_, err := backend.Execute(context.Background(), Request{Module: test.module, Action: test.action, Values: cloneValues(test.values)})
-		if errors.Is(err, ErrInvalidParameter) && strings.Contains(err.Error(), "unsupported module/action") {
-			t.Errorf("handler action %s has no production backend dispatch: %v", key, err)
-		}
-	}
-
-	for module, actions := range supported {
-		for action := range actions {
-			key := module + "." + action
-			if _, exists := seen[key]; !exists {
-				t.Errorf("handler action %s has no explicit golden case", key)
-			}
-		}
-	}
-
-	_, err := backend.Execute(context.Background(), Request{Module: "unsupported", Action: "unsupported"})
-	if !errors.Is(err, ErrInvalidParameter) || !strings.Contains(err.Error(), "unsupported module/action") {
-		t.Fatalf("backend unsupported-action probe returned %v", err)
-	}
-}
-
-func TestCompatibilityActionGoldenEnvelopesAndMethods(t *testing.T) {
-	t.Parallel()
-	manager := auth.Manager{Repository: auth.NewMemoryRepository(), Pepper: bytes.Repeat([]byte{5}, 32)}
-	issued, err := manager.Create(context.Background(), "compatibility-action-goldens", 100, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, test := range compatibilityActionCases() {
-		for _, method := range []string{http.MethodGet, http.MethodPost} {
-			t.Run(test.key()+"/"+method, func(t *testing.T) {
-				backend := &fakeBackend{result: test.key()}
-				handler := manager.Middleware(false, Handler{ChainID: 1, Backend: backend})
-				request := compatibilityActionRequest(method, test)
-				if test.keyed || test.module == "blob" {
-					request.Header.Set("X-API-Key", issued.Token)
-				}
-				recorder := httptest.NewRecorder()
-				handler.ServeHTTP(recorder, request)
-
-				allowed := test.requiredMethod == "" || test.requiredMethod == method
-				if !allowed {
-					assertCompatibilityGolden(t, recorder, http.StatusOK,
-						fmt.Sprintf("{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"action requires %s\"}\n", test.requiredMethod))
-					if backend.calls != 0 {
-						t.Fatalf("wrong-method request dispatched %#v", backend.request)
-					}
-					return
-				}
-
-				assertCompatibilityGolden(t, recorder, http.StatusOK,
-					fmt.Sprintf("{\"status\":\"1\",\"message\":\"OK\",\"result\":%q}\n", test.key()))
-				if backend.calls != 1 || backend.request.Module != test.module || backend.request.Action != test.action {
-					t.Fatalf("backend calls=%d request=%#v", backend.calls, backend.request)
-				}
-				wantValues := cloneValues(test.values)
-				wantValues.Set("chainid", "1")
-				wantValues.Set("module", test.module)
-				wantValues.Set("action", test.action)
-				if got, want := backend.request.Values.Encode(), wantValues.Encode(); got != want {
-					t.Fatalf("backend values=%q, want %q", got, want)
-				}
-			})
-		}
-	}
-}
-
 func TestVerificationActionRejectsReadOnlyAPIKeyWithForbidden(t *testing.T) {
 	t.Parallel()
 	manager := auth.Manager{
@@ -250,46 +91,76 @@ func TestVerificationActionRejectsReadOnlyAPIKeyWithForbidden(t *testing.T) {
 	}
 }
 
-func TestCompatibilityKeyedActionsGoldenRejection(t *testing.T) {
-	t.Parallel()
-	for _, test := range compatibilityActionCases() {
-		if !test.keyed {
-			continue
+func TestRetiredActionsCannotDispatchOrCharge(t *testing.T) {
+	// Include the two earlier removals and both historical Token aliases.
+	retired := []string{
+		"blob.getblob",
+		"account.balance",
+		"account.balancemulti",
+		"account.txlist",
+		"account.txlistinternal",
+		"account.tokentx",
+		"account.tokennfttx",
+		"account.token1155tx",
+		"account.tokenbalance",
+		"account.getminedblocks",
+		"account.txsBeaconWithdrawal",
+		"account.addresstokenbalance",
+		"account.addresstokennftbalance",
+		"account.addresstokennftinventory",
+		"account.fundedby",
+		"contract.getcontractcreation",
+		"contract.verifyproxycontract",
+		"contract.checkproxyverification",
+		"transaction.getstatus",
+		"transaction.gettxreceiptstatus",
+		"logs.getLogs",
+		"block.getblocknobytime",
+		"block.getblockcountdown",
+		"block.getblocktxnscount",
+		"stats.ethsupply",
+		"stats.ethprice",
+		"stats.tokensupply",
+		"token.tokensupply",
+		"token.tokenbalance",
+		"token.tokeninfo",
+		"token.tokenholderlist",
+		"token.tokenholdercount",
+	}
+	manager := auth.Manager{Repository: auth.NewMemoryRepository(), Pepper: bytes.Repeat([]byte{4}, 32)}
+	key, err := manager.CreateForUser(t.Context(), "74e5f6a2-30ef-4d7f-93b8-e430f1fdfac4", "developer", []auth.Scope{auth.ScopeRead, auth.ScopeVerification}, 100, 100, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Even a stale price schedule must never make a removed action routable.
+	prices := map[string]string{}
+	for _, id := range retired {
+		prices["etherview."+id] = "1"
+	}
+	ledger := &fakeUsageLedger{}
+	usage, err := billing.NewUsageDispatcher(billing.UsageDispatcherOptions{Ledger: ledger, Prices: prices, MaxBodyBytes: 1 << 20, MaxHeaderBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeBackend{result: "unused"}
+	handler := manager.Middleware(false, Handler{ChainID: 1, Backend: backend, Usage: usage, APIBilling: true, PublicOrigin: "https://explorer.example"})
+	for _, id := range retired {
+		module, action, _ := strings.Cut(id, ".")
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			req := verificationHandlerRequest(method, "module="+module+"&action="+action+"&address="+testContract)
+			req.Header.Set("X-API-Key", key.Token)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			var envelope struct{ Status, Message, Result string }
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || rec.Code != http.StatusOK || envelope.Status != "0" || envelope.Message != "NOTOK" ||
+				(envelope.Result != "unsupported module" && envelope.Result != "unsupported action") || backend.calls != 0 || len(ledger.reserves) != 0 {
+				t.Fatalf("%s %s: response %d %s, calls=%d reserves=%d", method, id, rec.Code, rec.Body, backend.calls, len(ledger.reserves))
+			}
 		}
-
-		t.Run(test.key(), func(t *testing.T) {
-			backend := &fakeBackend{result: "must not dispatch"}
-			recorder := httptest.NewRecorder()
-			method := test.requiredMethod
-			if method == "" {
-				method = http.MethodGet
-			}
-			Handler{ChainID: 1, Backend: backend}.ServeHTTP(recorder, compatibilityActionRequest(method, test))
-			assertCompatibilityGolden(t, recorder, http.StatusOK, "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"API Key required\"}\n")
-			if backend.calls != 0 {
-				t.Fatalf("unauthenticated request dispatched %#v", backend.request)
-			}
-		})
 	}
 }
 
-func TestDispatchesSupportedAction(t *testing.T) {
-	t.Parallel()
-	backend := &fakeBackend{result: "123"}
-	handler := Handler{ChainID: 1, Backend: backend}
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/v2/api?chainid=1&module=account&action=balance&address=0x0000000000000000000000000000000000000001", nil)
-	handler.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusOK || backend.request.Action != "balance" {
-		t.Fatalf("status=%d request=%#v body=%s", recorder.Code, backend.request, recorder.Body.String())
-	}
-	var response map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || response["status"] != "1" || response["result"] != "123" {
-		t.Fatalf("response=%#v err=%v", response, err)
-	}
-}
-
-func TestPricedCompatibilityActionChargesUserKeyAfterCanonicalValidation(t *testing.T) {
+func TestOnlySourcePreflightsChargeAfterCanonicalValidation(t *testing.T) {
 	t.Parallel()
 	repository := auth.NewMemoryRepository()
 	manager := auth.Manager{
@@ -320,8 +191,9 @@ func TestPricedCompatibilityActionChargesUserKeyAfterCanonicalValidation(t *test
 	usage, err := billing.NewUsageDispatcher(billing.UsageDispatcherOptions{
 		Ledger: usageLedger,
 		Prices: map[string]string{
-			"etherview.account.balance":             "10",
-			"etherview.account.addresstokenbalance": "10",
+			"etherview.contract.getabi": "1", "etherview.contract.getsourcecode": "5",
+			// A stale price must not turn a verification job into a paid read.
+			"etherview.contract.verifysourcecode": "1", "etherview.contract.checkverifystatus": "1",
 		},
 		MaxBodyBytes: 1 << 20, MaxHeaderBytes: 4096,
 		Now: func() time.Time { return time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC) },
@@ -350,126 +222,58 @@ func TestPricedCompatibilityActionChargesUserKeyAfterCanonicalValidation(t *test
 		handler.ServeHTTP(recorder, request)
 		return recorder
 	}
-	base := "chainid=1&module=account&action=balance&address="
-	get := serve(http.MethodGet, userKey.Token, base+"0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
-	if get.Code != http.StatusOK || len(usageLedger.reserves) != 1 ||
-		len(usageLedger.commits) != 1 || len(usageLedger.releases) != 0 {
-		t.Fatalf("GET status=%d reserves=%d commits=%d releases=%d body=%s",
-			get.Code, len(usageLedger.reserves), len(usageLedger.commits),
-			len(usageLedger.releases), get.Body.String())
+	for _, test := range []struct{ action, price string }{{"getabi", "1"}, {"getsourcecode", "5"}} {
+		base := "chainid=1&module=contract&action=" + test.action + "&address="
+		query := base + "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		before := len(usageLedger.reserves)
+		calls := backend.calls
+		for _, bad := range []struct {
+			token, query string
+			code         int
+		}{
+			{"", query, http.StatusUnauthorized}, {verifyOnly.Token, query, http.StatusForbidden},
+			{userKey.Token, query + "&tag=latest", http.StatusBadRequest}, {userKey.Token, query + "&address=" + testContract, http.StatusBadRequest},
+			{userKey.Token, strings.Replace(query, "chainid=1", "chainid=01", 1), http.StatusBadRequest},
+		} {
+			if r := serve(http.MethodGet, bad.token, bad.query); r.Code != bad.code || backend.calls != calls || len(usageLedger.reserves) != before {
+				t.Fatalf("invalid %s: %d %s calls=%d reserves=%d", test.action, r.Code, r.Body, backend.calls, len(usageLedger.reserves))
+			}
+		}
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			r := serve(method, userKey.Token, query)
+			if r.Code != http.StatusOK || len(usageLedger.reserves) != before+1 || !strings.Contains(r.Body.String(), `"status":"1"`) {
+				t.Fatalf("%s %s: %d %s", test.action, method, r.Code, r.Body)
+			}
+			input := usageLedger.reserves[before]
+			if input.UserID != userID || input.APIKeyPrefix != userKey.Record.Prefix || input.Method != method || input.Operation != "etherview.contract."+test.action ||
+				input.AmountAtomic != test.price || backend.request.Values.Get("address") != "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+				t.Fatalf("%s %s reserve=%+v backend=%+v", test.action, method, input, backend.request)
+			}
+			before++
+		}
+		if usageLedger.reserves[before-1].Resource == usageLedger.reserves[before-2].Resource {
+			t.Fatal("GET and POST shared the same digest")
+		}
+		if r := serve(http.MethodGet, operatorKey.Token, query); r.Code != http.StatusOK || len(usageLedger.reserves) != before {
+			t.Fatalf("operator: %d %s", r.Code, r.Body)
+		}
+		backend.err = ErrContractUnverified
+		releases := len(usageLedger.releases)
+		if r := serve(http.MethodGet, userKey.Token, query); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "Contract source code not verified") || len(usageLedger.releases) != releases+1 {
+			t.Fatalf("unverified %s: %d %s releases=%v", test.action, r.Code, r.Body, usageLedger.releases)
+		}
+		backend.err = nil
 	}
-	first := usageLedger.reserves[0]
-	if first.UserID != userID || first.APIKeyPrefix != userKey.Record.Prefix ||
-		first.Method != http.MethodGet || first.Operation != "etherview.account.balance" ||
-		first.AmountAtomic != "10" ||
-		backend.request.Values.Get("address") != "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ||
-		backend.request.Values.Get("tag") != "latest" {
-		t.Fatalf("GET reserve=%+v backend=%+v", first, backend.request)
-	}
-
-	post := serve(
-		http.MethodPost, userKey.Token,
-		base+"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&tag=latest",
-	)
-	if post.Code != http.StatusOK || len(usageLedger.reserves) != 2 ||
-		len(usageLedger.commits) != 2 || usageLedger.reserves[1].Method != http.MethodPost ||
-		usageLedger.reserves[1].Resource == first.Resource {
-		t.Fatalf("POST status=%d reserves=%+v commits=%d body=%s",
-			post.Code, usageLedger.reserves, len(usageLedger.commits), post.Body.String())
-	}
-
-	backend.err = ErrNotFound
-	logical := serve(http.MethodGet, userKey.Token, base+testSender)
-	if logical.Code != http.StatusOK || len(usageLedger.commits) != 2 ||
-		len(usageLedger.releases) != 1 ||
-		!strings.Contains(logical.Body.String(), `"status":"0"`) {
-		t.Fatalf("logical status=%d commits=%d releases=%v body=%s",
-			logical.Code, len(usageLedger.commits), usageLedger.releases, logical.Body.String())
-	}
-	backend.err = nil
-
-	operator := serve(http.MethodGet, operatorKey.Token, base+testSender)
-	if operator.Code != http.StatusOK || len(usageLedger.reserves) != 3 {
-		t.Fatalf("operator status=%d reserves=%d body=%s", operator.Code, len(usageLedger.reserves), operator.Body.String())
-	}
-	missing := serve(http.MethodGet, "", base+testSender)
-	if missing.Code != http.StatusUnauthorized || len(usageLedger.reserves) != 3 {
-		t.Fatalf("missing-key status=%d reserves=%d body=%s", missing.Code, len(usageLedger.reserves), missing.Body.String())
-	}
-	wrongScope := serve(http.MethodGet, verifyOnly.Token, base+testSender)
-	if wrongScope.Code != http.StatusForbidden || len(usageLedger.reserves) != 3 {
-		t.Fatalf("wrong-scope status=%d reserves=%d body=%s", wrongScope.Code, len(usageLedger.reserves), wrongScope.Body.String())
-	}
-
-	for _, invalid := range []string{
-		base + testSender + "&unknown=1",
-		base + testSender + "&address=" + testRecipient,
+	for _, form := range []string{
+		"chainid=1&module=contract&action=verifysourcecode&contractaddress=" + testContract + "&sourceCode=x&codeformat=solidity-single-file&contractname=A&compilerversion=v0.8.30",
+		"chainid=1&module=contract&action=checkverifystatus&guid=123e4567-e89b-42d3-a456-426614174000",
 	} {
-		beforeBackend, beforeReserves := backend.calls, len(usageLedger.reserves)
-		response := serve(http.MethodGet, userKey.Token, invalid)
-		if response.Code != http.StatusBadRequest || backend.calls != beforeBackend ||
-			len(usageLedger.reserves) != beforeReserves {
-			t.Fatalf("invalid=%q status=%d backend=%d/%d reserves=%d/%d body=%s",
-				invalid, response.Code, backend.calls, beforeBackend,
-				len(usageLedger.reserves), beforeReserves, response.Body.String())
+		if r := serve(http.MethodPost, verifyOnly.Token, form); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"status":"1"`) {
+			t.Fatalf("verification: %d %s", r.Code, r.Body)
 		}
 	}
-	beforeBackend, beforeReserves := backend.calls, len(usageLedger.reserves)
-	deepHolding := serve(
-		http.MethodGet, userKey.Token,
-		"chainid=1&module=account&action=addresstokenbalance&address="+testSender+"&page=11&offset=100",
-	)
-	if deepHolding.Code != http.StatusOK ||
-		!strings.Contains(deepHolding.Body.String(), "holding result window unavailable") ||
-		backend.calls != beforeBackend || len(usageLedger.reserves) != beforeReserves {
-		t.Fatalf("deep holding status=%d backend=%d/%d reserves=%d/%d body=%s",
-			deepHolding.Code, backend.calls, beforeBackend,
-			len(usageLedger.reserves), beforeReserves, deepHolding.Body.String())
-	}
-}
-
-func TestDispatchesOfficialTokenSupplyAndBalanceModules(t *testing.T) {
-	t.Parallel()
-	for _, path := range []string{
-		"/v2/api?chainid=1&module=stats&action=tokensupply&contractaddress=0x0000000000000000000000000000000000000001",
-		"/v2/api?chainid=1&module=account&action=tokenbalance&contractaddress=0x0000000000000000000000000000000000000001&address=0x0000000000000000000000000000000000000002&tag=latest",
-	} {
-		backend := &fakeBackend{result: "123"}
-		recorder := httptest.NewRecorder()
-		Handler{ChainID: 1, Backend: backend}.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
-		if recorder.Code != http.StatusOK || backend.request.Action == "" || !strings.Contains(recorder.Body.String(), `"result":"123"`) {
-			t.Fatalf("path=%s status=%d request=%#v body=%s", path, recorder.Code, backend.request, recorder.Body.String())
-		}
-	}
-}
-
-func TestDispatchesInternalTransactionsByHashOrBlockRange(t *testing.T) {
-	t.Parallel()
-	for _, path := range []string{
-		"/v2/api?chainid=1&module=account&action=txlistinternal&txhash=0x" + strings.Repeat("1", 64),
-		"/v2/api?chainid=1&module=account&action=txlistinternal&startblock=10&endblock=20",
-	} {
-		backend := &fakeBackend{result: []any{}}
-		recorder := httptest.NewRecorder()
-		Handler{ChainID: 1, Backend: backend}.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
-		if recorder.Code != http.StatusOK || backend.request.Action != "txlistinternal" || !strings.Contains(recorder.Body.String(), `"status":"1"`) {
-			t.Fatalf("path=%s status=%d request=%#v body=%s", path, recorder.Code, backend.request, recorder.Body.String())
-		}
-	}
-}
-
-func TestRejectsWrongChainUnknownAndInvalidPagination(t *testing.T) {
-	t.Parallel()
-	for _, path := range []string{
-		"/v2/api?chainid=2&module=stats&action=ethsupply",
-		"/v2/api?chainid=1&module=proxy&action=eth_blockNumber",
-		"/v2/api?chainid=1&module=account&action=txlist&address=0x0000000000000000000000000000000000000001&offset=1001",
-	} {
-		recorder := httptest.NewRecorder()
-		Handler{ChainID: 1, Backend: &fakeBackend{}}.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
-		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"status":"0"`) {
-			t.Fatalf("path=%s status=%d body=%s", path, recorder.Code, recorder.Body.String())
-		}
+	if len(usageLedger.reserves) != 6 || len(usageLedger.commits) != 4 || len(usageLedger.releases) != 2 {
+		t.Fatalf("reserves=%d commits=%d releases=%d", len(usageLedger.reserves), len(usageLedger.commits), len(usageLedger.releases))
 	}
 }
 
@@ -508,8 +312,6 @@ func TestVerificationMethodMatrixAndAPIKeyBoundary(t *testing.T) {
 		{name: "submit source post", method: http.MethodPost, values: "module=contract&action=verifysourcecode&contractaddress=" + testContract + "&sourceCode=contract+A%7B%7D&codeformat=solidity-single-file&contractname=A&compilerversion=v0.8.30"},
 		{name: "source status get", method: http.MethodGet, values: "module=contract&action=checkverifystatus&guid=" + guid, bothMethods: true},
 		{name: "source status post", method: http.MethodPost, values: "module=contract&action=checkverifystatus&guid=" + guid, bothMethods: true},
-		{name: "submit proxy post", method: http.MethodPost, values: "module=contract&action=verifyproxycontract&address=" + testContract},
-		{name: "proxy status get", method: http.MethodGet, values: "module=contract&action=checkproxyverification&guid=" + guid},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -654,17 +456,17 @@ func TestCompatibilityBoundaryGoldenFailures(t *testing.T) {
 	}{
 		{
 			name: "backend unavailable", chainID: 1, method: http.MethodGet,
-			values:     url.Values{"chainid": {"1"}, "module": {"stats"}, "action": {"ethsupply"}},
+			values:     url.Values{"chainid": {"1"}, "module": {"contract"}, "action": {"getabi"}, "address": {testContract}},
 			wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"compatibility backend is unavailable\"}\n",
 		},
 		{
 			name: "chain unconfigured", backendAvailable: true, method: http.MethodGet,
-			values:     url.Values{"chainid": {"1"}, "module": {"stats"}, "action": {"ethsupply"}},
+			values:     url.Values{"chainid": {"1"}, "module": {"contract"}, "action": {"getabi"}, "address": {testContract}},
 			wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"compatibility backend is unavailable\"}\n",
 		},
 		{
 			name: "unsupported HTTP method", chainID: 1, backendAvailable: true, method: http.MethodPut,
-			values:     url.Values{"chainid": {"1"}, "module": {"stats"}, "action": {"ethsupply"}},
+			values:     url.Values{"chainid": {"1"}, "module": {"contract"}, "action": {"getabi"}, "address": {testContract}},
 			wantStatus: http.StatusMethodNotAllowed, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"unsupported HTTP method\"}\n",
 			wantAllow: "GET, POST",
 		},
@@ -674,17 +476,17 @@ func TestCompatibilityBoundaryGoldenFailures(t *testing.T) {
 		},
 		{
 			name: "oversized form", chainID: 1, backendAvailable: true, method: http.MethodPost,
-			rawBody: "chainid=1&module=stats&action=ethsupply", maxBody: 8,
+			rawBody: "chainid=1&module=contract&action=getabi", maxBody: 8,
 			wantStatus: http.StatusBadRequest, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"invalid form or request too large\"}\n",
 		},
 		{
 			name: "missing chain", chainID: 1, backendAvailable: true, method: http.MethodGet,
-			values:     url.Values{"module": {"stats"}, "action": {"ethsupply"}},
+			values:     url.Values{"module": {"contract"}, "action": {"getabi"}, "address": {testContract}},
 			wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"missing or unsupported chainid\"}\n",
 		},
 		{
 			name: "unsupported chain", chainID: 1, backendAvailable: true, method: http.MethodGet,
-			values:     url.Values{"chainid": {"2"}, "module": {"stats"}, "action": {"ethsupply"}},
+			values:     url.Values{"chainid": {"2"}, "module": {"contract"}, "action": {"getabi"}, "address": {testContract}},
 			wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"missing or unsupported chainid\"}\n",
 		},
 		{
@@ -694,16 +496,16 @@ func TestCompatibilityBoundaryGoldenFailures(t *testing.T) {
 		},
 		{
 			name: "unsupported action", chainID: 1, backendAvailable: true, method: http.MethodGet,
-			values:     url.Values{"chainid": {"1"}, "module": {"stats"}, "action": {"dailyavgblocksize"}},
+			values:     url.Values{"chainid": {"1"}, "module": {"contract"}, "action": {"unknown"}},
 			wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"unsupported action\"}\n",
 		},
 		{
 			name: "invalid action parameter", chainID: 1, backendAvailable: true, method: http.MethodGet,
 			values: url.Values{
-				"chainid": {"1"}, "module": {"account"}, "action": {"txlist"},
-				"address": {testSender}, "offset": {"1001"},
+				"chainid": {"1"}, "module": {"contract"}, "action": {"getabi"},
+				"address": {"bad"},
 			},
-			wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"offset must be between 1 and 1000\"}\n",
+			wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"invalid address parameter address\"}\n",
 		},
 	}
 
@@ -744,28 +546,13 @@ func TestCompatibilityBackendErrorGoldenEnvelopes(t *testing.T) {
 		wantBody   string
 		wrap       bool
 	}{
-		{name: "not found", err: ErrNotFound, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"No records found\",\"result\":[]}\n", wrap: true},
-		{name: "core", err: ErrCoreUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"core coverage unavailable\"}\n", wrap: true},
-		{name: "trace", err: ErrTraceUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"trace capability unavailable\"}\n", wrap: true},
-		{name: "price", err: ErrPriceUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"price capability unavailable\"}\n", wrap: true},
 		{name: "state", err: ErrStateUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"state capability unavailable\"}\n", wrap: true},
-		{name: "status", err: ErrStatusUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"receipt status unavailable\"}\n", wrap: true},
-		{name: "estimate", err: ErrEstimateUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"block time estimate unavailable\"}\n", wrap: true},
-		{name: "passed block", err: ErrBlockAlreadyPassed, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"Error! Block number already pass\"}\n", wrap: true},
-		{name: "supply", err: ErrSupplyUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"supply capability unavailable\"}\n", wrap: true},
-		{name: "token", err: ErrTokenUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"token index capability unavailable\"}\n", wrap: true},
-		{name: "uncle", err: ErrUncleUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"uncle index capability unavailable\"}\n", wrap: true},
-		{name: "proxy target", err: ErrProxyVerificationTargetUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"proxy verification target unavailable\"}\n", wrap: true},
-		{name: "proxy source", err: ErrProxySourceUnverified, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"proxy source code not verified\"}\n", wrap: true},
-		{name: "proxy implementation source", err: ErrProxyImplementationUnverified, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"proxy implementation source code not verified\"}\n", wrap: true},
-		{name: "proxy expected implementation", err: ErrProxyExpectedImplementationMismatch, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"expected implementation does not match canonical proxy implementation\"}\n", wrap: true},
-		{name: "proxy failed", err: ErrProxyVerificationFailed, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"Fail - Unable to verify proxy contract\"}\n", wrap: true},
 		{name: "verification target", err: ErrVerificationTargetUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"verification target state unavailable\"}\n", wrap: true},
 		{name: "verification", err: ErrVerificationUnavailable, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"verification workflow unavailable\"}\n", wrap: true},
 		{name: "verification job missing", err: ErrVerificationJobNotFound, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"Unable to locate verification request\"}\n", wrap: true},
 		{name: "verification failed", err: ErrVerificationFailed, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"Fail - Unable to verify\"}\n", wrap: true},
 		{name: "unverified contract", err: ErrContractUnverified, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"Contract source code not verified\"}\n", wrap: true},
-		{name: "invalid parameter", err: invalidParameter("bad topic"), wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"invalid parameter: bad topic\"}\n"},
+		{name: "invalid parameter", err: invalidParameter("bad compiler"), wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"invalid parameter: bad compiler\"}\n"},
 		{name: "pending", err: ErrPending, wantStatus: http.StatusOK, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"Pending in queue\"}\n", wrap: true},
 		{name: "internal", err: errors.New("database credential detail"), wantStatus: http.StatusInternalServerError, wantBody: "{\"status\":\"0\",\"message\":\"NOTOK\",\"result\":\"query failed\"}\n"},
 	} {
@@ -776,7 +563,7 @@ func TestCompatibilityBackendErrorGoldenEnvelopes(t *testing.T) {
 			}
 			backend := &fakeBackend{err: backendErr}
 			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodGet, "/v2/api?chainid=1&module=stats&action=ethsupply", nil)
+			request := httptest.NewRequest(http.MethodGet, "/v2/api?chainid=1&module=contract&action=getabi&address="+testContract, nil)
 			Handler{ChainID: 1, Backend: backend}.ServeHTTP(recorder, request)
 			assertCompatibilityGolden(t, recorder, test.wantStatus, test.wantBody)
 			if backend.calls != 1 {
@@ -784,14 +571,6 @@ func TestCompatibilityBackendErrorGoldenEnvelopes(t *testing.T) {
 			}
 		})
 	}
-}
-
-func compatibilityActionRequest(method string, action compatibilityActionCase) *http.Request {
-	values := cloneValues(action.values)
-	values.Set("chainid", "1")
-	values.Set("module", action.module)
-	values.Set("action", action.action)
-	return compatibilityValuesRequest(method, values)
 }
 
 func compatibilityValuesRequest(method string, values url.Values) *http.Request {
@@ -818,37 +597,6 @@ func assertCompatibilityGolden(t *testing.T, recorder *httptest.ResponseRecorder
 }
 
 // Every public action must make an explicit billing decision when introduced.
-func TestSupportedActionsHaveBillingPolicy(t *testing.T) {
-	prices, err := etherscanops.Prices("1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	count := 0
-	for module, actions := range supported {
-		for action := range actions {
-			count++
-			spec, ok := etherscanops.LookupAction(module, action)
-			if !ok {
-				t.Fatalf("%s.%s has no billing policy", module, action)
-			}
-			if module == "contract" && (action == "verifysourcecode" || action == "checkverifystatus" || action == "verifyproxycontract" || action == "checkproxyverification") {
-				if spec.Classification != "verification" {
-					t.Fatal(spec)
-				}
-			} else if module == "stats" && action == "ethsupply" {
-				if spec.Classification != "unavailable" {
-					t.Fatal(spec)
-				}
-			} else if spec.Classification != "query" || prices[spec.ID] == "" {
-				t.Fatalf("query lacks positive price: %+v", spec)
-			}
-		}
-	}
-	if count != len(etherscanops.All()) {
-		t.Fatal("billing catalog contains unsupported actions")
-	}
-}
-
 func TestMissingQueryPriceFailsClosed(t *testing.T) {
 	usage, err := billing.NewUsageDispatcher(billing.UsageDispatcherOptions{
 		Ledger: &fakeUsageLedger{}, Prices: map[string]string{}, MaxBodyBytes: 1 << 20, MaxHeaderBytes: 4096,
@@ -860,44 +608,10 @@ func TestMissingQueryPriceFailsClosed(t *testing.T) {
 		backend := &fakeBackend{result: "123"}
 		handler := Handler{ChainID: 1, Backend: backend, Usage: dispatcher, APIBilling: true}
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v2/api?chainid=1&module=account&action=balance&address="+testSender, nil))
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v2/api?chainid=1&module=contract&action=getabi&address="+testContract, nil))
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "API billing is unavailable") || backend.calls != 0 {
 			t.Fatalf("missing price response=%d backend calls=%d body=%s", recorder.Code, backend.calls, recorder.Body.String())
 		}
 	}
 
-}
-
-func TestAllQueryPricesReachReservation(t *testing.T) {
-	prices, err := etherscanops.Prices("3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledger := &fakeUsageLedger{}
-	dispatcher, err := billing.NewUsageDispatcher(billing.UsageDispatcherOptions{
-		Ledger: ledger, Prices: prices, MaxBodyBytes: 1 << 20, MaxHeaderBytes: 4096,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, spec := range etherscanops.All() {
-		if !spec.BillingEligible {
-			continue
-		}
-		t.Run(spec.ID, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			dispatcher.Serve(recorder, httptest.NewRequest(http.MethodGet, "/v2/api", nil), billing.UsageRequest{
-				UserID: "00000000-0000-4000-8000-000000000001", APIKeyPrefix: "aaaaaaaaaa", Operation: spec.ID,
-				MaxBodyBytes: 1 << 20, Chargeable: etherscanChargeable,
-			}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"status":"1","message":"OK","result":[]}`))
-			}))
-			if recorder.Code != 200 || len(ledger.reserves) != len(ledger.commits) {
-				t.Fatalf("response=%d reserves=%d commits=%d", recorder.Code, len(ledger.reserves), len(ledger.commits))
-			}
-			if got := ledger.reserves[len(ledger.reserves)-1].AmountAtomic; got != prices[spec.ID] {
-				t.Fatalf("price=%s want %s", got, prices[spec.ID])
-			}
-		})
-	}
 }

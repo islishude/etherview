@@ -1,5 +1,10 @@
 package httpapi
 
+import (
+	"github.com/islishude/etherview/internal/catalog"
+	"github.com/islishude/etherview/internal/publicquery"
+)
+
 func (h *Handler) registerNativeRoutes() {
 	h.mux.HandleFunc("GET /api/v1/blocks/{id}/consensus", h.blockConsensus)
 	h.mux.HandleFunc("GET /api/v1/blocks/{id}/requests", h.blockRequests)
@@ -7,6 +12,34 @@ func (h *Handler) registerNativeRoutes() {
 	h.mux.HandleFunc("GET /api/v1/blocks/{hash}/blobs/{index}/content", h.browserBlobContent)
 	h.mux.HandleFunc("GET /api/v1/addresses/{address}/balance", h.historicalBalance)
 	h.mux.HandleFunc("GET /api/v1/genesis/accounts", h.genesisAccounts)
+	h.handleDeveloperRead("listDeveloperTransactions", h.developerActivity(publicquery.Transactions))
+	h.handleDeveloperRead("listDeveloperInternalTransactions", h.developerActivity(publicquery.InternalTransactions))
+	h.handleDeveloperRead("listDeveloperERC20Transfers", h.developerActivity(publicquery.ERC20))
+	h.handleDeveloperRead("listDeveloperERC721Transfers", h.developerActivity(publicquery.ERC721))
+	h.handleDeveloperRead("listDeveloperERC1155Transfers", h.developerActivity(publicquery.ERC1155))
+	h.handleDeveloperRead("listDeveloperWithdrawals", h.developerActivity(publicquery.Withdrawals))
+	h.handleDeveloperRead("listDeveloperLogs", h.developerActivity(publicquery.Logs))
+	h.handleDeveloperRead("getDeveloperContractABI", h.developerArtifact(false))
+	h.handleDeveloperRead("getDeveloperContractSource", h.developerArtifact(true))
+	h.handleDeveloperRead("getDeveloperContractCreations", h.developerCreations)
+	h.handleDeveloperRead("getDeveloperFirstFunding", h.developerFirstFunding)
+	h.handleDeveloperRead("getDeveloperTransactionStatus", h.developerTransactionStatus(false))
+	h.handleDeveloperRead("getDeveloperReceiptStatus", h.developerTransactionStatus(true))
+	h.handleDeveloperRead("getDeveloperTokenInfo", h.developerTokenInfo)
+	h.handleDeveloperRead("listDeveloperTokenHolders", h.developerHolders(false))
+	h.handleDeveloperRead("getDeveloperTokenHolderCount", h.developerHolders(true))
+	h.handleDeveloperRead("listDeveloperERC20Holdings", h.developerHoldings(catalog.ERC20Holdings))
+	h.handleDeveloperRead("listDeveloperERC721Holdings", h.developerHoldings(catalog.ERC721Holdings))
+	h.handleDeveloperRead("listDeveloperERC721Inventory", h.developerHoldings(catalog.ERC721Inventory))
+	h.handleDeveloperRead("getDeveloperBalance", h.developerBalance)
+	h.handleDeveloperRead("getDeveloperBalances", h.developerBalances)
+	h.handleDeveloperRead("getDeveloperTokenBalance", h.developerTokenAmount)
+	h.handleDeveloperRead("getDeveloperTokenSupply", h.developerTokenAmount)
+	h.handleDeveloperRead("getDeveloperBlobContent", h.developerBlob)
+	h.handleDeveloperRead("getDeveloperBlockByTime", h.developerBlockByTime)
+	h.handleDeveloperRead("listDeveloperBeneficiaryBlocks", h.developerBeneficiaryBlocks)
+	h.handleDeveloperRead("getDeveloperBlockCounts", h.developerBlockCounts)
+	h.handleDeveloperRead("getDeveloperBlockCountdown", h.developerBlockCountdown)
 	h.handleBillable("listBlocks", h.blocks)
 	h.handleBillable("getBlock", h.block)
 	h.handleBillable("listBlockTransactions", h.blockTransactions)

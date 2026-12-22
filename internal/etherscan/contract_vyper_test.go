@@ -1,14 +1,14 @@
 package etherscan
 
 import (
-	"bytes"
 	"testing"
+
+	"github.com/islishude/etherview/internal/contractartifact"
 )
 
 func TestVyperPublishedArtifactReadValidation(t *testing.T) {
-	hash := bytes.Repeat([]byte{1}, 32)
-	record := verifiedContractRecord{CodeHash: hash, TargetCodeHash: hash, SourceAddress: bytes.Repeat([]byte{2}, 20), Language: "vyper", CompilerVersion: "0.4.3", MatchKind: "partial", ContractName: "A", Sources: []byte(`{"A.vy":{"content":"@external\ndef value() -> uint256: return 42"}}`), Settings: []byte(`{"optimize":"codesize"}`)}
-	if _, err := validateVerifiedContractRecord(record, hash); err != nil {
+	record := contractartifact.Source{Language: "vyper", CompilerVersion: "0.4.3", MatchType: "partial", ContractName: "A", Sources: []byte(`{"A.vy":{"content":"@external\ndef value() -> uint256: return 42"}}`), Settings: []byte(`{"optimize":"codesize"}`)}
+	if err := validateVerifiedSource(record); err != nil {
 		t.Fatal(err)
 	}
 	settings, err := sourceSettings(record.Settings)
@@ -16,7 +16,7 @@ func TestVyperPublishedArtifactReadValidation(t *testing.T) {
 		t.Fatalf("settings=%+v err=%v", settings, err)
 	}
 	record.Language = "unknown"
-	if _, err := validateVerifiedContractRecord(record, hash); err == nil {
+	if err := validateVerifiedSource(record); err == nil {
 		t.Fatal("unknown language accepted")
 	}
 }

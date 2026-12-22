@@ -9,7 +9,7 @@ import (
 )
 
 func (h *Handler) userOperationList(w http.ResponseWriter, r *http.Request) {
-	limit, cursor, ok := parseCatalogPage(w, r)
+	limit, cursor, ok := h.parseCatalogPage(w, r)
 	if !ok {
 		return
 	}
@@ -22,7 +22,7 @@ func (h *Handler) userOperationList(w http.ResponseWriter, r *http.Request) {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, gen.UserOperationListResponse{Data: page.Items, Meta: userOperationMeta(h.meta(r), page)})
+	writeJSON(w, http.StatusOK, gen.UserOperationListResponse{Data: page.Items, Meta: userOperationMeta(h.pageMeta(r, page.NextCursor), page)})
 }
 
 func (h *Handler) userOperationDetail(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +49,7 @@ func (h *Handler) transactionUserOperations(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, http.StatusBadRequest, "invalid_transaction_hash", "transaction hash must be a 32-byte 0x-prefixed hash", nil)
 		return
 	}
-	limit, cursor, ok := parseCatalogPage(w, r)
+	limit, cursor, ok := h.parseCatalogPage(w, r)
 	if !ok {
 		return
 	}
@@ -62,7 +62,7 @@ func (h *Handler) transactionUserOperations(w http.ResponseWriter, r *http.Reque
 		h.handleReaderError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, gen.UserOperationListResponse{Data: page.Items, Meta: userOperationMeta(h.meta(r), page)})
+	writeJSON(w, http.StatusOK, gen.UserOperationListResponse{Data: page.Items, Meta: userOperationMeta(h.pageMeta(r, page.NextCursor), page)})
 }
 
 func (h *Handler) addressUserOperations(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,7 @@ func (h *Handler) addressUserOperations(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusBadRequest, "invalid_address", "address must be a 20-byte 0x-prefixed value", nil)
 		return
 	}
-	limit, cursor, ok := parseCatalogPage(w, r)
+	limit, cursor, ok := h.parseCatalogPage(w, r)
 	if !ok {
 		return
 	}
@@ -84,7 +84,7 @@ func (h *Handler) addressUserOperations(w http.ResponseWriter, r *http.Request) 
 		h.handleReaderError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, gen.UserOperationListResponse{Data: page.Items, Meta: userOperationMeta(h.meta(r), page)})
+	writeJSON(w, http.StatusOK, gen.UserOperationListResponse{Data: page.Items, Meta: userOperationMeta(h.pageMeta(r, page.NextCursor), page)})
 }
 
 func (h *Handler) userOperationReader(w http.ResponseWriter, r *http.Request) (UserOperationReader, bool) {
@@ -98,9 +98,6 @@ func (h *Handler) userOperationReader(w http.ResponseWriter, r *http.Request) (U
 }
 
 func userOperationMeta(meta gen.Meta, page publicquery.UserOperationPage) gen.Meta {
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
 	start, end := gen.Quantity(strconv.FormatUint(page.CoverageStart, 10)), gen.Quantity(strconv.FormatUint(page.CoverageEnd, 10))
 	meta.CoverageStart, meta.CoverageEnd = &start, &end
 	return browsingMeta(meta, page.Browsing)

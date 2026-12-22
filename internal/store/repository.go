@@ -23,6 +23,14 @@ var (
 
 const CoreCheckpoint = "core"
 
+// Anchor identifies one continuous lifetime of a selected block. Unlike
+// BlockRef it cannot be reused after detachment, even for the same bytes.
+type Anchor struct {
+	Number     uint64
+	Hash       common.Hash
+	Attachment int64
+}
+
 type BlockRef struct {
 	Number     uint64
 	Hash       common.Hash
@@ -66,11 +74,15 @@ type Finality struct {
 }
 
 type Reorg struct {
-	Ancestor   BlockRef
-	Detached   []BlockRef           // Current tip down to Ancestor+1.
-	Attached   []chainbundle.Bundle // Ancestor+1 up to the new tip.
-	Checkpoint Checkpoint
-	Reason     string
+	ExpectedTip *Anchor
+	Ancestor    BlockRef
+	// BeforeWindow authenticates the old path [Ancestor, L) when two
+	// branches diverged before the first publicly selected block.
+	BeforeWindow []chainbundle.Bundle
+	Detached     []BlockRef           // Current tip down to max(L, Ancestor+1).
+	Attached     []chainbundle.Bundle // Ancestor+1 up to the new tip.
+	Checkpoint   Checkpoint
+	Reason       string
 }
 
 type JournalEntry struct {
@@ -86,6 +98,7 @@ type JournalEntry struct {
 // rewrite facts at or below finalized height. Refresh never changes canonical
 // identity or advances a checkpoint, even when this override is set.
 type RefreshOptions struct {
+	Expected       *Anchor
 	AllowFinalized bool
 }
 
@@ -93,19 +106,21 @@ type RefreshOptions struct {
 // method that changes canonicality also changes the core checkpoint in the same
 // database transaction.
 type Repository interface {
-	WithLiveHead(context.Context, string, func(Repository) error) (bool, error)
+	WriterIdentity() (string, int64)
+	WithChainWriter(context.Context, string, time.Duration, func(context.Context, Repository) error) (bool, error)
 	ConfigureIndex(ctx context.Context, chainID string, configuredStart uint64) error
 	Coverage(ctx context.Context, chainID string) (CoreCoverage, bool, error)
+	ResumePrepared(ctx context.Context, chainID string, target BlockRange, end common.Hash, tip *Anchor, lease *BackfillLease) (bool, error)
+	AppendAfter(ctx context.Context, chainID string, tip Anchor, bundles []chainbundle.Bundle) (CoreCoverage, error)
 	CommitCanonicalSegment(ctx context.Context, chainID string, bundles []chainbundle.Bundle) (CoreCoverage, error)
-	ReplaceHighestCanonicalSegment(ctx context.Context, chainID string, replacement SparseCanonicalReplacement) (CoreCoverage, error)
+	CommitBackfillSegment(ctx context.Context, lease BackfillLease, bundles []chainbundle.Bundle) (CoreCoverage, error)
 	ClaimBackfillRange(ctx context.Context, chainID string, target BlockRange, owner string, now time.Time, ttl time.Duration) (BackfillLease, bool, error)
 	RenewBackfillRange(ctx context.Context, lease BackfillLease, now time.Time, ttl time.Duration) (BackfillLease, error)
 	ReleaseBackfillRange(ctx context.Context, lease BackfillLease) error
-	CompleteBackfillRange(ctx context.Context, lease BackfillLease) error
+	CanonicalAnchor(context.Context, string, uint64) (Anchor, error)
 	CanonicalTip(ctx context.Context, chainID string) (BlockRef, bool, error)
 	CanonicalBlock(ctx context.Context, chainID string, number uint64) (BlockRef, bool, error)
 	BundleByHash(ctx context.Context, chainID string, hash common.Hash) (chainbundle.Bundle, bool, error)
-	CommitCanonical(ctx context.Context, chainID string, bundle chainbundle.Bundle, checkpoint Checkpoint) error
 	RefreshCanonical(ctx context.Context, chainID string, bundle chainbundle.Bundle, options RefreshOptions) error
 	ApplyReorg(ctx context.Context, chainID string, reorg Reorg) error
 	Checkpoint(ctx context.Context, chainID, stage string) (Checkpoint, bool, error)
@@ -135,6 +150,13 @@ func ValidateReorg(reorg Reorg) error {
 func ownReorg(reorg Reorg) (Reorg, error) {
 	owned := reorg
 	owned.Detached = append([]BlockRef(nil), reorg.Detached...)
+	if len(reorg.BeforeWindow) > 0 {
+		_, proof, err := validateCanonicalSegment(reorg.BeforeWindow)
+		if err != nil {
+			return Reorg{}, err
+		}
+		owned.BeforeWindow = proof
+	}
 	owned.Attached = make([]chainbundle.Bundle, len(reorg.Attached))
 	for index, bundle := range reorg.Attached {
 		copy, err := cloneBundle(bundle)
@@ -146,6 +168,10 @@ func ownReorg(reorg Reorg) (Reorg, error) {
 	if err := validateReorg(owned, false); err != nil {
 		return Reorg{}, err
 	}
+	if len(owned.BeforeWindow) > 0 {
+		// Only the common block from the proof enters the public window.
+		owned.Attached = append([]chainbundle.Bundle{owned.BeforeWindow[0]}, owned.Attached...)
+	}
 	return owned, nil
 }
 
@@ -156,11 +182,27 @@ func validateReorg(reorg Reorg, validateAttached bool) error {
 	if err := validateBlockRef(reorg.Ancestor); err != nil {
 		return fmt.Errorf("invalid common ancestor: %w", err)
 	}
+	boundary := reorg.Ancestor
+	if len(reorg.BeforeWindow) > 0 {
+		if len(reorg.Detached) == 0 {
+			return errors.New("replacement has no previous window")
+		}
+		if validateAttached {
+			if _, _, err := validateCanonicalSegment(reorg.BeforeWindow); err != nil {
+				return err
+			}
+		}
+		first, _ := RefFromBundle(reorg.BeforeWindow[0])
+		if first != reorg.Ancestor {
+			return errors.New("old path does not start at common ancestor")
+		}
+		boundary, _ = RefFromBundle(reorg.BeforeWindow[len(reorg.BeforeWindow)-1])
+	}
 	for index, detached := range reorg.Detached {
 		if err := validateBlockRef(detached); err != nil {
 			return fmt.Errorf("invalid detached block %d: %w", index, err)
 		}
-		expectedNumber := reorg.Ancestor.Number + uint64(len(reorg.Detached)-index)
+		expectedNumber := boundary.Number + uint64(len(reorg.Detached)-index)
 		if detached.Number != expectedNumber {
 			return fmt.Errorf("detached block %d has height %d, expected %d", index, detached.Number, expectedNumber)
 		}
@@ -171,7 +213,7 @@ func validateReorg(reorg Reorg, validateAttached bool) error {
 	}
 	if len(reorg.Detached) > 0 {
 		last := reorg.Detached[len(reorg.Detached)-1]
-		if last.ParentHash != reorg.Ancestor.Hash {
+		if last.ParentHash != boundary.Hash {
 			return errors.New("lowest detached block does not descend from the common ancestor")
 		}
 	}

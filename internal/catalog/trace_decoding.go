@@ -106,19 +106,55 @@ func (catalog *Postgres) decorateTraceFrames(
 			return err
 		}
 	}
-	loaded := make(map[common.Address]traceRegistryResult)
+	loaded := make(map[traceCode]traceRegistryResult)
+	lookup := func(key traceCode) (traceRegistryResult, error) {
+		if result, ok := loaded[key]; ok {
+			return result, nil
+		}
+		if len(loaded) >= maxReadTimeTraceABIIdentities {
+			return traceRegistryResult{}, nil
+		}
+		result, err := loadTraceRegistry(ctx, tx, identity.ChainID, blockNumber, blockHash, key.address, key.codeHash())
+		if err != nil {
+			return traceRegistryResult{}, err
+		}
+		loaded[key] = result
+		return result, nil
+	}
+	routes := traceDelegateRoutes(trace.Frames)
 	stateDiffChecked, stateDiffComplete := false, false
 	verifiedSelectorLookups := 0
 	for index := range trace.Frames {
 		frame := &trace.Frames[index]
 		if err := catalog.decorateTraceFrame(
-			ctx, tx, identity, frame, blockNumber, blockHash, persisted, loaded,
+			ctx, tx, identity, frame, blockNumber, blockHash, persisted, lookup, routes[index],
 			&stateDiffChecked, &stateDiffComplete, &verifiedSelectorLookups,
 		); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func traceDelegateRoutes(frames []TraceFrame) map[int]abidecode.DelegateRoute {
+	routes := make(map[int]abidecode.DelegateRoute)
+	parents := make(map[string]int)
+	for i, frame := range frames {
+		parents[tracePathText(frame.Path)] = i
+		if frame.CallType != "DELEGATECALL" || frame.Reverted || frame.Execution == nil {
+			continue
+		}
+		parent, ok := parents[tracePathText(frame.ParentPath)]
+		if !ok || frames[parent].Input == nil ||
+			frames[parent].Execution == nil || frames[parent].Execution.Address != frame.Execution.ContextAddress {
+			continue
+		}
+		route := routes[parent]
+		unchanged := frame.Input != nil && *frames[parent].Input == *frame.Input
+		route.Observe(common.HexToAddress(frame.Execution.Address), common.HexToHash(frame.Execution.CodeHash), unchanged)
+		routes[parent] = route
+	}
+	return routes
 }
 
 func (catalog *Postgres) decorateTraceFrame(
@@ -129,7 +165,8 @@ func (catalog *Postgres) decorateTraceFrame(
 	blockNumber uint64,
 	blockHash []byte,
 	persisted map[string]*persistedTraceDecoding,
-	loaded map[common.Address]traceRegistryResult,
+	lookup func(traceCode) (traceRegistryResult, error),
+	route abidecode.DelegateRoute,
 	stateDiffChecked *bool,
 	stateDiffComplete *bool,
 	verifiedSelectorLookups *int,
@@ -205,15 +242,17 @@ func (catalog *Postgres) decorateTraceFrame(
 		return ErrCorruptData
 	}
 	target := common.BytesToAddress(targetBytes)
+	key := traceCode{address: target, hash: frame.Execution.CodeHash}
+	codeHash := key.codeHash()
 	path := tracePathText(frame.Path)
 	storedCall := persisted[path+"\x00"+"trace_calldata"]
 	storedRevert := persisted[path+"\x00"+"trace_revert"]
-	if storedCall != nil && storedCall.strongFor(target) {
+	if storedCall.strongFor(target, codeHash) && storedCall.source.String != string(abicontract.SourceProxyImplementation) {
 		decoding, err := storedCall.publicCall(frame.DirectReverted)
 		if err != nil {
 			return err
 		}
-		if frame.DirectReverted && storedRevert != nil && storedRevert.strongFor(target) {
+		if frame.DirectReverted && storedRevert.strongFor(target, codeHash) {
 			decoding.Revert, err = storedRevert.publicRevert()
 			if err != nil {
 				return err
@@ -222,19 +261,14 @@ func (catalog *Postgres) decorateTraceFrame(
 		frame.Decoding = decoding
 		return nil
 	}
-	registryResult, ok := loaded[target]
-	if !ok {
-		if len(loaded) >= maxReadTimeTraceABIIdentities {
-			frame.Decoding.Warning = "read-time ABI identity limit exceeded"
-			return nil
-		}
-		registryResult, err = loadTraceRegistry(ctx, tx, identity.ChainID, blockNumber, blockHash, target)
-		if err != nil {
-			return err
-		}
-		loaded[target] = registryResult
+	registryResult, err := lookup(key)
+	if err != nil {
+		return err
 	}
 	if registryResult.registry == nil {
+		if registryResult.identity.ChainID == "" {
+			frame.Decoding.Warning = "read-time ABI identity limit exceeded"
+		}
 		return nil
 	}
 	input, err := decodeTraceData(*frame.Input)
@@ -251,6 +285,16 @@ func (catalog *Postgres) decorateTraceFrame(
 	decoded := registryResult.registry.DecodeCall(
 		registryResult.identity, input, output, frame.DirectReverted,
 	)
+	if decoded.Input.NeedsDelegate() && registryResult.mutableProxy() {
+		var delegate traceRegistryResult
+		if route.Exact() {
+			delegate, err = lookup(traceCode{address: route.Address, hash: route.CodeHash.Hex()})
+			if err != nil {
+				return err
+			}
+		}
+		decoded = route.Decode(delegate.registry, registryResult.identity, input, output)
+	}
 	frame.Decoding = publicTraceCall(decoded)
 	if frame.DirectReverted {
 		reverted := registryResult.registry.DecodeRevert(registryResult.identity, output)
@@ -283,7 +327,7 @@ func (catalog *Postgres) decorateConstructorFrame(
 	}
 	target := common.BytesToAddress(targetBytes)
 	path := tracePathText(frame.Path)
-	if stored := persisted[path+"\x00"+"trace_constructor"]; stored != nil && stored.strongFor(target) {
+	if stored := persisted[path+"\x00"+"trace_constructor"]; stored.strongFor(target, nil) {
 		decoding, err := stored.publicConstructor()
 		if err != nil {
 			return err
@@ -586,10 +630,31 @@ func decodeVerifiedAddressSelectorTraceCall(
 	return result, true, nil
 }
 
+type traceCode struct {
+	address common.Address
+	hash    string
+}
+
+func (key traceCode) codeHash() *common.Hash {
+	if key.hash == "" {
+		return nil
+	}
+	return new(common.HexToHash(key.hash))
+}
+
 type traceRegistryResult struct {
 	identity   abidecode.Identity
 	registry   *abidecode.Registry
 	candidates []logABICandidate
+}
+
+func (r traceRegistryResult) mutableProxy() bool {
+	for _, candidate := range r.candidates {
+		if candidate.source == abicontract.SourceProxyImplementation && !candidate.fixedImplementation {
+			return true
+		}
+	}
+	return false
 }
 
 func loadTraceRegistry(
@@ -599,43 +664,15 @@ func loadTraceRegistry(
 	blockNumber uint64,
 	blockHash []byte,
 	address common.Address,
-) (traceRegistryResult, error) {
-	identity, candidates, err := loadLogABICandidates(ctx, tx, chainID, blockNumber, blockHash, address)
-	if err != nil {
-		return traceRegistryResult{}, err
-	}
-	if len(candidates) == 0 {
-		return traceRegistryResult{identity: identity}, nil
-	}
-	if len(candidates) > maxReadTimeLogABICandidates {
-		return traceRegistryResult{identity: identity, candidates: candidates}, nil
-	}
-	registry, err := traceRegistryForCandidates(identity, candidates)
-	if err != nil {
-		if errors.Is(err, ErrCorruptData) {
-			return traceRegistryResult{}, err
-		}
-		return traceRegistryResult{identity: identity, candidates: candidates}, nil
-	}
-	return traceRegistryResult{identity: identity, registry: registry, candidates: candidates}, nil
-}
-
-func loadTraceRegistryForCodeHash(
-	ctx context.Context,
-	tx pgx.Tx,
-	chainID string,
-	blockNumber uint64,
-	blockHash []byte,
-	address common.Address,
-	codeHash common.Hash,
+	codeHash *common.Hash,
 ) (traceRegistryResult, error) {
 	identity, candidates, err := loadLogABICandidatesForCodeHash(
-		ctx, tx, chainID, blockNumber, blockHash, address, &codeHash,
+		ctx, tx, chainID, blockNumber, blockHash, address, codeHash,
 	)
 	if err != nil {
 		return traceRegistryResult{}, err
 	}
-	if identity.CodeHash != codeHash {
+	if codeHash != nil && identity.CodeHash != *codeHash {
 		return traceRegistryResult{}, ErrCorruptData
 	}
 	if len(candidates) == 0 {
@@ -738,8 +775,9 @@ func loadPersistedTraceDecodings(
 	return result, nil
 }
 
-func (value *persistedTraceDecoding) strongFor(target common.Address) bool {
+func (value *persistedTraceDecoding) strongFor(target common.Address, codeHash *common.Hash) bool {
 	return value != nil && value.status.Valid &&
+		(codeHash == nil || bytes.Equal(value.targetCodeHash, codeHash[:])) &&
 		(value.confidence.String == "verified" || value.confidence.String == "high") &&
 		len(value.targetAddress) == common.AddressLength && common.BytesToAddress(value.targetAddress) == target
 }

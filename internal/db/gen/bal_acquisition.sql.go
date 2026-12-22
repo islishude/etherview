@@ -12,10 +12,18 @@ import (
 )
 
 const bALDemandClaim = `-- name: BALDemandClaim :one
-WITH candidate AS (
+WITH recent AS (
   SELECT b.block_number,b.block_hash FROM bal_acquisitions b
-  WHERE b.chain_id=$2::numeric AND b.code='pending' AND b.lease_until<=clock_timestamp()
+  WHERE b.chain_id=$2::numeric AND b.code='pending' AND b.lease_until<=statement_timestamp()
+    AND $3::boolean
+  ORDER BY b.block_number DESC LIMIT 1 FOR UPDATE SKIP LOCKED
+), oldest AS (
+  SELECT b.block_number,b.block_hash FROM bal_acquisitions b
+  WHERE b.chain_id=$2::numeric AND b.code='pending' AND b.lease_until<=statement_timestamp()
+    AND NOT $3::boolean
   ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
+), candidate AS (
+  SELECT block_number, block_hash FROM recent UNION ALL SELECT block_number, block_hash FROM oldest
 )
 UPDATE bal_acquisitions b SET claim_token=gen_random_uuid(),attempts=b.attempts+1,lease_until=clock_timestamp()+$1::bigint*interval '1 millisecond'
 FROM candidate c WHERE b.chain_id=$2::numeric AND b.block_number=c.block_number AND b.block_hash=c.block_hash
@@ -31,8 +39,8 @@ type BALDemandClaimRow struct {
 }
 
 // Core refresh can recreate the same generation and attempt at this hash.
-func (q *Queries) BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BALDemandClaimRow, error) {
-	row := q.db.QueryRow(ctx, bALDemandClaim, leaseMs, chainID)
+func (q *Queries) BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric, preferRecent bool) (BALDemandClaimRow, error) {
+	row := q.db.QueryRow(ctx, bALDemandClaim, leaseMs, chainID, preferRecent)
 	var i BALDemandClaimRow
 	err := row.Scan(
 		&i.BlockNumber,
@@ -98,7 +106,7 @@ ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET
     attempts=CASE WHEN EXCLUDED.generation>b.generation THEN 0 ELSE b.attempts END,
     endpoint=CASE WHEN EXCLUDED.generation>b.generation THEN '' ELSE b.endpoint END,
     claim_token=CASE WHEN EXCLUDED.generation=b.generation THEN b.claim_token END,
-    lease_until=CASE WHEN EXCLUDED.generation>b.generation THEN '-infinity' ELSE b.lease_until END,
+    lease_until=CASE WHEN EXCLUDED.generation>b.generation THEN clock_timestamp() ELSE b.lease_until END,
     generation=EXCLUDED.generation
 WHERE b.generation<=EXCLUDED.generation
 RETURNING code,observations

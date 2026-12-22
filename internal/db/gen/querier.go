@@ -29,23 +29,24 @@ type Querier interface {
 	AddressLogsTopic1(ctx context.Context, arg AddressLogsTopic1Params) ([]AddressLogsTopic1Row, error)
 	AddressLogsTopic2(ctx context.Context, arg AddressLogsTopic2Params) ([]AddressLogsTopic2Row, error)
 	AddressLogsTopic3(ctx context.Context, arg AddressLogsTopic3Params) ([]AddressLogsTopic3Row, error)
-	AdjustBillingAccount(ctx context.Context, arg AdjustBillingAccountParams) (AdjustBillingAccountRow, error)
+	AdjustBillingAccount(ctx context.Context, arg AdjustBillingAccountParams) (BillingAccount, error)
 	AdminWriteEnqueueRepairStatement1(ctx context.Context, arg AdminWriteEnqueueRepairStatement1Params) (AdminWriteEnqueueRepairStatement1Row, error)
 	AdvanceDeFiRun(ctx context.Context, arg AdvanceDeFiRunParams) (int64, error)
 	AdvanceENSSyncAddressCursor(ctx context.Context, afterAddress []byte, completedCycle int64, sourceID int64) error
 	AdvanceENSSyncCandidateDiscovery(ctx context.Context, sourceID int64, candidateID int64) (int64, error)
 	AdvanceENSSyncCoverage(ctx context.Context, sourceID int64, blockHash []byte, revision int64) (int64, error)
 	AdvanceENSSyncGraphWork(ctx context.Context, afterKey string, complete bool, sourceID int64) error
-	AnalyticsWriteDeferDirty(ctx context.Context, arg AnalyticsWriteDeferDirtyParams) error
 	AnalyticsWriteDeleteDirty(ctx context.Context, chainID pgtype.Numeric, bucketStart pgtype.Timestamptz, generation int64) (int64, error)
-	AnalyticsWriteDeleteRollup(ctx context.Context, chainID pgtype.Numeric, bucketStart pgtype.Timestamptz) error
-	AnalyticsWriteNextDirty(ctx context.Context, chainID pgtype.Numeric, nextAttemptAt pgtype.Timestamptz) (AnalyticsWriteNextDirtyRow, error)
-	AnalyticsWriteRecomputeRollup(ctx context.Context, chainID pgtype.Numeric, bucketStart pgtype.Timestamptz, sourceGeneration int64) (int64, error)
+	// An open hour is never a retry. Finality or a prepend can make it eligible
+	// without a new job. Also drain orphan-only hours with no canonical inputs.
+	AnalyticsWriteNextDirty(ctx context.Context, chainID pgtype.Numeric) (AnalyticsWriteNextDirtyRow, error)
+	// The selected successor closes the hour, even when it has no stage results.
+	// Each aggregate must cover every selected input position in this hour.
+	AnalyticsWriteRecomputeRollup(ctx context.Context, chainID pgtype.Numeric, bucketStart pgtype.Timestamptz) (int64, error)
 	AnalyticsWriteReconcile(ctx context.Context, chainID pgtype.Numeric) error
 	AnalyticsWriteRefreshBackfill(ctx context.Context, chainID pgtype.Numeric) error
 	AnalyticsWriteRollupLock(ctx context.Context, chainID *string) (bool, error)
 	AnalyticsWriteRollupMetrics(ctx context.Context, now pgtype.Timestamptz, chainID pgtype.Numeric) (AnalyticsWriteRollupMetricsRow, error)
-	AnalyticsWriteSourceReadiness(ctx context.Context, chainID pgtype.Numeric, bucketStart pgtype.Timestamptz) (AnalyticsWriteSourceReadinessRow, error)
 	AppendBillingPaymentEvent(ctx context.Context, arg AppendBillingPaymentEventParams) error
 	AuthLegacyGetAPIKeyByPrefix(ctx context.Context, prefix string) (AuthLegacyGetAPIKeyByPrefixRow, error)
 	AuthLegacyListAPIKeys(ctx context.Context, arg AuthLegacyListAPIKeysParams) ([]AuthLegacyListAPIKeysRow, error)
@@ -57,7 +58,7 @@ type Querier interface {
 	AuthWriteRotateStatement2(ctx context.Context, prefix string, revokedAt pgtype.Timestamptz) (int64, error)
 	AwaitENSStateInputs(ctx context.Context, iD int64, leaseToken pgtype.UUID) (int64, error)
 	// Core refresh can recreate the same generation and attempt at this hash.
-	BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BALDemandClaimRow, error)
+	BALDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric, preferRecent bool) (BALDemandClaimRow, error)
 	BALDemandFinish(ctx context.Context, arg BALDemandFinishParams) (int64, error)
 	BALDemandSubmit(ctx context.Context, arg BALDemandSubmitParams) (BALDemandSubmitRow, error)
 	BalanceDemandClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (BalanceDemandClaimRow, error)
@@ -78,8 +79,18 @@ type Querier interface {
 	BalanceTransactionChanges(ctx context.Context, arg BalanceTransactionChangesParams) ([]BalanceTransactionChangesRow, error)
 	BeaconNetworkConflict(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	BeginBillingTopupSettlement(ctx context.Context, arg BeginBillingTopupSettlementParams) (pgtype.UUID, error)
+	BeneficiaryBlocksAsc(ctx context.Context, arg BeneficiaryBlocksAscParams) ([]BeneficiaryBlocksAscRow, error)
+	BeneficiaryBlocksDesc(ctx context.Context, arg BeneficiaryBlocksDescParams) ([]BeneficiaryBlocksDescRow, error)
 	BindENSSyncJobDependency(ctx context.Context, arg BindENSSyncJobDependencyParams) (int64, error)
-	BlockInputClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric, kinds []string) (BlockInputClaimRow, error)
+	// One statement pins Core and both publications to the same canonical hash.
+	// Keep the window even for a miss so a gap is distinct from a future height.
+	BlockActivityCounts(ctx context.Context, arg BlockActivityCountsParams) (BlockActivityCountsRow, error)
+	BlockByTimeAfter(ctx context.Context, chainID string, timestamp string) (BlockByTimeAfterRow, error)
+	BlockByTimeBefore(ctx context.Context, chainID string, timestamp string) (BlockByTimeBeforeRow, error)
+	BlockCountdownBasis(ctx context.Context, chainID pgtype.Numeric) (BlockCountdownBasisRow, error)
+	// Pick at most one row per enabled kind before comparing them. A disabled
+	// or backed-up collector must not make an idle sibling scan its queue.
+	BlockInputClaim(ctx context.Context, arg BlockInputClaimParams) (BlockInputClaimRow, error)
 	BlockInputFinish(ctx context.Context, arg BlockInputFinishParams) (int64, error)
 	BlockInputRead(ctx context.Context, arg BlockInputReadParams) (BlockInputReadRow, error)
 	// A processor may discover that a slot has moved, or an acquired blob has
@@ -120,6 +131,7 @@ type Querier interface {
 	BytecodeDBResetCooldowns(ctx context.Context, serviceID []byte) error
 	BytecodeDBRetryUnavailable(ctx context.Context, arg BytecodeDBRetryUnavailableParams) (int64, error)
 	BytecodeDBScanReady(ctx context.Context, serviceID []byte, chainID pgtype.Numeric) (bool, error)
+	CanonicalTransactionReceipt(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (CanonicalTransactionReceiptRow, error)
 	CaptureENSHistoryStates(ctx context.Context, arg CaptureENSHistoryStatesParams) error
 	CatalogAddressDelegations(ctx context.Context, arg CatalogAddressDelegationsParams) ([]CatalogAddressDelegationsRow, error)
 	CatalogAddressInternalTransactions(ctx context.Context, arg CatalogAddressInternalTransactionsParams) ([]CatalogAddressInternalTransactionsRow, error)
@@ -129,14 +141,13 @@ type Querier interface {
 	CatalogCanonicalSnapshot(ctx context.Context, chainID pgtype.Numeric) (CatalogCanonicalSnapshotRow, error)
 	CatalogCanonicalTransactionInclusion(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (CatalogCanonicalTransactionInclusionRow, error)
 	CatalogCompletedSnapshot(ctx context.Context, chainID pgtype.Numeric, stage string, stageVersion int32) (CatalogCompletedSnapshotRow, error)
+	CatalogERC20HoldingCandidates(ctx context.Context, arg CatalogERC20HoldingCandidatesParams) ([]CatalogERC20HoldingCandidatesRow, error)
+	CatalogERC721HoldingCandidates(ctx context.Context, arg CatalogERC721HoldingCandidatesParams) ([]CatalogERC721HoldingCandidatesRow, error)
 	CatalogErc20BalanceCandidates(ctx context.Context, arg CatalogErc20BalanceCandidatesParams) ([][]byte, error)
 	CatalogExactConstructorArtifact(ctx context.Context, arg CatalogExactConstructorArtifactParams) (CatalogExactConstructorArtifactRow, error)
-	CatalogFirstIncompleteStageInRange(ctx context.Context, arg CatalogFirstIncompleteStageInRangeParams) (CatalogFirstIncompleteStageInRangeRow, error)
-	CatalogHolderCoverage(ctx context.Context, blockNumber pgtype.Numeric, chainID pgtype.Numeric) (CatalogHolderCoverageRow, error)
-	CatalogHolderPage(ctx context.Context, arg CatalogHolderPageParams) ([]CatalogHolderPageRow, error)
+	CatalogHolderPage(ctx context.Context, releaseID int64, afterAddress []byte, rowLimit int64) ([]CatalogHolderPageRow, error)
 	CatalogHolderReadSnapshot(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte) (CatalogHolderReadSnapshotRow, error)
-	CatalogHolderTokenSnapshot(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, blockNumber pgtype.Numeric) (CatalogHolderTokenSnapshotRow, error)
-	CatalogLatestStage(ctx context.Context, arg CatalogLatestStageParams) (pgtype.Text, error)
+	CatalogHolderRelease(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, iD int64) (CatalogHolderReleaseRow, error)
 	CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNftBalanceCandidatesParams) ([]CatalogNftBalanceCandidatesRow, error)
 	CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype.Numeric, chainID pgtype.Numeric, toBlock pgtype.Numeric) (CatalogStatsReadSnapshotRow, error)
 	CatalogTokenContract(ctx context.Context, chainID pgtype.Numeric, address []byte, maxObservedBlockNumber pgtype.Numeric) (CatalogTokenContractRow, error)
@@ -155,6 +166,7 @@ type Querier interface {
 	CatalogTransactionLogIndices(ctx context.Context, arg CatalogTransactionLogIndicesParams) ([]int64, error)
 	// Both views supply the ordered, filtered indices of one inclusion.
 	CatalogTransactionLogs(ctx context.Context, arg CatalogTransactionLogsParams) ([]CatalogTransactionLogsRow, error)
+	CatalogTransactionProxyRoute(ctx context.Context, arg CatalogTransactionProxyRouteParams) (CatalogTransactionProxyRouteRow, error)
 	CatalogTransactionResourceIdentity(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (CatalogTransactionResourceIdentityRow, error)
 	CatalogTransactionStageState(ctx context.Context, arg CatalogTransactionStageStateParams) (CatalogTransactionStageStateRow, error)
 	CatalogTransactionStateChanges(ctx context.Context, arg CatalogTransactionStateChangesParams) ([]CatalogTransactionStateChangesRow, error)
@@ -164,9 +176,9 @@ type Querier interface {
 	CatalogTransactionTraceExecution(ctx context.Context, arg CatalogTransactionTraceExecutionParams) ([]CatalogTransactionTraceExecutionRow, error)
 	CatalogTransactionVerifiedAddressSelectors(ctx context.Context, arg CatalogTransactionVerifiedAddressSelectorsParams) ([]CatalogTransactionVerifiedAddressSelectorsRow, error)
 	CatalogValidateCanonicalSnapshot(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
-	CheckENSSyncJobCurrent(ctx context.Context, jobID int64) (bool, error)
+	CheckENSSyncJobCurrent(ctx context.Context, jobID int64) (CheckENSSyncJobCurrentRow, error)
 	ClaimBillingTopupIntent(ctx context.Context, arg ClaimBillingTopupIntentParams) (pgtype.UUID, error)
-	ClaimBillingTopupResult(ctx context.Context, owner pgtype.UUID, paymentID pgtype.UUID, attemptOwner pgtype.UUID) (BillingPayment, error)
+	ClaimBillingTopupResult(ctx context.Context, arg ClaimBillingTopupResultParams) (BillingPayment, error)
 	ClaimBillingTopupResults(ctx context.Context, owner pgtype.UUID, chainID pgtype.Numeric) ([]BillingPayment, error)
 	ClaimDeFiSource(ctx context.Context, leaseToken *string, iD string) (DefiSource, error)
 	ClaimENSSyncJob(ctx context.Context, leaseToken pgtype.UUID, leaseSeconds int32, sourceID int64) (EnsSyncJob, error)
@@ -198,13 +210,11 @@ type Querier interface {
 	ContractArtifactArtifactSource(ctx context.Context, arg ContractArtifactArtifactSourceParams) (ContractArtifactArtifactSourceRow, error)
 	ContractArtifactCurrentTarget(ctx context.Context, chainID pgtype.Numeric, address []byte) (ContractArtifactCurrentTargetRow, error)
 	ContractArtifactTargetAtBlock(ctx context.Context, arg ContractArtifactTargetAtBlockParams) (ContractArtifactTargetAtBlockRow, error)
+	ContractCreationEvidence(ctx context.Context, chainID pgtype.Numeric, encode []byte) (ContractCreationEvidenceRow, error)
 	CountActiveUserAPIKeys(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountAdminUsers(ctx context.Context, chainID pgtype.Numeric) (int64, error)
 	CountCurrentBeaconProxies(ctx context.Context, beaconAddress []byte, chainID pgtype.Numeric, snapshotHash []byte) (string, error)
-	CountDeFiBlockPublications(ctx context.Context, sourceID string, blockHash []byte, attachment pgtype.Timestamptz) (int64, error)
-	CountDirtyAnalyticsHours(ctx context.Context, arg CountDirtyAnalyticsHoursParams) (string, error)
-	CountMissingAnalyticsRollups(ctx context.Context, arg CountMissingAnalyticsRollupsParams) (string, error)
-	CountPendingAnalyticsSources(ctx context.Context, arg CountPendingAnalyticsSourcesParams) (string, error)
+	CountDeFiBlockPublications(ctx context.Context, sourceID string, blockHash []byte, attachment int64) (int64, error)
 	CreateAuthChallenge(ctx context.Context, arg CreateAuthChallengeParams) (AuthChallenge, error)
 	CreateBillingTopupIntent(ctx context.Context, arg CreateBillingTopupIntentParams) (BillingTopupIntent, error)
 	// Background ENS storage. Source progress is the short transaction
@@ -213,9 +223,11 @@ type Querier interface {
 	CreateENSSyncSource(ctx context.Context, arg CreateENSSyncSourceParams) (int64, error)
 	CreateUserAPIKey(ctx context.Context, arg CreateUserAPIKeyParams) error
 	CreateUserSession(ctx context.Context, arg CreateUserSessionParams) (UserSession, error)
-	CreditBillingTopup(ctx context.Context, arg CreditBillingTopupParams) (CreditBillingTopupRow, error)
 	CreditBillingTopupResult(ctx context.Context, arg CreditBillingTopupResultParams) (CreditBillingTopupResultRow, error)
-	DeFiCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (pgtype.Timestamptz, error)
+	// A lost commit response can be resolved only for the original attempt.
+	CreditedBillingTopupResult(ctx context.Context, chainID pgtype.Numeric, paymentID pgtype.UUID, attemptOwner pgtype.UUID) (BillingPayment, error)
+	DeFiCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (int64, error)
+	DeferDeFiCandidates(ctx context.Context, runID string, keys []string) error
 	DeleteExpiredAdapterObservations(ctx context.Context, chainID pgtype.Numeric, expiredBefore pgtype.Timestamptz, deleteLimit int32) (int64, error)
 	DeleteExpiredAuthChallenges(ctx context.Context, chainID pgtype.Numeric, expiredBefore pgtype.Timestamptz, deleteLimit int32) (int64, error)
 	DeleteExpiredENSEffectivePublications(ctx context.Context, targetChainID pgtype.Numeric, expiredBefore pgtype.Timestamptz, rowLimit int32) (int64, error)
@@ -248,6 +260,14 @@ type Querier interface {
 	DerivedVerifyRequestBackfill(ctx context.Context, chainID pgtype.Numeric, creatorAddress []byte, reason string) (DerivedVerifyRequestBackfillRow, error)
 	DerivedVerifyRetryForwardBlock(ctx context.Context, arg DerivedVerifyRetryForwardBlockParams) (int64, error)
 	DerivedVerifyRetryScan(ctx context.Context, arg DerivedVerifyRetryScanParams) (int64, error)
+	DeveloperCalls(ctx context.Context, arg DeveloperCallsParams) ([]DeveloperCallsRow, error)
+	// Only the bounded set of matching positions needs the full log body.
+	DeveloperLogData(ctx context.Context, heights []string, chainID pgtype.Numeric, indices []int64) ([]DeveloperLogDataRow, error)
+	DeveloperLogPositions(ctx context.Context, arg DeveloperLogPositionsParams) ([]DeveloperLogPositionsRow, error)
+	DeveloperTransactions(ctx context.Context, arg DeveloperTransactionsParams) ([]DeveloperTransactionsRow, error)
+	DeveloperTransfers(ctx context.Context, arg DeveloperTransfersParams) ([]DeveloperTransfersRow, error)
+	DeveloperVerifiedOrigin(ctx context.Context, jobID string) (DeveloperVerifiedOriginRow, error)
+	DeveloperWithdrawals(ctx context.Context, arg DeveloperWithdrawalsParams) ([]DeveloperWithdrawalsRow, error)
 	DirtyENSSyncGraph(ctx context.Context, sourceID int64) error
 	ERC4337AddCoveredBlock(ctx context.Context, arg ERC4337AddCoveredBlockParams) (bool, error)
 	ERC4337CanonicalTransactionBlock(ctx context.Context, chainID pgtype.Numeric, transactionHash []byte) (ERC4337CanonicalTransactionBlockRow, error)
@@ -264,7 +284,7 @@ type Querier interface {
 	ERC4337ListUserOperations(ctx context.Context, arg ERC4337ListUserOperationsParams) ([]ERC4337ListUserOperationsRow, error)
 	ERC4337RemoveBlockCoverage(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (int32, error)
 	ERC4337RemoveCoveredBlock(ctx context.Context, chainID pgtype.Numeric, configurationDigest []byte, blockNumber pgtype.Numeric) (bool, error)
-	ERC4337SearchUserOperation(ctx context.Context, arg ERC4337SearchUserOperationParams) (ERC4337SearchUserOperationRow, error)
+	ERC4337SearchUserOperation(ctx context.Context, chainID pgtype.Numeric, configurationDigest []byte, userOpHash []byte) (ERC4337SearchUserOperationRow, error)
 	ERC4337SourceReceipts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([][]byte, error)
 	ERC4337ValidateSnapshot(ctx context.Context, arg ERC4337ValidateSnapshotParams) (bool, error)
 	EmitDeFiPublication(ctx context.Context, chainID pgtype.Numeric, deployment string, blockNumber string) error
@@ -281,7 +301,7 @@ type Querier interface {
 	EnrichInlineHasCanonicalCodeHistoryStatement1(ctx context.Context, chainID pgtype.Numeric, address []byte, maxBlockNumber pgtype.Numeric) (bool, error)
 	EnrichInlineHasVerifiedDiamondLoupeABIStatement1(ctx context.Context, chainID pgtype.Numeric, address []byte, maxValidFromBlock pgtype.Numeric) (bool, error)
 	EnrichInlineLoadABIConstructorsStatement1(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]EnrichInlineLoadABIConstructorsStatement1Row, error)
-	EnrichInlineLoadABILogsStatement1(ctx context.Context, arg EnrichInlineLoadABILogsStatement1Params) ([]EnrichInlineLoadABILogsStatement1Row, error)
+	EnrichInlineLoadABILogsStatement1(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]EnrichInlineLoadABILogsStatement1Row, error)
 	EnrichInlineLoadABITracesStatement1(ctx context.Context, arg EnrichInlineLoadABITracesStatement1Params) ([]EnrichInlineLoadABITracesStatement1Row, error)
 	EnrichInlineLoadAndReplayDiamondHistoryStatement1(ctx context.Context, arg EnrichInlineLoadAndReplayDiamondHistoryStatement1Params) ([]EnrichInlineLoadAndReplayDiamondHistoryStatement1Row, error)
 	EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1(ctx context.Context, arg EnrichInlineLoadDiamondAuxiliaryABIBindingsStatement1Params) ([][]byte, error)
@@ -357,7 +377,7 @@ type Querier interface {
 	EnrichLegacyInsertTraceFrame(ctx context.Context, arg EnrichLegacyInsertTraceFrameParams) error
 	EnrichLegacyInsertTraceLogAttribution(ctx context.Context, arg EnrichLegacyInsertTraceLogAttributionParams) error
 	EnrichLegacyInsertUUPSImplementationObservationGeneration(ctx context.Context, arg EnrichLegacyInsertUUPSImplementationObservationGenerationParams) (int64, error)
-	EnrichLegacyLockCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (int32, error)
+	EnrichLegacyLockCanonicalBlock(ctx context.Context, arg EnrichLegacyLockCanonicalBlockParams) (int64, error)
 	EnrichLegacyLockPublicationJob(ctx context.Context, jobID int64) error
 	EnrichLegacyOrphanJournals(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (bool, error)
 	EnrichLegacyProxyCanonical(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
@@ -407,48 +427,22 @@ type Querier interface {
 	EnsureBillingAccount(ctx context.Context, createdAt pgtype.Timestamptz, userID pgtype.UUID, chainID pgtype.Numeric) (EnsureBillingAccountRow, error)
 	EnsureENSSyncCandidate(ctx context.Context, arg EnsureENSSyncCandidateParams) (EnsureENSSyncCandidateRow, error)
 	EnsureENSSyncDiscoveredCandidate(ctx context.Context, arg EnsureENSSyncDiscoveredCandidateParams) (EnsSyncCandidate, error)
-	EtherscanAccountTransactions(ctx context.Context, arg EtherscanAccountTransactionsParams) ([]EtherscanAccountTransactionsRow, error)
-	EtherscanAccountTransactionsAdvanced(ctx context.Context, arg EtherscanAccountTransactionsAdvancedParams) ([]EtherscanAccountTransactionsAdvancedRow, error)
-	EtherscanBeaconWithdrawals(ctx context.Context, arg EtherscanBeaconWithdrawalsParams) ([]EtherscanBeaconWithdrawalsRow, error)
-	EtherscanBlockCountdown(ctx context.Context, chainID pgtype.Numeric) (EtherscanBlockCountdownRow, error)
-	EtherscanBlockNumberByTimeAfter(ctx context.Context, chainID string, timestamp string) (EtherscanBlockNumberByTimeAfterRow, error)
-	EtherscanBlockNumberByTimeBefore(ctx context.Context, chainID string, timestamp string) (EtherscanBlockNumberByTimeBeforeRow, error)
-	EtherscanBlockTransactionCounts(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric) (EtherscanBlockTransactionCountsRow, error)
-	EtherscanCanonicalCoreRange(ctx context.Context, chainID pgtype.Numeric, rangeStart pgtype.Numeric, rangeEnd pgtype.Numeric) (EtherscanCanonicalCoreRangeRow, error)
-	EtherscanCanonicalReference(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
-	EtherscanCanonicalSnapshot(ctx context.Context, chainID pgtype.Numeric) (EtherscanCanonicalSnapshotRow, error)
-	EtherscanCanonicalStageRange(ctx context.Context, arg EtherscanCanonicalStageRangeParams) (EtherscanCanonicalStageRangeRow, error)
-	EtherscanCanonicalTokenContract(ctx context.Context, chainID pgtype.Numeric, address []byte) (EtherscanCanonicalTokenContractRow, error)
-	EtherscanCanonicalTransactionBlock(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (string, error)
-	EtherscanContractCreation(ctx context.Context, chainID pgtype.Numeric, encode []byte) (EtherscanContractCreationRow, error)
-	EtherscanERC20HoldingCandidates(ctx context.Context, arg EtherscanERC20HoldingCandidatesParams) ([]EtherscanERC20HoldingCandidatesRow, error)
-	EtherscanERC721HoldingCandidates(ctx context.Context, arg EtherscanERC721HoldingCandidatesParams) ([]EtherscanERC721HoldingCandidatesRow, error)
-	EtherscanFirstFunding(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, encode []byte) (EtherscanFirstFundingRow, error)
-	EtherscanHolderPage(ctx context.Context, arg EtherscanHolderPageParams) ([]EtherscanHolderPageRow, error)
-	EtherscanInternalTransactions(ctx context.Context, arg EtherscanInternalTransactionsParams) ([]EtherscanInternalTransactionsRow, error)
-	EtherscanInternalTransactionsAdvanced(ctx context.Context, arg EtherscanInternalTransactionsAdvancedParams) ([]EtherscanInternalTransactionsAdvancedRow, error)
-	EtherscanLogsAsc(ctx context.Context, arg EtherscanLogsAscParams) ([]EtherscanLogsAscRow, error)
-	EtherscanLogsDesc(ctx context.Context, arg EtherscanLogsDescParams) ([]EtherscanLogsDescRow, error)
-	EtherscanMinedBlocksAsc(ctx context.Context, arg EtherscanMinedBlocksAscParams) ([]EtherscanMinedBlocksAscRow, error)
-	EtherscanMinedBlocksDesc(ctx context.Context, arg EtherscanMinedBlocksDescParams) ([]EtherscanMinedBlocksDescRow, error)
-	EtherscanProxyVerificationTarget(ctx context.Context, chainID pgtype.Numeric, proxyAddress []byte) (EtherscanProxyVerificationTargetRow, error)
-	EtherscanTokenTransfers(ctx context.Context, arg EtherscanTokenTransfersParams) ([]EtherscanTokenTransfersRow, error)
-	EtherscanTokenTransfersAdvanced(ctx context.Context, arg EtherscanTokenTransfersAdvancedParams) ([]EtherscanTokenTransfersAdvancedRow, error)
-	EtherscanTransactionStatus(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (EtherscanTransactionStatusRow, error)
-	EtherscanVerifiedProxy(ctx context.Context, chainID pgtype.Numeric, proxyAddress []byte, proxyCodeHash []byte) ([]byte, error)
-	EventsWriteRecordStatusStatement1(ctx context.Context, chainID *string) error
-	EventsWriteRecordStatusStatement2(ctx context.Context, arg EventsWriteRecordStatusStatement2Params) (string, error)
-	EventsWriteRecordStatusStatement3(ctx context.Context, arg EventsWriteRecordStatusStatement3Params) error
-	EventsWriteRecordStatusStatement4(ctx context.Context, chainID pgtype.Numeric, payload []byte) (EventsWriteRecordStatusStatement4Row, error)
-	EventsWriteRecordStatusStatement5(ctx context.Context, chainID pgtype.Numeric, offset int32) error
+	EventsWriteStatusEvent(ctx context.Context, chainID pgtype.Numeric, payload []byte) (EventsWriteStatusEventRow, error)
+	EventsWriteStatusPrune(ctx context.Context, chainID pgtype.Numeric, offset int32) error
+	EventsWriteStatusSnapshot(ctx context.Context, arg EventsWriteStatusSnapshotParams) error
 	ExpireBillingPayments(ctx context.Context, chainID pgtype.Numeric, observedAt pgtype.Timestamptz, expireLimit int32) (int64, error)
 	ExpireBillingTopupPayments(ctx context.Context, chainID pgtype.Numeric, observedAt pgtype.Timestamptz, expireLimit int32) (int64, error)
 	ExpireBillingUsageReservations(ctx context.Context, chainID pgtype.Numeric, observedAt pgtype.Timestamptz, expireLimit int32) (int64, error)
 	ExpireENSSyncJobs(ctx context.Context, sourceID int64) (int64, error)
 	ExpireOpenBillingTopupIntents(ctx context.Context, chainID pgtype.Numeric, observedAt pgtype.Timestamptz, expireLimit int32) (int64, error)
-	ExportActivity(ctx context.Context, arg ExportActivityParams) ([][]byte, error)
+	// Leave claimed work to the ordinary timeout and retry paths. Preserve
+	// attempts, generations, completed evidence and business operation IDs.
+	ExpireRestoredLeases(ctx context.Context) error
+	ExportActivity(ctx context.Context, arg ExportActivityParams) ([]ExportActivityRow, error)
 	ExportAdmit(ctx context.Context, token pgtype.UUID, userID pgtype.UUID) (int64, error)
 	ExportCleanup(ctx context.Context) error
+	// Keep fixed-width, exact revision tuples for just the selected heights.
+	// Both checks read the writer. A later finalized tip may extend this window.
 	ExportCoverage(ctx context.Context, arg ExportCoverageParams) (ExportCoverageRow, error)
 	ExportLock(ctx context.Context) error
 	ExportRelease(ctx context.Context, token pgtype.UUID) error
@@ -473,6 +467,8 @@ type Querier interface {
 	FailDeFiSource(ctx context.Context, failureCode string, iD string, leaseToken *string) (int64, error)
 	FailENSSyncCollection(ctx context.Context, arg FailENSSyncCollectionParams) (int64, error)
 	FenceDeFiSource(ctx context.Context, iD string, leaseToken *string) (string, error)
+	FindBillingAdjustment(ctx context.Context, chainID pgtype.Numeric, actorID pgtype.UUID, requestID string) (BillingAccountEntry, error)
+	FindBillingUsageRequest(ctx context.Context, arg FindBillingUsageRequestParams) (BillingUsageCharge, error)
 	FindX402TestnetBillingPayments(ctx context.Context, arg FindX402TestnetBillingPaymentsParams) ([]pgtype.UUID, error)
 	GenesisBalanceStatusEvent(ctx context.Context, chainID pgtype.Numeric) error
 	// Import inspects all previously acquired block-zero amounts. A late RPC
@@ -495,7 +491,6 @@ type Querier interface {
 	GetActiveUserSession(ctx context.Context, tokenDigest []byte, observedAt pgtype.Timestamptz) (GetActiveUserSessionRow, error)
 	GetAddressDelegationHistory(ctx context.Context, arg GetAddressDelegationHistoryParams) (GetAddressDelegationHistoryRow, error)
 	GetAnalyticsCoverage(ctx context.Context, chainID pgtype.Numeric) (GetAnalyticsCoverageRow, error)
-	GetAnalyticsSnapshot(ctx context.Context, chainID pgtype.Numeric) (GetAnalyticsSnapshotRow, error)
 	GetAuthChallenge(ctx context.Context, id pgtype.UUID) (AuthChallenge, error)
 	GetBillingAccount(ctx context.Context, userID pgtype.UUID, chainID pgtype.Numeric) (BillingAccount, error)
 	GetBillingPaymentByFingerprint(ctx context.Context, fingerprint []byte) (BillingPayment, error)
@@ -510,9 +505,7 @@ type Querier interface {
 	GetCanonicalTip(ctx context.Context, chainID pgtype.Numeric) (GetCanonicalTipRow, error)
 	GetChainIdentity(ctx context.Context, chainID pgtype.Numeric) (GetChainIdentityRow, error)
 	GetCurrentQueryTip(ctx context.Context, chainID pgtype.Numeric) (GetCurrentQueryTipRow, error)
-	GetCurrentSearchGeneration(ctx context.Context, chainID pgtype.Numeric) (GetCurrentSearchGenerationRow, error)
 	GetCurrentVerifiedProxyBinding(ctx context.Context, chainID pgtype.Numeric, snapshotHash []byte, proxyAddress []byte) (GetCurrentVerifiedProxyBindingRow, error)
-	GetDeFiRun(ctx context.Context, id string) (DefiRun, error)
 	GetDiamondCutHistoryCoverage(ctx context.Context, arg GetDiamondCutHistoryCoverageParams) (GetDiamondCutHistoryCoverageRow, error)
 	GetENSEffectivePolicy(ctx context.Context, targetChainID pgtype.Numeric, policyDigest []byte) (EnsEffectivePolicy, error)
 	GetENSEffectiveRetentionFloor(ctx context.Context, targetChainID pgtype.Numeric, policyDigest []byte) (int64, error)
@@ -524,7 +517,7 @@ type Querier interface {
 	GetENSSyncCoreTip(ctx context.Context, chainID pgtype.Numeric, genesisHash []byte) (GetENSSyncCoreTipRow, error)
 	GetENSSyncGraphWork(ctx context.Context, sourceID int64) (EnsSyncGraphWork, error)
 	GetENSSyncLatestProjection(ctx context.Context, sourceID int64, kind string, key string) (EnsSyncProjection, error)
-	GetENSSyncPreviousProjectionObservation(ctx context.Context, sourceID int64, candidateID int64) (EnsSyncObservation, error)
+	GetENSSyncPreviousProjectionObservation(ctx context.Context, sourceID int64, candidateID int64) (GetENSSyncPreviousProjectionObservationRow, error)
 	GetENSSyncProgress(ctx context.Context, sourceID int64) (EnsSyncProgress, error)
 	GetENSSyncReplay(ctx context.Context, sourceID int64, batchID string) (EnsSyncReplay, error)
 	GetENSSyncScan(ctx context.Context, sourceID int64, blockHash []byte) (EnsSyncScan, error)
@@ -532,7 +525,6 @@ type Querier interface {
 	GetENSSyncSourceBlock(ctx context.Context, sourceID int64, hash []byte) (EnsSyncBlock, error)
 	GetENSSyncWorkerJob(ctx context.Context, sourceID int64, jobID int64) (GetENSSyncWorkerJobRow, error)
 	GetFinalizedHeight(ctx context.Context, chainID pgtype.Numeric) (pgtype.Numeric, error)
-	GetFreshAdapterObservation(ctx context.Context, arg GetFreshAdapterObservationParams) (GetFreshAdapterObservationRow, error)
 	GetGenesisImport(ctx context.Context, chainID pgtype.Numeric) (GetGenesisImportRow, error)
 	GetHomeRuntimeEventID(ctx context.Context, chainID pgtype.Numeric) (int64, error)
 	GetHomeRuntimeStatus(ctx context.Context, chainID pgtype.Numeric) (GetHomeRuntimeStatusRow, error)
@@ -553,17 +545,40 @@ type Querier interface {
 	GetUserByAddress(ctx context.Context, chainID pgtype.Numeric, address []byte) (User, error)
 	GetUserByID(ctx context.Context, iD pgtype.UUID, chainID pgtype.Numeric) (User, error)
 	GetX402TestnetWriterFence(ctx context.Context) (GetX402TestnetWriterFenceRow, error)
-	HolderAffectedTokens(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]HolderAffectedTokensRow, error)
-	HolderCandidates(ctx context.Context, arg HolderCandidatesParams) ([]HolderCandidatesRow, error)
-	HolderDeleteBlockOutput(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
-	HolderHasUnreconciledEvents(ctx context.Context, arg HolderHasUnreconciledEventsParams) (bool, error)
-	HolderInsertBalance(ctx context.Context, arg HolderInsertBalanceParams) error
-	HolderInsertSnapshot(ctx context.Context, arg HolderInsertSnapshotParams) error
-	HolderPreviousBalance(ctx context.Context, arg HolderPreviousBalanceParams) (string, error)
-	HolderPreviousSnapshot(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, blockNumber pgtype.Numeric) (HolderPreviousSnapshotRow, error)
-	HolderSourcePrerequisites(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (HolderSourcePrerequisitesRow, error)
-	HolderTokenIdentity(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, blockNumber pgtype.Numeric) (HolderTokenIdentityRow, error)
-	HolderTouchedCandidates(ctx context.Context, arg HolderTouchedCandidatesParams) ([]HolderTouchedCandidatesRow, error)
+	HasCompleteCoreHistory(ctx context.Context, chainID pgtype.Numeric) (bool, error)
+	HolderClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (HolderClaimRow, error)
+	// Coalesce updates at finality. Take the latest eligible target only when
+	// its predecessor has finished. Failed work cannot spin on a missing archive.
+	// Events expedite a release after the coalescing interval. A quiet token
+	// still gets a full periodic audit. A Transfer is never proof of a balance.
+	HolderDueRule(ctx context.Context, chainID pgtype.Numeric, transfer []byte) (int64, error)
+	// Keep the runtime code and supply until the release is terminal. Their
+	// retained results prevent the collector from unpinning between pages.
+	HolderForgetPage(ctx context.Context, groupID int64, requests [][]byte) error
+	// Missing requests submitted in this statement appear pending in its
+	// snapshot. Sync processes them after commit, outside our page transaction.
+	HolderPageInputs(ctx context.Context, groupID int64, requests [][]byte) ([]HolderPageInputsRow, error)
+	HolderPendingBalances(ctx context.Context, releaseID int64) ([][]byte, error)
+	// Run after recording a page in the same transaction so the pending index
+	// includes that page. A repair withdraws an in-progress target as well.
+	HolderPublish(ctx context.Context, releaseID int64, claimToken pgtype.UUID) (string, error)
+	HolderRegisterRules(ctx context.Context, chainID pgtype.Numeric, rules []byte) error
+	HolderReleaseClaim(ctx context.Context, arg HolderReleaseClaimParams) (int64, error)
+	// The audited maintenance request is the replay key. A range identifies
+	// affected discovery inputs. Each active rule refreshes at the next eligible
+	// finalized target, even if the input range contains many blocks.
+	HolderRequestRefresh(ctx context.Context, requestID int64, chainID pgtype.Numeric) (bool, error)
+	// A changed review or allocation set creates a new identity, even if the
+	// asset address and bytecode are unchanged.
+	HolderRetireRules(ctx context.Context, chainID pgtype.Numeric, rules []byte) error
+	// Use the raw address/topic index in execution order. Registration, not
+	// token metadata confidence, certifies the discovery rule.
+	HolderScan(ctx context.Context, releaseID int64, claimToken pgtype.UUID, transfer []byte) (int64, error)
+	HolderStart(ctx context.Context, ruleID int64) (int64, error)
+	// Keep exactly one pinned endpoint for a release. A stale worker cannot
+	// create inputs after a withdrawal, takeover or successful publication.
+	HolderStateInputGroup(ctx context.Context, releaseID int64, claimToken pgtype.UUID) (int64, error)
+	HolderWritePage(ctx context.Context, arg HolderWritePageParams) (int64, error)
 	InitializeENSSyncProgress(ctx context.Context, sourceID int64) error
 	InsertBillingPayment(ctx context.Context, arg InsertBillingPaymentParams) (BillingPayment, error)
 	InsertDeFiCandidate(ctx context.Context, arg InsertDeFiCandidateParams) error
@@ -574,22 +589,32 @@ type Querier interface {
 	InvalidateDeFiRun(ctx context.Context, id string) error
 	InvalidateENSSyncCandidate(ctx context.Context, sourceID int64, candidateID int64, expectedGeneration int64) (int64, error)
 	InvalidateENSSyncSource(ctx context.Context, sourceID int64, expectedRevision int64) (int64, error)
-	LatestDeFiBlock(ctx context.Context, genesisHash []byte, chainID pgtype.Numeric, startBlock pgtype.Numeric) (LatestDeFiBlockRow, error)
+	LastDeFiRun(ctx context.Context, sourceID string) (LastDeFiRunRow, error)
+	// Reuse the most advanced target for this manifest when catching up. A
+	// deployment that has reached it can start a new target at the current tip.
+	LatestDeFiBlock(ctx context.Context, arg LatestDeFiBlockParams) (LatestDeFiBlockRow, error)
 	ListAddressWithdrawalsAfter(ctx context.Context, arg ListAddressWithdrawalsAfterParams) ([]ListAddressWithdrawalsAfterRow, error)
 	ListAddressWithdrawalsFirst(ctx context.Context, arg ListAddressWithdrawalsFirstParams) ([]ListAddressWithdrawalsFirstRow, error)
 	ListAdminBillingAccounts(ctx context.Context, arg ListAdminBillingAccountsParams) ([]BillingAccount, error)
 	ListAdminBillingPayments(ctx context.Context, arg ListAdminBillingPaymentsParams) ([]ListAdminBillingPaymentsRow, error)
 	ListAdminBillingTopupIntents(ctx context.Context, arg ListAdminBillingTopupIntentsParams) ([]BillingTopupIntent, error)
 	ListAdminBillingUsage(ctx context.Context, arg ListAdminBillingUsageParams) ([]BillingUsageCharge, error)
+	// Each series has its own bounds, including in a single overview query.
 	ListAnalyticsHours(ctx context.Context, arg ListAnalyticsHoursParams) ([]ListAnalyticsHoursRow, error)
+	ListAnalyticsSnapshots(ctx context.Context, chainID pgtype.Numeric, metrics []string) ([]ListAnalyticsSnapshotsRow, error)
 	ListAppliedMigrations(ctx context.Context) ([]EtherviewSchemaMigration, error)
 	ListBillingPaymentEvents(ctx context.Context, paymentID pgtype.UUID) ([]BillingPaymentEvent, error)
 	ListBlockTransactions(ctx context.Context, arg ListBlockTransactionsParams) ([]ListBlockTransactionsRow, error)
 	ListCanonicalBlocks(ctx context.Context, chainID pgtype.Numeric, beforeNumber pgtype.Numeric, pageLimit int32) ([][]byte, error)
 	ListDeFiCandidateLogs(ctx context.Context, arg ListDeFiCandidateLogsParams) ([]ListDeFiCandidateLogsRow, error)
-	ListDeFiCandidates(ctx context.Context, runID string, afterKey string) ([]ListDeFiCandidatesRow, error)
+	ListDeFiCandidates(ctx context.Context, runID string) ([]ListDeFiCandidatesRow, error)
 	ListDeFiPositions(ctx context.Context, arg ListDeFiPositionsParams) ([]ListDeFiPositionsRow, error)
-	ListDeFiPublications(ctx context.Context, runIds []string, sourceIds []string) ([]ListDeFiPublicationsRow, error)
+	// At most 32 deployments per manifest. Probe their latest targets, then
+	// choose the one covering the most deployments, preferring newer ties.
+	// A cursor restricts all probes to its immutable publication IDs.
+	// Discovery seals all owner partitions. An owner with no candidates has
+	// a proven empty set. Any outstanding key keeps the entire owner private.
+	ListDeFiPublications(ctx context.Context, owner []byte, runIds []string, sourceIds []string) ([]ListDeFiPublicationsRow, error)
 	ListDeFiSeedCandidates(ctx context.Context, previousRun string, afterKey string, runID string) ([]ListDeFiSeedCandidatesRow, error)
 	ListDeFiSeedInstruments(ctx context.Context, runID string, afterAddress []byte) ([]ListDeFiSeedInstrumentsRow, error)
 	ListDiamondCutHistory(ctx context.Context, arg ListDiamondCutHistoryParams) ([]ListDiamondCutHistoryRow, error)
@@ -622,6 +647,7 @@ type Querier interface {
 	LockActiveUserForAPIKey(ctx context.Context, userID pgtype.UUID) (pgtype.UUID, error)
 	LockENSSyncCandidate(ctx context.Context, sourceID int64, candidateID int64) (EnsSyncCandidate, error)
 	LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyncProgress, error)
+	LockRestoredDataset(ctx context.Context) (bool, error)
 	LockStateInputGroup(ctx context.Context, id int64) (string, error)
 	LockUserAPIKey(ctx context.Context, prefix string, userID pgtype.UUID) (ApiKey, error)
 	LockUserAPIKeyForDeletion(ctx context.Context, prefix string, userID pgtype.UUID) (LockUserAPIKeyForDeletionRow, error)
@@ -665,7 +691,6 @@ type Querier interface {
 	MetadataCanonicalObservation(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
 	MetadataClaimMetadataJob(ctx context.Context, arg MetadataClaimMetadataJobParams) (MetadataClaimMetadataJobRow, error)
 	MetadataCurrentMetadataResource(ctx context.Context, arg MetadataCurrentMetadataResourceParams) (MetadataCurrentMetadataResourceRow, error)
-	MetadataCurrentNFTImage(ctx context.Context, arg MetadataCurrentNFTImageParams) (bool, error)
 	MetadataExhaustMetadataJobs(ctx context.Context, chainID pgtype.Numeric) error
 	MetadataExistingMetadataJob(ctx context.Context, chainID pgtype.Numeric, idempotencyKey string) (int64, error)
 	MetadataExistingMetadataResource(ctx context.Context, arg MetadataExistingMetadataResourceParams) (MetadataExistingMetadataResourceRow, error)
@@ -675,7 +700,6 @@ type Querier interface {
 	MetadataLockOwnedMetadataJob(ctx context.Context, iD int64, leaseToken *string) (MetadataLockOwnedMetadataJobRow, error)
 	MetadataNextNFTSource(ctx context.Context, chainID pgtype.Numeric) (MetadataNextNFTSourceRow, error)
 	MetadataNextNFTUpdateLog(ctx context.Context, arg MetadataNextNFTUpdateLogParams) (MetadataNextNFTUpdateLogRow, error)
-	MetadataSelectCanonicalNFTImage(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, tokenID pgtype.Numeric) (MetadataSelectCanonicalNFTImageRow, error)
 	MetadataSelectCanonicalNFTMetadata(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, tokenID pgtype.Numeric) (MetadataSelectCanonicalNFTMetadataRow, error)
 	MetadataWriteEnqueueMetadataJob(ctx context.Context, arg MetadataWriteEnqueueMetadataJobParams) (int64, error)
 	MetadataWriteFinishMetadataJob(ctx context.Context, arg MetadataWriteFinishMetadataJobParams) (int64, error)
@@ -704,7 +728,7 @@ type Querier interface {
 	// Withdraw under the same canonical lock, preserving the original ledger.
 	NativeBalanceLateConflict(ctx context.Context, arg NativeBalanceLateConflictParams) (int64, error)
 	NativeBalanceLockCanonical(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
-	NativeBalanceLockPublication(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error)
+	NativeBalanceLockPublication(ctx context.Context, arg NativeBalanceLockPublicationParams) (int64, error)
 	// Inspect only unresolved proofs. The first missing height is an indexed
 	// lookup even for a range spanning millions of blocks.
 	NativeBalanceMiss(ctx context.Context, arg NativeBalanceMissParams) (NativeBalanceMissRow, error)
@@ -722,25 +746,33 @@ type Querier interface {
 	NativeBalanceWriteMembers(ctx context.Context, arg NativeBalanceWriteMembersParams) (int64, error)
 	ObserveBillingTopupProgress(ctx context.Context, arg ObserveBillingTopupProgressParams) (pgtype.UUID, error)
 	OperationalMetricSnapshot(ctx context.Context, chainID pgtype.Numeric, settlementCrashDelayMicroseconds int64) ([]OperationalMetricSnapshotRow, error)
-	PruneSearchCatalog(ctx context.Context, chainID pgtype.Numeric, retentionGenerations int64) (int64, error)
+	// A serve connection holds this shared lock for the life of the physical
+	// writer session. Recovery takes the exclusive side before changing identity.
+	PinServingDataset(ctx context.Context) (bool, error)
 	PublishENSSyncObservation(ctx context.Context, arg PublishENSSyncObservationParams) (int64, error)
-	PushActivity(ctx context.Context, arg PushActivityParams) ([]PushActivityRow, error)
-	PushBoundary(ctx context.Context, chainID pgtype.Numeric) (PushBoundaryRow, error)
+	PublishedRevertOutput(ctx context.Context, arg PublishedRevertOutputParams) ([]byte, error)
+	PushActivate(ctx context.Context, chainID pgtype.Numeric) error
+	// Claim exactly one attempt. An interrupted external call is permanently
+	// unknown, including a crash between commit and the first network byte.
+	PushClaim(ctx context.Context, chainID pgtype.Numeric) (PushClaimRow, error)
 	PushCleanup(ctx context.Context) error
-	PushCoreSources(ctx context.Context, chainID pgtype.Numeric, afterID int64) ([]PushCoreSourcesRow, error)
 	PushCount(ctx context.Context, userID pgtype.UUID, endpoint string) (int64, error)
 	PushDelete(ctx context.Context, iD pgtype.UUID, userID pgtype.UUID, sessionID pgtype.UUID) (int64, error)
 	PushDeleteExpiredEndpoint(ctx context.Context, arg PushDeleteExpiredEndpointParams) error
-	PushFollowers(ctx context.Context, arg PushFollowersParams) ([]PushFollowersRow, error)
+	// The owner and chain locks serialize enrollment from either side. Lazy
+	// initialization of next_number also covers a device awaiting a reliable tip.
+	PushEnroll(ctx context.Context, userID pgtype.UUID) error
+	PushFinish(ctx context.Context, outcome string, iD int64) (int64, error)
 	PushLeaderLock(ctx context.Context, chainID string) (bool, error)
 	PushLeaderUnlock(ctx context.Context, chainID string) (bool, error)
 	PushList(ctx context.Context, userID pgtype.UUID, sessionID pgtype.UUID) ([]PushListRow, error)
 	PushLockSubscriptions(ctx context.Context) error
-	PushRecipients(ctx context.Context, userID pgtype.UUID, blockNumber pgtype.Numeric) ([]PushSubscription, error)
+	PushReplace(ctx context.Context, arg PushReplaceParams) error
 	PushSave(ctx context.Context, arg PushSaveParams) (PushSaveRow, error)
+	// Scan a bounded page of matching events per eligible watch/device. Only
+	// the next height can advance. A gap never blocks a later enrollment.
+	PushScan(ctx context.Context, chainID pgtype.Numeric, token bool) (int64, error)
 	PushSession(ctx context.Context, sessionID pgtype.UUID, userID pgtype.UUID, chainID pgtype.Numeric) (pgtype.Timestamptz, error)
-	PushTokenSources(ctx context.Context, arg PushTokenSourcesParams) ([]PushTokenSourcesRow, error)
-	PushValidateDelivery(ctx context.Context, arg PushValidateDeliveryParams) (bool, error)
 	PutENSEffectivePublication(ctx context.Context, arg PutENSEffectivePublicationParams) (int64, error)
 	PutENSHistoryEvent(ctx context.Context, arg PutENSHistoryEventParams) error
 	PutENSHistoryPending(ctx context.Context, sourceID int64, blockHash []byte, logIndex int64) error
@@ -750,28 +782,38 @@ type Querier interface {
 	PutENSSyncEvent(ctx context.Context, sourceID int64, blockHash []byte, logIndex int64) (int64, error)
 	PutENSSyncGenesisBaseline(ctx context.Context, arg PutENSSyncGenesisBaselineParams) error
 	PutENSSyncProjection(ctx context.Context, arg PutENSSyncProjectionParams) (int64, error)
-	QueryAddressOriginCoverage(ctx context.Context, minRangeEnd pgtype.Numeric, chainID pgtype.Numeric) (*bool, error)
+	// One proof through the account observation, even if the candidate is older.
+	QueryAddressOriginCoverage(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric) (bool, error)
 	QueryAddressOriginReference(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
 	QueryBlockByHash(ctx context.Context, chainID pgtype.Numeric, hash []byte) (QueryBlockByHashRow, error)
 	QueryBlockByNumber(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric) (QueryBlockByNumberRow, error)
 	QueryFirstContractOrigin(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, encode []byte) (QueryFirstContractOriginRow, error)
-	QueryFirstFundingOrigin(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, encode []byte) (QueryFirstFundingOriginRow, error)
+	// Trace roots have been matched to their inclusion (from, to, value, input).
+	// Pre-Byzantium receipts carry a state root instead of a success bit.
+	QueryFirstFunding(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric, address []byte) (QueryFirstFundingRow, error)
 	QueryGenesisAddressOrigin(ctx context.Context, chainID pgtype.Numeric, address []byte) (bool, error)
 	QueryListAddressTransactions(ctx context.Context, arg QueryListAddressTransactionsParams) ([]QueryListAddressTransactionsRow, error)
 	QueryListAddressTransactionsFirst(ctx context.Context, arg QueryListAddressTransactionsFirstParams) ([]QueryListAddressTransactionsFirstRow, error)
-	QueryListBlocks(ctx context.Context, chainID pgtype.Numeric, maxNumber pgtype.Numeric, limit int32) ([]QueryListBlocksRow, error)
+	QueryListBlocks(ctx context.Context, arg QueryListBlocksParams) ([]QueryListBlocksRow, error)
 	QueryListBlocksFirst(ctx context.Context, chainID pgtype.Numeric, maxNumber pgtype.Numeric, limit int32) ([]QueryListBlocksFirstRow, error)
 	QueryListTransactionsFirst(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, limit int32) ([]QueryListTransactionsFirstRow, error)
 	QueryListTransactionsWithMethod(ctx context.Context, arg QueryListTransactionsWithMethodParams) ([]QueryListTransactionsWithMethodRow, error)
 	QueryListTransactionsWithMethodFirst(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, limit int32) ([]QueryListTransactionsWithMethodFirstRow, error)
-	QuerySearchBlockNumber(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, validFromGeneration int64) (QuerySearchBlockNumberRow, error)
-	QuerySearchHash(ctx context.Context, arg QuerySearchHashParams) ([]QuerySearchHashRow, error)
-	QuerySearchText(ctx context.Context, arg QuerySearchTextParams) ([]QuerySearchTextRow, error)
+	QueryOriginGenesisComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error)
+	// These labels describe protocol activity only when no funding transfer exists.
+	QueryProtocolOrigin(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric, address []byte) (QueryProtocolOriginRow, error)
+	QuerySearchBlockNumber(ctx context.Context, chainID pgtype.Numeric, height pgtype.Numeric) (QuerySearchBlockNumberRow, error)
+	// Each seek starts at the literal prefix. In byte order all matches are
+	// contiguous, so checking starts_with after LIMIT also bounds misses and
+	// works with generic prepared plans. Exact addresses skip every prefix seek.
+	QuerySearchDirectory(ctx context.Context, arg QuerySearchDirectoryParams) ([]QuerySearchDirectoryRow, error)
+	// Only past or current attachments are public. A height label must never
+	// describe an orphan that happened to occupy that height.
+	QuerySearchHash(ctx context.Context, chainID pgtype.Numeric, hash []byte) ([]QuerySearchHashRow, error)
 	QueryStatusState(ctx context.Context, chainID pgtype.Numeric) (QueryStatusStateRow, error)
 	QueryTransactionByHash(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (QueryTransactionByHashRow, error)
 	QueryTransactionSelectorCandidates(ctx context.Context, maxCandidateNumber int64, requests []byte, chainID pgtype.Numeric) ([]QueryTransactionSelectorCandidatesRow, error)
 	QueryValidateTransactionCursor(ctx context.Context, arg QueryValidateTransactionCursorParams) (*bool, error)
-	ReadENSDirectoryFence(ctx context.Context, chainID pgtype.Numeric, policyDigest []byte) (ReadENSDirectoryFenceRow, error)
 	ReadENSEffectiveName(ctx context.Context, arg ReadENSEffectiveNameParams) (ReadENSEffectiveNameRow, error)
 	ReadENSEffectivePublication(ctx context.Context, arg ReadENSEffectivePublicationParams) (EnsEffectivePublication, error)
 	ReadENSEffectiveSnapshot(ctx context.Context, targetChainID pgtype.Numeric, policyDigest []byte) (ReadENSEffectiveSnapshotRow, error)
@@ -780,21 +822,19 @@ type Querier interface {
 	ReadENSHistoryScope(ctx context.Context, chainID pgtype.Numeric, policyDigest []byte) (ReadENSHistoryScopeRow, error)
 	ReadENSHistoryState(ctx context.Context, arg ReadENSHistoryStateParams) ([]byte, error)
 	ReadENSKnownName(ctx context.Context, name string, chainID pgtype.Numeric, policyDigest []byte) (bool, error)
-	ReadENSLatestProfileIDs(ctx context.Context, chainID pgtype.Numeric, policyDigest []byte, name string) (ReadENSLatestProfileIDsRow, error)
 	ReadENSNameSourceStatus(ctx context.Context, targetChainID pgtype.Numeric, policyDigest []byte) ([]ReadENSNameSourceStatusRow, error)
 	ReadENSPendingNameCode(ctx context.Context, arg ReadENSPendingNameCodeParams) (string, error)
-	ReadENSProfilePublications(ctx context.Context, arg ReadENSProfilePublicationsParams) ([]ReadENSProfilePublicationsRow, error)
+	ReadENSProfilePublications(ctx context.Context, chainID pgtype.Numeric, policyDigest []byte, name string) ([]ReadENSProfilePublicationsRow, error)
 	ReadENSSyncCandidate(ctx context.Context, arg ReadENSSyncCandidateParams) (ReadENSSyncCandidateRow, error)
 	ReadSyncCapabilities(ctx context.Context, chainID pgtype.Numeric) (ReadSyncCapabilitiesRow, error)
 	ReconcileBillingPaymentFailed(ctx context.Context, arg ReconcileBillingPaymentFailedParams) (pgtype.UUID, error)
 	ReconcileBillingPaymentSettled(ctx context.Context, arg ReconcileBillingPaymentSettledParams) (pgtype.UUID, error)
 	ReconcileBillingTopupFailed(ctx context.Context, arg ReconcileBillingTopupFailedParams) (pgtype.UUID, error)
 	ReconcileBillingTopupSettled(ctx context.Context, arg ReconcileBillingTopupSettledParams) (ReconcileBillingTopupSettledRow, error)
-	RecordAdapterFailure(ctx context.Context, arg RecordAdapterFailureParams) error
 	RecordENSSyncImport(ctx context.Context, arg RecordENSSyncImportParams) error
 	RecordENSSyncReplay(ctx context.Context, arg RecordENSSyncReplayParams) (int64, error)
-	RecordPriceAdapterSuccess(ctx context.Context, arg RecordPriceAdapterSuccessParams) error
 	RecordSyncCapabilities(ctx context.Context, arg RecordSyncCapabilitiesParams) error
+	RecordUserAdminAction(ctx context.Context, arg RecordUserAdminActionParams) (int64, error)
 	RecordUserLogin(ctx context.Context, loggedInAt pgtype.Timestamptz, iD pgtype.UUID) (User, error)
 	RefreshENSSyncCandidate(ctx context.Context, sourceID int64, candidateID int64, expectedGeneration int64) (int64, error)
 	RegisterDeFiSource(ctx context.Context, arg RegisterDeFiSourceParams) error
@@ -819,7 +859,13 @@ type Querier interface {
 	RevokeUserAPIKey(ctx context.Context, revokedAt pgtype.Timestamptz, prefix string, userID pgtype.UUID) (ApiKey, error)
 	RevokeUserSessionByDigest(ctx context.Context, revokedAt pgtype.Timestamptz, tokenDigest []byte) (int64, error)
 	RewindENSSyncProgress(ctx context.Context, arg RewindENSSyncProgressParams) (int64, error)
+	// Compilation jobs and bytecode lookups can be independent of a chain.
+	// Only rotate an isolated, single-chain database.
+	RotateRestoredDataset(ctx context.Context, chainID string, genesisHash []byte, expectedID string) (string, error)
 	SaveENSSyncScan(ctx context.Context, arg SaveENSSyncScanParams) error
+	// Read both ends of the pending index. Only Core populates this bit. A
+	// published outbox message can still need inputs, and vice versa.
+	ScheduleExecutionInputs(ctx context.Context, chainID pgtype.Numeric, traceEnabled bool, diffEnabled bool) (int64, error)
 	SetENSSyncCollectionTarget(ctx context.Context, arg SetENSSyncCollectionTargetParams) (int64, error)
 	SetENSSyncTarget(ctx context.Context, healthyUntil pgtype.Timestamptz, sourceID int64, blockHash []byte) (int64, error)
 	StageInputClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (StageInputClaimRow, error)
@@ -849,13 +895,25 @@ type Querier interface {
 	StateWriteInsertERC1155BalanceStatement1(ctx context.Context, arg StateWriteInsertERC1155BalanceStatement1Params) (int64, error)
 	StateWriteInsertERC20Balance(ctx context.Context, arg StateWriteInsertERC20BalanceParams) (int64, error)
 	StateWriteInsertOwnerObservationStatement1(ctx context.Context, arg StateWriteInsertOwnerObservationStatement1Params) (int64, error)
+	StoreAcquireWriter(ctx context.Context, chainID string, owner string, ttlUs int64) (int64, error)
+	StoreArchiveBundle(ctx context.Context, chainID string, blockHash []byte, receipts int64) (int64, error)
+	StoreBackfillAnchor(ctx context.Context, chainID string, token string, writerTerm int64) (int64, error)
+	StoreCancelDetachedBackfill(ctx context.Context, chainID string) error
+	StoreCanonicalAnchor(ctx context.Context, chainID string, height string) (StoreCanonicalAnchorRow, error)
 	StoreCanonicalBlock(ctx context.Context, chainID string, number string) (StoreCanonicalBlockRow, error)
 	StoreCanonicalTip(ctx context.Context, chainID string) (StoreCanonicalTipRow, error)
+	StoreChainWindow(ctx context.Context, chainID string) (StoreChainWindowRow, error)
+	StoreCheckBundle(ctx context.Context, arg StoreCheckBundleParams) (StoreCheckBundleRow, error)
+	StoreClaimBackfill(ctx context.Context, arg StoreClaimBackfillParams) (pgtype.Timestamptz, error)
+	StoreClearDetachedSafe(ctx context.Context, chainID string) error
+	StoreConfigureIndex(ctx context.Context, chainID string, configuredStart string) error
 	StoreConfiguredStart(ctx context.Context, chainID string) (string, error)
 	StoreDeleteCanonicalBlocksBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) (int64, error)
 	StoreDeleteCoreBlockFacts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
 	StoreDeleteDerivedBlockFacts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
+	StoreFenceWriter(ctx context.Context, chainID string, owner string, term int64) (int64, error)
 	StoreFinality(ctx context.Context, chainID string) (StoreFinalityRow, error)
+	StoreFlushDeferred(ctx context.Context) error
 	StoreInsertCanonicalBlocksBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StoreInsertCoreOutboxBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StoreLegacyAppendJournalStatement1(ctx context.Context, arg StoreLegacyAppendJournalStatement1Params) (int64, error)
@@ -867,60 +925,57 @@ type Querier interface {
 	StoreLegacyBundleByHashStatement2(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) ([][]byte, error)
 	StoreLegacyCheckCheckpointTxStatement1(ctx context.Context, chainID pgtype.Numeric, stage string) (StoreLegacyCheckCheckpointTxStatement1Row, error)
 	StoreLegacyCheckpointStatement1(ctx context.Context, chainID pgtype.Numeric, stage string) (StoreLegacyCheckpointStatement1Row, error)
-	StoreLegacyClaimBackfillRangeStatement1(ctx context.Context, chainID pgtype.Numeric, expiresAt pgtype.Timestamptz) error
-	StoreLegacyClaimBackfillRangeStatement2(ctx context.Context, arg StoreLegacyClaimBackfillRangeStatement2Params) (bool, error)
-	StoreLegacyClaimBackfillRangeStatement3(ctx context.Context, arg StoreLegacyClaimBackfillRangeStatement3Params) error
-	StoreLegacyCompleteBackfillRangeStatement1(ctx context.Context, arg StoreLegacyCompleteBackfillRangeStatement1Params) (pgtype.Timestamptz, error)
-	StoreLegacyCompleteBackfillRangeStatement2(ctx context.Context, arg StoreLegacyCompleteBackfillRangeStatement2Params) error
-	StoreLegacyConfigureIndexStatement1(ctx context.Context, chainID pgtype.Numeric, configuredStart pgtype.Numeric) error
-	StoreLegacyConfigureIndexStatement2(ctx context.Context, chainID pgtype.Numeric, stage string) error
 	StoreLegacyDeleteBundleFactsTxStatement1(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) error
 	StoreLegacyEnsureChainStatement1(ctx context.Context, chainID pgtype.Numeric) error
 	StoreLegacyInsertReorgEventStatement1(ctx context.Context, arg StoreLegacyInsertReorgEventStatement1Params) error
 	StoreLegacyInsertRuntimeEventTxStatement1(ctx context.Context, chainID pgtype.Numeric, eventType string, payload []byte) error
-	StoreLegacyInsertSparseReorgEventsTxStatement1(ctx context.Context, arg StoreLegacyInsertSparseReorgEventsTxStatement1Params) error
 	StoreLegacyJournalsByBlockStatement1(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) ([]StoreLegacyJournalsByBlockStatement1Row, error)
 	StoreLegacyLockChainStatement1(ctx context.Context, chainID *string) error
-	StoreLegacyQueryCanonicalReferencesTxStatement1(ctx context.Context, arg StoreLegacyQueryCanonicalReferencesTxStatement1Params) ([]StoreLegacyQueryCanonicalReferencesTxStatement1Row, error)
-	StoreLegacyQueryCoverageRangesTxStatement1(ctx context.Context, arg StoreLegacyQueryCoverageRangesTxStatement1Params) ([]StoreLegacyQueryCoverageRangesTxStatement1Row, error)
 	StoreLegacyReadSchemaStatusStatement1(ctx context.Context) (bool, error)
 	StoreLegacyReadSchemaStatusStatement2(ctx context.Context) ([]StoreLegacyReadSchemaStatusStatement2Row, error)
-	StoreLegacyReleaseBackfillRangeStatement1(ctx context.Context, arg StoreLegacyReleaseBackfillRangeStatement1Params) (int64, error)
-	StoreLegacyRenewBackfillRangeStatement1(ctx context.Context, arg StoreLegacyRenewBackfillRangeStatement1Params) (pgtype.Timestamptz, error)
-	StoreLegacyReplaceCoverageRangesTxStatement1(ctx context.Context, chainID pgtype.Numeric) error
-	StoreLegacyReplaceCoverageRangesTxStatement2(ctx context.Context, chainID pgtype.Numeric, rangeStart pgtype.Numeric, rangeEnd pgtype.Numeric) error
-	StoreLegacyReplaceHighestCanonicalSegmentStatement1(ctx context.Context, chainID pgtype.Numeric, minNumber pgtype.Numeric) (int64, error)
 	StoreLegacyUpdateFinalityStatement1(ctx context.Context, arg StoreLegacyUpdateFinalityStatement1Params) error
 	StoreLegacyUpsertCheckpointTxStatement1(ctx context.Context, arg StoreLegacyUpsertCheckpointTxStatement1Params) error
 	StoreLegacyValidateRefreshParentTxStatement1(ctx context.Context, chainID pgtype.Numeric, maxNumber pgtype.Numeric) (bool, error)
+	StoreLoadPreparedRange(ctx context.Context, arg StoreLoadPreparedRangeParams) ([]StoreLoadPreparedRangeRow, error)
+	StoreLockBackfillOwner(ctx context.Context, arg StoreLockBackfillOwnerParams) (pgtype.UUID, error)
 	StoreLockCanonicalBlock(ctx context.Context, chainID string, number string) (StoreLockCanonicalBlockRow, error)
 	StoreLockCanonicalSegment(ctx context.Context, chainID string, fromNumber string, toNumber string) ([]StoreLockCanonicalSegmentRow, error)
 	StoreLockCanonicalTip(ctx context.Context, chainID string) (StoreLockCanonicalTipRow, error)
 	StoreLockConfiguredStart(ctx context.Context, chainID string) (string, error)
 	StoreLockFinality(ctx context.Context, chainID string) (StoreLockFinalityRow, error)
+	StoreNewView(ctx context.Context, chainID string) (StoreNewViewRow, error)
 	StorePutBlocksBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StorePutLogsBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StorePutReceiptsBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StorePutTransactionInclusionsBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StorePutTransactionsBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StorePutWithdrawalsBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
+	StoreRecordBundleConflict(ctx context.Context, arg StoreRecordBundleConflictParams) error
+	StoreRecordChange(ctx context.Context, arg StoreRecordChangeParams) (int64, error)
+	StoreReleaseBackfill(ctx context.Context, arg StoreReleaseBackfillParams) (int64, error)
+	StoreReleaseWriter(ctx context.Context, chainID string, owner string, term int64) (int64, error)
+	StoreRenewBackfill(ctx context.Context, arg StoreRenewBackfillParams) (pgtype.Timestamptz, error)
+	StoreRenewWriter(ctx context.Context, arg StoreRenewWriterParams) (int64, error)
+	StoreReserveBundles(ctx context.Context, chainID string, ruleVersion int32, bundles []byte) ([][]byte, error)
+	StoreSealPreparedRange(ctx context.Context, arg StoreSealPreparedRangeParams) (StoreSealPreparedRangeRow, error)
 	StoreSetBlockJournalsCanonicalBatch(ctx context.Context, canonical bool, chainID pgtype.Numeric, blockHashes []byte) error
-	StoreSetDerivedCanonicalBatch(ctx context.Context, canonical bool, chainID pgtype.Numeric, blockHashes []byte) error
+	StoreSetChainWindow(ctx context.Context, chainID string, firstHeight string, lastHeight string) error
+	StoreValidRevisions(ctx context.Context, chainID string, ruleVersion int32, revisions []int64) (int64, error)
+	StoreWriterCurrent(ctx context.Context, chainID string, owner string, term int64) (int64, error)
 	SummarizeBillingAccounts(ctx context.Context, chainID pgtype.Numeric) (SummarizeBillingAccountsRow, error)
 	SummarizeBillingPayments(ctx context.Context, arg SummarizeBillingPaymentsParams) ([]SummarizeBillingPaymentsRow, error)
 	TestDeadlockSessions(ctx context.Context) ([]TestDeadlockSessionsRow, error)
 	TestDeadlockSnapshot(ctx context.Context) (TestDeadlockSnapshotRow, error)
 	TouchActiveUserSession(ctx context.Context, observedAt pgtype.Timestamptz, iD pgtype.UUID, touchBefore pgtype.Timestamptz) error
+	TryCatalogMaintenanceLock(ctx context.Context, chainID string) (bool, error)
 	TryRuntimeSessionLock(ctx context.Context, lockName string) (bool, error)
-	TrySearchCatalogMaintenanceLock(ctx context.Context, chainID string) (bool, error)
 	UpdateAdminUser(ctx context.Context, arg UpdateAdminUserParams) (User, error)
 	UpsertOperatorLabel(ctx context.Context, arg UpsertOperatorLabelParams) (UpsertOperatorLabelRow, error)
 	ValidateAddressWithdrawalCursor(ctx context.Context, arg ValidateAddressWithdrawalCursorParams) (*bool, error)
 	ValidateBlockCursor(ctx context.Context, arg ValidateBlockCursorParams) (*bool, error)
-	ValidateBlockTransactionCursor(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, hash []byte) (bool, error)
 	ValidateENSEffectiveSnapshotVersion(ctx context.Context, targetChainID pgtype.Numeric, policyDigest []byte, version int64) (bool, error)
 	ValidateProxyAPISnapshot(ctx context.Context, arg ValidateProxyAPISnapshotParams) (bool, error)
-	ValidateSearchCursor(ctx context.Context, arg ValidateSearchCursorParams) (*bool, error)
+	VerifiedProxyImplementation(ctx context.Context, chainID pgtype.Numeric, proxyAddress []byte, proxyCodeHash []byte) ([]byte, error)
 	VerifiedSelectorWritePersistStatement1(ctx context.Context, arg VerifiedSelectorWritePersistStatement1Params) (int64, error)
 	VerifiedSelectorWritePersistStatement2(ctx context.Context, arg VerifiedSelectorWritePersistStatement2Params) error
 	VerifyCleanupInputs(ctx context.Context) (int64, error)
@@ -957,9 +1012,13 @@ type Querier interface {
 	VerifyLegacyVerificationProxyReplayTarget(ctx context.Context, arg VerifyLegacyVerificationProxyReplayTargetParams) error
 	VerifyLockBudget(ctx context.Context) error
 	VerifyLockClaimGate(ctx context.Context) error
+	VerifyLockCreation(ctx context.Context, arg VerifyLockCreationParams) (string, error)
+	VerifyLockCreationTrace(ctx context.Context, arg VerifyLockCreationTraceParams) (int64, error)
 	VerifyLockPublication(ctx context.Context, chainID string, address []byte) error
+	VerifyProxySubmissionTarget(ctx context.Context, chainID pgtype.Numeric, proxyAddress []byte) (VerifyProxySubmissionTargetRow, error)
 	VerifyPublicationBlockIdentity(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (string, error)
-	VerifyResolveTarget(ctx context.Context, address []byte, chainID pgtype.Numeric, contractAddressHex string) (VerifyResolveTargetRow, error)
+	VerifyResolveTarget(ctx context.Context, arg VerifyResolveTargetParams) (VerifyResolveTargetRow, error)
+	VerifyTargetPosition(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (VerifyTargetPositionRow, error)
 	VerifyV2ClaimRunnable(ctx context.Context, arg VerifyV2ClaimRunnableParams) (VerifyV2ClaimRunnableRow, error)
 	VerifyV2FindActiveJobByDigest(ctx context.Context, requestDigest []byte) (VerifyV2FindActiveJobByDigestRow, error)
 	VerifyV2GetJob(ctx context.Context, jobID pgtype.UUID) (VerifyV2GetJobRow, error)
@@ -970,6 +1029,7 @@ type Querier interface {
 	VerifyVyperPersistRuntime(ctx context.Context, arg VerifyVyperPersistRuntimeParams) error
 	VerifyVyperPublicVersions(ctx context.Context, artifactUrls []string) ([]VerifyVyperPublicVersionsRow, error)
 	VerifyVyperRuntime(ctx context.Context, generationID int64, version string) (VerifyVyperRuntimeRow, error)
+	WatchActivate(ctx context.Context, chainID pgtype.Numeric) error
 	WatchCount(ctx context.Context, userID pgtype.UUID) (int64, error)
 	WatchCreate(ctx context.Context, arg WatchCreateParams) (AddressWatch, error)
 	WatchDelete(ctx context.Context, iD pgtype.UUID, userID pgtype.UUID) (int64, error)

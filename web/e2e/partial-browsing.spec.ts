@@ -73,3 +73,42 @@ test("transaction token events show a single local status until coverage is comp
   await page.reload();
   await expect(panel).toHaveText("This transaction has no published token transfers.");
 });
+
+test("Core pages distinguish a connected suffix from a complete history", async ({ page }) => {
+  let complete = false;
+  await page.route(
+    "**/api/v1/{blocks,transactions,addresses/*/transactions,addresses/*/withdrawals}?*",
+    async (route) => {
+      const response = await route.fetch();
+      const envelope = await response.json();
+      const blocks = new URL(route.request().url()).pathname === "/api/v1/blocks";
+      if (!blocks) envelope.data = [];
+      envelope.meta.browsing = {
+        state: complete ? "complete" : "partial",
+        from_block: complete ? "0" : "547",
+        to_block: "548",
+        revision: "1",
+        snapshot: { chain_id: "1", block_number: "548", block_hash: `0x${"ab".repeat(32)}` },
+      };
+      await route.fulfill({ response, json: envelope });
+    },
+  );
+
+  await page.goto("/blocks");
+  await expect(page.getByText("Partial results", { exact: true })).toBeVisible();
+  const partial = page.getByText("No matches in the available data.");
+  for (const path of [
+    "/transactions",
+    `/address/${address}?tab=transactions`,
+    `/address/${address}?tab=withdrawals`,
+  ]) {
+    await page.goto(path);
+    await expect(partial).toBeVisible();
+  }
+  const absent = page.getByText("No withdrawals for this address.");
+  await expect(absent).toHaveCount(0);
+  complete = true;
+  await page.reload();
+  await expect(absent).toBeVisible();
+  await expect(partial).toHaveCount(0);
+});

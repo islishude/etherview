@@ -10,7 +10,7 @@ const (
 	CodeSyncCycleFailed     = "sync_cycle_failed"
 )
 
-// IsSafetyHaltCode identifies errors that fence readiness for the reporter lease.
+// IsSafetyHaltCode identifies errors that fence readiness for the active chain writer term.
 func IsSafetyHaltCode(code string) bool {
 	switch code {
 	case CodeFinalizedReorg, CodeReorgTooDeep, CodeNoCommonAncestor, CodeSourceInconsistent:

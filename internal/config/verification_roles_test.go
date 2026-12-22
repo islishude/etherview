@@ -24,7 +24,7 @@ func TestVerificationCredentialRoleScope(t *testing.T) {
 				}
 				return "", false
 			}, func(string) ([]byte, error) { reads++; return nil, errors.New("unavailable secret") }, []string{role})
-			owner := role == "api" || role == "verification"
+			owner := role == "api"
 			if owner && (err == nil || reads != 1) {
 				t.Fatalf("owner did not load credential: reads=%d err=%v", reads, err)
 			}

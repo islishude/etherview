@@ -41,7 +41,7 @@ func TestValidateRejectsCredentialedOriginsAndCrossOriginPaths(t *testing.T) {
 		{name: "absolute path", mutate: func(cfg *Config) { cfg.Paths = []string{"https://other.test/path"} }},
 		{name: "fragment", mutate: func(cfg *Config) { cfg.Paths = []string{"/api/v1/home#secret"} }},
 		{name: "API key query", mutate: func(cfg *Config) {
-			cfg.Paths = []string{"/v2/api?module=account&%61piKey=top-secret"}
+			cfg.Paths = []string{"/v2/api?module=contract&%61piKey=top-secret"}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

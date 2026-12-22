@@ -30,7 +30,8 @@ WITH candidates AS (
    AND payment.authorization_id IS NOT NULL
    AND (payment.reconciliation_expires_at IS NULL OR payment.reconciliation_expires_at<=now())
    AND (payment.failure_code IS NOT NULL OR payment.settling_at<=now()-interval '2 minutes')
- ORDER BY payment.updated_at,payment.id LIMIT 32 FOR UPDATE SKIP LOCKED
+ -- Rotate unresolved results behind untouched work, even across networks.
+ ORDER BY COALESCE(payment.reconciliation_expires_at,payment.updated_at),payment.id LIMIT 32 FOR UPDATE SKIP LOCKED
 )
 UPDATE billing_payments AS payment
 SET reconciliation_owner=sqlc.arg(owner)::uuid,reconciliation_expires_at=now()+interval '2 minutes'
@@ -39,7 +40,7 @@ FROM candidates WHERE payment.id=candidates.id RETURNING payment.*;
 -- name: ClaimBillingTopupResult :one
 UPDATE billing_payments AS payment
 SET reconciliation_owner=sqlc.arg(owner)::uuid,reconciliation_expires_at=now()+interval '2 minutes'
-WHERE payment.id=sqlc.arg(payment_id)::uuid AND payment.state='settling'
+WHERE payment.id=sqlc.arg(payment_id)::uuid AND payment.state='settling' AND payment.chain_id=sqlc.arg(chain_id)::numeric
   AND COALESCE(payment.verification_owner,payment.reservation_owner)=sqlc.arg(attempt_owner)::uuid
   AND (payment.reconciliation_expires_at IS NULL OR payment.reconciliation_expires_at<=now())
 RETURNING payment.*;
@@ -167,3 +168,10 @@ WITH candidate AS (
     FROM intent_update
 )
 SELECT id FROM intent_update;
+
+-- A lost commit response can be resolved only for the original attempt.
+-- name: CreditedBillingTopupResult :one
+SELECT p.* FROM billing_payments p
+WHERE p.chain_id=sqlc.arg(chain_id)::numeric AND p.id=sqlc.arg(payment_id)::uuid
+  AND p.purpose='account_topup' AND p.state='settled' AND p.settlement_evidence IS NOT NULL
+  AND COALESCE(p.verification_owner,p.reservation_owner)=sqlc.arg(attempt_owner)::uuid;

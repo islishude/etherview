@@ -39,11 +39,13 @@ func TestAddressOriginRequiresCompleteCanonicalHistory(t *testing.T) {
 		{To: &funded, Value: big.NewInt(0)},
 		{To: &funded, Failed: true, Value: big.NewInt(2)},
 		{To: &funded, Value: big.NewInt(3)},
+		{To: &factory},
 	} {
 		options := integrationBundleOptions{Number: uint64(index), ParentHash: parent,
 			Coinbase: miner, Transactions: []integrationTransactionOptions{tx}}
 		if index == 1 {
-			options.Withdrawals = []*types.Withdrawal{{Index: 7, Validator: 1, Address: withdrawal, Amount: 1}}
+			options.Withdrawals = []*types.Withdrawal{{Index: 7, Validator: 1, Address: withdrawal, Amount: 1},
+				{Index: 8, Validator: 2, Address: funded, Amount: 1}}
 		}
 		block, err := newIntegrationBundle(options)
 		if err != nil {
@@ -55,7 +57,7 @@ func TestAddressOriginRequiresCompleteCanonicalHistory(t *testing.T) {
 	if _, err := repository.CommitCanonicalSegment(ctx, "1", blocks); err != nil {
 		t.Fatal(err)
 	}
-	tip := blocks[3].Block
+	tip := blocks[4].Block
 	if _, err := reader.AddressOrigin(ctx, funded.Hex(), gen.AddressSummaryTypeEoa, tip.NumberU64(), blocks[1].Block.Hash()); !errors.Is(err, publicquery.ErrNotReady) {
 		t.Fatalf("mismatched reference error = %v", err)
 	}
@@ -70,22 +72,37 @@ func TestAddressOriginRequiresCompleteCanonicalHistory(t *testing.T) {
 	if got := lookup(funded, gen.AddressSummaryTypeEoa); got.State != gen.AddressOriginStateUnavailable {
 		t.Fatalf("origin without trace coverage = %+v", got)
 	}
-	for _, block := range blocks {
+	for _, block := range blocks[:4] {
 		markTraceStageComplete(t, ctx, db, block)
 	}
+	// A known earlier candidate still needs Trace coverage through the
+	// account observation, including the unrelated last block.
+	if got := lookup(funded, gen.AddressSummaryTypeEoa); got.State != gen.AddressOriginStateUnavailable {
+		t.Fatalf("funding jumped over late Trace: %+v", got)
+	}
+	markTraceStageComplete(t, ctx, db, blocks[4])
+	nested := testAddress(16)
 	first := blocks[0].Block
 	execFixture(t, ctx, db, `
 		INSERT INTO normalized_traces (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
 			trace_path, parent_path, depth, call_type, from_address, to_address,
-			created_address, value, gas, gas_used, input, output, reverted, canonical
+			created_address, value, gas, gas_used, input, output, reverted
 		) VALUES
-			(1,0,$1,$2,0,'0','',1,'CALL',$3,$4,NULL,0,5000,1000,'','',FALSE,TRUE),
-			(1,0,$1,$2,0,'1','',1,'CALL',$3,$4,NULL,1,5000,1000,'','',TRUE,TRUE),
-			(1,0,$1,$2,0,'2','',1,'CREATE2',$3,NULL,$5,0,50000,21000,'','',FALSE,TRUE)`,
-		first.Hash().Bytes(), first.Transactions()[0].Hash().Bytes(), factory.Bytes(), funded.Bytes(), contract.Bytes())
+			(1,0,$1,$2,0,'0','',1,'CALL',$3,$4,NULL,0,5000,1000,'','',FALSE),
+			(1,0,$1,$2,0,'1','',1,'CALL',$3,$4,NULL,1,5000,1000,'','',TRUE),
+			(1,0,$1,$2,0,'3','',1,'CALL',$4,$4,NULL,5,5000,1000,'','',FALSE),
+            (1,0,$1,$2,0,'4','',1,'DELEGATECALL',$3,$4,NULL,5,5000,1000,'','',FALSE),
+            (1,0,$1,$2,0,'10','',1,'CALL',$4,$6,NULL,5,5000,1000,'','',FALSE),
+            (1,0,$1,$2,0,'5','',1,'CALL',$3,$6,NULL,5,5000,1000,'','',FALSE),
+            (1,0,$1,$2,0,'2','',1,'CREATE2',$3,NULL,$5,0,50000,21000,'','',FALSE)`,
+		first.Hash().Bytes(), first.Transactions()[0].Hash().Bytes(), factory.Bytes(), funded.Bytes(), contract.Bytes(), nested.Bytes())
+	if got := lookup(nested, gen.AddressSummaryTypeEoa); got.SourceAddress == nil || *got.SourceAddress != factory.Hex() {
+		t.Fatalf("numeric call order = %+v", got)
+	}
 
-	sender, err := types.Sender(types.LatestSignerForChainID(big.NewInt(1)), tip.Transactions()[0])
+	funding := blocks[3].Block
+	sender, err := types.Sender(types.LatestSignerForChainID(big.NewInt(1)), funding.Transactions()[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +110,7 @@ func TestAddressOriginRequiresCompleteCanonicalHistory(t *testing.T) {
 		got := lookup(funded, kind)
 		if got.State != gen.AddressOriginStateFound || got.Kind != gen.Funding ||
 			got.SourceAddress == nil || *got.SourceAddress != sender.Hex() ||
-			got.TransactionHash == nil || *got.TransactionHash != tip.Transactions()[0].Hash().Hex() {
+			got.TransactionHash == nil || *got.TransactionHash != funding.Transactions()[0].Hash().Hex() {
 			t.Fatalf("first successful funding for %s = %+v", kind, got)
 		}
 	}

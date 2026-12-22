@@ -98,7 +98,6 @@ CREATE TABLE beacon_implementation_observations (
     implementation_code_hash bytea CONSTRAINT beacon_implementation_observa_implementation_code_hash_not_null NOT NULL,
     stage_version integer DEFAULT 2 NOT NULL,
     confidence text NOT NULL,
-    canonical boolean NOT NULL,
     details jsonb DEFAULT '{}'::jsonb NOT NULL,
     observed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT beacon_implementation_observatio_implementation_code_hash_check CHECK ((octet_length(implementation_code_hash) = 32)),
@@ -144,7 +143,6 @@ CREATE TABLE diamond_cut_events (
     init_calldata bytea NOT NULL,
     cuts jsonb NOT NULL,
     stage_version integer DEFAULT 2 NOT NULL,
-    canonical boolean NOT NULL,
     CONSTRAINT diamond_cut_events_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT diamond_cut_events_cuts_check CHECK ((jsonb_typeof(cuts) = 'array'::text)),
     CONSTRAINT diamond_cut_events_diamond_address_check CHECK ((octet_length(diamond_address) = 20)),
@@ -175,7 +173,6 @@ CREATE TABLE diamond_loupe_snapshots (
     truncated boolean DEFAULT false NOT NULL,
     truncation_reason text,
     warnings jsonb DEFAULT '[]'::jsonb NOT NULL,
-    canonical boolean NOT NULL,
     durable_job_id bigint,
     job_generation bigint,
     observed_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
@@ -252,7 +249,6 @@ CREATE TABLE proxy_observations (
     beacon_address bytea,
     implementation_code_hash bytea,
     confidence text NOT NULL,
-    canonical boolean NOT NULL,
     details jsonb DEFAULT '{}'::jsonb NOT NULL,
     stage_version integer DEFAULT 2 NOT NULL,
     proxy_pattern text DEFAULT 'unknown'::text NOT NULL,
@@ -293,7 +289,6 @@ CREATE TABLE proxy_detection_evidence (
     candidate_kind text NOT NULL,
     detection_state text NOT NULL,
     reason text NOT NULL,
-    canonical boolean NOT NULL,
     durable_job_id bigint,
     job_generation bigint,
     details jsonb DEFAULT '{}'::jsonb NOT NULL,
@@ -324,7 +319,6 @@ CREATE TABLE proxy_initialization_events (
     contract_address bytea NOT NULL,
     version numeric(20,0) NOT NULL,
     stage_version integer DEFAULT 2 NOT NULL,
-    canonical boolean NOT NULL,
     CONSTRAINT proxy_initialization_events_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT proxy_initialization_events_contract_address_check CHECK ((octet_length(contract_address) = 20)),
     CONSTRAINT proxy_initialization_events_log_index_check CHECK ((log_index >= 0)),
@@ -365,7 +359,6 @@ CREATE TABLE proxy_upgrade_events (
     event_kind text NOT NULL,
     target_address bytea NOT NULL,
     stage_version integer DEFAULT 2 NOT NULL,
-    canonical boolean NOT NULL,
     CONSTRAINT proxy_upgrade_events_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT proxy_upgrade_events_emitter_address_check CHECK ((octet_length(emitter_address) = 20)),
     CONSTRAINT proxy_upgrade_events_event_kind_check CHECK ((event_kind = ANY (ARRAY['implementation'::text, 'beacon'::text]))),
@@ -393,29 +386,29 @@ ALTER SEQUENCE proxy_observation_generations_id_seq OWNED BY proxy_observation_g
 
 -- Indexes
 
-CREATE INDEX beacon_implementation_history_idx ON beacon_implementation_observations USING btree (chain_id, beacon_address, block_number DESC, block_hash DESC) WHERE canonical;
+CREATE INDEX beacon_implementation_history_idx ON beacon_implementation_observations USING btree (chain_id, beacon_address, block_number DESC, block_hash DESC);
 
-CREATE INDEX diamond_cut_events_history_idx ON diamond_cut_events USING btree (chain_id, diamond_address, block_number, transaction_index, log_index) WHERE (canonical AND (stage_version = 2));
+CREATE INDEX diamond_cut_events_history_idx ON diamond_cut_events USING btree (chain_id, diamond_address, block_number, transaction_index, log_index) WHERE stage_version = 2;
 
 CREATE INDEX diamond_loupe_selectors_facet_idx ON diamond_loupe_selectors USING btree (snapshot_id, facet_address, selector);
 
-CREATE INDEX diamond_loupe_snapshots_current_idx ON diamond_loupe_snapshots USING btree (chain_id, diamond_address, block_number DESC, id DESC) WHERE (canonical AND (stage_version = 2));
+CREATE INDEX diamond_loupe_snapshots_current_idx ON diamond_loupe_snapshots USING btree (chain_id, diamond_address, block_number DESC, id DESC) WHERE stage_version = 2;
 
 CREATE INDEX diamond_selector_changes_selector_idx ON diamond_selector_changes USING btree (chain_id, selector, block_hash, log_index);
 
-CREATE INDEX proxy_detection_evidence_current_idx ON proxy_detection_evidence USING btree (chain_id, address, block_number DESC, block_hash DESC) WHERE (canonical AND (stage_version = 2));
+CREATE INDEX proxy_detection_evidence_current_idx ON proxy_detection_evidence USING btree (chain_id, address, block_number DESC, block_hash DESC) WHERE stage_version = 2;
 
-CREATE INDEX proxy_detection_evidence_negative_shadow_idx ON proxy_detection_evidence USING btree (chain_id, address, candidate_kind, code_hash, block_number DESC, block_hash DESC) WHERE (canonical AND (stage_version = 2));
+CREATE INDEX proxy_detection_evidence_negative_shadow_idx ON proxy_detection_evidence USING btree (chain_id, address, candidate_kind, code_hash, block_number DESC, block_hash DESC) WHERE stage_version = 2;
 
-CREATE INDEX proxy_history_idx ON proxy_observations USING btree (chain_id, proxy_address, block_number DESC) WHERE canonical;
+CREATE INDEX proxy_history_idx ON proxy_observations USING btree (chain_id, proxy_address, block_number DESC);
 
-CREATE INDEX proxy_initialization_events_contract_idx ON proxy_initialization_events USING btree (chain_id, contract_address, block_number DESC, log_index DESC) WHERE (canonical AND (stage_version = 2));
+CREATE INDEX proxy_initialization_events_contract_idx ON proxy_initialization_events USING btree (chain_id, contract_address, block_number DESC, log_index DESC) WHERE stage_version = 2;
 
-CREATE INDEX proxy_observations_v2_beacon_idx ON proxy_observations USING btree (chain_id, beacon_address, block_number DESC, block_hash DESC) WHERE (canonical AND (stage_version = 2) AND (beacon_address IS NOT NULL));
+CREATE INDEX proxy_observations_v2_beacon_idx ON proxy_observations USING btree (chain_id, beacon_address, block_number DESC, block_hash DESC) WHERE ((stage_version = 2) AND (beacon_address IS NOT NULL));
 
-CREATE INDEX proxy_observations_v2_history_idx ON proxy_observations USING btree (chain_id, proxy_address, block_number DESC, block_hash DESC) WHERE (canonical AND (stage_version = 2));
+CREATE INDEX proxy_observations_v2_history_idx ON proxy_observations USING btree (chain_id, proxy_address, block_number DESC, block_hash DESC) WHERE stage_version = 2;
 
-CREATE INDEX proxy_upgrade_events_emitter_idx ON proxy_upgrade_events USING btree (chain_id, emitter_address, block_number DESC, log_index DESC) WHERE (canonical AND (stage_version = 2));
+CREATE INDEX proxy_upgrade_events_emitter_idx ON proxy_upgrade_events USING btree (chain_id, emitter_address, block_number DESC, log_index DESC) WHERE stage_version = 2;
 
 
 -- Triggers

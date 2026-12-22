@@ -116,6 +116,8 @@ type scanLease struct {
 type traceCandidate struct {
 	BlockNumber     uint64
 	BlockHash       []byte
+	TraceJob        int64
+	TraceGeneration int64
 	TransactionHash []byte
 	TracePath       string
 	CallType        string
@@ -165,7 +167,7 @@ func (worker *Worker) processLease(
 					verify.DerivedTraceIdentity{
 						CompilationID: lease.CompilationID, BlockNumber: trace.BlockNumber,
 						BlockHash: trace.BlockHash, Transaction: trace.TransactionHash,
-						TracePath: trace.TracePath,
+						TracePath: trace.TracePath, TraceJob: trace.TraceJob, TraceGeneration: trace.TraceGeneration,
 					},
 					prepared,
 				)
@@ -403,6 +405,8 @@ func (worker *Worker) listTraces(ctx context.Context, lease scanLease) ([]traceC
 			trace.BlockHash = storedRow.BlockHash
 			trace.TransactionHash = storedRow.TransactionHash
 			trace.TracePath = storedRow.TracePath
+			trace.TraceJob = storedRow.TraceJob
+			trace.TraceGeneration = storedRow.TraceGeneration
 			trace.CallType = storedRow.CallType
 			trace.CreatorAddress = storedRow.FromAddress
 			trace.CreatedAddress = storedRow.CreatedAddress
@@ -443,7 +447,13 @@ func (worker *Worker) recordAttempt(
 		if err := queryValue3.Scan(lease.CompilationID); err != nil {
 			return err
 		}
-		queryRow, err := dbgen.New(worker.db).DerivedVerifyRecordAttempt(ctx, dbgen.DerivedVerifyRecordAttemptParams{ID: queryValue0, ChainID: queryValue1, BlockNumber: queryValue2, BlockHash: trace.BlockHash, TransactionHash: trace.TransactionHash, TracePath: trace.TracePath, CreatorAddress: trace.CreatorAddress, CreatedAddress: trace.CreatedAddress, CallType: trace.CallType, CompilationID: queryValue3, OutcomeStatus: status})
+		queryRow, err := dbgen.New(worker.db).DerivedVerifyRecordAttempt(ctx, dbgen.DerivedVerifyRecordAttemptParams{
+			ID: queryValue0, ChainID: queryValue1, BlockNumber: queryValue2, BlockHash: trace.BlockHash,
+			TransactionHash: trace.TransactionHash, TracePath: trace.TracePath,
+			TraceJob: trace.TraceJob, TraceGeneration: trace.TraceGeneration,
+			CreatorAddress: trace.CreatorAddress, CreatedAddress: trace.CreatedAddress,
+			CallType: trace.CallType, CompilationID: queryValue3, OutcomeStatus: status,
+		})
 		if err != nil {
 			return err
 		}

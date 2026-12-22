@@ -3,7 +3,9 @@
 package billing
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"sync"
@@ -17,6 +19,8 @@ import (
 	apiauth "github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/billing/paymentoption"
 	"github.com/islishude/etherview/internal/billing/x402wire"
+	"github.com/islishude/etherview/internal/x402settlement"
+	x402 "github.com/x402-foundation/x402/go/v2"
 )
 
 func TestPrepaidTopupCreditsOnceAndPendingReusesKnownHash(t *testing.T) {
@@ -56,9 +60,8 @@ func TestPrepaidTopupCreditsOnceAndPendingReusesKnownHash(t *testing.T) {
 	for range 2 {
 		attempts.Go(func() {
 			<-start
-			_, creditErr := prepaid.CreditTopup(
-				context.Background(), firstReservation.Payment.ID,
-				firstReservation.Owner, firstHash, verifiedAt.Add(2*time.Second),
+			_, creditErr := creditTestResult(
+				context.Background(), prepaid, firstReservation, firstIntent, firstHash, verifiedAt.Add(2*time.Second),
 			)
 			results <- creditErr
 		})
@@ -66,19 +69,10 @@ func TestPrepaidTopupCreditsOnceAndPendingReusesKnownHash(t *testing.T) {
 	close(start)
 	attempts.Wait()
 	close(results)
-	successes, conflicts := 0, 0
 	for creditErr := range results {
-		switch {
-		case creditErr == nil:
-			successes++
-		case errors.Is(creditErr, ErrStateConflict):
-			conflicts++
-		default:
-			t.Fatalf("concurrent top-up credit: %v", creditErr)
+		if creditErr != nil {
+			t.Fatalf("concurrent replay: %v", creditErr)
 		}
-	}
-	if successes != 1 || conflicts != 1 {
-		t.Fatalf("top-up credit successes=%d conflicts=%d", successes, conflicts)
 	}
 	assertBillingAccountAmounts(t, prepaid, userID, "50", "0", "50")
 	assertBillingEntryCount(t, db, "topup", firstReservation.Payment.ID, 1)
@@ -178,13 +172,14 @@ func TestPrepaidUsageSharesBalanceAndExpiresReservations(t *testing.T) {
 	userID := uuid.NewString()
 	var payer common.Address
 	payer[19] = 0xa2
+	admin := billingAdmin(t, db)
 	insertBillingUser(t, db, userID, payer)
 	prepaid := newTestPrepaidLedger(t, db)
 	base := testReserveInput().ObservedAt
 	if _, err := prepaid.EnsureAccount(t.Context(), userID, base); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepaid.Adjust(t.Context(), AdjustmentInput{
+	if _, err := prepaid.Adjust(t.Context(), AdjustmentInput{ActorID: admin, RequestID: uuid.NewString(),
 		UserID: userID, Direction: "credit", AmountAtomic: "100",
 		Reason: "integration fixture", ObservedAt: base.Add(time.Second),
 	}); err != nil {
@@ -196,7 +191,7 @@ func TestPrepaidUsageSharesBalanceAndExpiresReservations(t *testing.T) {
 	reserve := func(prefix, amount string, identity byte, observedAt time.Time) (UsageReservation, error) {
 		var resource Digest
 		resource[31] = identity
-		return prepaid.ReserveUsage(context.Background(), ReserveUsageInput{
+		return prepaid.ReserveUsage(context.Background(), ReserveUsageInput{PriceWeight: 2, RequestID: uuid.NewString(),
 			UserID: userID, APIKeyPrefix: prefix, Method: http.MethodGet,
 			Operation: "etherview.account.balance", Resource: resource,
 			AmountAtomic: amount, ObservedAt: observedAt,
@@ -370,11 +365,26 @@ func createReservedTopup(
 	input.Asset = intent.Asset
 	input.AmountAtomic = intent.AmountAtomic
 	input.Recipient = intent.Recipient
+	input.Reference = &x402settlement.Reference{AuthorizationID: intent.ID, RequestDigest: hex.EncodeToString(input.Fingerprint[:])}
 	reservation, err := payments.ReserveTopup(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return intent, reservation
+}
+
+func creditTestResult(ctx context.Context, prepaid *PrepaidLedger, r Reservation, intent TopupIntent, hash common.Hash, at time.Time) (Account, error) {
+	ref := x402settlement.Reference{AuthorizationID: intent.ID, RequestDigest: hex.EncodeToString(r.Payment.fingerprint[:])}
+	result := &x402settlement.Result{
+		Reference: ref,
+		State:     "succeeded", OriginalTransaction: hash.Hex(), TransactionConfirmed: true,
+		Evidence: &x402settlement.Evidence{
+			Source: "original", Transaction: hash.Hex(), BlockHash: common.Hash{0: 1}.Hex(), BlockNumber: "1", LogIndex: "0",
+			Network: intent.Network, Payer: intent.Payer.Hex(), Recipient: intent.Recipient.Hex(), Asset: intent.Asset.Hex(), Amount: intent.AmountAtomic,
+		},
+		Response: &x402.SettleResponse{Success: true, Transaction: hash.Hex(), Payer: intent.Payer.Hex(), Network: x402.Network(intent.Network), Amount: intent.AmountAtomic},
+	}
+	return prepaid.CreditTopupResult(ctx, r.Payment.ID, r.Owner, result, r.Payment.facilitatorDigest, at)
 }
 
 func insertPrepaidAPIKey(
@@ -466,11 +476,16 @@ func TestMultiPaymentCreditsShareAccountAndFreezePolicy(t *testing.T) {
 			if err := prepaid.BeginTopupSettlement(t.Context(), reservation.Payment.ID, reservation.Owner, intent.ID, now.Add(2*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			hash := common.Hash{31: byte(20 + i*2 + j)}
-			if _, err := prepaid.CreditTopup(t.Context(), reservation.Payment.ID, reservation.Owner, hash, now.Add(3*time.Second)); err != nil {
+			if j == 1 {
+				if _, err := creditTestResult(t.Context(), prepaid, reservation, intent, common.Hash{31: 20}, now.Add(3*time.Second)); err == nil {
+					t.Fatal("one network transaction credited two intents")
+				}
+			}
+			hash := common.Hash{31: byte(20 + j)}
+			if _, err := creditTestResult(t.Context(), prepaid, reservation, intent, hash, now.Add(3*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := prepaid.CreditTopup(t.Context(), reservation.Payment.ID, reservation.Owner, hash, now.Add(4*time.Second)); !errors.Is(err, ErrStateConflict) {
+			if _, err := creditTestResult(t.Context(), prepaid, reservation, intent, hash, now.Add(4*time.Second)); err != nil {
 				t.Fatalf("replay: %v", err)
 			}
 			if reservation.Payment.AmountAtomic != amount {
@@ -521,10 +536,10 @@ func TestTopupProgressIsFencedAndDoesNotCredit(t *testing.T) {
 	if err = observe(reservation.Owner, progress, base.Add(time.Second)); !errors.Is(err, ErrStateConflict) {
 		t.Fatalf("old observation: %v", err)
 	}
-	if _, err = prepaid.CreditTopup(t.Context(), reservation.Payment.ID, reservation.Owner, common.HexToHash("0x5678"), base.Add(4*time.Second)); !errors.Is(err, ErrStateConflict) {
+	if _, err = creditTestResult(t.Context(), prepaid, reservation, intent, common.HexToHash("0x5678"), base.Add(4*time.Second)); !errors.Is(err, ErrStateConflict) {
 		t.Fatalf("different hash: %v", err)
 	}
-	account, err := prepaid.CreditTopup(t.Context(), reservation.Payment.ID, reservation.Owner, hash, base.Add(4*time.Second))
+	account, err := creditTestResult(t.Context(), prepaid, reservation, intent, hash, base.Add(4*time.Second))
 	if err != nil || account.AvailableAtomic != "50" {
 		t.Fatalf("credit: %+v %v", account, err)
 	}
@@ -563,4 +578,93 @@ func TestDefinitiveCapacityRefusalReopensTopupIntent(t *testing.T) {
 	if err != nil || payment.State != StateFailed || payment.TransactionHash != nil {
 		t.Fatalf("refusal left payment uncertain: %+v %v", payment, err)
 	}
+}
+
+func billingAdmin(t *testing.T, db *pgxpool.Pool) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := db.Exec(t.Context(), `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at)
+      VALUES($1,11155111,decode(repeat('aa',20),'hex'),'admin','active',now(),now())`, id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestPrepaidRequestRecovery(t *testing.T) {
+	db := newBillingPostgres(t)
+	ctx := t.Context()
+	user := uuid.NewString()
+	insertBillingUser(t, db, user, common.Address{19: 5})
+	ledger := newTestPrepaidLedger(t, db)
+	at := time.Now().UTC()
+	if _, err := ledger.EnsureAccount(ctx, user, at); err != nil {
+		t.Fatal(err)
+	}
+	admin := billingAdmin(t, db)
+	adjustment := AdjustmentInput{ActorID: admin, UserID: user, RequestID: "receipt-1", Direction: "credit", AmountAtomic: "10", Reason: "correction", ObservedAt: at}
+	for range 2 {
+		if a, err := ledger.Adjust(ctx, adjustment); err != nil || a.TotalCreditAtomic != "10" {
+			t.Fatalf("adjustment = %+v %v", a, err)
+		}
+	}
+	adjustment.Reason = "different"
+	if _, err := ledger.Adjust(ctx, adjustment); !errors.Is(err, ErrStateConflict) {
+		t.Fatalf("conflicting adjustment: %v", err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE users SET role='user' WHERE id=$1`, admin); err != nil {
+		t.Fatal(err)
+	}
+	adjustment.RequestID = "receipt-2"
+	if _, err := ledger.Adjust(ctx, adjustment); err == nil {
+		t.Fatal("demoted administrator credited account")
+	}
+	insertPrepaidAPIKey(t, db, "aaaaaaaaaa", user, at)
+	in := ReserveUsageInput{UserID: user, APIKeyPrefix: "aaaaaaaaaa", RequestID: "job-1", PriceWeight: 2, Method: http.MethodGet, Operation: "etherview.account.balance", Resource: Digest{1}, AmountAtomic: "10", ObservedAt: at}
+	var wg sync.WaitGroup
+	results := make(chan UsageReservation, 2)
+	for range 2 {
+		wg.Go(func() {
+			r, e := ledger.ReserveUsage(ctx, in)
+			if e != nil {
+				t.Error(e)
+			}
+			results <- r
+		})
+	}
+	wg.Wait()
+	one, two := <-results, <-results
+	if one.Replayed {
+		one, two = two, one
+	}
+	if one.Owner == "" || !two.Replayed || two.Owner != "" || two.Charge.ID != one.Charge.ID || two.Charge.State != UsageReserved {
+		t.Fatalf("conflicting reservations: %+v %+v", one, two)
+	}
+	if _, err := ledger.CommitUsage(ctx, CommitUsageInput{ChargeID: one.Charge.ID, Owner: one.Owner, Response: Digest{2}, ResponseBytes: 1, ObservedAt: at.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := apiauth.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := apiauth.Manager{Repository: keys, Pepper: bytes.Repeat([]byte{8}, 32)}
+	next, err := manager.RotateForUser(ctx, user, in.APIKeyPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ledger.ReserveUsage(ctx, in); err == nil {
+		t.Fatal("revoked API key recovered a prior receipt")
+	}
+	in.APIKeyPrefix = next.Record.Prefix
+	in.AmountAtomic = "20"
+	in.PriceWeight = 4
+	r, err := ledger.ReserveUsage(ctx, in)
+	if err != nil || !r.Replayed || r.Charge.ID != one.Charge.ID || r.Charge.State != UsageCommitted || r.Charge.AmountAtomic != "10" || r.Charge.PriceWeight != 2 || r.Charge.APIKeyPrefix != "aaaaaaaaaa" {
+		t.Fatalf("lost receipt: %+v %v", r, err)
+	}
+	in.Resource[0]++
+	if _, err = ledger.ReserveUsage(ctx, in); !errors.Is(err, ErrStateConflict) {
+		t.Fatalf("changed resource: %v", err)
+	}
+	assertBillingAccountAmounts(t, ledger, user, "10", "10", "0")
+	assertBillingEntryCount(t, db, "usage", one.Charge.ID, 1)
 }

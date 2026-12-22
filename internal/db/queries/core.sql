@@ -1,5 +1,5 @@
 -- name: GetChainIdentity :one
-SELECT chain_id::text AS chain_id, genesis_hash
+SELECT chain_id::text AS chain_id, genesis_hash, dataset_id::text AS dataset_id
 FROM chains
 WHERE chain_id = sqlc.arg('chain_id')::numeric;
 

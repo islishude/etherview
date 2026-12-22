@@ -44,19 +44,18 @@ func (err ServiceError) Error() string {
 func (err ServiceError) Unwrap() error { return err.cause }
 
 type Service struct {
-	repository          Repository
-	maxInputBytes       int
-	sourcifyCredentials *SourcifyCredentials
+	repository    Repository
+	maxInputBytes int
 }
 
-func NewService(repository Repository, maxInputBytes int, credentials *SourcifyCredentials) (*Service, error) {
+func NewService(repository Repository, maxInputBytes int) (*Service, error) {
 	if repository == nil {
 		return nil, errors.New("verification service requires a repository")
 	}
 	if maxInputBytes <= 0 {
 		maxInputBytes = 5 << 20
 	}
-	return &Service{repository: repository, maxInputBytes: maxInputBytes, sourcifyCredentials: credentials}, nil
+	return &Service{repository: repository, maxInputBytes: maxInputBytes}, nil
 }
 
 func (service *Service) SubmitV2(ctx context.Context, request SubmissionV2) (VerificationJob, bool, error) {
@@ -65,14 +64,6 @@ func (service *Service) SubmitV2(ctx context.Context, request SubmissionV2) (Ver
 	}
 	if err := validateCompilerInputs(request, service.maxInputBytes); err != nil {
 		return VerificationJob{}, false, ServiceError{Code: ServiceInvalidRequest, cause: err}
-	}
-	if request.SourcifyAPIKey != "" {
-		sealed, err := service.sourcifyCredentials.seal(request.SourcifyRequest, request.SourcifyAPIKey)
-		if err != nil {
-			return VerificationJob{}, false, ServiceError{Code: ServiceStorageFailure, cause: errSourcifyCredential}
-		}
-		request.SourcifyRequest = sealed
-		request.SourcifyAPIKey = ""
 	}
 	job, created, err := service.repository.SubmitV2(ctx, request)
 	if err != nil {
@@ -87,15 +78,6 @@ func (service *Service) SubmitV2(ctx context.Context, request SubmissionV2) (Ver
 func prepareV2(request *SubmissionV2, maxInputBytes int) error {
 	if request.BytecodeDB != nil {
 		return errors.New("internal source provenance is not accepted")
-	}
-	if request.SourcifyAPIKey != "" && (request.Kind != JobSourcifyFromEtherscan || ValidateSourcifyAPIKey(string(request.SourcifyAPIKey)) != nil) {
-		return errSourcifyCredential
-	}
-	if request.Kind == JobSourcifyFromEtherscan {
-		decoded, err := decodeSourcifyEtherscanRequest(request.SourcifyRequest)
-		if err != nil || decoded.Credential != nil {
-			return errSourcifyCredential
-		}
 	}
 	switch request.Kind {
 	case JobSourcifyImport:
@@ -235,11 +217,11 @@ func validateProxyVerificationSubmission(request *SubmissionV2) error {
 	if request.Target == nil || request.Target.ChainID == 0 ||
 		request.Target.GenesisPredeploy ||
 		!fixedHex(request.Target.Address, 20) ||
-		!fixedHex(request.Target.CodeHash, 32) ||
-		!fixedHex(request.Target.AtBlockHash, 32) ||
+		!nonZeroFixedHex(request.Target.CodeHash, 32) ||
+		!nonZeroFixedHex(request.Target.AtBlockHash, 32) ||
 		request.ProxyTarget == nil ||
 		!validCanonicalProxyBlockNumber(request.ProxyTarget.SubmissionContextBlockNumber) ||
-		!fixedHex(request.ProxyTarget.SubmissionContextBlockHash, 32) ||
+		!nonZeroFixedHex(request.ProxyTarget.SubmissionContextBlockHash, 32) ||
 		!nonZeroFixedHex(request.ProxyTarget.ImplementationAddress, 20) ||
 		!nonZeroFixedHex(request.ProxyTarget.ImplementationCodeHash, 32) ||
 		!validOptionalProxyIdentity(

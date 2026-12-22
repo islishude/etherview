@@ -76,31 +76,15 @@ WHERE job.id = $4
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = job.chain_id
-                AND dependency.block_hash = decode(substr(job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = job.chain_id
-                AND dependency.block_hash = decode(substr(job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = $11::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (job.status = 'queued' AND job.available_at <= clock_timestamp())
       OR (job.status = 'leased' AND job.lease_expires_at <= clock_timestamp())
   )
 RETURNING job.id, job.chain_id::text AS chain_id, job.stage, job.stage_version,
-          job.attempts, job.max_attempts, job.payload, job.leased_generation::bigint AS requested_generation
+          job.attempts, job.max_attempts, job.payload, job.leased_generation::bigint AS requested_generation,
+          COALESCE(job.block_attachment,0)::bigint AS claimed_attachment,
+          COALESCE(job.bundle_revision,0)::bigint AS claimed_revision
 `
 
 type EnrichClaimCandidateParams struct {
@@ -126,6 +110,8 @@ type EnrichClaimCandidateRow struct {
 	MaxAttempts         int32  `db:"max_attempts" json:"max_attempts"`
 	Payload             []byte `db:"payload" json:"payload"`
 	RequestedGeneration int64  `db:"requested_generation" json:"requested_generation"`
+	ClaimedAttachment   int64  `db:"claimed_attachment" json:"claimed_attachment"`
+	ClaimedRevision     int64  `db:"claimed_revision" json:"claimed_revision"`
 }
 
 func (q *Queries) EnrichClaimCandidate(ctx context.Context, arg EnrichClaimCandidateParams) (EnrichClaimCandidateRow, error) {
@@ -152,6 +138,8 @@ func (q *Queries) EnrichClaimCandidate(ctx context.Context, arg EnrichClaimCandi
 		&i.MaxAttempts,
 		&i.Payload,
 		&i.RequestedGeneration,
+		&i.ClaimedAttachment,
+		&i.ClaimedRevision,
 	)
 	return i, err
 }
@@ -206,25 +194,7 @@ WHERE exhausted_job.id = $1
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      exhausted_job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = $3::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (exhausted_job.status = 'queued' AND exhausted_job.available_at <= clock_timestamp())
       OR (exhausted_job.status = 'leased' AND exhausted_job.lease_expires_at <= clock_timestamp())
@@ -308,25 +278,7 @@ WHERE candidate_job.kind = 'enrichment'
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      candidate_job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = candidate_job.chain_id
-                AND dependency.block_hash = decode(substr(candidate_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = candidate_job.chain_id
-                AND dependency.block_hash = decode(substr(candidate_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = $2::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (candidate_job.status = 'queued' AND candidate_job.available_at <= clock_timestamp())
       OR (candidate_job.status = 'leased' AND candidate_job.lease_expires_at <= clock_timestamp())
@@ -421,25 +373,7 @@ WHERE exhausted_job.kind = 'enrichment'
             AND dependency.state IN ('complete', 'unavailable')
       )
   )
-  AND (
-      exhausted_job.stage <> 'holder'
-      OR (
-          EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'token' AND dependency.stage_version = 2
-                AND dependency.state = 'complete'
-          )
-          AND EXISTS (
-              SELECT 1 FROM current_block_stage_results AS dependency
-              WHERE dependency.chain_id = exhausted_job.chain_id
-                AND dependency.block_hash = decode(substr(exhausted_job.payload->>'block_hash', 3), 'hex')
-                AND dependency.stage = 'proxy' AND dependency.stage_version = $2::bigint
-                AND dependency.state IN ('complete', 'unavailable')
-          )
-      )
-  )
+
   AND (
       (exhausted_job.status = 'queued' AND exhausted_job.available_at <= clock_timestamp())
       OR (exhausted_job.status = 'leased' AND exhausted_job.lease_expires_at <= clock_timestamp())

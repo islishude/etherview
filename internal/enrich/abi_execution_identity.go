@@ -554,7 +554,7 @@ func persistEffectiveTransactionExecutions(
 			if execution.transactionIndex > 9223372036854775807 {
 				return errors.New("invalid stored query value")
 			}
-			return dbgen.New(tx).EnrichInlinePersistEffectiveTransactionExecutionsStatement2(ctx, dbgen.EnrichInlinePersistEffectiveTransactionExecutionsStatement2Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: execution.transactionHash[:], TransactionIndex: int64(execution.transactionIndex), ContextAddress: execution.contextAddress[:], ExecutionAddress: executionAddress, ExecutionCodeHash: executionCodeHash, Resolution: pgtype.Text{String: execution.resolution, Valid: true}, EvidenceSource: execution.evidenceSource, RootTracePath: rootTracePath})
+			return dbgen.New(tx).EnrichInlinePersistEffectiveTransactionExecutionsStatement2(ctx, dbgen.EnrichInlinePersistEffectiveTransactionExecutionsStatement2Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: execution.transactionHash[:], TransactionIndex: int64(execution.transactionIndex), ContextAddress: execution.contextAddress[:], ExecutionAddress: executionAddress, ExecutionCodeHash: executionCodeHash, Resolution: execution.resolution, EvidenceSource: execution.evidenceSource, RootTracePath: rootTracePath})
 		}(); err != nil {
 			return fmt.Errorf("persist effective transaction execution identity: %w", err)
 		}

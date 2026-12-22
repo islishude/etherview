@@ -15,6 +15,7 @@ it("withdraws profile fields while retaining known names at expiry without a str
   const client = new QueryClient();
   const items: SearchResult[] = [1, 2].map((seconds) => ({
     kind: "name",
+    source: "ens",
     key: `address-${seconds}`,
     rank: seconds,
     label: `name${seconds}.eth`,

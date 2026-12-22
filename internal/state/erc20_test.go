@@ -184,7 +184,7 @@ func TestERC20BalancesRejectMalformedRPCAndCanonicalChange(t *testing.T) {
 		canonical bool
 		want      error
 	}{
-		{name: "malformed", result: []byte{1}, canonical: true, want: httpapi.ErrUnavailable},
+		{name: "malformed", result: []byte{1}, canonical: true},
 		{name: "element error", rpcErr: errors.New("state unavailable"), canonical: true, want: httpapi.ErrUnavailable},
 		{name: "reorg", result: make([]byte, 32), canonical: false, want: httpapi.ErrNotReady},
 	} {
@@ -195,11 +195,14 @@ func TestERC20BalancesRejectMalformedRPCAndCanonicalChange(t *testing.T) {
 				pool:      newERC20TestPool(t, service, nil),
 				canonical: testCanonical{canonical: test.canonical},
 			}
-			_, err := reconciler.ERC20Balances(t.Context(), catalog.Snapshot{
+			observations, err := reconciler.ERC20Balances(t.Context(), catalog.Snapshot{
 				ChainID: "1", BlockNumber: "1", BlockHash: testStateHash(1).Hex(),
 			}, "0x2222222222222222222222222222222222222222", []catalog.ERC20BalanceCandidate{{
 				TokenAddress: "0x1111111111111111111111111111111111111111",
 			}})
+			if err == nil && (len(observations) != 1 || observations[0].Confidence != catalog.BalanceUnverified || observations[0].Balance != "") {
+				t.Fatalf("unverified observations %+v", observations)
+			}
 			if !errors.Is(err, test.want) {
 				t.Fatalf("error=%v want %v", err, test.want)
 			}

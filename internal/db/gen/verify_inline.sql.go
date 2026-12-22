@@ -189,10 +189,10 @@ func (q *Queries) VerifyInlineCompleteProxyV2Statement4(ctx context.Context, arg
 
 const verifyInlineCompleteV2Statement1 = `-- name: VerifyInlineCompleteV2Statement1 :one
 SELECT code
-			FROM contract_code_observations
+			FROM canonical_contract_code_observations
 			WHERE chain_id = $1::numeric AND address = $2
 			  AND block_number = $3::numeric AND block_hash = $4
-			  AND code_hash = $5 AND canonical = TRUE
+			  AND code_hash = $5
 `
 
 type VerifyInlineCompleteV2Statement1Params struct {

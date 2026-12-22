@@ -28,7 +28,9 @@ ON p.source_id=d.source_id AND p.kind=d.kind AND p.key=d.key AND p.revision=d.re
 WHERE d.source_id= @source_id AND d.job_id= @job_id ORDER BY d.kind,d.key LIMIT 256;
 
 -- name: GetENSSyncPreviousProjectionObservation :one
-SELECT o.* FROM ens_sync_observations o JOIN ens_sync_jobs j ON j.id=o.job_id
+SELECT o.job_id, o.source_revision, o.deployment, o.outcome, o.name, o.address, o.resolver,
+       o.reverse_resolver, clock_timestamp()::timestamptz AS sampled_at
+FROM ens_sync_observations o JOIN ens_sync_jobs j ON j.id=o.job_id
 WHERE o.source_id= @source_id AND o.candidate_id= @candidate_id AND o.evidence='projection' AND j.state='complete'
 AND NOT EXISTS(SELECT 1 FROM ens_sync_job_dependencies d JOIN ens_sync_projections f
  ON f.source_id=d.source_id AND f.kind=d.kind AND f.key=d.key AND f.revision=d.revision
@@ -39,8 +41,8 @@ AND NOT EXISTS(SELECT 1 FROM ens_sync_job_dependencies d JOIN ens_sync_projectio
 ORDER BY o.id DESC LIMIT 1;
 
 -- name: EnqueueENSSyncSuccessor :execrows
-INSERT INTO ens_sync_jobs(source_id,candidate_id,generation,source_revision,target_hash,core_canonical_at,max_attempts,attempts,queued_at,deadline,retry_at,state,failure_code)
-SELECT c.source_id,c.id,c.requested_generation,p.revision,p.target_hash,cb.updated_at,old.max_attempts,old.attempts,old.queued_at,old.deadline,
+INSERT INTO ens_sync_jobs(source_id,candidate_id,generation,source_revision,target_hash,core_attachment,core_bundle_revision,max_attempts,attempts,queued_at,deadline,retry_at,state,failure_code)
+SELECT c.source_id,c.id,c.requested_generation,p.revision,p.target_hash,cb.attachment,cb.bundle_revision,old.max_attempts,old.attempts,old.queued_at,old.deadline,
  GREATEST(old.retry_at,COALESCE(old.lease_until,old.retry_at)),
  CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'failed' ELSE 'queued' END,
  CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'retry_exhausted' ELSE NULL END

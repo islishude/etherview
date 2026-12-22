@@ -29,7 +29,7 @@ func (catalog *Postgres) ERC20Balances(
 	if err != nil {
 		return ERC20BalancePage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return ERC20BalancePage{}, err
 	}
@@ -63,7 +63,7 @@ func (catalog *Postgres) ERC20Balances(
 	if err != nil {
 		return ERC20BalancePage{}, err
 	}
-	if err := readBrowsing(ctx, tx, &snapshot, StageToken, hasBoundary); err != nil {
+	if err := readTokenBrowsing(ctx, tx, &snapshot, hasBoundary); err != nil {
 		return ERC20BalancePage{}, err
 	}
 	rows, err := func() ([][]byte, error) {
@@ -142,8 +142,13 @@ func (catalog *Postgres) ERC20Balances(
 	if len(observations) != len(candidates) {
 		return ERC20BalancePage{}, ErrCorruptData
 	}
+	unverified := make([]UnverifiedAsset, 0)
 	items := make([]ERC20Balance, 0, len(candidates))
 	for index, observation := range observations {
+		if observation.Confidence == BalanceUnverified {
+			unverified = append(unverified, UnverifiedAsset{TokenAddress: stateCandidates[index].TokenAddress})
+			continue
+		}
 		if !decimal.ValidUint256(observation.Balance) || observation.Confidence != NFTStateConfidenceRPCExact {
 			return ERC20BalancePage{}, ErrCorruptData
 		}
@@ -159,6 +164,11 @@ func (catalog *Postgres) ERC20Balances(
 		})
 	}
 
+	if len(stateCandidates) > 0 {
+		if err := catalog.recheckTokenDirectory(ctx, snapshot, hasBoundary); err != nil {
+			return ERC20BalancePage{}, err
+		}
+	}
 	next := ""
 	if hasMore && len(candidateRows) > 0 {
 		last := candidateRows[len(candidateRows)-1]
@@ -171,5 +181,5 @@ func (catalog *Postgres) ERC20Balances(
 			return ERC20BalancePage{}, err
 		}
 	}
-	return ERC20BalancePage{Items: items, NextCursor: next, Snapshot: snapshot}, nil
+	return ERC20BalancePage{Items: items, Unverified: unverified, NextCursor: next, Snapshot: snapshot}, nil
 }

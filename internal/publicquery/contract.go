@@ -61,17 +61,24 @@ type StatusSnapshot struct {
 	Completeness        gen.Completeness
 }
 
+// PageInfo describes the same published interval as the returned positions,
+// including empty pages and continuations after history backfill.
+type PageInfo struct {
+	NextCursor string
+	Browsing   *browsing.Status
+}
+
 // Reader is the core public-query boundary. Implementations return stable,
 // validated API models and preserve exact canonical/hash lookup semantics.
 type Reader interface {
 	Status(context.Context) (StatusSnapshot, error)
-	Blocks(context.Context, string, int) ([]gen.Block, string, error)
+	Blocks(context.Context, string, int) ([]gen.Block, PageInfo, error)
 	Block(context.Context, string) (gen.Block, error)
 	BlockTransactions(context.Context, string, string, int) ([]gen.Transaction, string, error)
-	Transactions(context.Context, string, int) ([]gen.Transaction, string, error)
+	Transactions(context.Context, string, int) ([]gen.Transaction, PageInfo, error)
 	Transaction(context.Context, string) (gen.Transaction, error)
 	Address(context.Context, string) (gen.AddressSummary, error)
-	Search(context.Context, string, string, int) ([]gen.SearchResult, string, error)
+	Search(context.Context, string, int) ([]gen.SearchResult, error)
 }
 
 type UserOperationPage struct {

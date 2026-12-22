@@ -22,42 +22,6 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION synchronize_derived_attempt_trace_canonicality() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    IF NEW.canonical IS NOT DISTINCT FROM OLD.canonical THEN
-        RETURN NEW;
-    END IF;
-    IF NOT NEW.canonical THEN
-        UPDATE derived_verification_attempts
-        SET stale_from_status = status,
-            status = 'stale',
-            updated_at = clock_timestamp()
-        WHERE chain_id = NEW.chain_id
-          AND block_number = NEW.block_number
-          AND block_hash = NEW.block_hash
-          AND transaction_hash = NEW.transaction_hash
-          AND trace_path = NEW.trace_path
-          AND status <> 'stale';
-    ELSE
-        UPDATE derived_verification_attempts
-        SET status = stale_from_status,
-            stale_from_status = NULL,
-            updated_at = clock_timestamp()
-        WHERE chain_id = NEW.chain_id
-          AND block_number = NEW.block_number
-          AND block_hash = NEW.block_hash
-          AND transaction_hash = NEW.transaction_hash
-          AND trace_path = NEW.trace_path
-          AND status = 'stale'
-          AND stale_from_status IS NOT NULL;
-    END IF;
-    RETURN NEW;
-END
-$$;
-
-
 -- Tables
 
 CREATE TABLE derived_verification_attempts (
@@ -79,14 +43,23 @@ CREATE TABLE derived_verification_attempts (
     verification_job_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    stale_from_status text,
     CONSTRAINT derived_verification_attempts_identity_check CHECK (((octet_length(block_hash) = 32) AND (octet_length(transaction_hash) = 32) AND ((length(trace_path) >= 1) AND (length(trace_path) <= 2048)) AND (octet_length(creator_address) = 20) AND (octet_length(created_address) = 20) AND (call_type = ANY (ARRAY['CREATE'::text, 'CREATE2'::text])))),
-    CONSTRAINT derived_verification_attempts_outcome_check CHECK ((((status = 'matched'::text) AND (stale_from_status IS NULL) AND (file_name IS NOT NULL) AND (contract_name IS NOT NULL) AND (jsonb_typeof(creation_match) = 'object'::text) AND (jsonb_typeof(runtime_match) = 'object'::text) AND (verification_job_id IS NOT NULL)) OR ((status <> ALL (ARRAY['matched'::text, 'stale'::text])) AND (stale_from_status IS NULL) AND (file_name IS NULL) AND (contract_name IS NULL) AND (creation_match IS NULL) AND (runtime_match IS NULL) AND (verification_job_id IS NULL)) OR ((status = 'stale'::text) AND (stale_from_status IS NULL) AND (file_name IS NULL) AND (contract_name IS NULL) AND (creation_match IS NULL) AND (runtime_match IS NULL) AND (verification_job_id IS NULL)) OR ((status = 'stale'::text) AND (stale_from_status IS NOT NULL) AND (((stale_from_status = 'matched'::text) AND (file_name IS NOT NULL) AND (contract_name IS NOT NULL) AND (jsonb_typeof(creation_match) = 'object'::text) AND (jsonb_typeof(runtime_match) = 'object'::text) AND (verification_job_id IS NOT NULL)) OR ((stale_from_status <> 'matched'::text) AND (file_name IS NULL) AND (contract_name IS NULL) AND (creation_match IS NULL) AND (runtime_match IS NULL) AND (verification_job_id IS NULL)))))),
-    CONSTRAINT derived_verification_attempts_status_check CHECK (((status = ANY (ARRAY['pending_runtime'::text, 'matched'::text, 'ambiguous'::text, 'no_match'::text, 'runtime_mismatch'::text, 'stale'::text])) AND ((stale_from_status IS NULL) OR (stale_from_status = ANY (ARRAY['pending_runtime'::text, 'matched'::text, 'ambiguous'::text, 'no_match'::text, 'runtime_mismatch'::text]))))),
+    CONSTRAINT derived_verification_attempts_outcome_check CHECK (
+        (status='matched' AND file_name IS NOT NULL AND contract_name IS NOT NULL
+          AND jsonb_typeof(creation_match)='object' AND jsonb_typeof(runtime_match)='object'
+          AND verification_job_id IS NOT NULL)
+        OR (status<>'matched' AND file_name IS NULL AND contract_name IS NULL
+          AND creation_match IS NULL AND runtime_match IS NULL AND verification_job_id IS NULL)
+    ),
+    CONSTRAINT derived_verification_attempts_status_check CHECK (status IN (
+        'pending_runtime','matched','ambiguous','no_match','runtime_mismatch','stale'
+    )),
     CONSTRAINT derived_verification_attempts_chain_id_block_hash_transacti_key UNIQUE (chain_id, block_hash, transaction_hash, trace_path, compilation_id),
     CONSTRAINT derived_verification_attempts_pkey PRIMARY KEY (id),
     CONSTRAINT derived_verification_attempts_compilation_id_fkey FOREIGN KEY (compilation_id) REFERENCES verification_compilation_units(id) ON DELETE RESTRICT,
-    CONSTRAINT derived_verification_attempts_trace_fk FOREIGN KEY (chain_id, block_number, block_hash, transaction_hash, trace_path) REFERENCES normalized_traces(chain_id, block_number, block_hash, transaction_hash, trace_path) ON DELETE RESTRICT,
+    -- Trace replay replaces frames in one transaction. Each new publication
+    -- schedules another scan. Immutable verification jobs and results survive.
+    CONSTRAINT derived_verification_attempts_trace_fk FOREIGN KEY (chain_id, block_number, block_hash, transaction_hash, trace_path) REFERENCES normalized_traces(chain_id, block_number, block_hash, transaction_hash, trace_path) ON DELETE CASCADE,
     CONSTRAINT derived_verification_attempts_verification_job_id_fkey FOREIGN KEY (verification_job_id) REFERENCES verification_jobs(id) ON DELETE RESTRICT
 );
 
@@ -198,5 +171,3 @@ CREATE INDEX derived_verification_scans_claim_idx ON derived_verification_scans 
 -- Triggers
 
 CREATE TRIGGER durable_stage_publications_derived_forward_enqueue AFTER INSERT ON durable_stage_publications FOR EACH ROW EXECUTE FUNCTION enqueue_derived_forward_event_after_stage_publication();
-
-CREATE TRIGGER normalized_traces_derived_attempt_canonicality AFTER UPDATE OF canonical ON normalized_traces FOR EACH ROW EXECUTE FUNCTION synchronize_derived_attempt_trace_canonicality();

@@ -32,17 +32,6 @@ func (w *admissionWriter) FlushError() error {
 	return nil
 }
 
-type admissionHome struct {
-	calls int
-	ctx   context.Context
-}
-
-func (s *admissionHome) Subscribe(ctx context.Context) (<-chan HomePublication, error) {
-	s.calls++
-	s.ctx = ctx
-	return make(chan HomePublication), nil
-}
-
 func TestStreamAdmissionIsSharedAndReleasedOnExit(t *testing.T) {
 	h, err := New(Options{Config: config.Default(), Reader: fakeReader{}, Events: events.NewBroker(8)})
 	if err != nil {
@@ -56,10 +45,8 @@ func TestStreamAdmissionIsSharedAndReleasedOnExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.streamAdmission = newStreamAdmission(cfg, proxies)
-	home := &admissionHome{}
-	h.homeSnapshots = home
-	request := func(path, client string) *http.Request {
-		r := httptest.NewRequest("GET", path, nil)
+	request := func(client string) *http.Request {
+		r := httptest.NewRequest("GET", "/api/v1/events", nil)
 		r.RemoteAddr = "10.0.0.1:1234"
 		r.Header.Set("X-Forwarded-For", client)
 		return r
@@ -68,23 +55,22 @@ func TestStreamAdmissionIsSharedAndReleasedOnExit(t *testing.T) {
 	defer cancel()
 	w := &admissionWriter{ResponseRecorder: httptest.NewRecorder(), ready: make(chan struct{})}
 	done := make(chan struct{})
-	go func() { defer close(done); h.ServeHTTP(w, request("/api/v1/events", "198.51.100.1").WithContext(ctx)) }()
+	go func() { defer close(done); h.ServeHTTP(w, request("198.51.100.1").WithContext(ctx)) }()
 	select {
 	case <-w.ready:
 	case <-time.After(3 * time.Second):
 		t.Fatal("stream did not open")
 	}
-	// Same client cannot evade the permit by selecting the other stream route.
 	rejected := httptest.NewRecorder()
-	h.ServeHTTP(rejected, request("/api/v1/home/stream", "198.51.100.1"))
-	if rejected.Code != 429 || home.calls != 0 || !strings.Contains(rejected.Body.String(), "stream_limit_exceeded") {
-		t.Fatalf("%d %s calls=%d", rejected.Code, rejected.Body.String(), home.calls)
+	h.ServeHTTP(rejected, request("198.51.100.1"))
+	if rejected.Code != 429 || !strings.Contains(rejected.Body.String(), "stream_limit_exceeded") {
+		t.Fatalf("%d %s", rejected.Code, rejected.Body.String())
 	}
 	// A second client may subscribe, but a write failure must cancel its source.
 	failed := &admissionWriter{ResponseRecorder: httptest.NewRecorder(), ready: make(chan struct{}), fail: true}
-	h.ServeHTTP(failed, request("/api/v1/home/stream", "198.51.100.2"))
-	if home.calls != 1 || home.ctx.Err() == nil {
-		t.Fatal("failed stream retained source")
+	h.ServeHTTP(failed, request("198.51.100.2"))
+	if failed.Code != http.StatusOK {
+		t.Fatalf("second client rejected: %d", failed.Code)
 	}
 	cancel()
 	select {

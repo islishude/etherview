@@ -20,6 +20,7 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 )
 
@@ -437,21 +438,17 @@ func assertDerivedBlockState(t *testing.T, ctx context.Context, db *pgxpool.Pool
 	t.Helper()
 	reference := mustBlockRef(t, block)
 	blockHash := mustBytes(t, reference.Hash)
-	expectedRows := map[string]int{
-		"token_events": 1, "token_balance_deltas": 2, "normalized_traces": 1, "block_statistics": 1,
+	for table, expected := range map[string]int{"normalized_traces": 1, "token_events": 1, "token_balance_deltas": 2} {
+		assertRowCount(t, ctx, db, "SELECT count(*) FROM "+table+" WHERE chain_id=1 AND block_hash=$1", expected, blockHash)
 	}
-	for table, expected := range expectedRows {
-		var total, matching int
-		query := fmt.Sprintf(`
-			SELECT count(*), count(*) FILTER (WHERE canonical = $2)
-			FROM %s WHERE chain_id = 1 AND block_hash = $1`, table)
-		if err := db.QueryRow(ctx, query, blockHash, canonical).Scan(&total, &matching); err != nil {
-			t.Fatalf("query %s canonical state: %v", table, err)
-		}
-		if total != expected || matching != expected {
-			t.Fatalf("%s rows total=%d matching canonical=%t:%d, want %d", table, total, canonical, matching, expected)
+	for _, view := range []string{"canonical_normalized_traces", "canonical_token_events"} {
+		var selected bool
+		if err := db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM "+view+" WHERE chain_id=1 AND block_hash=$1)", blockHash).Scan(&selected); err != nil || selected != canonical {
+			t.Fatalf("%s selected=%t want=%t error=%v", view, selected, canonical, err)
 		}
 	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_statistics WHERE chain_id=1 AND block_hash=$1 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))=$2`, 1, blockHash, canonical)
 	rows, err := db.Query(ctx, `
 		SELECT stage, sequence::text, payload, canonical
 		FROM block_journals
@@ -588,8 +585,7 @@ func assertDerivedQueriesUseBranch(
 		 AND canonical.block_hash = delta.block_hash
 		WHERE delta.chain_id = 1
 		  AND delta.token_address = $1
-		  AND delta.owner_address = $2
-		  AND delta.canonical = TRUE`, mustBytes(t, contract), mustBytes(t, recipient)).Scan(&delta); err != nil {
+		  AND delta.owner_address = $2`, mustBytes(t, contract), mustBytes(t, recipient)).Scan(&delta); err != nil {
 		t.Fatalf("query canonical token aggregate: %v", err)
 	}
 	if delta != fmt.Sprint(wantDelta) {
@@ -603,4 +599,121 @@ func sumUint64(values []uint64) uint64 {
 		result += value
 	}
 	return result
+}
+
+// Keep the fork depth and transaction count fixed while increasing the number
+// of independently published assets and recipients in that transaction.
+func TestAssetBranchSwitch(t *testing.T) {
+	for _, assets := range []int{1, 200} {
+		t.Run(fmt.Sprint(assets), func(t *testing.T) {
+			ctx := t.Context()
+			db := newMigratedPostgres(t)
+			repo, err := store.NewPostgresRepository(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+				t.Fatal(err)
+			}
+			genesis, err := newIntegrationBundle(integrationBundleOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			from := testAddress(101)
+			logs := make([]*types.Log, assets)
+			for i := range logs {
+				recipient := testAddress(1000 + uint64(i))
+				logs[i] = &types.Log{Address: testAddress(2000 + uint64(i)), Topics: []common.Hash{
+					common.HexToHash(transferTopic), derivedAddressTopic(t, from), derivedAddressTopic(t, recipient),
+				}, Data: common.LeftPadBytes([]byte{1}, 32)}
+			}
+			old, err := newIntegrationBundle(integrationBundleOptions{Number: 1, ParentHash: genesis.Block.Hash(),
+				Transactions: []integrationTransactionOptions{{To: &from, Logs: logs}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacement, err := newIntegrationBundle(integrationBundleOptions{Number: 1, ParentHash: genesis.Block.Hash(), ExtraData: []byte("replacement")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis, old}); err != nil {
+				t.Fatal(err)
+			}
+			newDerivedPublicationHarness(t, db, newDerivedProcessors(t, db)).process(t, ctx, old)
+			// Events and both deltas share one publication. Their row versions
+			// must still belong to that transaction after detachment.
+			assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_token_events", assets)
+			const facts = `SELECT count(*), count(*) FILTER (WHERE xmin::text <> $1)
+				FROM (SELECT xmin FROM token_events UNION ALL SELECT xmin FROM token_balance_deltas) f`
+			var publication string
+			if err := db.QueryRow(ctx, "SELECT xmin::text FROM token_events LIMIT 1").Scan(&publication); err != nil {
+				t.Fatal(err)
+			}
+			// Vary the number of rows without adding transactions. These
+			// synthetic projections measure switch writes, not decoding.
+			var observed string
+			if err := db.QueryRow(ctx, `WITH balances AS (
+				INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact)
+				SELECT chain_id,block_number,block_hash,to_address,7,true FROM token_events
+			), proxies AS (
+				INSERT INTO proxy_observations(chain_id,proxy_address,block_number,block_hash,proxy_code_hash,proxy_kind,confidence)
+				SELECT chain_id,token_address,block_number,block_hash,$1,'unknown','inferred' FROM token_events
+			), decodings AS (
+				INSERT INTO abi_decodings(chain_id,block_number,block_hash,transaction_hash,object_kind,object_index,
+					target_address,target_code_hash,abi_kind,status)
+				SELECT chain_id,block_number,block_hash,transaction_hash,'log',log_index::text,token_address,$1,'event','unknown' FROM token_events
+			), authorizations AS (
+				INSERT INTO eip7702_authorizations(chain_id,block_number,block_hash,transaction_hash,transaction_index,authorization_index,
+					authorization_chain_id,authorization_nonce,delegate_address,y_parity,r,s,authority,signature_status,application_status)
+				SELECT chain_id,block_number,block_hash,transaction_hash,0,log_index,1,0,token_address,0,$1,$1,to_address,'valid','applied' FROM token_events
+			), codes AS (
+				INSERT INTO contract_code_observations(chain_id,block_number,block_hash,address,code_hash,code)
+				SELECT chain_id,block_number,block_hash,token_address,$1,$2 FROM token_events RETURNING xmin
+			) SELECT xmin::text FROM codes LIMIT 1`, keccak256([]byte{1}), []byte{1}).Scan(&observed); err != nil {
+				t.Fatal(err)
+			}
+			checkObservations := func(tip chainbundle.Bundle, selected bool) {
+				t.Helper()
+				var total, rewritten int
+				if err := db.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE xmin::text <> $1)
+					FROM (SELECT xmin FROM native_balance_observations UNION ALL SELECT xmin FROM contract_code_observations
+					UNION ALL SELECT xmin FROM proxy_observations UNION ALL SELECT xmin FROM abi_decodings
+					UNION ALL SELECT xmin FROM eip7702_authorizations) f`, observed).Scan(&total, &rewritten); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("assets=%d selected=%t observations=%d rewritten=%d", assets, selected, total, rewritten)
+				if total != assets*5 || rewritten != 0 {
+					t.Errorf("expected %d unchanged projection rows", assets*5)
+				}
+				wantSelected := 0
+				if selected {
+					wantSelected = assets
+				}
+				assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_contract_code_observations", wantSelected)
+				assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_abi_decodings", wantSelected)
+				assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_eip7702_authorizations", wantSelected)
+				cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+				account := testAddress(1000)
+				balances, err := cache.Read(ctx, state.CanonicalRef{Number: 1, Hash: tip.Block.Hash()}, []common.Address{account})
+				if err != nil || selected && balances[account] != "7" || !selected && len(balances) != 0 {
+					t.Fatalf("selected=%t balances=%v error=%v", selected, balances, err)
+				}
+			}
+			started := time.Now()
+			applyDerivedReorg(t, ctx, repo, genesis, []chainbundle.Bundle{old}, []chainbundle.Bundle{replacement}, "asset switch")
+			elapsed := time.Since(started)
+			assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_token_events", 0)
+			var total, rewritten int
+			if err := db.QueryRow(ctx, facts, publication).Scan(&total, &rewritten); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("assets=%d duration=%s retained=%d rewritten=%d", assets, elapsed, total, rewritten)
+			if total != assets*3 || rewritten != 0 {
+				t.Fatalf("expected %d immutable event and delta rows", assets*3)
+			}
+			checkObservations(replacement, false)
+			applyDerivedReorg(t, ctx, repo, genesis, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{old}, "asset reattachment")
+			checkObservations(old, true)
+		})
+	}
 }

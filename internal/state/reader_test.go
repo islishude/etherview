@@ -13,6 +13,7 @@ import (
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/httpapi"
+	"github.com/islishude/etherview/internal/publicquery"
 )
 
 type testBaseReader struct{}
@@ -20,15 +21,15 @@ type testBaseReader struct{}
 func (testBaseReader) Status(context.Context) (httpapi.StatusSnapshot, error) {
 	return httpapi.StatusSnapshot{}, nil
 }
-func (testBaseReader) Blocks(context.Context, string, int) ([]gen.Block, string, error) {
-	return nil, "", nil
+func (testBaseReader) Blocks(context.Context, string, int) ([]gen.Block, publicquery.PageInfo, error) {
+	return nil, publicquery.PageInfo{}, nil
 }
 func (testBaseReader) Block(context.Context, string) (gen.Block, error) { return gen.Block{}, nil }
 func (testBaseReader) BlockTransactions(context.Context, string, string, int) ([]gen.Transaction, string, error) {
 	return nil, "", nil
 }
-func (testBaseReader) Transactions(context.Context, string, int) ([]gen.Transaction, string, error) {
-	return nil, "", nil
+func (testBaseReader) Transactions(context.Context, string, int) ([]gen.Transaction, publicquery.PageInfo, error) {
+	return nil, publicquery.PageInfo{}, nil
 }
 func (testBaseReader) Transaction(context.Context, string) (gen.Transaction, error) {
 	return gen.Transaction{}, nil
@@ -36,8 +37,8 @@ func (testBaseReader) Transaction(context.Context, string) (gen.Transaction, err
 func (testBaseReader) Address(context.Context, string) (gen.AddressSummary, error) {
 	return gen.AddressSummary{}, nil
 }
-func (testBaseReader) Search(context.Context, string, string, int) ([]gen.SearchResult, string, error) {
-	return nil, "", nil
+func (testBaseReader) Search(context.Context, string, int) ([]gen.SearchResult, error) {
+	return nil, nil
 }
 
 type testCanonical struct {

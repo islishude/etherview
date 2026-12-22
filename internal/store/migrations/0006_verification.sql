@@ -200,7 +200,6 @@ BEGIN
           AND job.address = NEW.address
           AND job.code_hash = NEW.code_hash
           AND target_block.number = NEW.valid_from_block
-          AND observation.canonical = TRUE
           AND verified.chain_id = NEW.chain_id
           AND verified.address = NEW.address
           AND verified.code_hash = NEW.code_hash

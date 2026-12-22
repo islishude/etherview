@@ -93,22 +93,22 @@ func (h *harness) pushMessages(ctx context.Context) []struct{ Path, Body, Tag st
 	}
 	return messages
 }
-func (h *harness) assertRuntimeWatch(ctx context.Context, hash string, canonical bool) {
+
+func (h *harness) assertRuntimeWatch(ctx context.Context, finalizedHash string) {
 	h.t.Helper()
-	count := func() int {
+	waitFor(h.t, ctx, "one finalized encrypted Web Push", func() (bool, string, error) {
 		total := 0
 		for _, m := range h.pushMessages(ctx) {
-			if strings.EqualFold(m.Path, "/tx/"+hash) && strings.Contains(m.Tag, h.fixture.orphanHash) {
+			if strings.Contains(m.Tag, h.fixture.orphanHash) {
+				h.t.Fatal("orphaned activity reached browser push")
+			}
+			if strings.EqualFold(m.Path, "/tx/"+h.fixture.creationHash) && strings.Contains(m.Tag, finalizedHash) {
 				total++
 			}
 		}
-		return total
-	}
-	if canonical {
-		waitFor(h.t, ctx, "one-shot encrypted Web Push", func() (bool, string, error) { n := count(); return n == 1, "push delivery", nil })
-		return
-	}
-	if n := count(); n != 1 {
-		h.t.Fatalf("reorg/restart resent historical push: %d", n)
-	}
+		if total > 1 {
+			h.t.Fatalf("duplicate finalized activity: %d", total)
+		}
+		return total == 1, "push delivery", nil
+	})
 }

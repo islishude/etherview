@@ -418,12 +418,12 @@ func seedProxyCarryForwardGeneration(
 			chain_id, proxy_address, block_number, block_hash, stage_version,
 			proxy_code_hash, proxy_kind, proxy_pattern, standard_version,
 			implementation_address, implementation_code_hash,
-			confidence, evidence_state, canonical, details
+			confidence, evidence_state, details
 		)
 		SELECT 1, address, $3::numeric, $4, 2,
 		       CASE WHEN address = $5::bytea THEN $6::bytea ELSE $7::bytea END,
 		       'eip1967', 'erc1967', '5.6.1', $8, $9,
-		       'high', 'exact', TRUE, '{"fixture":"carry-forward"}'::jsonb
+		       'high', 'exact', '{"fixture":"carry-forward"}'::jsonb
 		FROM proxy_addresses`,
 		proxyAddressBase, proxyCount, block.Number, block.Hash.Bytes(),
 		carryResolutionProxy.Bytes(), carryResolutionProxyHash.Bytes(),
@@ -452,10 +452,10 @@ func seedProxyCarryForwardGeneration(
 		INSERT INTO beacon_implementation_observations (
 			chain_id, beacon_address, block_number, block_hash, beacon_code_hash,
 			implementation_address, implementation_code_hash, stage_version,
-			confidence, canonical, details
+			confidence, details
 		) VALUES (
 			1, $1, $2::numeric, $3, $4,
-			$5, $6, 2, 'high', TRUE, '{"fixture":"carry-forward"}'::jsonb
+			$5, $6, 2, 'high', '{"fixture":"carry-forward"}'::jsonb
 		)`, beacon.Bytes(), block.Number, block.Hash.Bytes(), beaconHash.Bytes(),
 		implementation.Bytes(), implementationHash.Bytes(),
 	); err != nil {
@@ -489,11 +489,11 @@ func seedProxyCarryForwardGeneration(
 	if _, err := db.Exec(ctx, `
 		INSERT INTO proxy_detection_evidence (
 			chain_id, address, block_number, block_hash, stage_version,
-			code_hash, candidate_kind, detection_state, reason, canonical,
+			code_hash, candidate_kind, detection_state, reason,
 			durable_job_id, job_generation, details
 		) VALUES (
 			1, $1, $2::numeric, $3, 2,
-			$4, 'beacon', 'rejected', 'invalid_beacon_implementation', TRUE,
+			$4, 'beacon', 'rejected', 'invalid_beacon_implementation',
 			$5::bigint, $6::bigint, '{"fixture":"carry-forward"}'::jsonb
 		)`, untouchedNegative.Bytes(), block.Number, block.Hash.Bytes(), beaconHash.Bytes(),
 		jobID, jobGeneration,

@@ -194,7 +194,7 @@ func TestNFTBalanceBatchTreatsERC721RevertAsZero(t *testing.T) {
 	}
 }
 
-func TestNFTBalanceBatchRejectsElementAndMalformedResults(t *testing.T) {
+func TestNFTBalanceBatchSeparatesUnverifiedElements(t *testing.T) {
 	t.Parallel()
 	invalidOwner := make([]byte, 32)
 	invalidOwner[0] = 1
@@ -224,7 +224,13 @@ func TestNFTBalanceBatchRejectsElementAndMalformedResults(t *testing.T) {
 				[]parsedNFTCandidate{{standard: test.standard, address: contract, tokenID: big.NewInt(1)}},
 				[]int{0},
 			)
-			if !errors.Is(err, httpapi.ErrUnavailable) || results != nil {
+			if test.err != nil {
+				if !errors.Is(err, httpapi.ErrUnavailable) || results != nil {
+					t.Fatalf("results=%+v error=%v", results, err)
+				}
+				return
+			}
+			if err != nil || len(results) != 1 || results[0].balance.Confidence != catalog.BalanceUnverified || results[0].balance.Balance != "" || results[0].ownerObservation != nil {
 				t.Fatalf("results=%+v error=%v", results, err)
 			}
 		})

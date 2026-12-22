@@ -12,10 +12,9 @@ import (
 )
 
 type catalogSweepCall struct {
-	chainID              uint64
-	retentionGenerations int64
-	deleteBatch          int
-	now                  time.Time
+	chainID     uint64
+	deleteBatch int
+	now         time.Time
 }
 
 type scriptedCatalogCleaner struct {
@@ -29,14 +28,13 @@ type scriptedCatalogCleaner struct {
 func (cleaner *scriptedCatalogCleaner) Sweep(
 	_ context.Context,
 	chainID uint64,
-	retentionGenerations int64,
 	deleteBatch int,
 	now time.Time,
 ) (CatalogCleanupResult, error) {
 	cleaner.mu.Lock()
 	index := len(cleaner.calls)
 	cleaner.calls = append(cleaner.calls, catalogSweepCall{
-		chainID: chainID, retentionGenerations: retentionGenerations,
+		chainID:     chainID,
 		deleteBatch: deleteBatch, now: now,
 	})
 	var err error
@@ -67,13 +65,13 @@ func TestCatalogHousekeeperRetriesWithoutLeakingFailureAndStops(t *testing.T) {
 	now := time.Date(2026, time.July, 20, 1, 2, 3, 0, time.FixedZone("test", 8*60*60))
 	cleaner := &scriptedCatalogCleaner{
 		errors:  []error{errors.New("upstream secret one"), errors.New("upstream secret two")},
-		results: []CatalogCleanupResult{{}, {}, {Ran: true, MinGeneration: 73, Deleted: 4}},
+		results: []CatalogCleanupResult{{}, {}, {Ran: true, Deleted: 4}},
 		arrived: make(chan int, 8),
 	}
 	var logs bytes.Buffer
 	housekeeper, err := NewCatalogHousekeeper(cleaner, slog.New(slog.NewTextHandler(&logs, nil)), CatalogHousekeeperOptions{
 		ChainID: 1, Interval: 100 * time.Millisecond, RetryInterval: time.Millisecond,
-		RetentionGenerations: 2000, AdapterDeleteBatch: 17, Now: func() time.Time { return now },
+		AdapterDeleteBatch: 17, Now: func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +95,7 @@ func TestCatalogHousekeeperRetriesWithoutLeakingFailureAndStops(t *testing.T) {
 		t.Fatalf("sweep calls=%d", len(calls))
 	}
 	for _, call := range calls[:3] {
-		if call.chainID != 1 || call.retentionGenerations != 2000 || call.deleteBatch != 17 || !call.now.Equal(now.UTC()) {
+		if call.chainID != 1 || call.deleteBatch != 17 || !call.now.Equal(now.UTC()) {
 			t.Fatalf("sweep call=%+v", call)
 		}
 	}
@@ -109,7 +107,6 @@ func TestCatalogHousekeeperRetriesWithoutLeakingFailureAndStops(t *testing.T) {
 		t.Fatalf("maintenance log leaked nested failure: %q", output)
 	}
 	if !strings.Contains(output, "msg=\"catalog maintenance sweep completed\"") ||
-		!strings.Contains(output, "minimum_generation=73") ||
 		!strings.Contains(output, "deleted_observations=4") {
 		t.Fatalf("maintenance success log=%q", output)
 	}
@@ -126,7 +123,7 @@ func TestCatalogHousekeeperDoesNotLogSkippedSweepAsProgress(t *testing.T) {
 		cleaner,
 		slog.New(slog.NewTextHandler(&logs, nil)),
 		CatalogHousekeeperOptions{
-			ChainID: 1, Interval: time.Hour, RetentionGenerations: 1000,
+			ChainID: 1, Interval: time.Hour,
 			AdapterDeleteBatch: 1,
 		},
 	)
@@ -150,7 +147,7 @@ func TestCatalogHousekeeperRunsImmediatelyAfterEachRestart(t *testing.T) {
 	cleaner := &scriptedCatalogCleaner{arrived: make(chan int, 4)}
 	for restart := 1; restart <= 2; restart++ {
 		housekeeper, err := NewCatalogHousekeeper(cleaner, nil, CatalogHousekeeperOptions{
-			ChainID: 1, Interval: time.Hour, RetentionGenerations: 1000, AdapterDeleteBatch: 1,
+			ChainID: 1, Interval: time.Hour, AdapterDeleteBatch: 1,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -173,7 +170,6 @@ func TestCatalogHousekeeperRejectsInvalidBounds(t *testing.T) {
 	for _, options := range []CatalogHousekeeperOptions{
 		{ChainID: 0},
 		{ChainID: 1, Interval: time.Second, RetryInterval: 2 * time.Second},
-		{ChainID: 1, RetentionGenerations: 999},
 		{ChainID: 1, AdapterDeleteBatch: 10_001},
 	} {
 		if _, err := NewCatalogHousekeeper(&scriptedCatalogCleaner{}, nil, options); err == nil {

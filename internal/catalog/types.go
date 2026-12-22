@@ -159,11 +159,12 @@ type TokenHolderSummary struct {
 	ReconciledBalanceSum string
 	ObservedBlockNumber  string
 	ObservedBlockHash    string
-	PublicationEpoch     string
+	ReleaseID            int64
 	Snapshot             Snapshot
 }
 
 type TokenHolderRequest struct {
+	ReleaseID    int64
 	ChainID      string
 	TokenAddress string
 	Cursor       string
@@ -255,6 +256,15 @@ type NFTBalance struct {
 
 const NFTStateConfidenceRPCExact = "rpc_exact"
 
+// BalanceUnverified identifies a candidate whose individual contract call
+// yielded no usable balance. It must never enter the exact observation cache.
+const BalanceUnverified = "unverified"
+
+type UnverifiedAsset struct {
+	TokenAddress string
+	TokenID      string
+}
+
 type NFTOwnerObservation struct {
 	Exists     bool
 	Owner      string
@@ -287,6 +297,7 @@ type NFTBalanceRequest struct {
 }
 
 type NFTBalancePage struct {
+	Unverified []UnverifiedAsset
 	Items      []NFTBalance
 	NextCursor string
 	Snapshot   Snapshot
@@ -324,6 +335,7 @@ type ERC20BalanceRequest struct {
 }
 
 type ERC20BalancePage struct {
+	Unverified []UnverifiedAsset
 	Items      []ERC20Balance
 	NextCursor string
 	Snapshot   Snapshot
@@ -351,9 +363,9 @@ type BlockStat struct {
 	BlockTimestamp        string
 	BlockIntervalSeconds  *string
 	TransactionsPerSecond *string
-	TokenEventCount       string
-	TokenTransferCount    string
-	NFTTransferCount      string
+	TokenEventCount       *string
+	TokenTransferCount    *string
+	NFTTransferCount      *string
 	ComputedAt            time.Time
 }
 
@@ -373,9 +385,9 @@ type AggregateStats struct {
 	GasUsed            string
 	BurnedWei          string
 	BlobBurnedWei      string
-	TokenEventCount    string
-	TokenTransferCount string
-	NFTTransferCount   string
+	TokenEventCount    *string
+	TokenTransferCount *string
+	NFTTransferCount   *string
 	AverageTPS         *string
 	CoreComplete       bool
 	StatsComplete      bool
@@ -649,11 +661,13 @@ type DelegationHistoryPage struct {
 }
 
 type Reader interface {
+	TokenInformation(context.Context, string, string, TokenSupplyReader) (TokenContract, Snapshot, error)
+	Holdings(context.Context, HoldingRequest) (HoldingPage, error)
 	TokenContract(context.Context, string, string) (TokenContract, error)
 	TokenContracts(context.Context, TokenListRequest) (TokenPage, error)
 	TokenEvents(context.Context, TokenEventRequest) (TokenEventPage, error)
 	TokenHolders(context.Context, TokenHolderRequest) (TokenHolderPage, error)
-	TokenHolderCount(context.Context, string, string) (TokenHolderSummary, error)
+	TokenHolderCount(context.Context, string, string, int64) (TokenHolderSummary, error)
 	NFTOwner(context.Context, string, string, string) (NFTOwnership, error)
 	NFTBalances(context.Context, NFTBalanceRequest) (NFTBalancePage, error)
 	ERC20Balances(context.Context, ERC20BalanceRequest) (ERC20BalancePage, error)

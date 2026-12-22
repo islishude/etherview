@@ -17,6 +17,7 @@ import (
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/maintenance"
 	"github.com/islishude/etherview/internal/observability"
+	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
@@ -116,6 +117,12 @@ func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
 			t.Errorf("disputed summary=%+v err=%v", summary, err)
 		}
 		check(other)
+		batch, err := api.CurrentBalances(ctx, []common.Address{address, other})
+		if !errors.Is(err, publicquery.ErrUnavailable) || len(batch.Items) != 2 ||
+			batch.Items[0].Status != "balance_integrity_conflict" || batch.Items[1].Status != "available" ||
+			batch.Items[0].Balance != nil || batch.Items[1].Balance != nil {
+			t.Errorf("disputed batch=%+v err=%v", batch, err)
+		}
 		assertRowCount(t, ctx, db, `SELECT count(*) FROM balance_acquisitions`, 0)
 	}
 	quarantined()
@@ -186,18 +193,18 @@ type balanceReply struct {
 }
 
 // Hold Sync's first exact read until the competing transaction has committed.
-func blockedBalanceRead(t *testing.T, cache state.PostgresNativeBalances, hash common.Hash, addresses []string) (*blockedBalanceRPC, <-chan balanceReply) {
+func blockedBalanceRead(t *testing.T, cache state.PostgresNativeBalances, ref state.CanonicalRef, addresses []common.Address) (*blockedBalanceRPC, <-chan balanceReply) {
 	t.Helper()
-	node := &blockedBalanceRPC{exactBalanceRPC: &exactBalanceRPC{hash: hash}, started: make(chan common.Address, len(addresses)), release: make(chan struct{})}
+	node := &blockedBalanceRPC{exactBalanceRPC: &exactBalanceRPC{hash: ref.Hash}, started: make(chan common.Address, len(addresses)), release: make(chan struct{})}
 	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "state", Client: newIntegrationRPCClient(t, "eth", node), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	runSummaryCollector(t, &state.BalanceCollector{Store: cache, Pool: pool, Timeout: 5 * time.Second})
-	api := &state.Reader{Canonical: state.PostgresCanonicalSource{DB: cache.DB, ChainID: "1"}, BalanceDemand: &state.BalanceDemand{Store: cache, Timeout: 5 * time.Second}}
+	demand := state.BalanceDemand{Store: cache, Timeout: 5 * time.Second}
 	reply := make(chan balanceReply, 1)
 	go func() {
-		values, err := api.NativeBalances(t.Context(), addresses)
+		values, err := demand.Read(t.Context(), ref, addresses)
 		reply <- balanceReply{values, err}
 	}()
 	select {
@@ -219,7 +226,7 @@ func TestNativeBalanceWaiterConflict(t *testing.T) {
 	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
 	ref := state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}
 	address := testAddress(71)
-	node, reply := blockedBalanceRead(t, cache, ref.Hash, []string{address.Hex()})
+	node, reply := blockedBalanceRead(t, cache, ref, []common.Address{address})
 	if err := cache.Save(ctx, ref, map[common.Address]string{address: "7"}); err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +262,7 @@ func TestNativeBalanceWaiterNewMiss(t *testing.T) {
 	execFixture(t, ctx, db, `UPDATE bal_acquisitions SET code='ready',observations=$1 WHERE block_number=1`, projection)
 	execFixture(t, ctx, db, `UPDATE durable_jobs SET available_at=now() WHERE stage='native_balance' AND status='queued'`)
 	processOne(t, ctx, worker)
-	node, reply := blockedBalanceRead(t, cache, block.Block.Hash(), []string{indexed.Hex(), missing.Hex(), indexed.Hex(), missing.Hex()})
+	node, reply := blockedBalanceRead(t, cache, state.CanonicalRef{Number: 1, Hash: block.Block.Hash()}, []common.Address{indexed, missing, indexed, missing})
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM balance_acquisitions WHERE addresses=$1`, 1, missing.Bytes())
 	if err := repo.RefreshCanonical(ctx, "1", block, store.RefreshOptions{}); err != nil {
 		t.Fatal(err)

@@ -20,7 +20,6 @@ type SubmissionV2 struct {
 	Target               *VerificationTarget      `json:"target,omitempty"`
 	ProxyTarget          *ProxyVerificationTarget `json:"proxy_target,omitempty"`
 	SourcifyRequest      json.RawMessage          `json:"sourcify_request,omitempty"`
-	SourcifyAPIKey       SourcifyAPIKey           `json:"-"`
 	CatalogGenerationID  int64                    `json:"catalog_generation_id,omitempty"`
 	CompilerPlatform     string                   `json:"compiler_platform,omitempty"`
 	CompilerDigest       string                   `json:"compiler_sha256,omitempty"`
@@ -41,10 +40,10 @@ type DerivedVerificationFrom struct {
 	BlockHash       string `json:"block_hash"`
 }
 
-// ProxyVerificationTarget binds a compatibility request to one exact
+// ProxyVerificationTarget binds a native request to one exact
 // block-scoped proxy observation and the canonical tip at which it was
 // submitted. The submission context creates a new code-identity epoch after a
-// real transition, while the compatibility boundary reuses a still-current
+// real transition, while the native handler reuses a still-current
 // published binding across ordinary tip growth. ExpectedImplementation is
 // always normalized to ImplementationAddress before persistence.
 type ProxyVerificationTarget struct {

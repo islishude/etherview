@@ -5,14 +5,13 @@ package integration_test
 import (
 	"context"
 	"errors"
-	"net/url"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/chainbundle"
-	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/verify"
 )
@@ -102,17 +101,8 @@ func TestPublishedNegativeDetectionShadowsCurrentProxyBindings(t *testing.T) {
 			}
 			publishAuthenticatedProxyState(t, ctx, db, blockOneRef, states)
 
-			repository, backend := newProxyVerificationBackend(t, db)
-			result, err := backend.Execute(ctx, etherscan.Request{
-				Module: "contract", Action: "verifyproxycontract",
-				Values: url.Values{
-					"address": {proxy.Hex()}, "expectedimplementation": {implementation.Hex()},
-				},
-			})
-			if err != nil {
-				t.Fatalf("submit exact %s binding: %v", test.pattern, err)
-			}
-			guid, _ := result.(string)
+			repository, client := newProxyVerificationClient(t, db)
+			guid := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 			lease, found, err := repository.Claim(ctx, "negative-shadow-completion", time.Minute)
 			if err != nil || !found || lease.Job.ID != guid {
 				t.Fatalf("claim exact %s binding: lease=%+v found=%t error=%v", test.pattern, lease, found, err)
@@ -147,7 +137,8 @@ func TestPublishedNegativeDetectionShadowsCurrentProxyBindings(t *testing.T) {
 				 AND published.state = 'complete'
 				WHERE evidence.chain_id = 1 AND evidence.address = $1
 				  AND evidence.block_hash = $2 AND evidence.code_hash = $3
-				  AND evidence.candidate_kind = $4 AND evidence.canonical`,
+				  AND evidence.candidate_kind = $4 AND ((evidence.chain_id, evidence.block_number, evidence.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`,
 				1, negativeAddress.Bytes(), oldTwoRef.Hash.Bytes(), negativeCodeHash.Bytes(), test.candidate,
 			)
 			if completeErr := repository.CompleteProxyV2(ctx, lease); !errors.Is(completeErr, verify.ErrTargetNotCanonical) {
@@ -163,7 +154,7 @@ func TestPublishedNegativeDetectionShadowsCurrentProxyBindings(t *testing.T) {
 			if err := repository.CompleteProxyV2(ctx, lease); err != nil {
 				t.Fatalf("complete %s binding after negative reorg: %v", test.pattern, err)
 			}
-			assertProxyVerificationSource(t, ctx, backend, proxy, implementation, true)
+			assertProxyVerificationSource(t, ctx, client.tools, proxy, implementation, true)
 
 			commitCanonical(t, ctx, core, oldThree)
 			oldThreeRef := mustBlockRef(t, oldThree)
@@ -181,16 +172,9 @@ func TestPublishedNegativeDetectionShadowsCurrentProxyBindings(t *testing.T) {
 				},
 				negativeSourceJob,
 			)
-			assertProxyVerificationSource(t, ctx, backend, proxy, common.Address{}, false)
+			assertProxyVerificationSource(t, ctx, client.tools, proxy, common.Address{}, false)
 			before := proxyVerificationJobCount(t, ctx, db)
-			if _, err := backend.Execute(ctx, etherscan.Request{
-				Module: "contract", Action: "verifyproxycontract",
-				Values: url.Values{
-					"address": {proxy.Hex()}, "expectedimplementation": {implementation.Hex()},
-				},
-			}); !errors.Is(err, etherscan.ErrProxyVerificationTargetUnavailable) {
-				t.Fatalf("%s admission under newer negative error = %v", test.pattern, err)
-			}
+			client.submit(t, ctx, proxy, &implementation).requireUnavailable(t)
 			if got := proxyVerificationJobCount(t, ctx, db); got != before {
 				t.Fatalf("negative-shadowed %s admission created a job: before=%d after=%d", test.pattern, before, got)
 			}
@@ -201,15 +185,9 @@ func TestPublishedNegativeDetectionShadowsCurrentProxyBindings(t *testing.T) {
 			)
 			newThreeRef := mustBlockRef(t, newThree)
 			publishEmptyProxyVerificationCoverage(t, ctx, db, newThreeRef)
-			assertProxyVerificationSource(t, ctx, backend, proxy, implementation, true)
-			reused, err := backend.Execute(ctx, etherscan.Request{
-				Module: "contract", Action: "verifyproxycontract",
-				Values: url.Values{
-					"address": {proxy.Hex()}, "expectedimplementation": {implementation.Hex()},
-				},
-			})
-			if err != nil || reused != guid {
-				t.Fatalf("%s binding after negative reorg = %#v, error=%v, want %s", test.pattern, reused, err, guid)
+			assertProxyVerificationSource(t, ctx, client.tools, proxy, implementation, true)
+			if reused := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusOK); reused != guid {
+				t.Fatalf("binding reuse = %s, want %s", reused, guid)
 			}
 		})
 	}

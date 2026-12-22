@@ -4,172 +4,228 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"math/big"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
-
-	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/analytics"
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/store"
 )
 
-func TestHistoricalAnalyticsRecomputesNewestFirstAndCorrectsReorgs(t *testing.T) {
+func TestHistoricalAnalyticsFinalityAndIndependentSources(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	repository, err := store.NewPostgresRepository(db)
+	repo, err := store.NewPostgresRepository(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 7, 28, 8, 0, 0, 0, time.UTC)
-	genesis := analyticsBundle(t, 0, common.Hash{}, uint64(base.Unix()), 1, 1, "analytics-genesis")
-	oldBlock := analyticsBundle(
-		t, 1, genesis.Block.Hash(), uint64(base.Add(time.Hour).Unix()), 1, 2, "analytics-old",
-	)
-	replacement := analyticsBundle(
-		t, 1, genesis.Block.Hash(), uint64(base.Add(time.Hour).Unix()), 2, 3, "analytics-new",
-	)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis, oldBlock}); err != nil {
-		t.Fatalf("commit analytics branch: %v", err)
+	genesis := analyticsBundle(t, 0, common.Hash{}, uint64(base.Unix()), 1, 1, "genesis")
+	old := analyticsBundle(t, 1, genesis.Block.Hash(), uint64(base.Add(time.Hour).Unix()), 1, 2, "old")
+	replacement := analyticsBundle(t, 1, genesis.Block.Hash(), uint64(base.Add(time.Hour).Unix()), 2, 3, "replacement")
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis, old}); err != nil {
+		t.Fatal(err)
 	}
 	published := newDerivedPublicationHarness(t, db, newDerivedProcessors(t, db))
 	published.process(t, ctx, genesis)
-	published.process(t, ctx, oldBlock)
-
-	now := analyticsRollupTestTime(t, ctx, db, base.Add(24*time.Hour))
+	published.process(t, ctx, old)
+	now := base.AddDate(1, 0, 0)
 	worker, err := analytics.NewRollupWorker(db, analytics.RollupWorkerOptions{
 		ChainID: 1, Now: func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	newest, err := worker.RunOnce(ctx)
-	if err != nil || !newest.Published || !newest.BucketStart.Equal(base.Add(time.Hour)) {
-		t.Fatalf("newest rollup=%+v error=%v", newest, err)
-	}
-	older, err := worker.RunOnce(ctx)
-	if err != nil || !older.Published || !older.BucketStart.Equal(base) {
-		t.Fatalf("older rollup=%+v error=%v", older, err)
+	run := func() analytics.RollupResult {
+		t.Helper()
+		result, err := worker.RunOnce(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
 	}
 	reader, err := analytics.NewReader(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := readAnalyticsTransactions(t, ctx, reader, base, base.Add(2*time.Hour), now)
-	if len(before.Points) != 2 || before.Points[0].Value != "1" || before.Points[1].Value != "1" {
-		t.Fatalf("old branch series=%+v", before.Points)
+	end := base.Add(4 * time.Hour)
+	detail := func(metric analytics.Metric) (analytics.Series, error) {
+		return reader.Detail(ctx, analytics.DetailRequest{
+			ChainID: "1", Metric: metric, From: base, To: end, Interval: analytics.IntervalHour, Now: now,
+		})
 	}
-	if !before.Coverage.Complete || before.Coverage.Progress != "100" {
-		t.Fatalf("complete coverage=%+v", before.Coverage)
+	finalize := func(block chainbundle.Bundle) {
+		t.Helper()
+		ref := mustBlockRef(t, block)
+		if err := repo.UpdateFinality(ctx, "1", store.Finality{Safe: &ref, Finalized: &ref}); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	applyDerivedReorg(
-		t, ctx, repository, genesis,
-		[]chainbundle.Bundle{oldBlock}, []chainbundle.Bundle{replacement},
-		"historical analytics reorg",
-	)
-	duringReorg := readAnalyticsTransactions(t, ctx, reader, base, base.Add(2*time.Hour), now)
-	if duringReorg.Snapshot.BlockNumber != "0" || len(duringReorg.Points) != 1 {
-		t.Fatalf("reorg retained analytics=%+v", duringReorg)
+	if result := run(); result.Published {
+		t.Fatalf("wall time without finality published %+v", result)
 	}
+	finalize(genesis)
+	if result := run(); result.Published {
+		t.Fatalf("unconfirmed successor closed a bucket: %+v", result)
+	}
+	applyDerivedReorg(t, ctx, repo, genesis, []chainbundle.Bundle{old}, []chainbundle.Bundle{replacement}, "replace open hour")
+	finalize(replacement)
+	if result := run(); !result.Published || !result.BucketStart.Equal(base) {
+		t.Fatalf("finalized successor should close genesis hour without its own stats: %+v", result)
+	}
+	published.stageList = []enrich.StageID{enrich.StatsStage}
 	published.process(t, ctx, replacement)
-	now = analyticsRollupTestTime(t, ctx, db, now)
-	recomputed, err := worker.RunOnce(ctx)
-	if err != nil || !recomputed.Published || !recomputed.BucketStart.Equal(base.Add(time.Hour)) {
-		t.Fatalf("reorg rollup=%+v error=%v", recomputed, err)
-	}
-	after := readAnalyticsTransactions(t, ctx, reader, base, base.Add(2*time.Hour), now)
-	if len(after.Points) != 2 || after.Points[1].Value != "2" {
-		t.Fatalf("replacement branch series=%+v", after.Points)
-	}
-	idle, err := worker.RunOnce(ctx)
-	if err != nil || idle.Published || !idle.BucketStart.IsZero() {
-		t.Fatalf("idempotent idle rollup=%+v error=%v", idle, err)
-	}
-	pending := analyticsBundle(t, 2, replacement.Block.Hash(), uint64(base.Add(2*time.Hour).Unix()), 1, 4, "analytics-pending")
-	commitCanonical(t, ctx, repository, pending)
-	lagging := readAnalyticsTransactions(t, ctx, reader, base, base.Add(3*time.Hour), now)
-	if lagging.Snapshot.BlockNumber != "1" || len(lagging.Points) != 2 || !lagging.ToTime.Equal(base.Add(2*time.Hour)) {
-		t.Fatalf("lagging analytics=%+v", lagging)
-	}
-	overview, err := reader.Overview(ctx, "1", base.Add(3*time.Hour))
-	if err != nil || len(overview.Metrics) == 0 || overview.Snapshot.BlockNumber != "1" {
-		t.Fatalf("lagging overview=%+v err=%v", overview, err)
-	}
 	catalogReader, err := catalog.NewPostgres(db, catalog.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stats, err := catalogReader.BlockStats(ctx, catalog.BlockStatsRequest{ChainID: "1", FromBlock: "0", ToBlock: "2"})
-	if err != nil || len(stats) != 2 || stats[1].BlockNumber != "1" {
-		t.Fatalf("lagging stats=%+v err=%v", stats, err)
+	aggregate, err := catalogReader.AggregateStats(ctx, catalog.AggregateStatsRequest{ChainID: "1", FromBlock: "0", ToBlock: "1"})
+	if err != nil || aggregate.ToBlock != "1" || aggregate.Snapshot.BlockNumber != "1" || aggregate.TokenComplete || aggregate.TokenEventCount != nil {
+		t.Fatalf("recent stats=%+v err=%v", aggregate, err)
 	}
-	aggregate, err := catalogReader.AggregateStats(ctx, catalog.AggregateStatsRequest{ChainID: "1", FromBlock: "0", ToBlock: "2"})
-	if err != nil || aggregate.ToBlock != "1" || aggregate.Snapshot.BlockNumber != "1" {
-		t.Fatalf("lagging aggregate=%+v err=%v", aggregate, err)
+	stats, err := catalogReader.BlockStats(ctx, catalog.BlockStatsRequest{ChainID: "1", FromBlock: "0", ToBlock: "1"})
+	if err != nil || len(stats) != 2 || stats[0].TokenTransferCount == nil || *stats[0].TokenTransferCount != "0" || stats[1].TokenTransferCount != nil {
+		t.Fatalf("recent token completeness=%+v err=%v", stats, err)
 	}
-	published.process(t, ctx, pending)
-	now = analyticsRollupTestTime(t, ctx, db, now)
-	if result, err := worker.RunOnce(ctx); err != nil || !result.Published {
-		t.Fatalf("publish pending=%+v err=%v", result, err)
+	if result := run(); result.Published {
+		t.Fatalf("open finalized hour published: %+v", result)
 	}
-	refreshed := readAnalyticsTransactions(t, ctx, reader, base, base.Add(3*time.Hour), now)
-	if refreshed.Snapshot.BlockNumber != "2" || len(refreshed.Points) != 3 {
-		t.Fatalf("refreshed analytics=%+v", refreshed)
+	boundary := analyticsBundle(t, 2, replacement.Block.Hash(), uint64(base.Add(3*time.Hour).Unix()), 1, 4, "boundary")
+	commitCanonical(t, ctx, repo, boundary)
+	finalize(boundary)
+	if result := run(); !result.Published {
+		t.Fatalf("stats waiting on token: %+v", result)
 	}
-	stats, err = catalogReader.BlockStats(ctx, catalog.BlockStatsRequest{ChainID: "1", FromBlock: "0", ToBlock: "2"})
-	if err != nil || len(stats) != 3 {
-		t.Fatalf("refreshed stats=%+v err=%v", stats, err)
+	transactions := readAnalyticsTransactions(t, ctx, reader, base, end, now)
+	if transactions.Snapshot.BlockNumber != "1" || !transactions.ToTime.Equal(base.Add(3*time.Hour)) ||
+		len(transactions.Points) != 3 || transactions.Points[0].Value != "1" || transactions.Points[1].Value != "2" ||
+		transactions.Points[2].Value != "0" || transactions.Points[2].Partial {
+		t.Fatalf("wrong branch, boundary or proven empty hour: %+v", transactions)
+	}
+	checkTokenCutoff := func(want string) {
+		t.Helper()
+		for _, metric := range []analytics.Metric{analytics.MetricERC20Transfers, analytics.MetricNFTTransfers} {
+			series, err := detail(metric)
+			if err != nil || series.Snapshot.BlockNumber != want {
+				t.Fatalf("%s cutoff=%+v err=%v", metric, series, err)
+			}
+		}
+	}
+	checkTokenCutoff("0")
+	fees, err := detail(analytics.MetricExecutionFees)
+	if err != nil || fees.Snapshot.BlockNumber != "1" {
+		t.Fatalf("fee cutoff=%+v err=%v", fees, err)
+	}
+	published.stageList = []enrich.StageID{enrich.TokenStage}
+	published.process(t, ctx, replacement)
+	if result := run(); !result.Published {
+		t.Fatalf("late token did not publish: %+v", result)
+	}
+	checkTokenCutoff("1")
+	overview, err := reader.Overview(ctx, "1", now)
+	if err != nil || len(overview.Metrics) != 18 || overview.Snapshot.BlockNumber != "1" {
+		t.Fatalf("overview=%+v err=%v", overview, err)
+	}
+	// Replay withdraws both token series immediately, without touching fees.
+	if _, err := published.queue.Enqueue(ctx, enrich.EnqueueRequest{
+		Stage: enrich.TokenStage, ChainID: "1", BlockNumber: 1,
+		BlockHash: replacement.Block.Hash(), Replay: enrich.ReplaySource{Kind: "test", Key: "correct-token"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkTokenCutoff("0")
+	still, err := detail(analytics.MetricExecutionFees)
+	if err != nil || !reflect.DeepEqual(still.Points, fees.Points) {
+		t.Fatalf("token replay invalidated fees: %+v err=%v", still, err)
+	}
+	if processed, err := published.worker.ProcessOne(ctx); err != nil || !processed {
+		t.Fatalf("token replay processed=%t err=%v", processed, err)
+	}
+	checkTokenCutoff("0")
+	if result := run(); !result.Published {
+		t.Fatalf("token repair did not republish: %+v", result)
+	}
+	checkTokenCutoff("1")
+	if result := run(); result.Published || !result.BucketStart.IsZero() {
+		t.Fatalf("expected idle worker: %+v", result)
 	}
 
-	sameHour := analyticsBundle(t, 3, pending.Block.Hash(), uint64(base.Add(2*time.Hour+time.Minute).Unix()), 1, 5, "analytics-same-hour-pending")
-	commitCanonical(t, ctx, repository, sameHour)
-	retained := readAnalyticsTransactions(t, ctx, reader, base, base.Add(3*time.Hour), now)
-	if retained.Snapshot.BlockNumber != "2" || len(retained.Points) != 3 || retained.Points[2].Value != "1" {
-		t.Fatalf("same-hour retained=%+v", retained)
+	// Recent reads may advance into an open hour, but never past the
+	// contiguous statistics prefix, even when Core has already finalized it.
+	checkRecent := func(last string, count int) {
+		t.Helper()
+		blocks, err := catalogReader.BlockStats(ctx, catalog.BlockStatsRequest{ChainID: "1", FromBlock: "0", ToBlock: "2"})
+		if err != nil || len(blocks) != count || blocks[count-1].BlockNumber != last {
+			t.Fatalf("recent blocks=%+v err=%v", blocks, err)
+		}
+		summary, err := catalogReader.AggregateStats(ctx, catalog.AggregateStatsRequest{ChainID: "1", FromBlock: "0", ToBlock: "2"})
+		if err != nil || summary.ToBlock != last || summary.Snapshot.BlockNumber != last || !summary.TokenComplete {
+			t.Fatalf("recent summary=%+v err=%v", summary, err)
+		}
 	}
-	published.process(t, ctx, sameHour)
-	now = analyticsRollupTestTime(t, ctx, db, now)
-	if result, err := worker.RunOnce(ctx); err != nil || !result.Published {
-		t.Fatalf("publish same hour=%+v err=%v", result, err)
+	checkRecent("1", 2)
+	published.stageList = []enrich.StageID{enrich.StatsStage, enrich.TokenStage}
+	published.process(t, ctx, boundary)
+	checkRecent("2", 3)
+	if result := run(); result.Published {
+		t.Fatalf("recent stats closed an open UTC hour: %+v", result)
 	}
-	refreshed = readAnalyticsTransactions(t, ctx, reader, base, base.Add(3*time.Hour), now)
-	if refreshed.Snapshot.BlockNumber != "3" || len(refreshed.Points) != 3 || refreshed.Points[2].Value != "2" {
-		t.Fatalf("same-hour refreshed=%+v", refreshed)
+	next := analyticsBundle(t, 3, boundary.Block.Hash(), uint64(end.Unix()), 1, 5, "next")
+	commitCanonical(t, ctx, repo, next)
+	finalize(next)
+	if result := run(); !result.Published {
+		t.Fatalf("next regular hour: %+v", result)
+	}
+	// The active rule cannot bridge an interior gap using a different version.
+	middle := base.Add(time.Hour)
+	var generation int64
+	if err := db.QueryRow(ctx, `SELECT source_generation FROM chart_hourly_rollups
+        WHERE chain_id=1 AND metric='execution-fees' AND bucket_start=$1`, middle).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `UPDATE chart_hourly_rollups SET rule_version=2,numerator=999
+        WHERE chain_id=1 AND metric='erc20-transfers' AND bucket_start=$1`, middle)
+	if _, err := detail(analytics.MetricERC20Transfers); !errors.Is(err, analytics.ErrPending) {
+		t.Fatalf("mixed transfer rules: %v", err)
+	}
+	overview, err = reader.Overview(ctx, "1", now)
+	if err != nil || len(overview.Metrics) != 17 || !overview.Pending {
+		t.Fatalf("one missing metric: count=%d pending=%t err=%v", len(overview.Metrics), overview.Pending, err)
+	}
+	for _, item := range overview.Metrics {
+		if item.Metric == analytics.MetricERC20Transfers {
+			t.Fatal("partial ERC-20 window was summarized")
+		}
+	}
+	execFixture(t, ctx, db, `INSERT INTO chart_rollup_dirty_hours(chain_id,bucket_start) VALUES (1,$1)`, middle)
+	if result := run(); !result.Published {
+		t.Fatalf("missing rule was not rebuilt: %+v", result)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM chart_hourly_rollups WHERE chain_id=1 AND metric='execution-fees'
+        AND bucket_start=$1 AND source_generation=$2`, 1, middle, generation)
+	transfers, err := detail(analytics.MetricERC20Transfers)
+	if err != nil || len(transfers.Points) != 4 || transfers.Points[1].Value != "0" {
+		t.Fatalf("rebuilt transfer series=%+v err=%v", transfers, err)
+	}
+	// Genesis has no parent interval. Blocks 1 and 2 contribute two and
+	// one transactions over 3600 and 7200 seconds respectively.
+	tps, err := detail(analytics.MetricAverageTPS)
+	if err != nil || len(tps.Points) != 2 || tps.Summary.Average == nil || *tps.Summary.Average != "0.000277777777777778" {
+		t.Fatalf("weighted TPS=%+v err=%v", tps, err)
 	}
 
-}
-
-func analyticsRollupTestTime(
-	t *testing.T,
-	ctx context.Context,
-	db *pgxpool.Pool,
-	minimum time.Time,
-) time.Time {
-	t.Helper()
-	var now time.Time
-	if err := db.QueryRow(ctx, `
-		SELECT GREATEST(
-		    $2::timestamptz,
-		    COALESCE(max(next_attempt_at), $2::timestamptz),
-		    COALESCE(max(dirtied_at), $2::timestamptz)
-		)
-		FROM chart_rollup_dirty_hours
-		WHERE chain_id = $1::numeric`,
-		"1", minimum,
-	).Scan(&now); err != nil {
-		t.Fatalf("read analytics dirty schedule: %v", err)
-	}
-	return now.UTC()
 }
 
 func TestHistoricalAnalyticsTenYearHourlyRollupQueryStaysBounded(t *testing.T) {
@@ -189,17 +245,11 @@ func TestHistoricalAnalyticsTenYearHourlyRollupQueryStaysBounded(t *testing.T) {
 	to := from.AddDate(10, 0, 0)
 	if _, err := db.Exec(ctx, `
 		INSERT INTO chart_hourly_rollups (
-		    chain_id, bucket_start, source_generation, from_block, to_block,
-		    block_count, transaction_count, failed_transaction_count,
-		    contract_creation_count, gas_used, gas_limit,
-		    block_interval_seconds, block_interval_samples,
-		    base_fee_per_gas_sum, base_fee_samples, execution_gas_fee_wei,
-		    priority_fee_wei, burned_wei, blob_gas_used,
-		    blob_base_fee_per_gas_sum, blob_base_fee_samples, blob_burned_wei,
-		    erc20_transfer_count, nft_transfer_count
-		)
-		SELECT 1, bucket, 1, 0, 0, 1, 1, 0, 0, 21000, 30000000,
-		       12, 1, 1, 1, 21000, 0, 21000, 0, 0, 0, 0, 0, 0
+            chain_id, metric, rule_version, bucket_start, stage, stage_version, from_block, to_block,
+            successor_hour, successor_hash, successor_attachment, block_count, numerator
+        )
+        SELECT 1, 'execution-fees', 1, bucket, 'stats', 4, 0, 0, bucket+interval '1 hour',
+               decode(repeat('ab',32),'hex'), 1, 1, 21000
 		FROM generate_series(
 		    $1::timestamptz,
 		    $2::timestamptz - interval '1 hour',

@@ -21,8 +21,11 @@ import (
 	"github.com/islishude/etherview/internal/billing"
 	"github.com/islishude/etherview/internal/billing/paymentoption"
 	"github.com/islishude/etherview/internal/billing/x402wire"
+	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chainbundle/testfixture"
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/observability"
+	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/x402settlement"
 	x402 "github.com/x402-foundation/x402/go/v2"
 )
@@ -34,7 +37,11 @@ func TestPaymentRequestBudgetAndRecovery(t *testing.T) {
 	for _, timeout := range []bool{false, true} {
 		t.Run(fmt.Sprintf("timeout=%t", timeout), func(t *testing.T) {
 			db := newMigratedPostgres(t)
-			if _, err := db.Exec(t.Context(), `INSERT INTO chains (chain_id) VALUES (11155111)`); err != nil {
+			genesis, err := testfixture.New(testfixture.Options{Number: 0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.BindChainIdentity(t.Context(), db, "11155111", genesis.Block.Hash()); err != nil {
 				t.Fatal(err)
 			}
 			now := time.Now().UTC()
@@ -197,6 +204,27 @@ func TestPaymentRequestBudgetAndRecovery(t *testing.T) {
 			account, err := accounts.Account(t.Context(), user)
 			if err != nil || account.TotalCreditAtomic != "0" {
 				t.Fatalf("premature credit: %+v %v", account, err)
+			}
+			if timeout {
+				// Recover while the original settlement is still uncertain. Its
+				// transaction and credit identity must survive the cutover.
+				repo, err := store.NewPostgresRepository(db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.ConfigureIndex(t.Context(), "11155111", 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := repo.CommitCanonicalSegment(t.Context(), "11155111", []chainbundle.Bundle{genesis}); err != nil {
+					t.Fatal(err)
+				}
+				identity, err := store.ReadChainIdentity(t.Context(), db, "11155111")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.RotateRestoredDataset(t.Context(), db, identity, mustBlockRef(t, genesis)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if replay := send(); replay.Code != 409 || settleCalls.Load() != 1 || verifyCalls.Load() != 1 {
 				t.Fatalf("retry resubmitted payment: %d verify=%d settle=%d", replay.Code, verifyCalls.Load(), settleCalls.Load())

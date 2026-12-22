@@ -86,12 +86,19 @@ func (connection *fakeSQLConn) Exec(_ context.Context, query string, arguments .
 	}
 	return connection.backend.exec(query, arguments)
 }
-func durableJobRow(id, attempt int64, stage StageID, hash common.Hash, block uint64) pgx.Rows {
+func durableJobRow(id, attempt int64, stage StageID, hash common.Hash, block uint64) *testpgx.Rows {
 	payload, _ := json.Marshal(durableJobPayload{BlockHash: hash.String(), BlockNumber: fmt.Sprint(block)})
 	return &testpgx.Rows{
 		ColumnNames: []string{"id", "chain_id", "stage", "stage_version", "attempts", "max_attempts", "payload", "requested_generation"},
 		ValuesList:  [][]any{{id, "1", stage.Name, int64(stage.Version), attempt, int64(10), payload, int64(1)}},
 	}
+}
+
+func claimedJobRow(id, attempt int64, stage StageID, hash common.Hash, block uint64) pgx.Rows {
+	row := durableJobRow(id, attempt, stage, hash, block)
+	row.ColumnNames = append(row.ColumnNames, "claimed_attachment", "claimed_revision")
+	row.ValuesList[0] = append(row.ValuesList[0], int64(42), int64(43))
+	return row
 }
 
 func emptyJobRows() pgx.Rows {
@@ -244,7 +251,7 @@ func TestPostgresClaimUsesAdvisoryFirstRevalidationAndConcurrentTokens(t *testin
 				t.Errorf("claim CAS lacks exact identity:\n%s", query)
 			}
 			id := arguments[3].(int64)
-			return durableJobRow(id, 1, stage, uintWord(uint64(id)), uint64(id)), nil
+			return claimedJobRow(id, 1, stage, uintWord(uint64(id)), uint64(id)), nil
 		default:
 			return nil, fmt.Errorf("unexpected query: %s", query)
 		}
@@ -309,7 +316,7 @@ func TestPostgresExpiredLeaseCanBeReclaimedWithNewToken(t *testing.T) {
 			return durableJobRow(7, attempt, stage, uintWord(7), 7), nil
 		case strings.Contains(query, "UPDATE durable_jobs AS job"):
 			attempt++
-			return durableJobRow(arguments[3].(int64), attempt, stage, uintWord(7), 7), nil
+			return claimedJobRow(arguments[3].(int64), attempt, stage, uintWord(7), 7), nil
 		default:
 			return nil, fmt.Errorf("unexpected query: %s", query)
 		}

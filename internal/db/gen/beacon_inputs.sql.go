@@ -23,15 +23,36 @@ func (q *Queries) BeaconNetworkConflict(ctx context.Context, chainID pgtype.Nume
 }
 
 const blockInputClaim = `-- name: BlockInputClaim :one
-WITH next AS (
- SELECT b.block_number,b.block_hash,b.kind FROM block_inputs b
- WHERE b.chain_id=$2::numeric AND b.version=1 AND b.kind=ANY($3::text[]) AND b.evidence IS NULL AND b.error_code=''
- AND b.lease_until<=clock_timestamp() ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
+WITH recent AS (
+ SELECT c.block_number, c.block_hash, c.kind FROM unnest($3::text[]) AS k(kind)
+ CROSS JOIN LATERAL (
+    SELECT b.block_number,b.block_hash,b.kind FROM block_inputs b
+    WHERE b.chain_id=$2::numeric AND b.version=1 AND b.kind=k.kind
+      AND b.evidence IS NULL AND b.error_code='' AND b.lease_until<=statement_timestamp()
+    ORDER BY b.block_number DESC LIMIT 1 FOR UPDATE SKIP LOCKED
+ ) c WHERE $4::boolean ORDER BY c.block_number DESC LIMIT 1
+), oldest AS (
+ SELECT c.block_number,c.block_hash,c.kind FROM unnest($3::text[]) AS k(kind)
+ CROSS JOIN LATERAL (
+    SELECT b.block_number,b.block_hash,b.kind,b.lease_until FROM block_inputs b
+    WHERE b.chain_id=$2::numeric AND b.version=1 AND b.kind=k.kind
+      AND b.evidence IS NULL AND b.error_code='' AND b.lease_until<=statement_timestamp()
+    ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
+ ) c WHERE NOT $4::boolean ORDER BY c.lease_until,c.block_number LIMIT 1
+), next AS (
+ SELECT block_number, block_hash, kind FROM recent UNION ALL SELECT block_number, block_hash, kind FROM oldest
 )
-UPDATE block_inputs b SET attempts=attempts+1,lease_until=clock_timestamp()+$1::bigint*interval '1 millisecond'
+UPDATE block_inputs b SET claim_token=gen_random_uuid(),attempts=attempts+1,lease_until=clock_timestamp()+$1::bigint*interval '1 millisecond'
 FROM next n WHERE b.chain_id=$2::numeric AND b.version=1 AND b.block_number=n.block_number AND b.block_hash=n.block_hash AND b.kind=n.kind
-RETURNING b.block_number,b.block_hash,b.kind,b.generation,b.attempts
+RETURNING b.block_number,b.block_hash,b.kind,b.generation,b.attempts,b.claim_token
 `
+
+type BlockInputClaimParams struct {
+	LeaseMs      int64          `db:"lease_ms" json:"lease_ms"`
+	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Kinds        []string       `db:"kinds" json:"kinds"`
+	PreferRecent bool           `db:"prefer_recent" json:"prefer_recent"`
+}
 
 type BlockInputClaimRow struct {
 	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
@@ -39,10 +60,18 @@ type BlockInputClaimRow struct {
 	Kind        string         `db:"kind" json:"kind"`
 	Generation  int64          `db:"generation" json:"generation"`
 	Attempts    int32          `db:"attempts" json:"attempts"`
+	ClaimToken  pgtype.UUID    `db:"claim_token" json:"claim_token"`
 }
 
-func (q *Queries) BlockInputClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric, kinds []string) (BlockInputClaimRow, error) {
-	row := q.db.QueryRow(ctx, blockInputClaim, leaseMs, chainID, kinds)
+// Pick at most one row per enabled kind before comparing them. A disabled
+// or backed-up collector must not make an idle sibling scan its queue.
+func (q *Queries) BlockInputClaim(ctx context.Context, arg BlockInputClaimParams) (BlockInputClaimRow, error) {
+	row := q.db.QueryRow(ctx, blockInputClaim,
+		arg.LeaseMs,
+		arg.ChainID,
+		arg.Kinds,
+		arg.PreferRecent,
+	)
 	var i BlockInputClaimRow
 	err := row.Scan(
 		&i.BlockNumber,
@@ -50,15 +79,16 @@ func (q *Queries) BlockInputClaim(ctx context.Context, leaseMs int64, chainID pg
 		&i.Kind,
 		&i.Generation,
 		&i.Attempts,
+		&i.ClaimToken,
 	)
 	return i, err
 }
 
 const blockInputFinish = `-- name: BlockInputFinish :execrows
-UPDATE block_inputs SET evidence=$1::jsonb,error_code=$2,lease_until='-infinity'
+UPDATE block_inputs SET claim_token=NULL,evidence=$1::jsonb,error_code=$2,lease_until='-infinity'
 WHERE chain_id=$3::numeric AND block_number=$4::numeric AND block_hash=$5
 AND kind=$6 AND version=1 AND generation=$7 AND attempts=$8
-AND evidence IS NULL AND error_code='' AND lease_until>clock_timestamp()
+AND claim_token=$9 AND evidence IS NULL AND error_code='' AND lease_until>clock_timestamp()
 `
 
 type BlockInputFinishParams struct {
@@ -70,6 +100,7 @@ type BlockInputFinishParams struct {
 	Kind        string         `db:"kind" json:"kind"`
 	Generation  int64          `db:"generation" json:"generation"`
 	Attempts    int32          `db:"attempts" json:"attempts"`
+	ClaimToken  pgtype.UUID    `db:"claim_token" json:"claim_token"`
 }
 
 func (q *Queries) BlockInputFinish(ctx context.Context, arg BlockInputFinishParams) (int64, error) {
@@ -82,6 +113,7 @@ func (q *Queries) BlockInputFinish(ctx context.Context, arg BlockInputFinishPara
 		arg.Kind,
 		arg.Generation,
 		arg.Attempts,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -174,7 +206,7 @@ WITH retired AS (
 INSERT INTO block_inputs(chain_id,block_number,block_hash,kind,version,generation)
 VALUES($1::numeric,$2::numeric,$3,$4,1,$5::bigint)
 ON CONFLICT(chain_id,block_number,block_hash,kind,version) DO UPDATE
-SET generation=EXCLUDED.generation,attempts=0,error_code='',evidence=NULL,lease_until='-infinity'
+SET generation=EXCLUDED.generation,claim_token=NULL,attempts=0,error_code='',evidence=NULL,lease_until=clock_timestamp()
 WHERE (block_inputs.error_code<>'' OR block_inputs.kind IN ('blob','state_diff@3','full_prestate@1'))
  AND block_inputs.generation<EXCLUDED.generation
 `

@@ -159,7 +159,7 @@ describe("embedded explorer shell", () => {
       user_operations: "unavailable",
     };
     const homeSnapshot: HomeSnapshotResponse = {
-      event_id: "0",
+      event_id: "f1c13d90-62df-4502-811a-a777f38bce24.0",
       data: {
         status: {
           chain_id: "1",
@@ -385,6 +385,7 @@ describe("embedded explorer shell", () => {
             coverage_end: "42",
             holder_count: "1",
             total_supply: "1000000000",
+            release_id: "42",
             reconciled_balance_sum: "1000000000",
           },
         });

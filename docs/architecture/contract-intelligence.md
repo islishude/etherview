@@ -126,6 +126,13 @@ See [operator procedures](../operations/recovery.md) and
   published classification, including hiding a recognized CWIA shell artifact;
   no classification recovery polling is introduced.
 
+- Block-end code is stored once per chain, address and block hash in
+  `contract_code_observations`. Select the latest observation within the
+  canonical branch using `canonical_contract_code_observations` or an
+  exact join to the selected position. The history index includes orphan
+  rows. A reattachment can reuse the code bytes. Verification still checks
+  the deployment, attachment and Core revision at publication.
+
 - Proxy, implementation, admin, and beacon code hashes, block hash,
   canonicality, confidence, and bounded controlled provenance commit in one
   idempotent stage transaction. Append-only proxy and beacon generation
@@ -169,6 +176,11 @@ provenance and reports ambiguity, malformed input or a decoded result.
 Competing selector candidates share a decode budget. Return decoding uses
 the selected function and its own budget.
 
+Method lookup matches a dispatcher and its destination within the instruction
+range covered by the supplied source map. A truncated PUSH there invalidates
+the request. Trailing deployment data, embedded child bytecode and compiler
+metadata outside that range supply no method locations.
+
 The enrich worker resolves historical identities and facet routes, admits
 candidates and publishes bindings and results. Catalog readers own request
 budgets, snapshot selection, public statuses and stored-result fallback.
@@ -193,13 +205,34 @@ and verified functions.
   and `Panic(uint256)` remain decoder-local rather than signature-database
   bindings.
 
-- Transaction logs prefer a published `trace@4` attribution and decode against
-  its execution code address while preserving the original emitter and raw
-  receipt bytes. Without exact attribution they use only the emitter,
-  published historical proxy observations, and same-code verified artifacts.
+- Transaction logs prefer a published `trace@4` attribution. ABI publication
+  and read-time decoding join the same frame by chain, block, transaction
+  and trace path. Both use the execution address and its code hash when
+  present, preserving the original emitter and raw receipt bytes. A stored
+  decode must agree with that identity. Without exact attribution the emitter's
+  own ABI, same-code artifacts and a proven fixed clone remain usable. A
+  mutable proxy slot alone leaves the event ambiguous.
   Trace call-like frames expose candidate-bound inputs, successful outputs, and
   independent direct-revert data; successful children remain output-decodable
   even when an ancestor later rolls back.
+
+- Trace ABI lookups distinguish each execution address and code hash within
+  a transaction. When the proxy implementation candidate conflicts with a
+  successful direct `DELEGATECALL` in the same context forwarding identical
+  calldata, the parent uses the executed delegate's verified ABI. Its source
+  remains `proxy_implementation` with high confidence. A changed input or
+  conflicting delegate identities leave that parent ambiguous, with raw
+  calldata and individually decoded children. A proven delegate without a
+  matching ABI leaves the call unknown.
+
+- Transaction calldata, selector lists and ABI publication check the root
+  route against the current Trace generation. An exact fixed clone can prove
+  the target from its code. For a mutable proxy, absent execution history
+  leaves the input ambiguous and the list shows the selector. Replay withdraws
+  dependent results until evidence is published again. An unattributed log
+  cannot inherit a route from the transaction root. These observations change
+  only historical decoding. The
+  current proxy binding and wallet permissions follow the fixed-block probes.
 
 - `state_diff@3` first calls `debug_traceBlockByHash` with `prestateTracer` and
   `diffMode=true`, then replays geth-owned EIP-7702 authorization tuples against
@@ -215,6 +248,13 @@ and verified functions.
   unavailable or failed without partial rows or journal; contradictory
   nonce/code evidence fails permanently rather than consulting block-end or
   latest state.
+
+- An applied EIP-7702 authorization records the prior delegate from the
+  authority's code immediately before that tuple. Earlier applied tuples
+  in the transaction update this code. Skipped tuples leave it unchanged.
+  The address history and its summary flag require a current complete
+  State Diff publication. Redelegations can identify their predecessor
+  even across a gap in published history. A zero target denotes clearing.
 
 - `abi@5` first materializes each transaction root's effective execution
   identity without changing `state_diff@3`. Exact raw identities are retained;

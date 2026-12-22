@@ -108,8 +108,18 @@ func TestAddressLogsTopicPaginationAndReorg(t *testing.T) {
 	}
 	r.Address = address.Hex()
 	r.Cursor = first.NextCursor
+	bounded := catalog.AddressLogRequest{ChainID: "1", Address: address.Hex(), Limit: 1, ToBlock: "1"}
+	before, err := reader.AddressLogs(ctx, bounded)
+	if err != nil || before.NextCursor == "" {
+		t.Fatalf("bounded first page=%+v err=%v", before, err)
+	}
+	bounded.Cursor = before.NextCursor
 	replacement := derivedTokenBundle(t, 2, testHash(340002), blocks[1].Block.Hash(), testHash(341002), "replacement", address, testAddress(31), testAddress(32), 99)
 	applyDerivedReorg(t, ctx, repository, blocks[1], []chainbundle.Bundle{blocks[2]}, []chainbundle.Bundle{replacement}, "address log fork")
+	after, err := reader.AddressLogs(ctx, bounded)
+	if err != nil || len(after.Items) != 1 || after.Items[0].BlockNumber != "0" || after.Snapshot.BlockHash != blocks[1].Block.Hash().Hex() {
+		t.Errorf("reorg above filter changed page=%+v err=%v", after, err)
+	}
 	if _, err = reader.AddressLogs(ctx, r); !errors.Is(err, catalog.ErrInvalidCursor) {
 		t.Fatalf("reorg cursor=%v", err)
 	}
@@ -338,18 +348,29 @@ func TestAddressLogsPublishedDirectoryAndReplay(t *testing.T) {
 	if _, err := reader.AddressLogs(ctx, rawRequest); err != nil {
 		t.Fatalf("ABI replay invalidated raw logs: %v", err)
 	}
-	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 254, address.Bytes())
+	const visibleLogs = `SELECT count(*) FROM address_event_logs l
+		JOIN canonical_blocks c ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
+		JOIN published_block_stage_results p ON p.chain_id=l.chain_id AND p.block_number=l.block_number AND p.block_hash=l.block_hash
+		WHERE l.chain_id=1 AND l.address=$1 AND p.stage='abi' AND p.stage_version=5 AND p.state='complete'`
+	var publication string
+	if err := db.QueryRow(ctx, `SELECT xmin::text FROM address_event_logs WHERE block_hash=$1 LIMIT 1`, blocks[1].Block.Hash().Bytes()).Scan(&publication); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, visibleLogs, 254, address.Bytes())
 	publishABIStage(t, ctx, db, processor, mustBlockRef(t, blocks[0]))
-	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 508, address.Bytes())
+	assertRowCount(t, ctx, db, visibleLogs, 508, address.Bytes())
 	replacement := testBundle(1, testHash(940001), blocks[0].Block.Hash(), testHash(941001), "event-directory-detach")
 	applyDerivedReorg(t, ctx, repository, blocks[0], []chainbundle.Bundle{blocks[1], later}, []chainbundle.Bundle{replacement}, "event directory detach")
-	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 254, address.Bytes())
+	assertRowCount(t, ctx, db, visibleLogs, 254, address.Bytes())
 	applyDerivedReorg(t, ctx, repository, blocks[0], []chainbundle.Bundle{replacement}, []chainbundle.Bundle{blocks[1], later}, "event directory reattach")
-	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 254, address.Bytes())
-	// Core has restored the old decoding's canonical flag, but its ABI
-	// publication is no longer current. Only raw bytes count until replay.
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM abi_decodings
-		WHERE block_hash=$1 AND object_kind='log' AND object_index='0' AND canonical`, 1, blocks[1].Block.Hash().Bytes())
+	assertRowCount(t, ctx, db, visibleLogs, 254, address.Bytes())
+	// Reattachment retains the index bytes but does not republish them.
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM address_event_logs WHERE block_hash=$1 AND xmin::text=$2`, 254, blocks[1].Block.Hash().Bytes(), publication)
+	if page, err := reader.AddressLogEvents(ctx, catalog.AddressLogRequest{ChainID: "1", Address: address.Hex(), FromBlock: "1", ToBlock: "1", Limit: 1}); err != nil || len(page.Items) != 0 {
+		t.Fatalf("unpublished event directory=%+v error=%v", page, err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_abi_decodings
+		WHERE block_hash=$1 AND object_kind='log' AND object_index='0'`, 1, blocks[1].Block.Hash().Bytes())
 	txLogs, err := bounded.TransactionLogs(ctx, txRequest)
 	if err != nil || len(txLogs.Items) != 1 || txLogs.Identity.BlockHash != blocks[1].Block.Hash().Hex() ||
 		txLogs.Items[0].Decoding.Signature != "Changed(uint256)" {
@@ -378,5 +399,5 @@ func TestAddressLogsPublishedDirectoryAndReplay(t *testing.T) {
 	if _, err := bounded.TransactionLogs(ctx, txRequest); !errors.Is(err, catalog.ErrUnavailable) {
 		t.Errorf("republished ABI log error = %v", err)
 	}
-	assertRowCount(t, ctx, db, `SELECT sum(log_count)::bigint FROM address_event_directory WHERE chain_id=1 AND address=$1`, 508, address.Bytes())
+	assertRowCount(t, ctx, db, visibleLogs, 508, address.Bytes())
 }

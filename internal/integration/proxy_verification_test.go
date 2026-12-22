@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -22,6 +23,8 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/auth"
+	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/cwiaargs"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/etherscan"
@@ -75,7 +78,8 @@ func TestProxyVerificationIsDurableIdempotentAndCodeChangeSafe(t *testing.T) {
 		SELECT count(*)
 		FROM proxy_observations
 		WHERE chain_id = 1 AND proxy_address = $1 AND block_hash = $2
-		  AND stage_version = 2 AND canonical
+		  AND stage_version = 2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 		  AND proxy_pattern = 'clone' AND evidence_state = 'exact'`, 1,
 		proxy.Bytes(), blockOneRef.Hash.Bytes())
 	assertRowCount(t, ctx, db, `
@@ -97,51 +101,73 @@ func TestProxyVerificationIsDurableIdempotentAndCodeChangeSafe(t *testing.T) {
 		WHERE witness.chain_id = 1 AND witness.proxy_address = $1
 		  AND witness.observation_block_hash = $2`, 1,
 		proxy.Bytes(), blockOneRef.Hash.Bytes())
-	insertProxyVerificationSource(t, ctx, db, proxy, proxyHashOne, "Proxy")
-	insertProxyVerificationSource(t, ctx, db, implementationOne, implementationHashOne, "Implementation")
+	publishSource := func(height uint64, address common.Address, codeHash common.Hash, name string) {
+		t.Helper()
+		insertEtherscanVerifiedContractFixture(t, ctx, db, address.Bytes(), codeHash.Bytes(), height, name, `[]`, `{"Fixture.sol":{"content":"contract Fixture {}"}}`)
+	}
+	publishSource(1, proxy, proxyHashOne, "Proxy")
+	publishSource(1, implementationOne, implementationHashOne, "Implementation")
 
-	repository, backend := newProxyVerificationBackend(t, db)
-
-	submit := func(expected common.Address) (string, error) {
-		result, executeErr := backend.Execute(ctx, etherscan.Request{
-			Module: "contract", Action: "verifyproxycontract",
-			Values: url.Values{
-				"address":                {proxy.Hex()},
-				"expectedimplementation": {expected.Hex()},
-			},
-		})
-		if executeErr != nil {
-			return "", executeErr
+	repository, client := newProxyVerificationClient(t, db)
+	readKey, err := client.keys.CreateScoped(ctx, "read", 100, 100, []auth.Scope{auth.ScopeRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := func(token, path, payload string, want int) proxyResponse {
+		t.Helper()
+		result := client.request(t, ctx, token, path, payload)
+		if result.status != want {
+			t.Fatalf("%s expected %d, got %+v", path, want, result)
 		}
-		guid, _ := result.(string)
-		return guid, nil
+		return result
+	}
+	path := "contracts/" + proxy.Hex() + "/proxy/verification"
+	expected := func(address common.Address) string {
+		return `{"expected_implementation":"` + address.Hex() + `"}`
 	}
 
 	before := proxyVerificationJobCount(t, ctx, db)
-	if _, err := submit(implementationTwo); !errors.Is(err, etherscan.ErrProxyExpectedImplementationMismatch) {
-		t.Fatalf("wrong expected implementation error = %v", err)
+	native("", path, "{}", http.StatusUnauthorized)
+	native(readKey.Token, path, "{}", http.StatusForbidden)
+	if result := native(client.token, "contracts/"+implementationOne.Hex()+"/proxy/verification", "{}", http.StatusServiceUnavailable); result.Error.Code != "proxy_verification_target_unavailable" {
+		t.Fatalf("missing mapping = %+v", result)
+	}
+	for _, invalid := range []string{`null`, `{"expected_implementation":null}`, `{"expected_implementation":"0x1"}`, `{"proxy_code_hash":"0x1"}`, "{" + strings.Repeat(" ", 1024) + "}"} {
+		native(client.token, path, invalid, http.StatusBadRequest)
+	}
+	if result := native(client.token, path, expected(implementationTwo), http.StatusConflict); result.Error.Code != "proxy_implementation_mismatch" {
+		t.Fatalf("expected implementation check = %+v", result)
 	}
 	if got := proxyVerificationJobCount(t, ctx, db); got != before {
 		t.Fatalf("wrong expected implementation created a job: before=%d after=%d", before, got)
 	}
-	guid, err := submit(implementationOne)
+	// The former proxy extension returned the persisted verifier ID unchanged.
+	// Admit the historical request directly, then use only native submission and polling.
+	target, err := (verify.TargetResolver{DB: db, ChainID: 1}).ResolveProxyVerificationTarget(ctx, proxy, &implementationOne)
 	if err != nil {
 		t.Fatal(err)
 	}
-	duplicate, err := submit(implementationOne)
-	if err != nil || duplicate != guid {
-		t.Fatalf("duplicate submission = %q, error=%v, want %q", duplicate, err, guid)
+	service, err := verify.NewService(repository, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, created, err := service.SubmitV2(ctx, target.Request)
+	if err != nil || !created {
+		t.Fatalf("seed proxy job: created=%t err=%v", created, err)
+	}
+	guid := prior.ID
+	if job := native(client.token, path, "{}", http.StatusAccepted).Data; job.ID != guid || job.Kind != "proxy" || job.Status != "queued" {
+		t.Fatalf("native duplicate of V2 job %s = %+v", guid, job)
 	}
 	completeProxyVerification(t, ctx, repository, guid)
 
-	status, err := backend.Execute(ctx, etherscan.Request{
-		Module: "contract", Action: "checkproxyverification",
-		Values: url.Values{"guid": {guid}},
-	})
-	if err != nil || status != "Pass - Verified" {
-		t.Fatalf("proxy status = %#v, error=%v", status, err)
+	if job := native(client.token, "verifier/jobs/"+guid, "", http.StatusOK).Data; job.ID != guid || job.Status != "succeeded" {
+		t.Fatalf("historical proxy status=%+v", job)
 	}
-	assertProxyVerificationSource(t, ctx, backend, proxy, implementationOne, true)
+	assertProxyVerificationSource(t, ctx, client.tools, proxy, implementationOne, true)
+	if job := native(client.token, path, expected(implementationOne), http.StatusOK).Data; job.ID != guid || job.Status != "succeeded" {
+		t.Fatalf("current binding should reuse job %s, got %+v", guid, job)
+	}
 	if _, err := db.Exec(ctx, `
 		UPDATE verified_proxy_bindings SET proxy_kind = 'beacon'
 		WHERE verification_job_id = $1::uuid`, guid); err == nil {
@@ -159,18 +185,29 @@ func TestProxyVerificationIsDurableIdempotentAndCodeChangeSafe(t *testing.T) {
 	publishProxyVerificationObservation(
 		t, ctx, db, blockTwoRef, proxy, proxyCodeTwo, implementationTwo, implementationCodeTwo,
 	)
-	insertProxyVerificationSource(t, ctx, db, proxy, proxyHashTwo, "ProxyV2")
-	assertProxyVerificationSource(t, ctx, backend, proxy, common.Address{}, false)
-	if _, err := submit(implementationTwo); !errors.Is(err, etherscan.ErrProxyImplementationUnverified) {
-		t.Fatalf("unverified upgraded implementation error = %v", err)
+	publishSource(2, proxy, proxyHashTwo, "ProxyV2")
+	assertProxyVerificationSource(t, ctx, client.tools, proxy, common.Address{}, false)
+	if result := native(client.token, path, "{}", http.StatusConflict); result.Error.Code != "proxy_implementation_unverified" {
+		t.Fatalf("unverified implementation = %+v", result)
 	}
-	insertProxyVerificationSource(t, ctx, db, implementationTwo, implementationHashTwo, "ImplementationV2")
-	upgradedGUID, err := submit(implementationTwo)
-	if err != nil {
-		t.Fatal(err)
+	publishSource(2, implementationTwo, implementationHashTwo, "ImplementationV2")
+	queued := native(client.token, path, expected(implementationTwo), http.StatusAccepted).Data
+	upgradedGUID := client.submit(t, ctx, proxy, &implementationTwo).jobID(t, http.StatusAccepted)
+	if upgradedGUID != queued.ID || upgradedGUID == guid || queued.Status != "queued" {
+		t.Fatalf("upgrade job %+v duplicate=%s prior=%s", queued, upgradedGUID, guid)
 	}
 	completeProxyVerification(t, ctx, repository, upgradedGUID)
-	assertProxyVerificationSource(t, ctx, backend, proxy, implementationTwo, true)
+	assertProxyVerificationSource(t, ctx, client.tools, proxy, implementationTwo, true)
+	native(readKey.Token, "verifier/jobs/"+guid, "", http.StatusForbidden)
+	historical := native(client.token, "verifier/jobs/"+guid, "", http.StatusOK).Data
+	proof := historical.Outcome
+	if historical.ID != guid || historical.Kind != "proxy" || historical.Status != "succeeded" ||
+		proof["kind"] != "proxy_verification_success" || proof["context_block_number"] != "1" ||
+		proof["context_block_hash"] != blockOne.Block.Hash().Hex() || proof["proxy_address"] != proxy.Hex() ||
+		proof["implementation_address"] != implementationOne.Hex() || proof["proxy_code_hash"] != proxyHashOne.Hex() ||
+		proof["implementation_code_hash"] != implementationHashOne.Hex() || proof["observation_generation_id"] != nil {
+		t.Fatalf("historical V2 GUID after upgrade = %+v", historical)
+	}
 
 	blockThree := testBundle(3, testHash(95_003), blockTwo.Block.Hash(), testHash(95_103), "proxy-verification-three")
 	commitCanonical(t, ctx, core, blockThree)
@@ -183,41 +220,29 @@ func TestProxyVerificationIsDurableIdempotentAndCodeChangeSafe(t *testing.T) {
 	publishProxyVerificationObservation(
 		t, ctx, db, blockThreeRef, proxy, proxyCodeThree, implementationThree, implementationCodeThree,
 	)
-	insertProxyVerificationSource(t, ctx, db, proxy, proxyHashThree, "ProxyV3")
-	insertProxyVerificationSource(t, ctx, db, implementationThree, implementationHashThree, "ImplementationV3")
-	reorgGUID, err := submit(implementationThree)
-	if err != nil {
-		t.Fatal(err)
-	}
+	publishSource(3, proxy, proxyHashThree, "ProxyV3")
+	publishSource(3, implementationThree, implementationHashThree, "ImplementationV3")
+	reorgGUID := client.submit(t, ctx, proxy, &implementationThree).jobID(t, http.StatusAccepted)
 	lease, found, err := repository.Claim(ctx, "proxy-verification-reorg", time.Minute)
 	if err != nil || !found || lease.Job.ID != reorgGUID {
 		t.Fatalf("claim reorg proxy job: lease=%+v found=%t error=%v", lease, found, err)
 	}
-	execFixture(t, ctx, db, `
-		UPDATE proxy_observations SET canonical = FALSE
-		WHERE chain_id = 1 AND proxy_address = $1 AND block_hash = $2`,
-		proxy.Bytes(), blockThreeRef.Hash.Bytes())
-	execFixture(t, ctx, db, `
-		UPDATE contract_code_observations SET canonical = FALSE
-		WHERE chain_id = 1 AND block_hash = $1 AND address IN ($2, $3)`,
-		blockThreeRef.Hash.Bytes(), proxy.Bytes(), implementationThree.Bytes())
-	execFixture(t, ctx, db, `
-		UPDATE transaction_state_changes SET canonical = FALSE
-		WHERE chain_id = 1 AND block_hash = $1 AND address = $2`,
-		blockThreeRef.Hash.Bytes(), proxy.Bytes())
+	if err := core.ApplyReorg(ctx, "1", store.Reorg{
+		Ancestor: blockTwoRef, Detached: []store.BlockRef{blockThreeRef},
+		Checkpoint: store.NewCoreCheckpoint(blockTwoRef), Reason: "detach leased proxy target",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := repository.CompleteProxyV2(ctx, lease); !errors.Is(err, verify.ErrTargetNotCanonical) {
 		t.Fatalf("completion after reorg error = %v", err)
 	}
 	if err := repository.Fail(ctx, lease, verify.ErrorTargetNotCanonical); err != nil {
 		t.Fatalf("fail stale proxy job: %v", err)
 	}
-	if _, err := backend.Execute(ctx, etherscan.Request{
-		Module: "contract", Action: "checkproxyverification",
-		Values: url.Values{"guid": {reorgGUID}},
-	}); !errors.Is(err, etherscan.ErrProxyVerificationFailed) {
-		t.Fatalf("reorged proxy status error = %v", err)
+	if job := native(client.token, "verifier/jobs/"+reorgGUID, "", http.StatusOK).Data; job.Status != "failed" || job.ErrorCode != string(verify.ErrorTargetNotCanonical) || job.Outcome != nil {
+		t.Fatalf("stale proxy job = %+v", job)
 	}
-	assertProxyVerificationSource(t, ctx, backend, proxy, implementationTwo, true)
+	assertProxyVerificationSource(t, ctx, client.tools, proxy, implementationTwo, true)
 
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM verification_results
@@ -299,19 +324,10 @@ func TestSoladyLegacyCWIAVerificationBindingAndRawArguments(t *testing.T) {
 		`{"optimizer":{"enabled":false,"runs":200}}`, string(compilationArtifacts),
 	)
 
-	repository, backend := newProxyVerificationBackend(t, db)
-	result, err := backend.Execute(ctx, etherscan.Request{
-		Module: "contract", Action: "verifyproxycontract",
-		Values: url.Values{
-			"address": {proxy.Hex()}, "expectedimplementation": {implementation.Hex()},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	guid, _ := result.(string)
+	repository, client := newProxyVerificationClient(t, db)
+	guid := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, ctx, repository, guid)
-	assertProxyVerificationSource(t, ctx, backend, proxy, implementation, true)
+	assertUnverifiedPreflights(t, ctx, client.tools, proxy.Hex())
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM verified_proxy_bindings
 		WHERE verification_job_id = $1::uuid AND proxy_kind = 'cwia'
@@ -375,7 +391,7 @@ func TestProxyVerificationAtoBtoACreatesFreshBindingIdentity(t *testing.T) {
 		proxy, proxyCodeHash, proxyCode, "erc1967_proxy", nil,
 	)
 
-	repository, backend := newProxyVerificationBackend(t, db)
+	repository, client := newProxyVerificationClient(t, db)
 	submitAndComplete := func(
 		block store.BlockRef,
 		implementation common.Address,
@@ -408,17 +424,7 @@ func TestProxyVerificationAtoBtoACreatesFreshBindingIdentity(t *testing.T) {
 			1, proxy.Bytes(), block.Hash.Bytes(), proxyCodeHash.Bytes(),
 			implementation.Bytes(), implementationHash.Bytes(),
 		)
-		result, executeErr := backend.Execute(ctx, etherscan.Request{
-			Module: "contract", Action: "verifyproxycontract",
-			Values: url.Values{
-				"address":                {proxy.Hex()},
-				"expectedimplementation": {implementation.Hex()},
-			},
-		})
-		if executeErr != nil {
-			t.Fatalf("submit proxy binding at block %d: %v", block.Number, executeErr)
-		}
-		guid, _ := result.(string)
+		guid := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 		completeProxyVerification(t, ctx, repository, guid)
 		return guid
 	}
@@ -464,7 +470,7 @@ func TestProxyVerificationAtoBtoACreatesFreshBindingIdentity(t *testing.T) {
 			 AND canonical.block_hash = observation.block_hash
 			WHERE observation.chain_id = 1
 			  AND observation.proxy_address = $1
-			  AND observation.canonical
+
 			  AND observation.stage_version = 2
 			ORDER BY observation.block_number DESC, observation.block_hash DESC
 			LIMIT 1
@@ -506,7 +512,7 @@ func TestProxyVerificationAtoBtoACreatesFreshBindingIdentity(t *testing.T) {
 	if currentBinding == firstA {
 		t.Fatalf("the original A binding became current again: %s", firstA)
 	}
-	assertProxyVerificationSource(t, ctx, backend, proxy, implementationA, true)
+	assertProxyVerificationSource(t, ctx, client.tools, proxy, implementationA, true)
 }
 
 func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
@@ -605,18 +611,8 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 				1, proxy.Bytes(), blockARef.Hash.Bytes(),
 			)
 
-			repository, backend := newProxyVerificationBackend(t, db)
-			result, err := backend.Execute(ctx, etherscan.Request{
-				Module: "contract", Action: "verifyproxycontract",
-				Values: url.Values{
-					"address":                {proxy.Hex()},
-					"expectedimplementation": {implementation.Hex()},
-				},
-			})
-			if err != nil {
-				t.Fatalf("submit management code epoch binding: %v", err)
-			}
-			guid, _ := result.(string)
+			repository, client := newProxyVerificationClient(t, db)
+			guid := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 			if test.serializeTipAdvance {
 				blocker, beginErr := db.BeginTx(ctx, pgx.TxOptions{})
 				if beginErr != nil {
@@ -629,12 +625,10 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 					))`); lockErr != nil {
 					t.Fatal(lockErr)
 				}
-				growthRef := mustBlockRef(t, growth)
 				advanced := make(chan error, 1)
 				go func() {
-					advanced <- core.CommitCanonical(
-						ctx, "1", growth, store.NewCoreCheckpoint(growthRef),
-					)
+					_, err := core.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{growth})
+					advanced <- err
 				}()
 				waitForProxyCoverageLockWaiters(t, ctx, db, 1)
 				lease, found, claimErr := repository.Claim(ctx, "proxy-tip-advance-race", time.Minute)
@@ -873,7 +867,7 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 			}
 			if test.completeBeforeABA {
 				completeProxyVerification(t, ctx, repository, guid)
-				assertProxyVerificationSource(t, ctx, backend, proxy, implementation, true)
+				assertProxyVerificationSource(t, ctx, client.tools, proxy, implementation, true)
 			}
 			commitCanonical(t, ctx, core, growth)
 			publishEmptyProxyVerificationCoverage(t, ctx, db, mustBlockRef(t, growth))
@@ -888,29 +882,17 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 					UPDATE verified_contracts SET valid_to_block = $2::numeric
 					WHERE verification_job_id = $1::uuid`, adminArtifactJob, blockARef.Number,
 				)
-				assertProxyVerificationSource(t, ctx, backend, proxy, common.Address{}, false)
-				if _, artifactErr := backend.Execute(ctx, etherscan.Request{
-					Module: "contract", Action: "verifyproxycontract",
-					Values: url.Values{"address": {proxy.Hex()}},
-				}); !errors.Is(artifactErr, etherscan.ErrProxyVerificationTargetUnavailable) {
-					t.Fatalf("ordinary management row impersonated closed artifact source: %v", artifactErr)
-				}
+				assertProxyVerificationSource(t, ctx, client.tools, proxy, common.Address{}, false)
+				client.submit(t, ctx, proxy, nil).requireUnavailable(t)
 				execFixture(t, ctx, db, `
 					UPDATE verified_contracts SET valid_to_block = NULL
 					WHERE verification_job_id = $1::uuid`, adminArtifactJob,
 				)
-				assertProxyVerificationSource(t, ctx, backend, proxy, implementation, true)
+				assertProxyVerificationSource(t, ctx, client.tools, proxy, implementation, true)
 
 				before := proxyVerificationJobCount(t, ctx, db)
-				reused, reuseErr := backend.Execute(ctx, etherscan.Request{
-					Module: "contract", Action: "verifyproxycontract",
-					Values: url.Values{
-						"address":                {proxy.Hex()},
-						"expectedimplementation": {implementation.Hex()},
-					},
-				})
-				if reuseErr != nil || reused != guid {
-					t.Fatalf("ordinary tip growth binding reuse = %#v, error=%v, want %s", reused, reuseErr, guid)
+				if reused := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusOK); reused != guid {
+					t.Fatalf("binding reuse = %s, want %s", reused, guid)
 				}
 				if after := proxyVerificationJobCount(t, ctx, db); after != before {
 					t.Fatalf("ordinary tip growth created a binding job: before=%d after=%d", before, after)
@@ -937,16 +919,8 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 			)
 
 			if test.completeBeforeABA {
-				assertProxyVerificationSource(t, ctx, backend, proxy, common.Address{}, false)
-				if _, stalePublicationErr := backend.Execute(ctx, etherscan.Request{
-					Module: "contract", Action: "verifyproxycontract",
-					Values: url.Values{
-						"address":                {proxy.Hex()},
-						"expectedimplementation": {implementation.Hex()},
-					},
-				}); !errors.Is(stalePublicationErr, etherscan.ErrProxyVerificationTargetUnavailable) {
-					t.Fatalf("stale management publication survived A -> B -> A epoch: %v", stalePublicationErr)
-				}
+				assertProxyVerificationSource(t, ctx, client.tools, proxy, common.Address{}, false)
+				client.submit(t, ctx, proxy, &implementation).requireUnavailable(t)
 				reauthenticatedAdminJob := insertAuthenticatedProxyArtifactFixture(
 					t, ctx, db, blockAReturnRef, generation, compilerDigest, executorDigest,
 					admin, adminCodeHashA, adminCodeA, "proxy_admin", nil,
@@ -957,22 +931,12 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 				publishPendingEmptyProxyVerificationCoverage(t, ctx, db, blockAReturnRef,
 					map[common.Address]proxyVerificationRPCState{admin: {code: adminCodeA}},
 				)
-				freshResult, freshErr := backend.Execute(ctx, etherscan.Request{
-					Module: "contract", Action: "verifyproxycontract",
-					Values: url.Values{
-						"address":                {proxy.Hex()},
-						"expectedimplementation": {implementation.Hex()},
-					},
-				})
-				if freshErr != nil {
-					t.Fatalf("submit fresh post-epoch binding after reauthentication: %v", freshErr)
-				}
-				freshGUID, _ := freshResult.(string)
+				freshGUID := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 				if freshGUID == guid {
 					t.Fatalf("A -> B -> A revived old binding UUID %s", guid)
 				}
 				completeProxyVerification(t, ctx, repository, freshGUID)
-				assertProxyVerificationSource(t, ctx, backend, proxy, implementation, true)
+				assertProxyVerificationSource(t, ctx, client.tools, proxy, implementation, true)
 				assertRowCount(t, ctx, db, `
 					SELECT count(*) FROM verified_proxy_bindings
 					WHERE verification_job_id IN ($1::uuid, $2::uuid)`, 2, guid, freshGUID)
@@ -1009,25 +973,15 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 					  AND stage = 'proxy' AND stage_version = 2`,
 					0, coverageGapRef.Hash.Bytes(),
 				)
-				assertProxyVerificationSource(t, ctx, backend, proxy, common.Address{}, false)
-				if _, gapErr := backend.Execute(ctx, etherscan.Request{
-					Module: "contract", Action: "verifyproxycontract",
-					Values: url.Values{"address": {proxy.Hex()}},
-				}); !errors.Is(gapErr, etherscan.ErrProxyVerificationTargetUnavailable) {
-					t.Fatalf("binding submission with uncovered middle block error = %v", gapErr)
-				}
+				assertProxyVerificationSource(t, ctx, client.tools, proxy, common.Address{}, false)
+				client.submit(t, ctx, proxy, nil).requireUnavailable(t)
 				publishPendingEmptyProxyVerificationCoverage(
 					t, ctx, db, coverageGapRef,
 					map[common.Address]proxyVerificationRPCState{
 						admin: {code: adminCodeB},
 					},
 				)
-				if _, staleRecoveryErr := backend.Execute(ctx, etherscan.Request{
-					Module: "contract", Action: "verifyproxycontract",
-					Values: url.Values{"address": {proxy.Hex()}},
-				}); !errors.Is(staleRecoveryErr, etherscan.ErrProxyVerificationTargetUnavailable) {
-					t.Fatalf("post-metamorphism binding reused pre-epoch publication: %v", staleRecoveryErr)
-				}
+				client.submit(t, ctx, proxy, nil).requireUnavailable(t)
 				recoveredAdminJob := insertAuthenticatedProxyArtifactFixture(
 					t, ctx, db, coverageRecoveryRef, generation, compilerDigest, executorDigest,
 					admin, adminCodeHashA, adminCodeA, "proxy_admin", nil,
@@ -1038,19 +992,12 @@ func TestProxyVerificationManagementCodeEpochRejectsAtoBtoA(t *testing.T) {
 				publishPendingEmptyProxyVerificationCoverage(t, ctx, db, coverageRecoveryRef,
 					map[common.Address]proxyVerificationRPCState{admin: {code: adminCodeA}},
 				)
-				recoveredResult, recoveredErr := backend.Execute(ctx, etherscan.Request{
-					Module: "contract", Action: "verifyproxycontract",
-					Values: url.Values{"address": {proxy.Hex()}},
-				})
-				if recoveredErr != nil {
-					t.Fatalf("submit fresh binding after intermediate coverage gap: %v", recoveredErr)
-				}
-				recoveredGUID, _ := recoveredResult.(string)
+				recoveredGUID := client.submit(t, ctx, proxy, nil).jobID(t, http.StatusAccepted)
 				if recoveredGUID == freshGUID || recoveredGUID == guid {
 					t.Fatalf("coverage gap reused stale binding UUID: old=%s fresh=%s recovered=%s", guid, freshGUID, recoveredGUID)
 				}
 				completeProxyVerification(t, ctx, repository, recoveredGUID)
-				assertProxyVerificationSource(t, ctx, backend, proxy, implementation, true)
+				assertProxyVerificationSource(t, ctx, client.tools, proxy, implementation, true)
 				return
 			}
 			lease, found, err := repository.Claim(ctx, "proxy-code-epoch", time.Minute)
@@ -1174,17 +1121,9 @@ func TestProxyVerificationManagementRequiresOpenZeppelinAttestation(t *testing.T
 				0, management.Bytes(), managementCodeHash.Bytes(),
 			)
 
-			repository, backend := newProxyVerificationBackend(t, db)
+			repository, client := newProxyVerificationClient(t, db)
 			before := proxyVerificationJobCount(t, ctx, db)
-			if _, err := backend.Execute(ctx, etherscan.Request{
-				Module: "contract", Action: "verifyproxycontract",
-				Values: url.Values{
-					"address":                {proxy.Hex()},
-					"expectedimplementation": {implementation.Hex()},
-				},
-			}); !errors.Is(err, etherscan.ErrProxyVerificationTargetUnavailable) {
-				t.Fatalf("ordinary verified %s submission error = %v", test.managementKind, err)
-			}
+			client.submit(t, ctx, proxy, &implementation).requireUnavailable(t)
 			if got := proxyVerificationJobCount(t, ctx, db); got != before {
 				t.Fatalf("unattested management submission created a job: before=%d after=%d", before, got)
 			}
@@ -1222,17 +1161,7 @@ func TestProxyVerificationManagementRequiresOpenZeppelinAttestation(t *testing.T
 				&proxyVerificationRPCService{blockHash: blockRef.Hash, states: states},
 				managementArtifactJob,
 			)
-			verifiedResult, err := backend.Execute(ctx, etherscan.Request{
-				Module: "contract", Action: "verifyproxycontract",
-				Values: url.Values{
-					"address":                {proxy.Hex()},
-					"expectedimplementation": {implementation.Hex()},
-				},
-			})
-			if err != nil {
-				t.Fatalf("submit exact %s binding: %v", test.pattern, err)
-			}
-			verifiedGUID, _ := verifiedResult.(string)
+			verifiedGUID := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 			completeProxyVerification(t, ctx, repository, verifiedGUID)
 
 			reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
@@ -1445,18 +1374,8 @@ func TestBadUUPSUUIDPersistsERC1967AndCannotFormUUPSBinding(t *testing.T) {
 		2, implementation.Bytes(), blockRef.Hash.Bytes(), uupsArtifactJob,
 	)
 
-	repository, backend := newProxyVerificationBackend(t, db)
-	result, err := backend.Execute(ctx, etherscan.Request{
-		Module: "contract", Action: "verifyproxycontract",
-		Values: url.Values{
-			"address":                {proxy.Hex()},
-			"expectedimplementation": {implementation.Hex()},
-		},
-	})
-	if err != nil {
-		t.Fatalf("submit ERC1967 binding after bad UUPS UUID: %v", err)
-	}
-	guid, _ := result.(string)
+	repository, client := newProxyVerificationClient(t, db)
+	guid := client.submit(t, ctx, proxy, &implementation).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, ctx, repository, guid)
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM verified_proxy_bindings
@@ -1504,11 +1423,10 @@ func insertProxyVerificationObservationKind(
 		INSERT INTO proxy_observations (
 			chain_id, proxy_address, block_number, block_hash, stage_version,
 			proxy_code_hash, proxy_kind, proxy_pattern, implementation_address,
-			implementation_code_hash, immutable_args, confidence, evidence_state, canonical
+			implementation_code_hash, immutable_args, confidence, evidence_state
 		) VALUES (
 			1, $1, $2::numeric, $3, 2, $4, $5, 'clone', $6,
-			$7, $8, 'high', 'exact', TRUE
-		)`,
+			$7, $8, 'high', 'exact')`,
 		proxy.Bytes(), block.Number, block.Hash.Bytes(), proxyHash.Bytes(),
 		kind, implementation.Bytes(), implementationHash.Bytes(), immutableArgs)
 }

@@ -17,7 +17,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/testcompose"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -234,7 +234,7 @@ func (h *harness) run(ctx context.Context) {
 	transfer := h.assertAmsterdam(ctx, "0x1234")
 	contract := *initialReceipt.ContractAddress
 	h.waitTokenContract(ctx, initialReceipt)
-	h.assertCompatibilityHoldings(ctx, contract)
+	h.assertDeveloperHoldings(ctx, contract)
 	h.waitSourceObservation(ctx, initialReceipt, contract, metadataURI)
 	h.waitMetadata(ctx, initialReceipt, contract, resolvedMetadataURL)
 	h.assertMetadataAPI(ctx, initialReceipt, contract)
@@ -257,50 +257,15 @@ func (h *harness) run(ctx context.Context) {
 	h.assertAmsterdamMonolith(ctx)
 }
 
-func (h *harness) assertCompatibilityHoldings(ctx context.Context, contract common.Address) {
+func (h *harness) assertDeveloperHoldings(ctx context.Context, contract common.Address) {
 	h.t.Helper()
 	user := h.fundHoldingsUser(ctx)
-	tests := []struct {
-		name, action string
-		parameters   url.Values
-		assert       func(json.RawMessage) bool
-	}{
-		{
-			name: "ERC-721 holdings", action: "addresstokennftbalance",
-			parameters: url.Values{"address": {h.developer.Hex()}},
-			assert: func(raw json.RawMessage) bool {
-				var items []struct {
-					TokenAddress  string `json:"TokenAddress"`
-					TokenQuantity string `json:"TokenQuantity"`
-				}
-				return json.Unmarshal(raw, &items) == nil && len(items) == 1 &&
-					strings.EqualFold(items[0].TokenAddress, contract.Hex()) && items[0].TokenQuantity == "1"
-			},
-		},
-		{
-			name: "ERC-721 inventory", action: "addresstokennftinventory",
-			parameters: url.Values{"address": {h.developer.Hex()}, "contractaddress": {contract.Hex()}},
-			assert: func(raw json.RawMessage) bool {
-				var items []struct {
-					TokenAddress string `json:"TokenAddress"`
-					TokenID      string `json:"TokenId"`
-				}
-				return json.Unmarshal(raw, &items) == nil && len(items) == 1 &&
-					strings.EqualFold(items[0].TokenAddress, contract.Hex()) && items[0].TokenID == metadataTokenID
-			},
-		},
-	}
-	assertHoldings := func(kind, token string) int64 {
-		var successfulReads int64
-		for _, test := range tests {
-			values := url.Values{
-				"chainid": {previewChainID}, "module": {"account"}, "action": {test.action},
-			}
-			for name, items := range test.parameters {
-				values[name] = append([]string(nil), items...)
-			}
-			waitFor(h.t, ctx, kind+" "+test.name, func() (bool, string, error) {
-				request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+"/v2/api?"+values.Encode(), nil)
+	path := "/api/v1/developer/addresses/" + h.developer.Hex() + "/erc721-holdings"
+	assertHoldings := func(kind, token string) {
+		h.t.Helper()
+		for _, target := range []string{path, path + "/" + contract.Hex() + "/inventory"} {
+			waitFor(h.t, ctx, kind+" "+target, func() (bool, string, error) {
+				request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+target, nil)
 				if err != nil {
 					return false, "", err
 				}
@@ -310,28 +275,39 @@ func (h *harness) assertCompatibilityHoldings(ctx context.Context, contract comm
 					return false, "", nil
 				}
 				defer response.Body.Close() //nolint:errcheck
-				if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-					return false, "", fmt.Errorf("holdings authentication failed: status=%d", response.StatusCode)
+				if response.StatusCode == http.StatusServiceUnavailable {
+					return false, "waiting for token coverage", nil
 				}
-				var envelope struct {
-					Status string          `json:"status"`
-					Result json.RawMessage `json:"result"`
+				if response.StatusCode != http.StatusOK {
+					return false, "", fmt.Errorf("holdings status=%d", response.StatusCode)
 				}
-				if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
-					return false, err.Error(), nil
+				var result struct {
+					Data []struct {
+						TokenAddress string `json:"token_address"`
+						Balance      string `json:"balance"`
+						TokenID      string `json:"token_id"`
+					} `json:"data"`
+					Meta gen.Meta `json:"meta"`
 				}
-				if response.StatusCode == http.StatusOK && envelope.Status == "1" {
-					successfulReads++
+				if err := json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&result); err != nil {
+					return false, "", err
 				}
-				ok := response.StatusCode == http.StatusOK && envelope.Status == "1" && test.assert(envelope.Result)
-				return ok, fmt.Sprintf("status=%d envelope=%s result=%s", response.StatusCode, envelope.Status, envelope.Result), nil
+				if len(result.Data) == 0 {
+					return false, "waiting for mint", nil
+				}
+				item := result.Data[0]
+				if len(result.Data) != 1 || item.TokenAddress != contract.Hex() || result.Meta.ChainId != previewChainID ||
+					result.Meta.Browsing == nil || result.Meta.Browsing.State != "complete" ||
+					target == path && item.Balance != "1" || target != path && item.TokenID != metadataTokenID {
+					return false, "", fmt.Errorf("unexpected NFT response %+v", result)
+				}
+				return true, "", nil
 			})
 		}
-		return successfulReads
 	}
-	reads := assertHoldings("user key", user.token)
-	// Both holdings actions cost 100 atomic units under the Preview price catalog.
-	before := user.assertDebited(ctx, reads*100)
+	assertHoldings("user key", user.token)
+	// Only the two populated pages debit the Preview account.
+	before := user.assertDebited(ctx, 200)
 	assertHoldings("operator key", h.createHoldingsOperatorKey(ctx))
 	user.assertUnchanged(ctx, before)
 }

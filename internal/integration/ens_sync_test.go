@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chainbundle/testfixture"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/enssync"
@@ -38,23 +40,46 @@ func ensTime(value time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Tim
 
 func newENSSyncFixture(t *testing.T) *ensSyncFixture {
 	t.Helper()
+	start, err := testfixture.New(testfixture.Options{Number: 100, ParentHash: testHash(99), Timestamp: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newENSSyncFixtureAt(t, start, testHash(1))
+	if err := store.BindChainIdentity(t.Context(), f.db, "31337", testHash(1)); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func newENSSyncFixtureAt(t *testing.T, start chainbundle.Bundle, genesis common.Hash) *ensSyncFixture {
+	t.Helper()
 	db := newMigratedPostgres(t)
 	execFixture(t, t.Context(), db, `INSERT INTO chains(chain_id) VALUES (31337), (31338)`)
 	repo, err := enssync.NewRepository(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &ensSyncFixture{db: db, q: dbgen.New(db), repo: repo, block: testHash(100), deployment: testAddress(101)}
+	height := start.Block.NumberU64()
+	number := strconv.FormatUint(height, 10)
+	core, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.ConfigureIndex(t.Context(), "31337", height); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.CommitCanonicalSegment(t.Context(), "31337", []chainbundle.Bundle{start}); err != nil {
+		t.Fatal(err)
+	}
+	f := &ensSyncFixture{db: db, q: dbgen.New(db), repo: repo, block: start.Block.Hash(), deployment: testAddress(101)}
 	f.input = dbgen.CreateENSSyncSourceParams{TargetChainID: ensNumber("31337"), SourceChainID: ensNumber("31337"),
-		GenesisHash: testHash(1).Bytes(), PolicyDigest: testHash(2).Bytes(), ManifestDigest: testHash(3).Bytes(),
-		StartNumber: ensNumber("100"), StartHash: f.block.Bytes()}
+		GenesisHash: genesis.Bytes(), PolicyDigest: testHash(2).Bytes(), ManifestDigest: testHash(3).Bytes(),
+		StartNumber: ensNumber(number), StartHash: f.block.Bytes()}
 	f.source, err = repo.CreateSource(t.Context(), f.input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.putBlock(t, "100", f.block, testHash(99))
-	execFixture(t, t.Context(), f.db, `UPDATE chains SET genesis_hash=$2 WHERE chain_id=$1`, f.input.SourceChainID, f.input.GenesisHash)
-
+	f.putBlock(t, number, f.block, start.Block.ParentHash())
 	if err := f.q.PutENSSyncDeployment(t.Context(), dbgen.PutENSSyncDeploymentParams{SourceID: f.source,
 		Address: f.deployment.Bytes(), Protocol: "v1", BlockHash: f.block.Bytes(), CodeHash: testHash(4).Bytes(), AbiDigest: testHash(5).Bytes()}); err != nil {
 		t.Fatal(err)
@@ -230,6 +255,15 @@ func TestENSSyncPublicationLeaseReplayAndProjectionFences(t *testing.T) {
 	}
 	if _, err := f.repo.Publish(ctx, f.publication(first)); !errors.Is(err, enssync.ErrFenceLost) {
 		t.Fatalf("stale lease: %v", err)
+	}
+	// A valid lease must not authorize an observation from the future.
+	future := f.publication(second)
+	future.ObservedAt = ensTime(future.ObservedAt.Time.Add(time.Hour))
+	future.ValidUntil = ensTime(future.ValidUntil.Time.Add(time.Hour))
+	future.RefreshAt = ensTime(future.RefreshAt.Time.Add(time.Hour))
+	future.RetainUntil = ensTime(future.RetainUntil.Time.Add(time.Hour))
+	if _, err := f.repo.Publish(ctx, future); !errors.Is(err, enssync.ErrFenceLost) {
+		t.Fatalf("future observation: %v", err)
 	}
 	publication, err := f.repo.Publish(ctx, f.publication(second))
 	if err != nil {
@@ -408,44 +442,25 @@ func TestENSSyncConcurrentPublicationAndInvalidation(t *testing.T) {
 }
 
 func TestENSSyncCustomCanonicalityWithoutCollector(t *testing.T) {
-	f := newENSSyncFixture(t)
 	ctx := t.Context()
-	execFixture(t, ctx, f.db, `DELETE FROM canonical_blocks WHERE chain_id=31337`)
+	genesis := testBundle(0, testHash(9900), testHash(0), testHash(9901), "ens-sync-genesis")
+	f := newENSSyncFixtureAt(t, genesis, genesis.Block.Hash())
 	core, err := store.NewPostgresRepository(f.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := core.ConfigureIndex(ctx, "31337", 0); err != nil {
-		t.Fatal(err)
-	}
-	genesis := testBundle(0, testHash(9900), testHash(0), testHash(9901), "ens-sync-genesis")
 	original := testBundle(1, testHash(9910), genesis.Block.Hash(), testHash(9911), "ens-sync-original")
 	replacement := testBundle(1, testHash(9920), genesis.Block.Hash(), testHash(9921), "ens-sync-replacement")
-	if _, err := core.CommitCanonicalSegment(ctx, "31337", []chainbundle.Bundle{genesis, original}); err != nil {
-		t.Fatal(err)
-	}
-	input := f.input
-	input.SourceChainID = ensNumber("31337")
-	input.GenesisHash = genesis.Block.Hash().Bytes()
-	input.StartNumber = ensNumber("0")
-	input.StartHash = input.GenesisHash
-	f.source, err = f.repo.CreateSource(ctx, input)
-	if err != nil {
+	if _, err := core.CommitCanonicalSegment(ctx, "31337", []chainbundle.Bundle{original}); err != nil {
 		t.Fatal(err)
 	}
 	f.block = original.Block.Hash()
-	f.putBlock(t, "0", genesis.Block.Hash(), genesis.Block.ParentHash())
 	f.putBlock(t, "1", f.block, genesis.Block.Hash())
-	if err := f.q.PutENSSyncDeployment(ctx, dbgen.PutENSSyncDeploymentParams{SourceID: f.source,
-		Address: f.deployment.Bytes(), Protocol: "v1", BlockHash: genesis.Block.Hash().Bytes(), CodeHash: testHash(4).Bytes(), AbiDigest: testHash(5).Bytes()}); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := f.q.SetENSSyncTarget(ctx, ensTime(time.Now().Add(time.Hour)), f.source, f.block.Bytes()); err != nil {
 		t.Fatal(err)
 	}
 	f.cover(t, genesis.Block.Hash(), 1)
 	f.cover(t, f.block, 1)
-	f.lookup.SourceID = f.source
 	f.lookup.Direction = enscontract.Primary
 	f.lookup.Key = "0x" + common.Bytes2Hex(testAddress(102).Bytes())
 	f.lookup.CoinType = "2147514985"
@@ -454,7 +469,6 @@ func TestENSSyncCustomCanonicalityWithoutCollector(t *testing.T) {
 	if _, err := f.repo.Claim(ctx, f.source, time.Minute); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("unbound core genesis claimed: %v", err)
 	}
-	execFixture(t, ctx, f.db, `UPDATE chains SET genesis_hash=NULL WHERE chain_id=31337`)
 	if err := store.BindChainIdentity(ctx, f.db, "31337", genesis.Block.Hash()); err != nil {
 		t.Fatal(err)
 	}
@@ -715,4 +729,27 @@ func TestENSSyncQueuedBacklogDoesNotSpendExecutionBudget(t *testing.T) {
 		t.Fatalf("started execution renewed its deadline: %v", err)
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_jobs WHERE state='failed' AND failure_code='retry_exhausted'`, 1)
+}
+
+func TestENSSyncRejectsRetiredCoreEvidenceAfterReferenceRefresh(t *testing.T) {
+	ctx := t.Context()
+	block := testBundle(0, testHash(9940), common.Hash{}, testHash(9941), "ens-repaired")
+	f := newENSSyncFixtureAt(t, block, block.Block.Hash())
+	if err := store.BindChainIdentity(ctx, f.db, "31337", block.Block.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	f.discover(t)
+	f.enqueue(t, 3)
+	job := f.claim(t)
+	core, err := store.NewPostgresRepository(f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = core.RefreshCanonical(ctx, "31337", block, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.putBlock(t, "0", f.block, block.Block.ParentHash())
+	if _, err = f.repo.Publish(ctx, f.publication(job)); !errors.Is(err, enssync.ErrFenceLost) {
+		t.Fatalf("response to prior Core revision published: %v", err)
+	}
 }

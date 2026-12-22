@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/auth"
@@ -30,6 +31,64 @@ func (h *Handler) submitAddressVerification(w http.ResponseWriter, r *http.Reque
 	h.submitAddressVerificationAuthorized(w, r)
 }
 
+func (h *Handler) submitProxyVerification(w http.ResponseWriter, r *http.Request) {
+	if h.verificationSubmitter == nil || h.verificationTargets == nil || h.verificationReader == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "verification_unavailable", "proxy verification is unavailable", nil)
+		return
+	}
+	if !h.requireAPIKey(w, r, auth.ScopeVerification) {
+		return
+	}
+	const invalid = "invalid_verification_request"
+	address, err := ethrpc.ParseAddress(r.PathValue("address"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, invalid, "invalid proxy address", nil)
+		return
+	}
+	// Only the expected implementation comes from the caller. Everything
+	// identifying the observation and the code comes from the writer.
+	var body *struct {
+		Expected json.RawMessage `json:"expected_implementation"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if !h.decodeBoundedJSON(w, r, &body, invalid, "invalid proxy verification request") {
+		return
+	}
+	if body == nil {
+		writeError(w, r, http.StatusBadRequest, invalid, "invalid proxy verification request", nil)
+		return
+	}
+	var expected *common.Address
+	if body.Expected != nil {
+		if err := json.Unmarshal(body.Expected, &expected); err != nil || expected == nil {
+			writeError(w, r, http.StatusBadRequest, invalid, "invalid expected implementation", nil)
+			return
+		}
+	}
+	target, err := h.verificationTargets.ResolveProxyVerificationTarget(r.Context(), address, expected)
+	switch {
+	case errors.Is(err, verify.ErrProxyExpectedImplementationMismatch):
+		writeError(w, r, http.StatusConflict, "proxy_implementation_mismatch", "expected implementation does not match the current proxy", nil)
+	case errors.Is(err, verify.ErrProxySourceUnverified):
+		writeError(w, r, http.StatusConflict, "proxy_source_unverified", "proxy source is unverified", nil)
+	case errors.Is(err, verify.ErrProxyImplementationUnverified):
+		writeError(w, r, http.StatusConflict, "proxy_implementation_unverified", "implementation source is unverified", nil)
+	case errors.Is(err, verify.ErrProxyVerificationTargetUnavailable):
+		writeError(w, r, http.StatusServiceUnavailable, "proxy_verification_target_unavailable", "canonical proxy mapping is unavailable", nil)
+	case err != nil:
+		h.handleVerificationTargetError(w, r, err)
+	case target.BindingJobID != "":
+		h.readVerificationJob(w, r, target.BindingJobID)
+	default:
+		h.submitV2(w, r, target.Request)
+	}
+}
+
+type addressVerificationSubmission struct {
+	verifierSubmission
+	CreationTransactionHash json.RawMessage `json:"creation_transaction_hash"`
+}
+
 func (h *Handler) submitAddressVerificationAuthorized(w http.ResponseWriter, r *http.Request) {
 	if h.verificationSubmitter == nil || h.verificationTargets == nil {
 		writeError(w, r, http.StatusServiceUnavailable, "verification_unavailable", "contract verification submission is unavailable", nil)
@@ -41,19 +100,28 @@ func (h *Handler) submitAddressVerificationAuthorized(w http.ResponseWriter, r *
 		writeError(w, r, http.StatusBadRequest, "invalid_verification_request", "address verification request is invalid", nil)
 		return
 	}
-	var submission verifierSubmission
+	var submission addressVerificationSubmission
 	if !h.decodeBoundedJSON(w, r, &submission, "invalid_verification_request", "address verification request is invalid") {
 		return
 	}
 	h.submitAddressVerificationInput(w, r, address, submission)
 }
 
-func (h *Handler) submitAddressVerificationInput(w http.ResponseWriter, r *http.Request, address string, submission verifierSubmission) {
+func (h *Handler) submitAddressVerificationInput(w http.ResponseWriter, r *http.Request, address string, submission addressVerificationSubmission) {
 	if submission.Bytecodes != nil || submission.Contracts != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_verification_request", "address verification request is invalid", nil)
 		return
 	}
-	target, err := h.verificationTargets.ResolveVerificationTarget(r.Context(), address)
+	var creationTx *common.Hash
+	if submission.CreationTransactionHash != nil {
+		var hash string
+		if err := json.Unmarshal(submission.CreationTransactionHash, &hash); err != nil || !hashPattern.MatchString(hash) {
+			writeError(w, r, http.StatusBadRequest, "invalid_verification_request", "creation transaction hash is invalid", nil)
+			return
+		}
+		creationTx = new(common.HexToHash(hash))
+	}
+	target, err := h.verificationTargets.ResolveVerificationTarget(r.Context(), address, creationTx)
 	if err != nil || target.ChainID != h.cfg.Chain.ID || !strings.EqualFold(target.Address, address) {
 		h.handleVerificationTargetError(w, r, err)
 		return
@@ -66,7 +134,7 @@ func (h *Handler) submitAddressVerificationInput(w http.ResponseWriter, r *http.
 			Creation: target.CreationBytecode, Runtime: target.RuntimeBytecode,
 		}},
 	}
-	if err := validateVyperTransport(submission, submission.Language == verify.LanguageVyper); err != nil {
+	if err := validateVyperTransport(submission.verifierSubmission, submission.Language == verify.LanguageVyper); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_verification_request", "Vyper verification request is invalid", nil)
 		return
 	}
@@ -91,7 +159,7 @@ func (h *Handler) submitAddressVerificationInput(w http.ResponseWriter, r *http.
 		}
 		if submission.Language == verify.LanguageVyper {
 			request.Multipart = nil
-			request.VyperMultipart = vyperMultipartSubmission(submission)
+			request.VyperMultipart = vyperMultipartSubmission(submission.verifierSubmission)
 		}
 	case "geas_sources":
 		if submission.Language != verify.LanguageGeas || len(submission.Input) != 0 ||
@@ -144,29 +212,13 @@ func (h *Handler) submitVerifierAuthorized(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if r.Pattern == "POST /api/v1/verifier/sourcify/from-etherscan" || r.Pattern == "POST /api/v1/verification-jobs/sourcify-from-etherscan" {
-		var submission struct {
-			ChainID         string  `json:"chain_id"`
-			Address         string  `json:"address"`
-			EtherscanAPIKey *string `json:"etherscan_api_key,omitempty"`
-		}
+		var submission gen.SourcifyFromEtherscanSubmission
 		if !h.decodeBoundedJSON(w, r, &submission, "invalid_verification_request", "Sourcify Etherscan request is invalid") {
 			return
 		}
-		var apiKey verify.SourcifyAPIKey
-		if submission.EtherscanAPIKey != nil {
-			if verify.ValidateSourcifyAPIKey(*submission.EtherscanAPIKey) != nil {
-				writeError(w, r, http.StatusBadRequest, "invalid_verification_request", "Sourcify Etherscan request is invalid", nil)
-				return
-			}
-			apiKey = verify.SourcifyAPIKey(*submission.EtherscanAPIKey)
-		}
-		// Keep the transient secret out of the serialized task body.
-		encoded, _ := json.Marshal(struct {
-			ChainID string `json:"chain_id"`
-			Address string `json:"address"`
-		}{submission.ChainID, submission.Address})
+		encoded, _ := json.Marshal(submission)
 		h.submitV2(w, r, verify.SubmissionV2{
-			Kind: verify.JobSourcifyFromEtherscan, SourcifyRequest: encoded, SourcifyAPIKey: apiKey,
+			Kind: verify.JobSourcifyFromEtherscan, SourcifyRequest: encoded,
 		})
 		return
 	}
@@ -340,6 +392,10 @@ func (h *Handler) verificationJobAuthorized(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	h.readVerificationJob(w, r, r.PathValue("id"))
+}
+
+func (h *Handler) readVerificationJob(w http.ResponseWriter, r *http.Request, id string) {
 	readJob := h.verificationReader.Job
 	if r.Context().Value(browserVerificationResponseKey{}) != true {
 		if reader, ok := h.verificationReader.(interface {
@@ -348,7 +404,7 @@ func (h *Handler) verificationJobAuthorized(w http.ResponseWriter, r *http.Reque
 			readJob = reader.JobWithOutcome
 		}
 	}
-	job, found, err := readJob(r.Context(), r.PathValue("id"))
+	job, found, err := readJob(r.Context(), id)
 	if err != nil {
 		h.handleVerificationError(w, r, err)
 		return
@@ -429,12 +485,8 @@ func (h *Handler) contractDiamondCuts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor := ""
-	if items, present := values["cursor"]; present {
-		cursor = items[0]
-	}
-	if len(cursor) > maximumOpaqueCursorLength || (values.Has("cursor") && cursor == "") {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is invalid or too long", nil)
+	cursor, ok := h.pageToken(w, r, values, "cursor")
+	if !ok {
 		return
 	}
 	limit, ok := parseExactLimit(w, r, values, 20)
@@ -451,7 +503,7 @@ func (h *Handler) contractDiamondCuts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, gen.DiamondCutHistoryResponse{
-		Data: page, Meta: pageMeta(h.meta(r), next),
+		Data: page, Meta: h.pageMeta(r, next),
 	})
 }
 
@@ -464,12 +516,8 @@ func (h *Handler) contractProxyHistory(w http.ResponseWriter, r *http.Request, u
 	if !ok {
 		return
 	}
-	cursor := ""
-	if items, present := values["cursor"]; present {
-		cursor = items[0]
-	}
-	if len(cursor) > maximumOpaqueCursorLength || (values.Has("cursor") && cursor == "") {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is invalid or too long", nil)
+	cursor, ok := h.pageToken(w, r, values, "cursor")
+	if !ok {
 		return
 	}
 	limit, ok := parseExactLimit(w, r, values, 20)
@@ -487,7 +535,7 @@ func (h *Handler) contractProxyHistory(w http.ResponseWriter, r *http.Request, u
 			return
 		}
 		writeJSON(w, http.StatusOK, gen.ProxyUpgradeHistoryResponse{
-			Data: page, Meta: pageMeta(h.meta(r), next),
+			Data: page, Meta: h.pageMeta(r, next),
 		})
 		return
 	}
@@ -497,15 +545,8 @@ func (h *Handler) contractProxyHistory(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 	writeJSON(w, http.StatusOK, gen.ProxyInitializationHistoryResponse{
-		Data: page, Meta: pageMeta(h.meta(r), next),
+		Data: page, Meta: h.pageMeta(r, next),
 	})
-}
-
-func pageMeta(meta gen.Meta, next string) gen.Meta {
-	if next != "" {
-		meta.NextCursor = &next
-	}
-	return meta
 }
 
 func parseExactQuery(w http.ResponseWriter, r *http.Request, allowed ...string) (url.Values, bool) {
@@ -594,7 +635,7 @@ func (h *Handler) requireAPIKey(w http.ResponseWriter, r *http.Request, scope au
 
 func requiredAPIScope(operation string) auth.Scope {
 	switch operation {
-	case "getVerifierJob", "getVerifiedContract", "submitAddressVerification",
+	case "getVerifierJob", "getVerifiedContract", "submitAddressVerification", "submitProxyVerification",
 		"verifySolidityMultipart", "verifySolidityStandardJson",
 		"batchVerifySolidityMultipart", "batchVerifySolidityStandardJson",
 		"verifyVyperMultipart", "verifyVyperStandardJson",
@@ -652,12 +693,6 @@ func verificationJobModel(job verify.VerificationJob) gen.VerificationJob {
 	model := gen.VerificationJob{
 		Id: id, Kind: kind, Status: gen.VerificationJobStatus(job.Status),
 		CreatedAt: job.CreatedAt.UTC(), UpdatedAt: job.UpdatedAt.UTC(),
-	}
-	if len(job.Outcome) > 0 {
-		var outcome gen.VerificationOutcome
-		if json.Unmarshal(job.Outcome, &outcome) == nil {
-			model.Outcome = &outcome
-		}
 	}
 	if job.ErrorCode != "" {
 		value := string(job.ErrorCode)

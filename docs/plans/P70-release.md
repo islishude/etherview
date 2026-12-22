@@ -65,7 +65,7 @@ likewise does not extend P60-T17's earlier live-payment acceptance.
 
 P70-T04 is blocked on an operator-provisioned reference environment for the
 final clean revision and image digest: at least two failure domains with room
-for the documented 9-to-18-pod topology, HA PostgreSQL sized for its connection
+for the documented 11-to-20-pod topology, HA PostgreSQL sized for its connection
 budget, a named representative chain snapshot with cardinalities, healthy
 purpose-specific RPC behavior, and independent timestamp-aligned resource
 monitoring. Running the exact 500 RPS/30-minute target there must include

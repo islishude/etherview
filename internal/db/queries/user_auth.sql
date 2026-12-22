@@ -156,6 +156,21 @@ WHERE chain_id = sqlc.arg('chain_id')::numeric
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg('page_limit');
 
+-- name: RecordUserAdminAction :execrows
+WITH actor AS (
+    SELECT u.id FROM users u JOIN user_sessions s ON s.user_id=u.id
+    WHERE s.id=sqlc.narg(session_id)::uuid AND s.revoked_at IS NULL
+      AND s.expires_at>clock_timestamp() AND u.chain_id=sqlc.arg(chain_id)::numeric
+      AND u.role='admin' AND u.status='active'
+    FOR SHARE OF u,s
+)
+INSERT INTO user_admin_actions(target_user_id,admin_user_id,requested_role,requested_status,revoke_sessions,occurred_at)
+SELECT sqlc.arg(target_user_id)::uuid,(SELECT id FROM actor),sqlc.narg(requested_role)::text,
+       sqlc.narg(requested_status)::text,sqlc.arg(revoke_sessions),sqlc.arg(occurred_at)
+FROM users target
+WHERE target.id=sqlc.arg(target_user_id)::uuid AND target.chain_id=sqlc.arg(chain_id)::numeric
+  AND (sqlc.narg(session_id)::uuid IS NULL OR EXISTS(SELECT FROM actor));
+
 -- name: UpdateAdminUser :one
 UPDATE users
 SET role = COALESCE(sqlc.narg('role')::text, role),

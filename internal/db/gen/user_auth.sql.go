@@ -457,6 +457,48 @@ func (q *Queries) ListUsersPage(ctx context.Context, arg ListUsersPageParams) ([
 	return items, nil
 }
 
+const recordUserAdminAction = `-- name: RecordUserAdminAction :execrows
+WITH actor AS (
+    SELECT u.id FROM users u JOIN user_sessions s ON s.user_id=u.id
+    WHERE s.id=$7::uuid AND s.revoked_at IS NULL
+      AND s.expires_at>clock_timestamp() AND u.chain_id=$6::numeric
+      AND u.role='admin' AND u.status='active'
+    FOR SHARE OF u,s
+)
+INSERT INTO user_admin_actions(target_user_id,admin_user_id,requested_role,requested_status,revoke_sessions,occurred_at)
+SELECT $1::uuid,(SELECT id FROM actor),$2::text,
+       $3::text,$4,$5
+FROM users target
+WHERE target.id=$1::uuid AND target.chain_id=$6::numeric
+  AND ($7::uuid IS NULL OR EXISTS(SELECT FROM actor))
+`
+
+type RecordUserAdminActionParams struct {
+	TargetUserID    pgtype.UUID        `db:"target_user_id" json:"target_user_id"`
+	RequestedRole   *string            `db:"requested_role" json:"requested_role"`
+	RequestedStatus *string            `db:"requested_status" json:"requested_status"`
+	RevokeSessions  bool               `db:"revoke_sessions" json:"revoke_sessions"`
+	OccurredAt      pgtype.Timestamptz `db:"occurred_at" json:"occurred_at"`
+	ChainID         pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	SessionID       pgtype.UUID        `db:"session_id" json:"session_id"`
+}
+
+func (q *Queries) RecordUserAdminAction(ctx context.Context, arg RecordUserAdminActionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordUserAdminAction,
+		arg.TargetUserID,
+		arg.RequestedRole,
+		arg.RequestedStatus,
+		arg.RevokeSessions,
+		arg.OccurredAt,
+		arg.ChainID,
+		arg.SessionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const recordUserLogin = `-- name: RecordUserLogin :one
 UPDATE users
 SET last_login_at = $1,

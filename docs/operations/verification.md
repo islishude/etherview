@@ -16,25 +16,29 @@ holding `contract:verify`, then poll `GET /api/v1/verifier/jobs/{id}`. Check
 `outcome.kind` for `sourcify_success`; job completion alone does not mean
 verification succeeded. Sourcify results remain external verification results.
 
-For `POST /api/v1/verifier/sourcify/from-etherscan`, send `chain_id`, `address`
-and optionally `etherscan_api_key` in the JSON body. `X-API-Key` is the separate
-Etherview API Key; the optional body field is forwarded as `apiKey` to the
-configured Sourcify service for that import. Omitting it leaves credential
-selection to that service, which may reject an import without an available
-Etherscan key. The Web form explains external publication and credential
-sharing before confirmation and clears the Etherscan field after submission.
-Do not place either key in URLs, shell history, diagnostic payload dumps or
-request-body logging at reverse proxies.
+For `POST /api/v1/verifier/sourcify/from-etherscan`, send only `chain_id`
+and `address` in the JSON body. The Etherview `X-API-Key` authenticates the
+programmatic caller. The browser uses its session and requires explicit
+consent for external publication. Both paths reject `etherscan_api_key`
+and credential envelopes before enqueue. The worker submits an empty JSON
+object to the configured Sourcify service at the chain and address path.
+If that service cannot retrieve the sources using its own access, complete
+the external submission directly with the provider and use local import.
 
-The API encrypts Etherscan credentials before PostgreSQL enqueue using
-purpose-separated keys derived from `security.api_key_pepper`; database rows
-and backups contain ciphertext only, and job reads never return it. Use the
-same pepper on every API, verification and all-role replica. Before rotating it, stop accepting
-new imports and drain pending/running Sourcify imports that carry credentials.
-Restoring those jobs requires the original pepper from a separately secured
-secret backup. A missing or mismatched pepper fails decryption; it never falls
-back to plaintext or an unauthenticated import. Rotation does not re-encrypt
-historical ciphertext. Normal no-key imports need no credential decryption.
+**Cutover from a deployment accepting upstream keys.** Stop new Etherscan
+imports on the old deployment. Keep the old worker and its original secret
+available until this query returns zero. Inspect only the count.
+
+```sql
+SELECT count(*) FROM verification_jobs
+WHERE kind = 'sourcify_from_etherscan' AND status IN ('queued', 'running');
+```
+
+Preserve existing job records according to the deployment retention policy.
+Switch the API, Web and workers together on the fresh schema. Remove the
+pepper from split verification workers. API and all-role instances still
+need it for Etherview authentication. The new worker rejects old encrypted
+requests and cannot resume them.
 
 To import an already verified contract into Etherview, POST `{"chain_id":"1"}`
 with an Etherview `X-API-Key` scoped to `contract:verify` to
@@ -278,9 +282,7 @@ as described in the fresh-database initialization procedure.
 The More → Verify contract page requires `features.user_auth`,
 `features.verification` and `security.public_verification` for submission.
 Configure the existing session pepper and canonical `server.public_url` as for
-Account login. The API-key pepper remains required by the existing verifier
-configuration and encrypted upstream imports; do not distribute it or an
-operator API key to the SPA. Browser submission uses the existing SIWE Cookie
+Account login. Keep the API-key pepper and operator API keys on the server. Browser submission uses the existing SIWE Cookie
 and session-bound CSRF token. When user authentication is disabled, the page
 explains that browser submission is unavailable; it has no API-key fallback.
 

@@ -12,43 +12,20 @@ import (
 )
 
 const queryAddressOriginCoverage = `-- name: QueryAddressOriginCoverage :one
-WITH core_complete AS (
-    SELECT EXISTS (
-        SELECT 1
-        FROM core_index_configuration AS configuration
-        JOIN core_coverage_ranges AS coverage
-          ON coverage.chain_id = configuration.chain_id
-         AND coverage.range_start = 0
-         AND coverage.range_end >= $1::numeric
-        WHERE configuration.chain_id = $2::numeric
-          AND configuration.configured_start = 0
-    ) AS complete
-), trace_complete AS (
-    SELECT NOT EXISTS (
-        SELECT 1
-        FROM canonical_blocks AS canonical
-        LEFT JOIN LATERAL (
-            SELECT result.state
-            FROM published_block_stage_results AS result
-            WHERE result.chain_id = canonical.chain_id
-              AND result.block_number = canonical.number
-              AND result.block_hash = canonical.block_hash
-              AND result.stage = 'trace'
-              AND result.stage_version = 4
-            LIMIT 1
-        ) AS latest ON TRUE
-        WHERE canonical.chain_id = $2::numeric
-          AND canonical.number <= $1::numeric
-          AND latest.state IS DISTINCT FROM 'complete'
-    ) AS complete
-)
-SELECT core_complete.complete AND trace_complete.complete AS complete
-FROM core_complete CROSS JOIN trace_complete
+SELECT EXISTS (
+    SELECT 1 FROM core_coverage_ranges c
+    JOIN browsing_coverage t ON t.chain_id=c.chain_id AND t.stage='trace'
+      AND t.stage_version=4 AND t.configuration_digest=''
+    WHERE c.chain_id=$1::numeric
+      AND c.range_start=0 AND c.range_end>=$2::numeric
+      AND t.covered @> numrange(0,$2::numeric+1,'[)')
+) AS complete
 `
 
-func (q *Queries) QueryAddressOriginCoverage(ctx context.Context, minRangeEnd pgtype.Numeric, chainID pgtype.Numeric) (*bool, error) {
-	row := q.db.QueryRow(ctx, queryAddressOriginCoverage, minRangeEnd, chainID)
-	var complete *bool
+// One proof through the account observation, even if the candidate is older.
+func (q *Queries) QueryAddressOriginCoverage(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric) (bool, error) {
+	row := q.db.QueryRow(ctx, queryAddressOriginCoverage, chainID, target)
+	var complete bool
 	err := row.Scan(&complete)
 	return complete, err
 }
@@ -111,6 +88,7 @@ LEFT JOIN canonical_blocks AS canonical
  AND canonical.block_hash = block.hash
 LEFT JOIN chain_finality AS finality ON finality.chain_id = block.chain_id
 WHERE block.chain_id = $1::numeric AND block.hash = $2
+  AND EXISTS (SELECT 1 FROM canonical_attachments a WHERE a.chain_id=block.chain_id AND a.block_hash=block.hash)
 LIMIT 1
 `
 
@@ -287,7 +265,6 @@ WITH candidates AS (
     WHERE trace.chain_id = $1::numeric
       AND trace.block_number <= $2::numeric
       AND trace.created_address = $3
-      AND trace.canonical = TRUE
       AND trace.reverted = FALSE
       AND trace.depth > 0
       AND trace.call_type IN ('CREATE', 'CREATE2')
@@ -312,109 +289,48 @@ func (q *Queries) QueryFirstContractOrigin(ctx context.Context, chainID pgtype.N
 	return i, err
 }
 
-const queryFirstFundingOrigin = `-- name: QueryFirstFundingOrigin :one
-WITH candidates AS (
-    SELECT inclusion.block_number, inclusion.tx_index,
-           ARRAY[]::bigint[] AS trace_order, 0 AS source_rank,
-           decode(substr(inclusion.raw->>'from', 3), 'hex') AS source_address,
-           inclusion.tx_hash AS transaction_hash,
-           inclusion.block_hash AS block_hash,
-           'funding'::text AS origin_kind,
-           NULL::text AS withdrawal_index
-    FROM transaction_inclusions AS inclusion
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = inclusion.chain_id
-     AND canonical.number = inclusion.block_number
-     AND canonical.block_hash = inclusion.block_hash
-    JOIN receipts AS receipt
-      ON receipt.chain_id = inclusion.chain_id
-     AND receipt.block_number = inclusion.block_number
-     AND receipt.block_hash = inclusion.block_hash
-     AND receipt.tx_index = inclusion.tx_index
-     AND receipt.tx_hash = inclusion.tx_hash
-    WHERE inclusion.chain_id = $1::numeric
-      AND inclusion.block_number <= $2::numeric
-      AND lower(inclusion.raw->>'to') = lower('0x' || encode($3, 'hex'))
-      AND inclusion.raw->>'value' <> '0x0'
-      AND receipt.raw->>'status' = '0x1'
-
-    UNION ALL
-
-    SELECT trace.block_number, trace.transaction_index,
-           string_to_array(trace.trace_path, '.')::bigint[] AS trace_order,
-           1 AS source_rank, trace.from_address, trace.transaction_hash
-           , trace.block_hash, 'funding'::text AS origin_kind, NULL::text AS withdrawal_index
-    FROM normalized_traces AS trace
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = trace.chain_id
-     AND canonical.number = trace.block_number
-     AND canonical.block_hash = trace.block_hash
-    WHERE trace.chain_id = $1::numeric
-      AND trace.block_number <= $2::numeric
-      AND trace.to_address = $3
-      AND trace.canonical = TRUE
-      AND trace.reverted = FALSE
-      AND trace.depth > 0
-      AND trace.value > 0
-      AND trace.from_address IS NOT NULL
-
-    UNION ALL
-
-    SELECT withdrawal.block_number, 0::bigint,
-           ARRAY[]::bigint[] AS trace_order, 2 AS source_rank,
-           NULL::bytea AS source_address, NULL::bytea AS transaction_hash,
-           withdrawal.block_hash, 'withdrawal'::text AS origin_kind,
-           withdrawal.withdrawal_index::text AS withdrawal_index
-    FROM withdrawals AS withdrawal
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = withdrawal.chain_id
-     AND canonical.number = withdrawal.block_number
-     AND canonical.block_hash = withdrawal.block_hash
-    WHERE withdrawal.chain_id = $1::numeric
-      AND withdrawal.block_number <= $2::numeric
-      AND withdrawal.address = $3
-
-    UNION ALL
-
-    SELECT block.number, 0::bigint,
-           ARRAY[]::bigint[] AS trace_order, 3 AS source_rank,
-           NULL::bytea AS source_address, NULL::bytea AS transaction_hash,
-           block.hash, 'block_fee_recipient'::text AS origin_kind,
-           NULL::text AS withdrawal_index
-    FROM blocks AS block
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = block.chain_id
-     AND canonical.number = block.number
-     AND canonical.block_hash = block.hash
-    WHERE block.chain_id = $1::numeric
-      AND block.number <= $2::numeric
-      AND lower(block.miner_text) = lower('0x' || encode($3, 'hex'))
-)
-SELECT block_number::text, source_address, transaction_hash, origin_kind, block_hash, withdrawal_index
-FROM candidates
-ORDER BY block_number, tx_index, source_rank, trace_order
+const queryFirstFunding = `-- name: QueryFirstFunding :one
+SELECT t.block_number::text AS block_number, t.from_address AS source_address, t.transaction_hash,
+       t.value::text AS amount, b.timestamp::text AS block_timestamp,
+       t.block_hash, t.transaction_index, t.trace_path
+FROM normalized_traces t
+JOIN canonical_blocks c ON c.chain_id=t.chain_id AND c.number=t.block_number AND c.block_hash=t.block_hash
+JOIN receipts r ON r.chain_id=t.chain_id AND r.block_number=t.block_number
+    AND r.block_hash=t.block_hash AND r.tx_index=t.transaction_index AND r.tx_hash=t.transaction_hash
+JOIN blocks b ON b.chain_id=t.chain_id AND b.number=t.block_number AND b.hash=t.block_hash
+WHERE t.chain_id=$1::numeric AND t.block_number<=$2::numeric
+    AND t.to_address=$3::bytea AND t.from_address<>t.to_address
+    AND NOT t.reverted AND t.value>0 AND t.call_type IN ('CALL','SELFDESTRUCT')
+    AND (r.raw->>'status'='0x1' OR (r.raw->>'status' IS NULL AND length(r.raw->>'root')=66))
+ORDER BY t.block_number,t.transaction_index,string_to_array(t.trace_path,'.')::bigint[]
 LIMIT 1
 `
 
-type QueryFirstFundingOriginRow struct {
-	BlockNumber     string  `db:"block_number" json:"block_number"`
-	SourceAddress   []byte  `db:"source_address" json:"source_address"`
-	TransactionHash []byte  `db:"transaction_hash" json:"transaction_hash"`
-	OriginKind      string  `db:"origin_kind" json:"origin_kind"`
-	BlockHash       []byte  `db:"block_hash" json:"block_hash"`
-	WithdrawalIndex *string `db:"withdrawal_index" json:"withdrawal_index"`
+type QueryFirstFundingRow struct {
+	BlockNumber      string `db:"block_number" json:"block_number"`
+	SourceAddress    []byte `db:"source_address" json:"source_address"`
+	TransactionHash  []byte `db:"transaction_hash" json:"transaction_hash"`
+	Amount           string `db:"amount" json:"amount"`
+	BlockTimestamp   string `db:"block_timestamp" json:"block_timestamp"`
+	BlockHash        []byte `db:"block_hash" json:"block_hash"`
+	TransactionIndex int64  `db:"transaction_index" json:"transaction_index"`
+	TracePath        string `db:"trace_path" json:"trace_path"`
 }
 
-func (q *Queries) QueryFirstFundingOrigin(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, encode []byte) (QueryFirstFundingOriginRow, error) {
-	row := q.db.QueryRow(ctx, queryFirstFundingOrigin, chainID, maxBlockNumber, encode)
-	var i QueryFirstFundingOriginRow
+// Trace roots have been matched to their inclusion (from, to, value, input).
+// Pre-Byzantium receipts carry a state root instead of a success bit.
+func (q *Queries) QueryFirstFunding(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric, address []byte) (QueryFirstFundingRow, error) {
+	row := q.db.QueryRow(ctx, queryFirstFunding, chainID, target, address)
+	var i QueryFirstFundingRow
 	err := row.Scan(
 		&i.BlockNumber,
 		&i.SourceAddress,
 		&i.TransactionHash,
-		&i.OriginKind,
+		&i.Amount,
+		&i.BlockTimestamp,
 		&i.BlockHash,
-		&i.WithdrawalIndex,
+		&i.TransactionIndex,
+		&i.TracePath,
 	)
 	return i, err
 }
@@ -485,9 +401,17 @@ JOIN blocks AS block
 LEFT JOIN chain_finality AS finality ON finality.chain_id = canonical.chain_id
 WHERE canonical.chain_id = $1::numeric
   AND canonical.number < $2::numeric
+  AND canonical.number >= $3::numeric
 ORDER BY canonical.number DESC
-LIMIT $3
+LIMIT $4
 `
+
+type QueryListBlocksParams struct {
+	ChainID   pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	MaxNumber pgtype.Numeric `db:"max_number" json:"max_number"`
+	MinNumber pgtype.Numeric `db:"min_number" json:"min_number"`
+	Limit     int32          `db:"limit" json:"limit"`
+}
 
 type QueryListBlocksRow struct {
 	BlockNumber                string         `db:"block_number" json:"block_number"`
@@ -510,8 +434,13 @@ type QueryListBlocksRow struct {
 	FinalizedNumber            pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
 }
 
-func (q *Queries) QueryListBlocks(ctx context.Context, chainID pgtype.Numeric, maxNumber pgtype.Numeric, limit int32) ([]QueryListBlocksRow, error) {
-	rows, err := q.db.Query(ctx, queryListBlocks, chainID, maxNumber, limit)
+func (q *Queries) QueryListBlocks(ctx context.Context, arg QueryListBlocksParams) ([]QueryListBlocksRow, error) {
+	rows, err := q.db.Query(ctx, queryListBlocks,
+		arg.ChainID,
+		arg.MaxNumber,
+		arg.MinNumber,
+		arg.Limit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +714,7 @@ LEFT JOIN LATERAL (
 	    FROM (
         SELECT effective.resolution, effective.execution_address,
                effective.execution_code_hash, 1 AS priority
-        FROM transaction_effective_execution_identities AS effective
+        FROM canonical_transaction_effective_execution_identities AS effective
         WHERE effective.chain_id = inclusion.chain_id
           AND effective.block_number = inclusion.block_number
           AND effective.block_hash = inclusion.block_hash
@@ -793,7 +722,6 @@ LEFT JOIN LATERAL (
           AND effective.transaction_index = inclusion.tx_index
           AND effective.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND effective.canonical
           AND EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -807,7 +735,7 @@ LEFT JOIN LATERAL (
         UNION ALL
         SELECT raw.resolution, raw.execution_address,
                raw.execution_code_hash, 2 AS priority
-        FROM transaction_execution_code_resolutions AS raw
+        FROM canonical_transaction_execution_code_resolutions AS raw
         WHERE raw.chain_id = inclusion.chain_id
           AND raw.block_number = inclusion.block_number
           AND raw.block_hash = inclusion.block_hash
@@ -815,7 +743,6 @@ LEFT JOIN LATERAL (
           AND raw.transaction_index = inclusion.tx_index
           AND raw.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND raw.canonical
           AND NOT EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -840,7 +767,7 @@ LEFT JOIN LATERAL (
     ORDER BY priority
     LIMIT 1
 ) AS execution ON TRUE
-LEFT JOIN abi_decodings AS decoding
+LEFT JOIN canonical_abi_decodings AS decoding
   ON decoding.chain_id = inclusion.chain_id
  AND decoding.block_number = inclusion.block_number
  AND decoding.block_hash = inclusion.block_hash
@@ -850,7 +777,6 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.target_address = execution.execution_address
  AND decoding.target_code_hash = execution.execution_code_hash
  AND decoding.status = 'decoded'
- AND decoding.canonical
  AND EXISTS (
      SELECT 1
      FROM current_block_stage_results AS published_abi
@@ -866,14 +792,16 @@ WHERE inclusion.chain_id = $1::numeric
       inclusion.block_number < $2::numeric
       OR (inclusion.block_number = $2::numeric AND inclusion.tx_index < $3)
   )
+  AND inclusion.block_number >= $4::numeric
 ORDER BY inclusion.block_number DESC, inclusion.tx_index DESC
-LIMIT $4
+LIMIT $5
 `
 
 type QueryListTransactionsWithMethodParams struct {
 	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	MaxBlockNumber pgtype.Numeric `db:"max_block_number" json:"max_block_number"`
 	TxIndex        int64          `db:"tx_index" json:"tx_index"`
+	MinBlockNumber pgtype.Numeric `db:"min_block_number" json:"min_block_number"`
 	Limit          int32          `db:"limit" json:"limit"`
 }
 
@@ -903,6 +831,7 @@ func (q *Queries) QueryListTransactionsWithMethod(ctx context.Context, arg Query
 		arg.ChainID,
 		arg.MaxBlockNumber,
 		arg.TxIndex,
+		arg.MinBlockNumber,
 		arg.Limit,
 	)
 	if err != nil {
@@ -992,7 +921,7 @@ LEFT JOIN LATERAL (
 	    FROM (
         SELECT effective.resolution, effective.execution_address,
                effective.execution_code_hash, 1 AS priority
-        FROM transaction_effective_execution_identities AS effective
+        FROM canonical_transaction_effective_execution_identities AS effective
         WHERE effective.chain_id = inclusion.chain_id
           AND effective.block_number = inclusion.block_number
           AND effective.block_hash = inclusion.block_hash
@@ -1000,7 +929,6 @@ LEFT JOIN LATERAL (
           AND effective.transaction_index = inclusion.tx_index
           AND effective.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND effective.canonical
           AND EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -1014,7 +942,7 @@ LEFT JOIN LATERAL (
         UNION ALL
         SELECT raw.resolution, raw.execution_address,
                raw.execution_code_hash, 2 AS priority
-        FROM transaction_execution_code_resolutions AS raw
+        FROM canonical_transaction_execution_code_resolutions AS raw
         WHERE raw.chain_id = inclusion.chain_id
           AND raw.block_number = inclusion.block_number
           AND raw.block_hash = inclusion.block_hash
@@ -1022,7 +950,6 @@ LEFT JOIN LATERAL (
           AND raw.transaction_index = inclusion.tx_index
           AND raw.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND raw.canonical
           AND NOT EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -1047,7 +974,7 @@ LEFT JOIN LATERAL (
     ORDER BY priority
     LIMIT 1
 ) AS execution ON TRUE
-LEFT JOIN abi_decodings AS decoding
+LEFT JOIN canonical_abi_decodings AS decoding
   ON decoding.chain_id = inclusion.chain_id
  AND decoding.block_number = inclusion.block_number
  AND decoding.block_hash = inclusion.block_hash
@@ -1057,7 +984,6 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.target_address = execution.execution_address
  AND decoding.target_code_hash = execution.execution_code_hash
  AND decoding.status = 'decoded'
- AND decoding.canonical
  AND EXISTS (
      SELECT 1
      FROM current_block_stage_results AS published_abi
@@ -1134,372 +1060,63 @@ func (q *Queries) QueryListTransactionsWithMethodFirst(ctx context.Context, chai
 	return items, nil
 }
 
-const querySearchBlockNumber = `-- name: QuerySearchBlockNumber :one
-WITH visible_labels AS (
-    SELECT document.result_key, document.result_label, document.id
-    FROM search_catalog_documents AS document
-    WHERE document.chain_id = $1::numeric
-      AND document.source_kind = 'label'
-      AND document.result_kind = 'block'
-      AND document.valid_from_generation <= $3
-      AND (document.valid_to_generation IS NULL OR document.valid_to_generation > $3)
-)
-SELECT canonical.number::text,
-       canonical.block_hash,
-       COALESCE(operator_label.result_label, 'Block #' || canonical.number::text),
-       CASE WHEN operator_label.result_label IS NULL THEN 100 ELSE 110 END::bigint AS rank
-FROM canonical_blocks AS canonical
-LEFT JOIN LATERAL (
-    SELECT visible.result_label
-    FROM visible_labels AS visible
-    WHERE lower(visible.result_key) IN (
-        canonical.number::text,
-        '0x' || encode(canonical.block_hash, 'hex')
-    )
-    ORDER BY CASE WHEN lower(visible.result_key) = canonical.number::text THEN 0 ELSE 1 END,
-             visible.id DESC
-    LIMIT 1
-) AS operator_label ON TRUE
-WHERE canonical.chain_id = $1::numeric AND canonical.number = $2::numeric
+const queryOriginGenesisComplete = `-- name: QueryOriginGenesisComplete :one
+SELECT EXISTS (SELECT 1 FROM native_balance_genesis WHERE chain_id=$1::numeric)
 `
 
-type QuerySearchBlockNumberRow struct {
-	CanonicalNumber string  `db:"canonical_number" json:"canonical_number"`
-	BlockHash       []byte  `db:"block_hash" json:"block_hash"`
-	ResultLabel     *string `db:"result_label" json:"result_label"`
-	Rank            int64   `db:"rank" json:"rank"`
+func (q *Queries) QueryOriginGenesisComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error) {
+	row := q.db.QueryRow(ctx, queryOriginGenesisComplete, chainID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
-func (q *Queries) QuerySearchBlockNumber(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, validFromGeneration int64) (QuerySearchBlockNumberRow, error) {
-	row := q.db.QueryRow(ctx, querySearchBlockNumber, chainID, number, validFromGeneration)
-	var i QuerySearchBlockNumberRow
+const queryProtocolOrigin = `-- name: QueryProtocolOrigin :one
+WITH candidates AS (
+    (SELECT w.block_number,w.block_hash,'withdrawal'::text AS origin_kind,w.withdrawal_index::text AS withdrawal_index
+     FROM withdrawals w JOIN canonical_blocks c
+       ON c.chain_id=w.chain_id AND c.number=w.block_number AND c.block_hash=w.block_hash
+     WHERE w.chain_id=$1::numeric AND w.block_number<=$2::numeric
+       AND w.address=$3::bytea
+     ORDER BY w.block_number,w.withdrawal_index LIMIT 1)
+    UNION ALL
+    (SELECT b.number,b.hash,'block_fee_recipient'::text,NULL::text
+     FROM blocks b JOIN canonical_blocks c
+       ON c.chain_id=b.chain_id AND c.number=b.number AND c.block_hash=b.hash
+     WHERE b.chain_id=$1::numeric AND b.number<=$2::numeric
+       AND lower(b.miner_text)='0x'||encode($3,'hex')
+     ORDER BY b.number LIMIT 1)
+)
+SELECT block_number::text,block_hash,origin_kind,COALESCE(withdrawal_index,'')::text AS withdrawal_index
+FROM candidates ORDER BY block_number,withdrawal_index IS NULL LIMIT 1
+`
+
+type QueryProtocolOriginRow struct {
+	BlockNumber     string `db:"block_number" json:"block_number"`
+	BlockHash       []byte `db:"block_hash" json:"block_hash"`
+	OriginKind      string `db:"origin_kind" json:"origin_kind"`
+	WithdrawalIndex string `db:"withdrawal_index" json:"withdrawal_index"`
+}
+
+// These labels describe protocol activity only when no funding transfer exists.
+func (q *Queries) QueryProtocolOrigin(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric, address []byte) (QueryProtocolOriginRow, error) {
+	row := q.db.QueryRow(ctx, queryProtocolOrigin, chainID, target, address)
+	var i QueryProtocolOriginRow
 	err := row.Scan(
-		&i.CanonicalNumber,
+		&i.BlockNumber,
 		&i.BlockHash,
-		&i.ResultLabel,
-		&i.Rank,
+		&i.OriginKind,
+		&i.WithdrawalIndex,
 	)
 	return i, err
-}
-
-const querySearchHash = `-- name: QuerySearchHash :many
-WITH visible_labels AS (
-    SELECT document.result_kind, document.result_key, document.result_label, document.id
-    FROM search_catalog_documents AS document
-    WHERE document.chain_id = $1::numeric
-      AND document.source_kind = 'label'
-      AND document.valid_from_generation <= $4
-      AND (document.valid_to_generation IS NULL OR document.valid_to_generation > $4)
-)
-SELECT kind, key::text AS key, label::text AS label, rank, canonical::boolean AS canonical
-FROM (
-    SELECT
-        'block'::text AS kind,
-        '0x' || encode(block.hash, 'hex') AS key,
-        COALESCE(operator_label.result_label, 'Block #' || block.number::text) AS label,
-        CASE WHEN operator_label.result_label IS NULL THEN 100 ELSE 110 END::bigint AS rank,
-        (canonical.block_hash IS NOT NULL) AS canonical
-    FROM blocks AS block
-    LEFT JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = block.chain_id
-     AND canonical.number = block.number
-     AND canonical.block_hash = block.hash
-    LEFT JOIN LATERAL (
-        SELECT visible.result_label
-        FROM visible_labels AS visible
-        WHERE visible.result_kind = 'block'
-          AND lower(visible.result_key) = ('0x' || encode(block.hash, 'hex'))
-        ORDER BY visible.id DESC
-        LIMIT 1
-    ) AS operator_label ON TRUE
-    WHERE block.chain_id = $1::numeric AND block.hash = $2
-
-    UNION ALL
-
-    SELECT
-        'transaction'::text,
-        '0x' || encode(transaction.hash, 'hex'),
-        COALESCE(operator_label.result_label, 'Transaction 0x' || encode(transaction.hash, 'hex')),
-        CASE WHEN operator_label.result_label IS NULL THEN 90 ELSE 110 END::bigint,
-        EXISTS (
-            SELECT 1 FROM transaction_inclusions AS inclusion
-            JOIN canonical_blocks AS canonical
-              ON canonical.chain_id = inclusion.chain_id
-             AND canonical.number = inclusion.block_number
-             AND canonical.block_hash = inclusion.block_hash
-            WHERE inclusion.chain_id = transaction.chain_id
-              AND inclusion.tx_hash = transaction.hash
-        )
-    FROM transactions AS transaction
-    LEFT JOIN LATERAL (
-        SELECT visible.result_label
-        FROM visible_labels AS visible
-        WHERE visible.result_kind = 'transaction'
-          AND lower(visible.result_key) = ('0x' || encode(transaction.hash, 'hex'))
-        ORDER BY visible.id DESC
-        LIMIT 1
-    ) AS operator_label ON TRUE
-    WHERE transaction.chain_id = $1::numeric AND transaction.hash = $2
-) AS results
-ORDER BY rank DESC, kind
-LIMIT $3
-`
-
-type QuerySearchHashParams struct {
-	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Hash                []byte         `db:"hash" json:"hash"`
-	Limit               int32          `db:"limit" json:"limit"`
-	ValidFromGeneration int64          `db:"valid_from_generation" json:"valid_from_generation"`
-}
-
-type QuerySearchHashRow struct {
-	Kind      string `db:"kind" json:"kind"`
-	Key       string `db:"key" json:"key"`
-	Label     string `db:"label" json:"label"`
-	Rank      int64  `db:"rank" json:"rank"`
-	Canonical bool   `db:"canonical" json:"canonical"`
-}
-
-func (q *Queries) QuerySearchHash(ctx context.Context, arg QuerySearchHashParams) ([]QuerySearchHashRow, error) {
-	rows, err := q.db.Query(ctx, querySearchHash,
-		arg.ChainID,
-		arg.Hash,
-		arg.Limit,
-		arg.ValidFromGeneration,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []QuerySearchHashRow{}
-	for rows.Next() {
-		var i QuerySearchHashRow
-		if err := rows.Scan(
-			&i.Kind,
-			&i.Key,
-			&i.Label,
-			&i.Rank,
-			&i.Canonical,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const querySearchText = `-- name: QuerySearchText :many
-WITH visible_documents AS (
-    SELECT document.id, document.chain_id, document.source_kind, document.source_identity, document.logical_identity, document.valid_from_generation, document.valid_to_generation, document.result_kind, document.result_key, document.result_label, document.exact_terms, document.partial_terms, document.block_number, document.block_hash, document.target_address, document.code_hash, document.valid_from_block, document.valid_to_block, document.source_canonical, document.recorded_at, document.verification_match_type, document.verification_request_digest, document.verification_job_id, document.name_source_id, document.name_profile_publication_id, document.name_publication_id
-    FROM search_catalog_documents AS document
-    WHERE document.chain_id = $6::numeric
-      AND document.valid_from_generation <= $7
-      AND (document.valid_to_generation IS NULL OR document.valid_to_generation > $7)
-), candidates(
-    kind, key, label, rank, canonical, name_publication_id, name_profile_publication_id,
-    verification_match_type, verification_valid_from_block,
-    verification_request_digest, verification_job_id,
-    verification_proxy_artifact
-) AS (
-    SELECT document.result_kind AS kind,
-           lower(document.result_key) AS key,
-           document.result_label AS label,
-           CASE document.source_kind
-             WHEN 'label' THEN CASE WHEN $8::text = ANY(document.exact_terms) THEN 110 ELSE 80 END
-             WHEN 'name' THEN CASE WHEN $8::text = ANY(document.exact_terms) THEN 100 ELSE 70 END
-             WHEN 'token' THEN CASE
-                 WHEN lower(document.result_key) = $8::text THEN 105
-                 WHEN $8::text = ANY(document.exact_terms) THEN 95 ELSE 65 END
-             WHEN 'verified_contract' THEN CASE
-                 WHEN lower(document.result_key) = $8::text THEN 104
-                 WHEN $8::text = ANY(document.exact_terms) THEN 94 ELSE 64 END
-           END::bigint AS rank,
-           CASE WHEN document.source_kind IN ('name', 'token') THEN TRUE ELSE NULL END::boolean AS canonical,
-           document.name_publication_id,
-           document.name_profile_publication_id,
-           document.verification_match_type,
-           document.valid_from_block AS verification_valid_from_block,
-           document.verification_request_digest,
-           document.verification_job_id,
-           proxy_artifact.verification_job_id IS NOT NULL AS verification_proxy_artifact
-    FROM visible_documents AS document
-    LEFT JOIN canonical_blocks AS canonical
-      ON (document.source_kind = 'token' OR (document.source_kind = 'name' AND document.block_hash IS NOT NULL))
-     AND canonical.chain_id = document.chain_id
-     AND canonical.number = document.block_number
-     AND canonical.block_hash = document.block_hash
-    LEFT JOIN LATERAL (
-        SELECT observation.code_hash, observation.block_number
-        FROM visible_documents AS observation
-        JOIN canonical_blocks AS observed_canonical
-          ON observed_canonical.chain_id = observation.chain_id
-         AND observed_canonical.number = observation.block_number
-         AND observed_canonical.block_hash = observation.block_hash
-        WHERE document.source_kind = 'verified_contract'
-          AND observation.source_kind = 'code'
-          AND observation.target_address = document.target_address
-          AND observation.block_number <= $9::numeric
-          AND observation.source_canonical = TRUE
-        ORDER BY observation.block_number DESC, observation.block_hash DESC
-        LIMIT 1
-    ) AS current_code ON TRUE
-    LEFT JOIN verified_contract_proxy_artifacts AS proxy_artifact
-      ON document.source_kind = 'verified_contract'
-     AND proxy_artifact.chain_id = document.chain_id
-     AND proxy_artifact.address = document.target_address
-     AND proxy_artifact.code_hash = document.code_hash
-     AND proxy_artifact.valid_from_block = document.valid_from_block
-     AND proxy_artifact.verification_job_id = document.verification_job_id
-     AND proxy_artifact.request_digest = document.verification_request_digest
-    WHERE document.source_kind <> 'code'
-      AND (document.source_kind<>'name' OR (ens_name_known(document.name_source_id,document.logical_identity) AND EXISTS(SELECT 1 FROM ens_sync_sources s JOIN ens_effective_policies p ON p.source_id=s.id WHERE s.id=document.name_source_id AND p.policy_digest=$10::bytea)))
-      AND ($8::text = ANY(document.exact_terms) OR EXISTS (
-          SELECT 1 FROM unnest(document.partial_terms) AS term
-          WHERE strpos(term, $8::text) > 0
-      ))
-      AND (
-          document.source_kind <> 'token'
-          OR document.id = (
-              SELECT latest.id
-              FROM visible_documents AS latest
-              JOIN canonical_blocks AS latest_canonical
-                ON latest_canonical.chain_id = latest.chain_id
-               AND latest_canonical.number = latest.block_number
-               AND latest_canonical.block_hash = latest.block_hash
-              WHERE latest.source_kind = 'token'
-                AND latest.logical_identity = document.logical_identity
-                AND latest.block_number <= $9::numeric
-                AND latest.source_canonical = TRUE
-              ORDER BY latest.block_number DESC, latest.valid_from_generation DESC, latest.id DESC
-              LIMIT 1
-          )
-      )
-      AND (
-          document.source_kind = 'label'
-          OR (
-              document.source_kind = 'name'
-              AND document.source_canonical = TRUE
-              AND (
-                  document.block_hash IS NULL
-                  OR (
-                      document.block_number <= $9::numeric
-                      AND canonical.block_hash IS NOT NULL
-                  )
-              )
-          )
-          OR (
-              document.source_kind = 'token'
-              AND document.block_number <= $9::numeric
-              AND canonical.block_hash IS NOT NULL
-              AND document.source_canonical = TRUE
-          )
-          OR (
-              document.source_kind = 'verified_contract'
-              AND document.verification_job_id IS NOT NULL
-              AND current_code.code_hash = document.code_hash
-              AND document.valid_from_block <= current_code.block_number
-              AND (document.valid_to_block IS NULL OR document.valid_to_block >= current_code.block_number)
-          )
-      )
-)
-SELECT result.kind, result.key, result.label, result.rank,
-       COALESCE(result.canonical,FALSE)::boolean AS canonical, result.name_publication_id, result.name_profile_publication_id,
-       (result.canonical IS NOT NULL)::boolean AS canonical_known
-FROM (
-    SELECT DISTINCT ON (kind, key) kind, key, label, rank, canonical, name_publication_id, name_profile_publication_id
-    FROM candidates
-    ORDER BY kind, key, rank DESC,
-             verification_proxy_artifact DESC,
-             (verification_match_type = 'full') DESC NULLS LAST,
-             verification_valid_from_block DESC NULLS LAST,
-             verification_request_digest ASC NULLS LAST,
-             verification_job_id ASC NULLS LAST,
-             label
-) AS result
-WHERE $1::boolean = false
-   OR result.rank < $2::bigint
-   OR (result.rank = $2::bigint AND result.kind > $3::text)
-   OR (result.rank = $2::bigint AND result.kind = $3::text AND result.key > $4::text)
-ORDER BY result.rank DESC, result.kind, result.key
-LIMIT $5
-`
-
-type QuerySearchTextParams struct {
-	HasCursor           bool           `db:"has_cursor" json:"has_cursor"`
-	MaxRank             int64          `db:"max_rank" json:"max_rank"`
-	MinKind             string         `db:"min_kind" json:"min_kind"`
-	MinKey              string         `db:"min_key" json:"min_key"`
-	Limit               int32          `db:"limit" json:"limit"`
-	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	ValidFromGeneration int64          `db:"valid_from_generation" json:"valid_from_generation"`
-	SearchTerm          string         `db:"search_term" json:"search_term"`
-	MaxBlockNumber      pgtype.Numeric `db:"max_block_number" json:"max_block_number"`
-	NamePolicy          []byte         `db:"name_policy" json:"name_policy"`
-}
-
-type QuerySearchTextRow struct {
-	Kind                     *string `db:"kind" json:"kind"`
-	Key                      string  `db:"key" json:"key"`
-	Label                    *string `db:"label" json:"label"`
-	Rank                     int64   `db:"rank" json:"rank"`
-	Canonical                bool    `db:"canonical" json:"canonical"`
-	NamePublicationID        *int64  `db:"name_publication_id" json:"name_publication_id"`
-	NameProfilePublicationID *int64  `db:"name_profile_publication_id" json:"name_profile_publication_id"`
-	CanonicalKnown           bool    `db:"canonical_known" json:"canonical_known"`
-}
-
-func (q *Queries) QuerySearchText(ctx context.Context, arg QuerySearchTextParams) ([]QuerySearchTextRow, error) {
-	rows, err := q.db.Query(ctx, querySearchText,
-		arg.HasCursor,
-		arg.MaxRank,
-		arg.MinKind,
-		arg.MinKey,
-		arg.Limit,
-		arg.ChainID,
-		arg.ValidFromGeneration,
-		arg.SearchTerm,
-		arg.MaxBlockNumber,
-		arg.NamePolicy,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []QuerySearchTextRow{}
-	for rows.Next() {
-		var i QuerySearchTextRow
-		if err := rows.Scan(
-			&i.Kind,
-			&i.Key,
-			&i.Label,
-			&i.Rank,
-			&i.Canonical,
-			&i.NamePublicationID,
-			&i.NameProfilePublicationID,
-			&i.CanonicalKnown,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const queryStatusState = `-- name: QueryStatusState :one
 SELECT
 	configuration.configured_start AS configured_start,
-	contiguous.range_end AS contiguous_range_end,
-	contiguous_block.block_hash AS contiguous_block_hash,
-    checkpoint.contiguous_through AS checkpoint_number,
-    checkpoint.block_hash AS checkpoint_hash,
-	highest.range_end AS highest_range_end,
-	highest_block.block_hash AS highest_block_hash,
+    coverage.range_start AS window_start,
+    coverage.range_end AS window_end,
+    tip.block_hash AS window_hash,
     finality.safe_number AS safe_number,
     finality.finalized_number AS finalized_number,
     trace_result.state AS trace_state,
@@ -1515,48 +1132,31 @@ LEFT JOIN native_balance_coverage balance
   ON balance.chain_id = $1::numeric
 LEFT JOIN core_index_configuration AS configuration
   ON configuration.chain_id = $1::numeric
-LEFT JOIN core_coverage_ranges AS contiguous
-  ON contiguous.chain_id = $1::numeric
- AND contiguous.range_start = configuration.configured_start
-LEFT JOIN canonical_blocks AS contiguous_block
-  ON contiguous_block.chain_id = $1::numeric
- AND contiguous_block.number = contiguous.range_end
-LEFT JOIN index_checkpoints AS checkpoint
-  ON checkpoint.chain_id = $1::numeric AND checkpoint.stage = 'core'
-LEFT JOIN LATERAL (
-	SELECT range_end
-	FROM core_coverage_ranges
-	WHERE chain_id = $1::numeric
-	ORDER BY range_end DESC
-	LIMIT 1
-) AS highest ON TRUE
-LEFT JOIN canonical_blocks AS highest_block
-  ON highest_block.chain_id = $1::numeric
- AND highest_block.number = highest.range_end
+LEFT JOIN core_coverage_ranges AS coverage
+  ON coverage.chain_id = configuration.chain_id
+LEFT JOIN canonical_blocks AS tip
+  ON tip.chain_id = coverage.chain_id AND tip.number = coverage.range_end
 LEFT JOIN chain_finality AS finality
   ON finality.chain_id = $1::numeric
 LEFT JOIN current_block_stage_results AS trace_result
   ON trace_result.chain_id = $1::numeric
- AND trace_result.block_number = contiguous.range_end
- AND trace_result.block_hash = contiguous_block.block_hash
+ AND trace_result.block_number = coverage.range_end
+ AND trace_result.block_hash = tip.block_hash
  AND trace_result.stage = 'trace'
  AND trace_result.stage_version = 4
 LEFT JOIN current_block_stage_results AS diff_result
   ON diff_result.chain_id = $1::numeric
- AND diff_result.block_number = contiguous.range_end
- AND diff_result.block_hash = contiguous_block.block_hash
+ AND diff_result.block_number = coverage.range_end
+ AND diff_result.block_hash = tip.block_hash
  AND diff_result.stage = 'state_diff'
  AND diff_result.stage_version = 3
 `
 
 type QueryStatusStateRow struct {
 	ConfiguredStart     pgtype.Numeric `db:"configured_start" json:"configured_start"`
-	ContiguousRangeEnd  pgtype.Numeric `db:"contiguous_range_end" json:"contiguous_range_end"`
-	ContiguousBlockHash []byte         `db:"contiguous_block_hash" json:"contiguous_block_hash"`
-	CheckpointNumber    pgtype.Numeric `db:"checkpoint_number" json:"checkpoint_number"`
-	CheckpointHash      []byte         `db:"checkpoint_hash" json:"checkpoint_hash"`
-	HighestRangeEnd     pgtype.Numeric `db:"highest_range_end" json:"highest_range_end"`
-	HighestBlockHash    []byte         `db:"highest_block_hash" json:"highest_block_hash"`
+	WindowStart         pgtype.Numeric `db:"window_start" json:"window_start"`
+	WindowEnd           pgtype.Numeric `db:"window_end" json:"window_end"`
+	WindowHash          []byte         `db:"window_hash" json:"window_hash"`
 	SafeNumber          pgtype.Numeric `db:"safe_number" json:"safe_number"`
 	FinalizedNumber     pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
 	TraceState          *string        `db:"trace_state" json:"trace_state"`
@@ -1574,12 +1174,9 @@ func (q *Queries) QueryStatusState(ctx context.Context, chainID pgtype.Numeric) 
 	var i QueryStatusStateRow
 	err := row.Scan(
 		&i.ConfiguredStart,
-		&i.ContiguousRangeEnd,
-		&i.ContiguousBlockHash,
-		&i.CheckpointNumber,
-		&i.CheckpointHash,
-		&i.HighestRangeEnd,
-		&i.HighestBlockHash,
+		&i.WindowStart,
+		&i.WindowEnd,
+		&i.WindowHash,
 		&i.SafeNumber,
 		&i.FinalizedNumber,
 		&i.TraceState,
@@ -1623,6 +1220,7 @@ LEFT JOIN canonical_blocks AS canonical
  AND canonical.block_hash = inclusion.block_hash
 LEFT JOIN chain_finality AS finality ON finality.chain_id = inclusion.chain_id
 WHERE inclusion.chain_id = $1::numeric AND inclusion.tx_hash = $2
+  AND EXISTS (SELECT 1 FROM canonical_attachments a WHERE a.chain_id=inclusion.chain_id AND a.block_hash=inclusion.block_hash)
 ORDER BY (canonical.block_hash IS NOT NULL) DESC, inclusion.block_number DESC
 LIMIT 1
 `
@@ -1677,24 +1275,12 @@ WITH request(
     FROM jsonb_array_elements($2::jsonb) AS element
 ), direct_candidates AS (
     SELECT request.ordinal,
-           CASE WHEN indexed.address = decode(request.address, 'hex')
-                  AND indexed.valid_from_block <= request.block_number::numeric
-                  AND (verified.valid_to_block IS NULL OR
-                       verified.valid_to_block >= request.block_number::numeric)
-                THEN 'verified' ELSE 'code_hash' END AS source,
+           CASE WHEN qualification.exact THEN 'verified' ELSE 'code_hash' END AS source,
            indexed.address AS source_address,
            indexed.code_hash AS source_code_hash,
            selector.abi_entry,
-           CASE WHEN indexed.address = decode(request.address, 'hex')
-                  AND indexed.valid_from_block <= request.block_number::numeric
-                  AND (verified.valid_to_block IS NULL OR
-                       verified.valid_to_block >= request.block_number::numeric)
-                THEN indexed.valid_from_block ELSE 0 END AS valid_from_block,
-           CASE WHEN indexed.address = decode(request.address, 'hex')
-                  AND indexed.valid_from_block <= request.block_number::numeric
-                  AND (verified.valid_to_block IS NULL OR
-                       verified.valid_to_block >= request.block_number::numeric)
-                THEN verified.valid_to_block ELSE NULL END AS valid_to_block,
+           CASE WHEN qualification.exact THEN indexed.valid_from_block ELSE 0 END AS valid_from_block,
+           CASE WHEN qualification.exact THEN verified.valid_to_block ELSE NULL END AS valid_to_block,
            FALSE AS selector_scoped,
            selector.signature
     FROM request
@@ -1717,30 +1303,32 @@ WITH request(
      AND selector.address = indexed.address
      AND selector.code_hash = indexed.code_hash
      AND selector.selector = decode(request.selector, 'hex')
-    WHERE NOT request.exact_address_only OR
-          (indexed.valid_from_block <= request.block_number::numeric AND
-           (verified.valid_to_block IS NULL OR
-            verified.valid_to_block >= request.block_number::numeric))
+    CROSS JOIN LATERAL (
+        SELECT (indexed.address = decode(request.address, 'hex')
+                AND indexed.valid_from_block <= request.block_number::numeric
+                AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= request.block_number::numeric)
+                AND verification_deployment_at(indexed.verification_job_id, request.block_number::numeric)) AS exact
+        OFFSET 0
+    ) AS qualification
+    WHERE NOT request.exact_address_only OR qualification.exact
 ), bound_routes AS (
     SELECT request.ordinal, binding.source,
            binding.source_address, binding.source_code_hash,
            selector.abi_entry,
            request.block_number::numeric AS valid_from_block,
            request.block_number::numeric AS valid_to_block,
-           binding.source = 'diamond_facet' AS selector_scoped,
+           TRUE AS selector_scoped,
            selector.signature
     FROM request
-    JOIN contract_abis AS binding
+    JOIN canonical_contract_abis AS binding
       ON NOT request.exact_address_only
      AND binding.chain_id = $3::numeric
      AND binding.address = decode(request.address, 'hex')
      AND binding.code_hash = decode(request.code_hash, 'hex')
-     AND binding.canonical
-     AND binding.source IN ('proxy_implementation', 'diamond_facet')
+     AND binding.source = 'diamond_facet'
      AND binding.valid_from_block <= request.block_number::numeric
      AND (binding.valid_to_block IS NULL OR binding.valid_to_block >= request.block_number::numeric)
-     AND (binding.source <> 'diamond_facet' OR
-          binding.selector_scope = decode(request.selector_scope, 'hex'))
+     AND binding.selector_scope = decode(request.selector_scope, 'hex')
     JOIN verified_function_selector_sets AS indexed
       ON indexed.chain_id = binding.chain_id
      AND indexed.address = binding.source_address
@@ -1763,37 +1351,24 @@ WITH request(
            selector.signature
     FROM request
     JOIN LATERAL (
-        SELECT observation.proxy_kind, observation.proxy_pattern,
-               observation.evidence_state, observation.implementation_address,
-               observation.implementation_code_hash
-        FROM proxy_observations AS observation
-        JOIN canonical_blocks AS canonical
-          ON canonical.chain_id = observation.chain_id
-         AND canonical.number = observation.block_number
-         AND canonical.block_hash = observation.block_hash
-        JOIN proxy_observation_generations AS generation
-          ON generation.chain_id = observation.chain_id
-         AND generation.proxy_address = observation.proxy_address
-         AND generation.observation_block_hash = observation.block_hash
-         AND generation.observation_stage_version = observation.stage_version
-        JOIN current_block_stage_results AS published
-          ON published.chain_id = generation.chain_id
-         AND published.block_hash = generation.observation_block_hash
-         AND published.stage = 'proxy'
-         AND published.stage_version = generation.observation_stage_version
-         AND published.durable_job_id = generation.durable_job_id
-         AND published.job_generation = generation.job_generation
-         AND published.state = 'complete'
+        SELECT observation.proxy_kind, observation.fixed_implementation,
+               CASE WHEN observation.fixed_implementation THEN observation.implementation_address
+                    ELSE executed.implementation_address END AS implementation_address,
+               CASE WHEN observation.fixed_implementation THEN observation.implementation_code_hash
+                    ELSE executed.implementation_code_hash END AS implementation_code_hash
+        FROM published_abi_proxies AS observation
+        LEFT JOIN published_root_delegates AS executed
+          ON executed.chain_id = observation.chain_id
+         AND executed.block_number = request.block_number::numeric
+         AND executed.block_hash = decode(request.block_hash, 'hex')
+         AND executed.transaction_index = request.transaction_index
+         AND executed.context_address = observation.proxy_address
+         AND executed.context_code_hash = observation.proxy_code_hash
         WHERE observation.chain_id = $3::numeric
           AND observation.proxy_address = decode(request.address, 'hex')
           AND observation.proxy_code_hash = decode(request.code_hash, 'hex')
-          AND observation.stage_version = 2
-          AND observation.canonical
-          AND observation.confidence IN ('verified', 'high')
-          AND observation.implementation_address IS NOT NULL
-          AND observation.implementation_code_hash IS NOT NULL
           AND observation.block_number <= request.block_number::numeric
-        ORDER BY observation.block_number DESC, generation.id DESC
+        ORDER BY observation.block_number DESC, observation.generation_id DESC
         LIMIT 1
     ) AS route ON NOT request.exact_address_only
     JOIN verified_function_selector_sets AS indexed
@@ -1803,8 +1378,7 @@ WITH request(
      AND (
          indexed.address = route.implementation_address OR (
              route.proxy_kind = 'cwia'
-             AND route.proxy_pattern = 'clone'
-             AND route.evidence_state = 'exact'
+             AND route.fixed_implementation
          )
      )
     JOIN verified_function_selectors AS selector
@@ -1835,7 +1409,6 @@ WITH request(
               AND snapshot.diamond_address = active.diamond_address
               AND snapshot.block_number <= request.block_number::numeric
               AND snapshot.detection_state = 'confirmed'
-              AND snapshot.canonical
               AND candidate.facet_address = active.facet_address
               AND candidate.facet_kind = 'facet'
               AND candidate.code_exists

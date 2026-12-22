@@ -19,19 +19,22 @@ WITH candidates AS (
         FROM transaction_inclusions
         WHERE chain_id = $1::numeric
           AND (block_number < $3::numeric OR (block_number = $3::numeric AND tx_index < $4::bigint))
-          AND lower(raw->>'from') = $5::text
+          AND block_number >= $5::numeric
+          AND lower(raw->>'from') = $6::text
         UNION
         SELECT block_number, block_hash, tx_index, tx_hash
         FROM transaction_inclusions
         WHERE chain_id = $1::numeric
           AND (block_number < $3::numeric OR (block_number = $3::numeric AND tx_index < $4::bigint))
-          AND lower(raw->>'to') = $5::text
+          AND block_number >= $5::numeric
+          AND lower(raw->>'to') = $6::text
         UNION
         SELECT block_number, block_hash, tx_index, tx_hash
         FROM receipts
         WHERE chain_id = $1::numeric
           AND (block_number < $3::numeric OR (block_number = $3::numeric AND tx_index < $4::bigint))
-          AND lower(raw->>'contractAddress') = $5::text
+          AND block_number >= $5::numeric
+          AND lower(raw->>'contractAddress') = $6::text
     ) AS candidate)
 SELECT
     inclusion.raw AS raw,
@@ -88,7 +91,7 @@ LEFT JOIN LATERAL (
     FROM (
         SELECT effective.resolution, effective.execution_address,
                effective.execution_code_hash, 1 AS priority
-        FROM transaction_effective_execution_identities AS effective
+        FROM canonical_transaction_effective_execution_identities AS effective
         WHERE effective.chain_id = inclusion.chain_id
           AND effective.block_number = inclusion.block_number
           AND effective.block_hash = inclusion.block_hash
@@ -96,7 +99,6 @@ LEFT JOIN LATERAL (
           AND effective.transaction_index = inclusion.tx_index
           AND effective.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND effective.canonical
           AND EXISTS (
               SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = effective.chain_id
@@ -109,7 +111,7 @@ LEFT JOIN LATERAL (
         UNION ALL
         SELECT raw.resolution, raw.execution_address,
                raw.execution_code_hash, 2 AS priority
-        FROM transaction_execution_code_resolutions AS raw
+        FROM canonical_transaction_execution_code_resolutions AS raw
         WHERE raw.chain_id = inclusion.chain_id
           AND raw.block_number = inclusion.block_number
           AND raw.block_hash = inclusion.block_hash
@@ -117,7 +119,6 @@ LEFT JOIN LATERAL (
           AND raw.transaction_index = inclusion.tx_index
           AND raw.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND raw.canonical
           AND NOT EXISTS (
               SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = raw.chain_id
@@ -141,7 +142,7 @@ LEFT JOIN LATERAL (
     ORDER BY priority
     LIMIT 1
 ) AS execution ON TRUE
-LEFT JOIN abi_decodings AS decoding
+LEFT JOIN canonical_abi_decodings AS decoding
   ON decoding.chain_id = inclusion.chain_id
  AND decoding.block_number = inclusion.block_number
  AND decoding.block_hash = inclusion.block_hash
@@ -151,7 +152,6 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.target_address = execution.execution_address
  AND decoding.target_code_hash = execution.execution_code_hash
  AND decoding.status = 'decoded'
- AND decoding.canonical
  AND EXISTS (
      SELECT 1
      FROM current_block_stage_results AS published_abi
@@ -171,6 +171,7 @@ type QueryListAddressTransactionsParams struct {
 	Limit          int32          `db:"limit" json:"limit"`
 	MaxBlockNumber pgtype.Numeric `db:"max_block_number" json:"max_block_number"`
 	MaxTxIndex     int64          `db:"max_tx_index" json:"max_tx_index"`
+	MinBlockNumber pgtype.Numeric `db:"min_block_number" json:"min_block_number"`
 	AddressHex     string         `db:"address_hex" json:"address_hex"`
 }
 
@@ -201,6 +202,7 @@ func (q *Queries) QueryListAddressTransactions(ctx context.Context, arg QueryLis
 		arg.Limit,
 		arg.MaxBlockNumber,
 		arg.MaxTxIndex,
+		arg.MinBlockNumber,
 		arg.AddressHex,
 	)
 	if err != nil {
@@ -317,7 +319,7 @@ LEFT JOIN LATERAL (
     FROM (
         SELECT effective.resolution, effective.execution_address,
                effective.execution_code_hash, 1 AS priority
-        FROM transaction_effective_execution_identities AS effective
+        FROM canonical_transaction_effective_execution_identities AS effective
         WHERE effective.chain_id = inclusion.chain_id
           AND effective.block_number = inclusion.block_number
           AND effective.block_hash = inclusion.block_hash
@@ -325,7 +327,6 @@ LEFT JOIN LATERAL (
           AND effective.transaction_index = inclusion.tx_index
           AND effective.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND effective.canonical
           AND EXISTS (
               SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = effective.chain_id
@@ -338,7 +339,7 @@ LEFT JOIN LATERAL (
         UNION ALL
         SELECT raw.resolution, raw.execution_address,
                raw.execution_code_hash, 2 AS priority
-        FROM transaction_execution_code_resolutions AS raw
+        FROM canonical_transaction_execution_code_resolutions AS raw
         WHERE raw.chain_id = inclusion.chain_id
           AND raw.block_number = inclusion.block_number
           AND raw.block_hash = inclusion.block_hash
@@ -346,7 +347,6 @@ LEFT JOIN LATERAL (
           AND raw.transaction_index = inclusion.tx_index
           AND raw.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND raw.canonical
           AND NOT EXISTS (
               SELECT 1 FROM current_block_stage_results AS published_abi
               WHERE published_abi.chain_id = raw.chain_id
@@ -370,7 +370,7 @@ LEFT JOIN LATERAL (
     ORDER BY priority
     LIMIT 1
 ) AS execution ON TRUE
-LEFT JOIN abi_decodings AS decoding
+LEFT JOIN canonical_abi_decodings AS decoding
   ON decoding.chain_id = inclusion.chain_id
  AND decoding.block_number = inclusion.block_number
  AND decoding.block_hash = inclusion.block_hash
@@ -380,7 +380,6 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.target_address = execution.execution_address
  AND decoding.target_code_hash = execution.execution_code_hash
  AND decoding.status = 'decoded'
- AND decoding.canonical
  AND EXISTS (
      SELECT 1
      FROM current_block_stage_results AS published_abi

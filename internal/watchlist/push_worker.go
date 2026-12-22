@@ -1,11 +1,10 @@
 package watchlist
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -14,7 +13,7 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/polling"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -69,10 +68,6 @@ func (w *PushWorker) lead(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	q := dbgen.New(w.db)
-	boundary, e := q.PushBoundary(ctx, w.service.numeric)
-	if e != nil {
-		return e
-	}
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
@@ -94,144 +89,91 @@ func (w *PushWorker) lead(parent context.Context) error {
 		}
 	}()
 	defer func() { cancel(); <-heartbeatDone }()
-	core := boundary.CoreID
-	token := dbgen.PushTokenSourcesParams{ChainID: w.service.numeric, AfterTime: boundary.TokenTime}
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-		sources, e := q.PushCoreSources(ctx, w.service.numeric, core)
-		if e != nil {
-			return e
-		}
-		for _, source := range sources {
-			core = source.ID // Advance before attempting delivery. There is no replay.
-			var block struct {
-				Number string `json:"block_number"`
-				Hash   string `json:"block_hash"`
-			}
-			if json.Unmarshal(source.Payload, &block) != nil || len(block.Hash) != 66 {
-				w.observe("dropped")
-				continue
-			}
-			if e = w.deliver(ctx, block.Number, common.HexToHash(block.Hash).Bytes(), false); e != nil {
-				return e
-			}
-		}
-		tokens, e := q.PushTokenSources(ctx, token)
-		if e != nil {
-			return e
-		}
-		for _, source := range tokens {
-			token.AfterTime, token.AfterJob, token.AfterGeneration = source.CommittedAt, source.JobID, source.JobGeneration
-			if e = w.deliver(ctx, source.BlockNumber, source.BlockHash, true); e != nil {
-				return e
-			}
-		}
+	for ctx.Err() == nil {
 		if e = q.PushCleanup(ctx); e != nil {
 			return e
 		}
 		if e = q.ExportCleanup(ctx); e != nil {
 			return e
 		}
-	}
-}
-func (w *PushWorker) deliver(parent context.Context, blockText string, hash []byte, token bool) error {
-	height, err := strconv.ParseUint(blockText, 10, 64)
-	if err != nil {
-		w.observe("dropped")
-		return nil
-	}
-	blockNumber := dbaccess.NumericFromUint64(height)
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
-	q := dbgen.New(w.db)
-	after := ""
-	slots := make(chan struct{}, 8)
-	var pending sync.WaitGroup
-	defer pending.Wait()
-	for range 64 {
-		sources, e := q.PushActivity(ctx, dbgen.PushActivityParams{ChainID: w.service.numeric, BlockHash: hash, AfterSource: after, Token: token})
-		if e != nil {
-			return w.deliveryError(ctx, e)
+		if e = q.WatchActivate(ctx, w.service.numeric); e != nil {
+			return e
 		}
-		for _, source := range sources {
-			after = source.SourceKey
-			from, to := source.FromAddress, source.ToAddress
-			cursor := pgtype.UUID{Valid: true}
-			for page := range 64 {
-				followers, e := q.PushFollowers(ctx, dbgen.PushFollowersParams{ChainID: w.service.numeric, FromAddress: from, ToAddress: to, AfterWatch: cursor, BlockNumber: blockNumber})
-				if e != nil {
-					return w.deliveryError(ctx, e)
-				}
-				for _, watch := range followers {
-					cursor = watch.ID
-					if !slices.Contains(watch.Kinds, source.SourceKind) || !watch.Started {
-						continue
-					}
-					incoming, outgoing := bytes.Equal(watch.Address, to), bytes.Equal(watch.Address, from)
-					matches := incoming && (watch.Direction == "in" || watch.Direction == "both") || outgoing && (watch.Direction == "out" || watch.Direction == "both")
-					if !matches {
-						continue
-					}
-					recipients, e := q.PushRecipients(ctx, watch.UserID, blockNumber)
-					if e != nil {
-						return w.deliveryError(ctx, e)
-					}
-					for _, recipient := range recipients {
-						select {
-						case slots <- struct{}{}:
-						case <-ctx.Done():
-							w.observe("dropped")
-							return nil
-						}
-						pending.Go(func() {
-							defer func() { <-slots }()
-							w.send(ctx, q, watch, recipient, source, blockNumber, hash, from, to)
-						})
-					}
-				}
-				if len(followers) < 200 {
-					break
-				}
-				if page == 63 {
-					w.observe("dropped")
-				}
+		if e = q.PushActivate(ctx, w.service.numeric); e != nil {
+			return e
+		}
+		// Limit each turn and alternate inputs, including during catch-up.
+		var advanced int64
+		for _, token := range []bool{false, true} {
+			n, err := q.PushScan(ctx, w.service.numeric, token)
+			if err != nil {
+				return err
+			}
+			advanced += n
+		}
+		sent, err := w.dispatch(ctx, q)
+		if err != nil {
+			return err
+		}
+		if advanced == 0 && !sent {
+			if err = polling.Delay(ctx, time.Second); err != nil {
+				return err
 			}
 		}
-		if len(sources) < 100 {
-			return nil
+	}
+	return ctx.Err()
+}
+
+func (w *PushWorker) dispatch(ctx context.Context, q *dbgen.Queries) (bool, error) {
+	slots := make(chan struct{}, 8)
+	var group sync.WaitGroup
+	defer group.Wait()
+	for i := range 128 {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return false, ctx.Err()
 		}
+		claim, err := q.PushClaim(ctx, w.service.numeric)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return i > 0, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if claim.Outcome == "cancelled" {
+			<-slots
+			w.observe("dropped")
+			continue
+		}
+		group.Go(func() {
+			defer func() { <-slots }()
+			outcome := w.send(ctx, claim)
+			if outcome != "unknown" {
+				if _, err := q.PushFinish(ctx, outcome, claim.ID); err != nil {
+					outcome = "unknown"
+				}
+			}
+			if outcome == "expired" {
+				_ = q.PushDeleteExpiredEndpoint(ctx, dbgen.PushDeleteExpiredEndpointParams{ID: claim.SubscriptionID, SessionID: claim.SessionID, P256dh: claim.P256dh, Auth: claim.Auth})
+			}
+			w.observe(outcome)
+		})
 	}
-	w.observe("dropped")
-	return nil
+	return true, nil
 }
-func (w *PushWorker) deliveryError(ctx context.Context, e error) error {
-	if ctx.Err() != nil {
-		w.observe("dropped")
-		return nil
-	}
-	return e
-}
-func (w *PushWorker) send(ctx context.Context, q *dbgen.Queries, watch dbgen.PushFollowersRow, recipient dbgen.PushSubscription, source dbgen.PushActivityRow, blockNumber pgtype.Numeric, hash, from, to []byte) {
-	valid, e := q.PushValidateDelivery(ctx, dbgen.PushValidateDeliveryParams{WatchID: watch.ID, BlockNumber: blockNumber, BlockHash: hash, SubscriptionID: recipient.ID, SessionID: recipient.SessionID, P256dh: recipient.P256dh, Auth: recipient.Auth, Kind: source.SourceKind, FromAddress: from, ToAddress: to, SourceGeneration: source.SourceGeneration})
-	if e != nil || !valid || ctx.Err() != nil {
-		w.observe("dropped")
-		return
-	}
-	activity, e := decodeActivity(source.Activity, common.BytesToAddress(watch.Address).Hex())
+
+func (w *PushWorker) send(parent context.Context, recipient dbgen.PushClaimRow) string {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	address := common.BytesToAddress(recipient.Address).Hex()
+	activity, e := decodeActivity(recipient.Activity, address)
 	if e != nil {
-		w.observe("dropped")
-		return
+		return "failed"
 	}
-	label := watch.Label
+	label := recipient.Label
 	if label == "" {
-		a := common.BytesToAddress(watch.Address).Hex()
-		label = a[:8] + "…" + a[len(a)-4:]
+		label = address[:8] + "…" + address[len(address)-4:]
 	}
 	title, direction := "Watchlist activity", activity.Direction
 	if recipient.Language == "zh" {
@@ -251,20 +193,19 @@ func (w *PushWorker) send(ctx context.Context, q *dbgen.Queries, watch dbgen.Pus
 		Path    string `json:"path"`
 		Tag     string `json:"tag"`
 		Expires int64  `json:"expires"`
-	}{title, label + " · " + source.SourceKind + " · " + direction, "/tx/" + activity.TransactionHash, "etherview:" + uuidText(recipient.ID) + ":" + common.BytesToHash(hash).Hex() + ":" + source.SourceKey, time.Now().Add(10 * time.Second).UnixMilli()})
+	}{title, label + " · " + activity.Kind + " · " + direction, "/tx/" + activity.TransactionHash, "etherview:" + strconv.FormatInt(recipient.ID, 10) + ":" + common.BytesToHash(recipient.BlockHash).Hex() + ":" + recipient.SourceKey, time.Now().Add(10 * time.Second).UnixMilli()})
 	if e != nil {
-		w.observe("dropped")
-		return
+		return "failed"
 	}
 	status, e := w.sender.Send(ctx, recipient.Endpoint, recipient.P256dh, recipient.Auth, payload)
-	if status == 404 || status == 410 {
-		_ = q.PushDeleteExpiredEndpoint(ctx, dbgen.PushDeleteExpiredEndpointParams{ID: recipient.ID, SessionID: recipient.SessionID, P256dh: recipient.P256dh, Auth: recipient.Auth})
-		w.observe("expired")
-		return
+	switch {
+	case status == 404 || status == 410:
+		return "expired"
+	case e != nil:
+		return "unknown"
+	case status < 200 || status >= 300:
+		return "failed"
+	default:
+		return "sent"
 	}
-	if e != nil || status < 200 || status >= 300 {
-		w.observe("failed")
-		return
-	}
-	w.observe("sent")
 }

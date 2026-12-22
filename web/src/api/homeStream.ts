@@ -1,5 +1,12 @@
 import * as sdk from "./heyapi/sdk.gen";
-import { eventWatermark, observeEvent, statusQueryMeta, validEventID } from "./chainEvents";
+import {
+  eventWatermark,
+  forgetEventFloor,
+  meetsEventFloor,
+  observeEvent,
+  statusQueryMeta,
+  validEventID,
+} from "./chainEvents";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ApiError, apiClient, requireEnvelope } from "./client";
@@ -36,16 +43,26 @@ export function useHomeSnapshot(): HomeStreamState {
     queryKey: ["home"],
     meta: { ...statusQueryMeta, refreshPolicy: "live" },
     queryFn: async ({ signal }) => {
-      const envelope = requireEnvelope(
-        await sdk.getHomeSnapshot({
-          client: apiClient,
-          query: { min_event_id: eventWatermark(queryClient) },
-          signal,
-        }),
-      );
+      const floor = eventWatermark(queryClient);
+      const result = await sdk.getHomeSnapshot({
+        client: apiClient,
+        query: { min_event_id: floor },
+        signal,
+      });
       signal.throwIfAborted();
-      const response = parseHomeSnapshot(JSON.stringify(envelope));
-      if (BigInt(response.event_id) < BigInt(eventWatermark(queryClient))) {
+      if (
+        floor !== "0" &&
+        result.response?.status === 400 &&
+        result.error?.error?.code === "invalid_event_id"
+      ) {
+        forgetEventFloor(queryClient, floor);
+        throw new ApiError(503, undefined, {
+          code: "home_snapshot_unavailable",
+          message: "Home snapshot dataset changed",
+        });
+      }
+      const response = parseHomeSnapshot(JSON.stringify(requireEnvelope(result)));
+      if (!meetsEventFloor(response.event_id, eventWatermark(queryClient))) {
         throw new ApiError(503, undefined, {
           code: "home_snapshot_unavailable",
           message: "Home snapshot is behind its event",

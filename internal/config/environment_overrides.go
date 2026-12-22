@@ -129,7 +129,7 @@ func applySecretEnvironment(cfg *Config, lookup func(string) (string, bool), rea
 	if value, ok := lookup(envPrefix + "WALLET_ADD_CHAIN_ICON_URLS"); ok {
 		cfg.Wallet.AddChain.IconURLs = splitCSV(value)
 	}
-	if apiRole || slices.Contains(roles, components.RoleVerification) {
+	if apiRole {
 		pepper, err := lookupValueOrFile("API_KEY_PEPPER", lookup, readFile)
 		if err != nil {
 			return err
@@ -226,7 +226,6 @@ func applyStringEnvironment(cfg *Config, lookup func(string) (string, bool), rea
 	setString(lookup, "S3_BUCKET", &cfg.Adapters.S3Bucket)
 	setString(lookup, "S3_PREFIX", &cfg.Adapters.S3Prefix)
 	setString(lookup, "S3_REGION", &cfg.Adapters.S3Region)
-	setString(lookup, "PRICE_BASE_URL", &cfg.Adapters.PriceBaseURL)
 	setString(lookup, "ENS_POLICY_DIGEST", &cfg.ENS.PolicyDigest)
 	setString(lookup, "ENS_MANIFEST", &cfg.ENS.Manifest)
 	setString(lookup, "DEFI_MANIFEST", &cfg.DeFi.Manifest)
@@ -320,9 +319,6 @@ func applyNumericEnvironment(cfg *Config, lookup func(string) (string, bool)) er
 	if err := setInt(lookup, "MEMPOOL_MAX_RESPONSE_BYTES", &cfg.Mempool.MaxResponseBytes); err != nil {
 		return err
 	}
-	if err := setInt64(lookup, "MAINTENANCE_SEARCH_RETENTION_GENERATIONS", &cfg.Maintenance.SearchRetentionGenerations); err != nil {
-		return err
-	}
 	if err := setInt(lookup, "MAINTENANCE_ADAPTER_DELETE_BATCH", &cfg.Maintenance.AdapterDeleteBatch); err != nil {
 		return err
 	}
@@ -330,12 +326,6 @@ func applyNumericEnvironment(cfg *Config, lookup func(string) (string, bool)) er
 		return err
 	}
 	if err := setInt(lookup, "METADATA_MAX_REDIRECTS", &cfg.Metadata.MaxRedirects); err != nil {
-		return err
-	}
-	if err := setInt(lookup, "ADAPTER_MAX_RESPONSE_BYTES", &cfg.Adapters.MaxResponseBytes); err != nil {
-		return err
-	}
-	if err := setInt(lookup, "ADAPTER_MAX_REDIRECTS", &cfg.Adapters.MaxRedirects); err != nil {
 		return err
 	}
 	if err := setInt64(lookup, "ENS_MAX_RESPONSE_BYTES", &cfg.ENS.MaxResponseBytes); err != nil {
@@ -472,12 +462,9 @@ func applyDurationEnvironment(cfg *Config, lookup func(string) (string, bool)) e
 		"MEMPOOL_RETENTION":              &cfg.Mempool.Retention,
 		"MAINTENANCE_INTERVAL":           &cfg.Maintenance.Interval,
 		"METADATA_FETCH_TIMEOUT":         &cfg.Metadata.FetchTimeout,
-		"ADAPTER_FETCH_TIMEOUT":          &cfg.Adapters.FetchTimeout,
 		"ADAPTER_CONNECT_TIMEOUT":        &cfg.Adapters.ConnectTimeout,
 		"ADAPTER_OPERATION_TIMEOUT":      &cfg.Adapters.OperationTimeout,
 		"REDIS_CACHE_TTL":                &cfg.Adapters.RedisCacheTTL,
-		"ADAPTER_PRICE_FRESHNESS":        &cfg.Adapters.PriceFreshness,
-		"ADAPTER_FAILURE_TTL":            &cfg.Adapters.FailureTTL,
 		"ENS_RESOLUTION_FRESHNESS":       &cfg.ENS.ResolutionFreshness,
 		"ENS_SNAPSHOT_TTL":               &cfg.ENS.SnapshotTTL,
 		"ENS_FAILURE_TTL":                &cfg.ENS.FailureTTL,
@@ -519,7 +506,6 @@ func applyBooleanEnvironment(cfg *Config, lookup func(string) (string, bool)) er
 		"FEATURE_SOURCIFY":                                    &cfg.Features.Sourcify,
 		"SOURCIFY_UNSAFE_ALLOW_PRIVATE_NETWORKS":              &cfg.Sourcify.UnsafeAllowPrivateNetworks,
 		"FEATURE_NFT_METADATA":                                &cfg.Features.NFTMetadata,
-		"FEATURE_PRICING":                                     &cfg.Features.Pricing,
 		"DEFI_ENABLED":                                        &cfg.DeFi.Enabled,
 		"FEATURE_ENS":                                         &cfg.Features.ENS,
 		"FEATURE_USER_OPERATIONS":                             &cfg.Features.UserOperations,

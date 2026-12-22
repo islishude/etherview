@@ -68,11 +68,62 @@ export function AddressExportPage({ address }: { address: string }) {
   );
 }
 
+function utc(value: string) {
+  return value.length === 16 ? `${value}:00Z` : `${value}Z`;
+}
+
+function ExportError({
+  code,
+  details,
+  setTo,
+}: {
+  code: string;
+  details: unknown;
+  setTo: (value: string) => void;
+}) {
+  const { t } = useTranslation();
+  if (details && typeof details === "object") {
+    if (
+      code === "export_range_unavailable" &&
+      "available_from" in details &&
+      typeof details.available_from === "string" &&
+      "available_to" in details &&
+      typeof details.available_to === "string"
+    ) {
+      const end = details.available_to;
+      return (
+        <>
+          <Message type="error">
+            {t("watchlist.exportRange", { from: details.available_from, to: end })}
+          </Message>
+          <Button type="button" variant="outline" onClick={() => setTo(end.slice(0, 19))}>
+            {t("watchlist.useCutoff")}
+          </Button>
+        </>
+      );
+    }
+    if (
+      code === "export_coverage_gap" &&
+      "missing_block" in details &&
+      typeof details.missing_block === "string" &&
+      "missing_time" in details &&
+      typeof details.missing_time === "string"
+    ) {
+      return (
+        <Message type="error">
+          {t("watchlist.exportGap", { block: details.missing_block, time: details.missing_time })}
+        </Message>
+      );
+    }
+  }
+  return <AccountActionError code={code} />;
+}
+
 function ExportForm({ address }: { address: string }) {
   const { t } = useTranslation();
   const action = useAccountAction();
   const challenge = useTurnstile("csv_export");
-  const [downloaded, setDownloaded] = useState(false);
+  const [downloaded, setDownloaded] = useState<Awaited<ReturnType<typeof downloadAddressCSV>>>();
   const [kind, setKind] = useState<AddressExportRequest["kind"]>("all");
   const [direction, setDirection] = useState<AddressExportRequest["direction"]>("both");
   const [from, setFrom] = useState(() =>
@@ -82,18 +133,19 @@ function ExportForm({ address }: { address: string }) {
   async function download(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!challenge.ready || action.pending) return;
-    setDownloaded(false);
+    setDownloaded(undefined);
     const token = challenge.consume({ deferRefresh: true });
     try {
-      const success = await action.run((csrf, signal) =>
-        downloadAddressCSV(
-          { address, kind, direction, from: `${from}:00Z`, to: `${to}:00Z` },
+      let result: Awaited<ReturnType<typeof downloadAddressCSV>>;
+      const success = await action.run(async (csrf, signal) => {
+        result = await downloadAddressCSV(
+          { address, kind, direction, from: utc(from), to: utc(to) },
           csrf,
           signal,
           token,
-        ),
-      );
-      if (success) setDownloaded(true);
+        );
+      });
+      if (success) setDownloaded(result);
     } finally {
       challenge.refresh();
     }
@@ -140,6 +192,7 @@ function ExportForm({ address }: { address: string }) {
           <Input
             required
             type="datetime-local"
+            step="1"
             value={from}
             onChange={(e) => setFrom(e.target.value)}
           />
@@ -149,6 +202,7 @@ function ExportForm({ address }: { address: string }) {
           <Input
             required
             type="datetime-local"
+            step="1"
             value={to}
             onChange={(e) => setTo(e.target.value)}
           />
@@ -160,8 +214,11 @@ function ExportForm({ address }: { address: string }) {
         </Button>
       </form>
 
-      <AccountActionError code={action.error} />
+      <ExportError code={action.error} details={action.details} setTo={setTo} />
       {downloaded && <Message type="success">{t("watchlist.downloaded")}</Message>}
+      {downloaded?.block && downloaded.through && (
+        <p>{t("watchlist.finalizedThrough", downloaded)}</p>
+      )}
     </section>
   );
 }

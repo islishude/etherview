@@ -211,12 +211,11 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 	var codeObservations int
 	if err := db.QueryRow(ctx, `
 		SELECT count(*)
-		FROM contract_code_observations
+		FROM canonical_contract_code_observations
 		WHERE chain_id = 777
 		  AND block_hash = decode($1, 'hex')
 		  AND address = decode('2000000000000000000000000000000000000002', 'hex')
 		  AND block_number = 0
-		  AND canonical
 		  AND code = decode('6001600055', 'hex')`,
 		integrationGenesisBlockHash,
 	).Scan(&codeObservations); err != nil {
@@ -300,15 +299,14 @@ func TestGenesisStateImportRollsBackOnExactCodeConflict(t *testing.T) {
 
 	if _, err := db.Exec(ctx, `
 		INSERT INTO contract_code_observations (
-		    chain_id, address, block_number, block_hash, code_hash, code, canonical
+		    chain_id, address, block_number, block_hash, code_hash, code
 		) VALUES (
 		    777,
 		    decode('2000000000000000000000000000000000000002', 'hex'),
 		    0,
 		    decode($1, 'hex'),
 		    decode($2, 'hex'),
-		    decode('ff', 'hex'),
-		    TRUE
+		    decode('ff', 'hex')
 		)`,
 		integrationGenesisBlockHash,
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

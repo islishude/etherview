@@ -48,11 +48,10 @@ export async function request(origin, route, body, token) {
     method: body ? "POST" : "GET",
     redirect: "error",
     headers: {
-      "Content-Type":
-        typeof body === "string" ? "application/x-www-form-urlencoded" : "application/json",
+      "Content-Type": "application/json",
       ...(token ? { "X-API-Key": token } : {}),
     },
-    ...(body ? { body: typeof body === "string" ? body : stringify(body) } : {}),
+    ...(body ? { body: stringify(body) } : {}),
     signal: AbortSignal.timeout(15000),
   });
   const chunks = [];
@@ -561,29 +560,30 @@ export class Engine {
           s.bindingJobs ??= {};
           const identity = address.toLowerCase() + ":" + implementation.toLowerCase();
           if (!s.bindingJobs[identity]) {
-            const form = new URLSearchParams({
-              chainid: "48815",
-              module: "contract",
-              action: "verifyproxycontract",
-              address,
-              expectedimplementation: implementation,
-            }).toString();
             const admitted = await waitBinding(
               async () => {
-                const r = await request(this.run.state.endpoints.app, "/v2/api", form, key.token);
+                const r = await request(
+                  this.run.state.endpoints.app,
+                  route + "/verification",
+                  { expected_implementation: implementation },
+                  key.token,
+                );
                 if ([429, 503].includes(r.status)) return null;
-                if (r.status !== 200) throw Error("Proxy verification HTTP " + r.status);
-                // Index/verification-derived identities may not be published together yet.
-                if (r.body.status !== "1") {
-                  if (
-                    /unavailable|not verified|not found|not detected|not ready/i.test(
-                      String(r.body.result),
-                    )
+                // Source publication can lag the proxy observation.
+                if (
+                  r.status === 409 &&
+                  ["proxy_source_unverified", "proxy_implementation_unverified"].includes(
+                    r.body.error?.code,
                   )
-                    return null;
-                  throw Error("Proxy verification rejected");
-                }
-                return r.body.result;
+                )
+                  return null;
+                if (
+                  ![200, 202].includes(r.status) ||
+                  r.body.data?.kind !== "proxy" ||
+                  !r.body.data.id
+                )
+                  throw Error("Proxy verification rejected HTTP " + r.status);
+                return r.body.data.id;
               },
               Boolean,
               "proxy verification admission",
@@ -600,6 +600,8 @@ export class Engine {
                 key.token,
               );
               if (r.status !== 200) throw Error("Proxy job HTTP " + r.status);
+              if (r.body.data.kind !== "proxy" || r.body.data.id !== s.bindingJobs[identity])
+                throw Error("Unexpected proxy verification job");
               if (
                 r.body.data.status === "failed" &&
                 r.body.data.error_code === "target_not_canonical"
@@ -628,7 +630,14 @@ export class Engine {
             continue;
           }
           await waitBinding(
-            async () => (await request(this.run.state.endpoints.app, route)).body.data?.binding_id,
+            async () => {
+              const r = await request(this.run.state.endpoints.app, route);
+              return (
+                r.status === 200 &&
+                r.body.data?.binding_id &&
+                r.body.data.implementation?.address?.toLowerCase() === implementation.toLowerCase()
+              );
+            },
             Boolean,
             "proxy binding publication",
           );
@@ -747,25 +756,11 @@ export async function checkScenario(engine, s) {
               if (downloaded.has(wanted.versionedHash)) continue;
               const download = await request(
                 engine.run.state.endpoints.app,
-                "/v2/api?" +
-                  new URLSearchParams({
-                    chainid: "48815",
-                    module: "blob",
-                    action: "getblob",
-                    blockhash: step.receipt.blockHash,
-                    index: item.index,
-                  }),
+                `/api/v1/developer/blocks/${step.receipt.blockHash}/blobs/${item.index}/content`,
                 undefined,
                 key.token,
               );
-              if ([404, 409, 429, 503].includes(download.status) || download.body?.status === "0")
-                return false;
-              if (
-                download.body?.status !== "1" ||
-                !/^0x[0-9a-f]{262144}$/.test(download.body.result)
-              )
-                throw Error("Invalid blob content response");
-              download.bytes = Buffer.from(download.body.result.slice(2), "hex");
+              if ([404, 409, 429, 503].includes(download.status)) return false;
               if (
                 wanted.file &&
                 !download.bytes?.equals(fs.readFileSync(path.join(engine.run.dir, wanted.file)))

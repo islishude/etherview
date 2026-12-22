@@ -11,15 +11,21 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/publicquery"
 )
 
+type blockPageTarget struct {
+	ChainID        string      `json:"chain_id"`
+	BlockNumber    uint64      `json:"block_number"`
+	BlockHash      common.Hash `json:"block_hash"`
+	Attachment     int64       `json:"attachment"`
+	BundleRevision int64       `json:"bundle_revision"`
+	Canonical      bool        `json:"canonical"`
+}
+
 type blockTransactionCursor struct {
-	ChainID     string `json:"chain_id"`
-	BlockNumber uint64 `json:"block_number"`
-	BlockHash   string `json:"block_hash"`
-	AfterIndex  int64  `json:"after_index"`
+	blockPageTarget
+	AfterIndex int64 `json:"after_index"`
 }
 
 // BlockTransactions lists the transactions attached to one exact block
@@ -44,27 +50,24 @@ func (r *PostgresReader) BlockTransactions(
 	if err != nil {
 		return nil, "", err
 	}
-	blockNumber, blockHash, err := r.resolveBlockTransactionTarget(ctx, tx, identifier)
+	target, err := r.resolveBlockPageTarget(ctx, tx, identifier)
 	if err != nil {
+		if encodedCursor != "" && errors.Is(err, publicquery.ErrNotFound) {
+			return nil, "", ErrInvalidCursor
+		}
 		return nil, "", err
 	}
 
-	cursor := blockTransactionCursor{
-		ChainID: r.chainID, BlockNumber: blockNumber,
-		BlockHash: blockHash.String(), AfterIndex: -1,
-	}
+	cursor := blockTransactionCursor{AfterIndex: -1}
 	if encodedCursor != "" {
-		if err := publicquery.DecodeCursor(encodedCursor, &cursor); err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidCursor, err)
-		}
-		if err := r.validateBlockTransactionCursor(ctx, tx, cursor, blockNumber, blockHash); err != nil {
-			return nil, "", err
+		if publicquery.DecodeCursor(encodedCursor, &cursor) != nil || cursor.blockPageTarget != target || cursor.AfterIndex < 0 {
+			return nil, "", ErrInvalidCursor
 		}
 	}
 
 	rows, err := dbgen.New(tx).ListBlockTransactions(ctx, dbgen.ListBlockTransactionsParams{
-		ChainID: r.chainNumeric, BlockNumber: dbaccess.NumericFromUint64(blockNumber),
-		BlockHash: blockHash.Bytes(), TxIndex: cursor.AfterIndex, Limit: int32(limit + 1),
+		ChainID: r.chainNumeric, BlockNumber: dbaccess.NumericFromUint64(target.BlockNumber),
+		BlockHash: target.BlockHash.Bytes(), TxIndex: cursor.AfterIndex, Limit: int32(limit + 1),
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("query block transaction page: %w", err)
@@ -96,8 +99,7 @@ func (r *PostgresReader) BlockTransactions(
 	}
 	last := records[len(records)-1]
 	next, err := publicquery.EncodeCursor(blockTransactionCursor{
-		ChainID: r.chainID, BlockNumber: blockNumber,
-		BlockHash: blockHash.String(), AfterIndex: int64(last.Index),
+		blockPageTarget: target, AfterIndex: int64(last.Index),
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("encode block transaction cursor: %w", err)
@@ -105,80 +107,40 @@ func (r *PostgresReader) BlockTransactions(
 	return items, next, nil
 }
 
-func (r *PostgresReader) resolveBlockTransactionTarget(
-	ctx context.Context,
-	tx pgx.Tx,
-	identifier string,
-) (uint64, common.Hash, error) {
-	if hash, isHash, err := parseHashIdentifier(identifier); err != nil {
-		return 0, common.Hash{}, err
-	} else if isHash {
-		target, err := dbgen.New(tx).GetBlockTransactionTargetByHash(ctx, r.chainNumeric, hash.Bytes())
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return 0, common.Hash{}, publicquery.ErrNotFound
-			}
-			return 0, common.Hash{}, fmt.Errorf("query block transaction target by hash: %w", err)
-		}
-		number, err := parseDecimalUint64(target.BlockNumber)
-		if err != nil {
-			return 0, common.Hash{}, fmt.Errorf("decode block transaction target number: %w", err)
-		}
-		resolved, err := decodeHashBytes(target.BlockHash)
-		if err != nil {
-			return 0, common.Hash{}, err
-		}
-		if resolved != hash {
-			return 0, common.Hash{}, errors.New("block transaction target hash does not match indexed identity")
-		}
-		return number, resolved, nil
-	}
-
-	number, err := parseBlockNumber(identifier)
+func (r *PostgresReader) resolveBlockPageTarget(ctx context.Context, tx pgx.Tx, identifier string) (blockPageTarget, error) {
+	hash, byHash, err := parseHashIdentifier(identifier)
 	if err != nil {
-		return 0, common.Hash{}, err
+		return blockPageTarget{}, err
 	}
-	target, err := dbgen.New(tx).GetBlockTransactionTargetByNumber(ctx, r.chainNumeric, dbaccess.NumericFromUint64(number))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, common.Hash{}, publicquery.ErrNotFound
+	q := dbgen.New(tx)
+	var row dbgen.GetBlockTransactionTargetByHashRow
+	if byHash {
+		row, err = q.GetBlockTransactionTargetByHash(ctx, r.chainNumeric, hash.Bytes())
+	} else {
+		number, parseErr := parseBlockNumber(identifier)
+		if parseErr != nil {
+			return blockPageTarget{}, parseErr
 		}
-		return 0, common.Hash{}, fmt.Errorf("query block transaction target by number: %w", err)
+		var canonical dbgen.GetBlockTransactionTargetByNumberRow
+		canonical, err = q.GetBlockTransactionTargetByNumber(ctx, r.chainNumeric, dbaccess.NumericFromUint64(number))
+		row = dbgen.GetBlockTransactionTargetByHashRow(canonical)
 	}
-	resolvedNumber, err := parseDecimalUint64(target.BlockNumber)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return blockPageTarget{}, publicquery.ErrNotFound
+	}
 	if err != nil {
-		return 0, common.Hash{}, fmt.Errorf("decode block transaction target canonical number: %w", err)
+		return blockPageTarget{}, fmt.Errorf("query block page target: %w", err)
 	}
-	resolvedHash, err := decodeHashBytes(target.BlockHash)
+	number, err := parseDecimalUint64(row.BlockNumber)
 	if err != nil {
-		return 0, common.Hash{}, err
+		return blockPageTarget{}, fmt.Errorf("decode block page number: %w", err)
 	}
-	if resolvedNumber != number {
-		return 0, common.Hash{}, errors.New("block transaction target number does not match indexed identity")
-	}
-	return resolvedNumber, resolvedHash, nil
-}
-
-func (r *PostgresReader) validateBlockTransactionCursor(
-	ctx context.Context,
-	tx pgx.Tx,
-	cursor blockTransactionCursor,
-	blockNumber uint64,
-	blockHash common.Hash,
-) error {
-	if cursor.ChainID != r.chainID || cursor.BlockNumber != blockNumber || cursor.AfterIndex < 0 {
-		return fmt.Errorf("%w: block transaction cursor identity or ordering is invalid", ErrInvalidCursor)
-	}
-	cursorHash, err := ethrpc.ParseHash(cursor.BlockHash)
-	if err != nil || cursorHash != blockHash {
-		return fmt.Errorf("%w: block transaction cursor block hash is invalid", ErrInvalidCursor)
-	}
-	exists, err := dbgen.New(tx).ValidateBlockTransactionCursor(ctx, r.chainNumeric, dbaccess.NumericFromUint64(blockNumber), blockHash.Bytes())
+	resolved, err := decodeHashBytes(row.BlockHash)
 	if err != nil {
-		return fmt.Errorf("validate block transaction cursor: %w", err)
+		return blockPageTarget{}, err
 	}
-	if !exists {
-		return fmt.Errorf("%w: block transaction branch changed", ErrInvalidCursor)
-	}
-	return nil
+	return blockPageTarget{
+		ChainID: r.chainID, BlockNumber: number, BlockHash: resolved,
+		Attachment: row.Attachment, BundleRevision: row.BundleRevision, Canonical: row.Canonical,
+	}, nil
 }

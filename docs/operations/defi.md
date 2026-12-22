@@ -89,10 +89,13 @@ then reconciles exact quantities. It persists progress after bounded steps and
 resumes unfinished work after restart. Every RPC operation selects the fixed
 run block hash on one endpoint. The PostgreSQL lease lasts 60 seconds; each
 step has a 40-second deadline and releases snapshots before RPC. Processing is
-independent across configured deployments. Completed runs schedule the next
-check after 60 seconds; this is not a freshness SLA. Partial snapshots can be
-reconciled again at the same block, with at most five publications per block;
-this permits recovery from temporary position RPC failures without a new head.
+independent across configured deployments. Once discovery is sealed, owners
+can finish at different times within one run. A pending balance delays all
+positions for that owner at the new target. Other owners can already show the
+new block. An address with no candidates can show a complete empty result.
+Completed runs schedule the next check after 60 seconds. A partial run can be
+reconciled again at the same block, with at most five runs per block. This
+permits recovery from temporary position RPC failures without a new head.
 A new block starts a new bounded reconciliation budget.
 
 First scans require continuous Core coverage from the configured start through
@@ -105,9 +108,10 @@ block while a successor progresses. Core reorgs invalidate affected publications
 and cursors, including same-hash reattachment.
 
 The endpoint `/api/v1/addresses/{address}/defi-positions` reports per-deployment
-scanning, complete, partial, unavailable and not-configured states. Per-position
-RPC failures publish explicit unavailable rows without quantities; they do not
-prove a zero balance. Inspect `block_number`, `updated_at`, `coverage_start`,
+scanning, complete, partial, unavailable and not-configured states for the
+requested address. A terminal position failure publishes an unavailable row
+without quantities. Check the affected owner before restarting a deployment.
+Inspect `block_number`, `updated_at`, `coverage_start`,
 `coverage_end` and `failure_code`, plus stable-code `DeFi step unavailable` logs.
 Existing RPC telemetry records endpoint latency and failures. Publication emits
 the existing status event; the browser offers explicit refresh.

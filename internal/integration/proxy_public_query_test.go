@@ -5,7 +5,7 @@ package integration_test
 import (
 	"context"
 	"errors"
-	"net/url"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +16,6 @@ import (
 	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
-	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/query"
@@ -433,21 +432,8 @@ func bindCloneProxy(
 	implementation common.Address,
 ) string {
 	t.Helper()
-	repository, backend := newProxyVerificationBackend(t, db)
-	result, err := backend.Execute(ctx, etherscan.Request{
-		Module: "contract", Action: "verifyproxycontract",
-		Values: url.Values{
-			"address":                {clone.Hex()},
-			"expectedimplementation": {implementation.Hex()},
-		},
-	})
-	if err != nil {
-		t.Fatalf("submit exact Clone binding: %v", err)
-	}
-	bindingID, ok := result.(string)
-	if !ok || bindingID == "" {
-		t.Fatalf("Clone binding submission result=%#v", result)
-	}
+	repository, client := newProxyVerificationClient(t, db)
+	bindingID := client.submit(t, ctx, clone, &implementation).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, ctx, repository, bindingID)
 	return bindingID
 }

@@ -61,7 +61,7 @@ func (q *Queries) GetCanonicalTip(ctx context.Context, chainID pgtype.Numeric) (
 }
 
 const getChainIdentity = `-- name: GetChainIdentity :one
-SELECT chain_id::text AS chain_id, genesis_hash
+SELECT chain_id::text AS chain_id, genesis_hash, dataset_id::text AS dataset_id
 FROM chains
 WHERE chain_id = $1::numeric
 `
@@ -69,12 +69,13 @@ WHERE chain_id = $1::numeric
 type GetChainIdentityRow struct {
 	ChainID     string `db:"chain_id" json:"chain_id"`
 	GenesisHash []byte `db:"genesis_hash" json:"genesis_hash"`
+	DatasetID   string `db:"dataset_id" json:"dataset_id"`
 }
 
 func (q *Queries) GetChainIdentity(ctx context.Context, chainID pgtype.Numeric) (GetChainIdentityRow, error) {
 	row := q.db.QueryRow(ctx, getChainIdentity, chainID)
 	var i GetChainIdentityRow
-	err := row.Scan(&i.ChainID, &i.GenesisHash)
+	err := row.Scan(&i.ChainID, &i.GenesisHash, &i.DatasetID)
 	return i, err
 }
 

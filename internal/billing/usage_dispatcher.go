@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
+	"github.com/islishude/etherview/internal/apiops"
 	"github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/decimal"
 )
@@ -82,6 +85,26 @@ func (dispatcher *UsageDispatcher) Price(operation string) (string, bool) {
 	return amount, ok
 }
 
+// UsageResourceDigest preserves the ledger encoding across API changes.
+// The historical path is a digest domain. No request is sent to that path.
+func UsageResourceDigest(origin, method string, values url.Values) (Digest, error) {
+	if origin == "" || len(values) == 0 {
+		return Digest{}, errors.New("billing resource is unavailable")
+	}
+	canonical := make(url.Values, len(values))
+	for name, items := range values {
+		if name == "apikey" || name == "" || len(items) != 1 || items[0] == "" {
+			return Digest{}, errors.New("billing resource is ambiguous")
+		}
+		canonical.Set(name, items[0])
+	}
+	resource := method + "\n" + strings.TrimSuffix(origin, "/") + "/v2/api?" + canonical.Encode()
+	if len(resource) > 4096 {
+		return Digest{}, errors.New("billing resource is oversized")
+	}
+	return sha256.Sum256([]byte(resource)), nil
+}
+
 type UsageRequest struct {
 	UserID       string
 	APIKeyPrefix string
@@ -110,12 +133,23 @@ func (dispatcher *UsageDispatcher) Serve(
 		writeError(writer, http.StatusServiceUnavailable, "billing_unavailable", "API billing is unavailable")
 		return
 	}
+	requestID := writer.Header().Get("X-Request-ID")
+	if len(request.Header.Values("X-Request-ID")) > 1 || (request.Header.Get("X-Request-ID") != "" && !billingRequestID.MatchString(request.Header.Get("X-Request-ID"))) {
+		writeError(writer, http.StatusBadRequest, "billing_request_invalid", "invalid billing request ID")
+		return
+	}
+	price, _ := apiops.LookupUsage(usage.Operation)
 	reservation, err := dispatcher.ledger.ReserveUsage(request.Context(), ReserveUsageInput{
+		RequestID: requestID, PriceWeight: int64(price.ComplexityWeight),
 		UserID: usage.UserID, APIKeyPrefix: usage.APIKeyPrefix,
 		Method: request.Method, Operation: usage.Operation, Resource: usage.Resource,
 		AmountAtomic: amount, ObservedAt: dispatcher.now().UTC(),
 	})
 	if err != nil {
+		if errors.Is(err, ErrStateConflict) {
+			writeError(writer, http.StatusConflict, "billing_request_conflict", "request ID already used for different input")
+			return
+		}
 		if errors.Is(err, ErrInsufficientCredit) {
 			dispatcher.observe(usage.Operation, "credit_required")
 			writeError(writer, http.StatusPaymentRequired, "billing_credit_required", "prepaid API credit is required")
@@ -124,6 +158,15 @@ func (dispatcher *UsageDispatcher) Serve(
 		dispatcher.log("usage_reservation_failed", err)
 		dispatcher.observe(usage.Operation, "ledger_unavailable")
 		writeError(writer, http.StatusServiceUnavailable, "billing_ledger_unavailable", "API billing is unavailable")
+		return
+	}
+	if reservation.Replayed {
+		// A fresh query might return different data. Return the durable
+		// accounting outcome, never rerun it under the original debit.
+		writer.Header().Set("X-Usage-Charge", reservation.Charge.ID)
+		writer.Header().Set("X-Usage-State", string(reservation.Charge.State))
+		writer.Header().Set("X-Usage-Amount", reservation.Charge.AmountAtomic)
+		writeError(writer, http.StatusConflict, "billing_request_replayed", "request already recorded in the usage ledger")
 		return
 	}
 	chargeID, owner := reservation.Charge.ID, reservation.Owner

@@ -21,7 +21,7 @@ func (h *harness) assertSyncOfflineReplay(ctx context.Context) {
 	if err := h.db.QueryRow(ctx, publication, hash).Scan(&before); err != nil {
 		h.t.Fatal(err)
 	}
-	h.compose(ctx, "exec", "-T", "maintenance", "/etherview", "reindex", "--config=/etc/etherview/config.yaml", "--stage", "trace", "--from", "1", "--to", "1", "--reason", "offline input replay")
+	h.compose(ctx, "exec", "-T", "maintenance", "/etherview", "reindex", "--config=/etc/etherview/config.yaml", "--stage", "trace", "--from", "1", "--to", "1", "--allow-finalized", "--reason", "offline input replay")
 	waitFor(h.t, ctx, "trace replay from retained inputs", func() (bool, string, error) {
 		var current int64
 		err := h.db.QueryRow(ctx, publication, hash).Scan(&current)

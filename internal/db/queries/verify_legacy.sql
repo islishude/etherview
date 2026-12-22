@@ -24,7 +24,6 @@ WITH submission_context AS (
          AND canonical.block_hash = observation.block_hash
         WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
           AND observation.proxy_address = sqlc.arg('proxy_address')::bytea
-          AND observation.canonical = TRUE
           AND observation.stage_version = 2
           AND observation.confidence IN ('verified', 'high')
           AND observation.block_number <= tip.number
@@ -77,7 +76,6 @@ WITH submission_context AS (
           AND evidence.code_hash = raw.proxy_code_hash
           AND evidence.candidate_kind = 'proxy'
           AND evidence.stage_version = raw.stage_version
-          AND evidence.canonical = TRUE
           AND evidence.block_number <= raw.context_number
           AND NOT (
               evidence.reason = 'immutable_args_creation_unverified'
@@ -151,7 +149,6 @@ WITH submission_context AS (
         WHERE change.chain_id = proxy.chain_id
           AND change.address = proxy.effective_implementation
           AND change.field_kind = 'code'
-          AND change.canonical = TRUE
           AND change.block_number <= proxy.context_number
           AND lower(change.before_value) IS DISTINCT FROM lower(change.after_value)
     ) AS code_epoch ON TRUE
@@ -191,7 +188,6 @@ WITH submission_context AS (
               AND observation.implementation_address = proxy.effective_implementation
               AND observation.implementation_code_hash = proxy.effective_implementation_hash
               AND observation.stage_version = 2
-              AND observation.canonical = TRUE
               AND observation.block_number <= proxy.context_number
             ORDER BY observation.block_number DESC,
                      observation.block_hash DESC,
@@ -226,7 +222,6 @@ WITH submission_context AS (
               AND conflict.block_number = candidate.block_number
               AND conflict.block_hash = candidate.block_hash
               AND conflict.stage_version = candidate.stage_version
-              AND conflict.canonical = TRUE
               AND (
                   conflict.probe_state || ':' ||
                   COALESCE(conflict.rejection_reason, '')
@@ -284,6 +279,7 @@ WITH submission_context AS (
       AND probe.block_number >= proxy.implementation_epoch_block
       AND artifact.valid_from_block >= proxy.implementation_epoch_block
       AND artifact.valid_from_block <= proxy.context_number
+      AND verification_deployment_at(artifact.verification_job_id, proxy.context_number)
       AND (verified.valid_to_block IS NULL OR
            verified.valid_to_block >= proxy.context_number)
       AND proxy_interaction_coverage_contains(
@@ -317,7 +313,6 @@ WITH submission_context AS (
           AND observation.beacon_address = proxy.effective_beacon
           AND observation.beacon_code_hash = proxy.effective_beacon_hash
           AND observation.stage_version = 2
-          AND observation.canonical
           AND observation.confidence IN ('verified', 'high')
           AND observation.block_number <= proxy.context_number
         ORDER BY observation.block_number DESC, observation.block_hash DESC
@@ -369,7 +364,6 @@ WITH submission_context AS (
           AND evidence.code_hash = beacon.beacon_code_hash
           AND evidence.candidate_kind = 'beacon'
           AND evidence.stage_version = beacon.stage_version
-          AND evidence.canonical = TRUE
           AND evidence.block_number <= beacon.proxy_context_number
           AND (
               evidence.block_number > beacon.block_number OR (
@@ -426,7 +420,6 @@ WITH submission_context AS (
         WHERE change.chain_id = sqlc.arg('chain_id')::numeric
           AND change.address = identity.address
           AND change.field_kind = 'code'
-          AND change.canonical = TRUE
           AND change.block_number <= identity.context_number
           AND lower(change.before_value) IS DISTINCT FROM
               lower(change.after_value)
@@ -446,7 +439,6 @@ WITH submission_context AS (
          AND canonical.block_hash = observation.block_hash
         WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
           AND observation.address = expected.address
-          AND observation.canonical = TRUE
           AND observation.block_number <= tip.number
         ORDER BY observation.block_number DESC,
                  observation.observed_at DESC,
@@ -522,6 +514,7 @@ WHERE current_proxy.proxy_code_hash = sqlc.arg('code_hash')::bytea
             END
             AND artifact.valid_from_block >= identity.epoch_block
             AND artifact.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(artifact.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -553,6 +546,7 @@ WHERE current_proxy.proxy_code_hash = sqlc.arg('code_hash')::bytea
             END
             AND artifact.valid_from_block >= identity.epoch_block
             AND artifact.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(artifact.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -580,6 +574,7 @@ WHERE current_proxy.proxy_code_hash = sqlc.arg('code_hash')::bytea
             AND artifact.artifact_kind = 'uups_implementation'
             AND artifact.valid_from_block >= identity.epoch_block
             AND artifact.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(artifact.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -595,7 +590,6 @@ WHERE current_proxy.proxy_code_hash = sqlc.arg('code_hash')::bytea
       JOIN contract_code_observations AS observation
         ON observation.chain_id = sqlc.arg('chain_id')::numeric
        AND observation.address = identity.address
-       AND observation.canonical = TRUE
       JOIN canonical_blocks AS canonical
         ON canonical.chain_id = observation.chain_id
        AND canonical.number = observation.block_number
@@ -611,7 +605,6 @@ WHERE current_proxy.proxy_code_hash = sqlc.arg('code_hash')::bytea
         ON change.chain_id = sqlc.arg('chain_id')::numeric
        AND change.address = identity.address
        AND change.field_kind = 'code'
-       AND change.canonical = TRUE
       JOIN canonical_blocks AS canonical
         ON canonical.chain_id = change.chain_id
        AND canonical.number = change.block_number
@@ -632,6 +625,7 @@ WHERE current_proxy.proxy_code_hash = sqlc.arg('code_hash')::bytea
             AND verified.code_hash = publication.code_hash
             AND verified.valid_from_block >= publication.epoch_block
             AND verified.valid_from_block <= current_proxy.context_number
+            AND verification_deployment_at(verified.verification_job_id, current_proxy.context_number)
             AND (verified.valid_to_block IS NULL
                  OR verified.valid_to_block >= current_proxy.context_number)
       )
@@ -682,7 +676,8 @@ WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
   AND observation.code_hash = sqlc.arg('code_hash')
   AND observation.block_hash = sqlc.arg('block_hash')
   AND observation.code = sqlc.arg('code')
-  AND observation.canonical = TRUE
+  AND canonical.attachment = sqlc.arg('attachment')
+  AND canonical.bundle_revision = sqlc.arg('bundle_revision')
 FOR SHARE OF observation, canonical, imported, genesis_canonical, account;
 
 -- name: VerifyLegacyVerificationCanonicalTarget :one
@@ -696,7 +691,9 @@ WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
   AND observation.address = sqlc.arg('address')
   AND observation.code_hash = sqlc.arg('code_hash')
   AND observation.block_hash = sqlc.arg('block_hash')
-  AND observation.canonical = TRUE
+  AND observation.code = sqlc.arg('code')
+  AND canonical.attachment = sqlc.arg('attachment')
+  AND canonical.bundle_revision = sqlc.arg('bundle_revision')
 FOR SHARE OF observation, canonical;
 
 -- name: VerifyLegacyVerificationProxyReplayTarget :exec

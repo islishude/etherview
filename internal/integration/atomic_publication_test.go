@@ -647,9 +647,6 @@ func TestStaleCanonicalPublicationRemainsInvisibleAcrossSameHashReattach(t *test
 	replacement := testBundle(1, testHash(118_002), testHash(118_000), testHash(118_102), "stale-publish-replacement")
 	commitCanonical(t, ctx, repository, genesis)
 	commitCanonical(t, ctx, repository, original)
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at = now()`)
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{original}, []chainbundle.Bundle{replacement}, "orphan before stale stage")
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at = now()`)
@@ -761,9 +758,6 @@ func TestCompletedPublicationRemainsInvisibleUntilSameHashReattachReplay(t *test
 	replacement := testBundle(1, testHash(118_202), testHash(118_200), testHash(118_212), "complete-reattach-replacement")
 	commitCanonical(t, ctx, repository, genesis)
 	commitCanonical(t, ctx, repository, original)
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at = now()`)
 	originalRef := mustBlockRef(t, original)
 	word, _ := enrich.ParseWord(originalRef.Hash.String())

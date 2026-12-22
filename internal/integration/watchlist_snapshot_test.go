@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,92 +21,95 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestWatchlistExportSnapshotDuringReorg(t *testing.T) {
-	for _, kind := range []gen.AddressExportRequestKind{"transaction", "all"} {
-		t.Run(string(kind), func(t *testing.T) { testWatchlistExportSnapshotDuringReorg(t, kind) })
-	}
-}
-
-func testWatchlistExportSnapshotDuringReorg(t *testing.T, kind gen.AddressExportRequestKind) {
+func TestWatchlistExportFinalityAndWithdrawal(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, err := store.NewPostgresRepository(db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	repo, _ := store.NewPostgresRepository(db)
 	stamp := uint64(time.Now().Add(-time.Hour).Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
-	commitCanonical(t, ctx, repo, genesis)
-	original, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash(), Timestamp: stamp + 10, TransactionTypes: []uint8{types.LegacyTxType}})
-	commitCanonical(t, ctx, repo, original)
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	block, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash(), Timestamp: stamp + 10, TransactionTypes: []uint8{types.LegacyTxType}})
+	commitCanonical(t, ctx, repo, block)
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,decode(repeat('77',20),'hex'),'user','active',now(),now())`, user)
 	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
-	request := gen.AddressExportRequest{Address: common.Address{19: 2}.Hex(), Kind: kind, Direction: "both", From: time.Unix(int64(stamp), 0), To: time.Unix(int64(stamp+20), 0)}
-	if file, err := service.Export(ctx, user, request); !errors.Is(err, watchlist.ErrUnavailable) || len(file.Bytes) != 0 {
-		t.Fatalf("missing Core coverage returned a file: %v", err)
-	}
-	execFixture(t, ctx, db, `INSERT INTO core_coverage_ranges(chain_id,range_start,range_end) VALUES(1,0,1)`)
-	markTokenStageComplete(t, ctx, db, genesis)
-	markTokenStageComplete(t, ctx, db, original)
-	replacement, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash(), Timestamp: stamp + 10, ExtraData: []byte("replacement"), TransactionTypes: []uint8{types.LegacyTxType}})
-	var applied bool
-	observed := &watchSnapshotDatabase{Database: db, test: t, afterSnapshot: func() {
-		ref := mustBlockRef(t, replacement)
-		err := repo.ApplyReorg(ctx, "1", store.Reorg{Ancestor: mustBlockRef(t, genesis), Detached: []store.BlockRef{mustBlockRef(t, original)}, Attached: []chainbundle.Bundle{replacement}, Checkpoint: store.NewCoreCheckpoint(ref), Reason: "export snapshot regression"})
-		if err != nil {
-			t.Fatal(err)
+	session := watchTestSession(t, db, user)
+	request := gen.AddressExportRequest{Address: common.Address{19: 2}.Hex(), Kind: "transaction", Direction: "both", From: time.Unix(int64(stamp), 0), To: time.Unix(int64(stamp+11), 0)}
+	reject := func(s *watchlist.Service) error {
+		t.Helper()
+		file, err := s.Export(ctx, user, session, request)
+		if !errors.Is(err, watchlist.ErrUnavailable) || len(file.Bytes) != 0 {
+			t.Fatalf("invalid export returned %d bytes: %v", len(file.Bytes), err)
 		}
-		markTokenStageComplete(t, ctx, db, replacement)
-		applied = true
-	}}
-	snapshotted, _ := watchlist.New(observed, 1, watchlist.PushOptions{})
-	file, err := snapshotted.Export(ctx, user, request)
-	if err != nil || !applied || file.BlockHash != original.Block.Hash().Hex() || !strings.Contains(string(file.Bytes), original.Block.Hash().Hex()) || strings.Contains(string(file.Bytes), replacement.Block.Hash().Hex()) {
-		t.Fatalf("mixed reorg snapshot: hash=%s applied=%t error=%v", file.BlockHash, applied, err)
+		return err
 	}
-	current, err := service.Export(ctx, user, request)
-	if err != nil || current.BlockHash != replacement.Block.Hash().Hex() || strings.Contains(string(current.Bytes), original.Block.Hash().Hex()) {
-		t.Fatalf("new snapshot did not see reorg: hash=%s error=%v", current.BlockHash, err)
+	_ = reject(service)
+	watchFinalize(t, repo, block)
+	var interval *watchlist.ExportRangeError
+	if !errors.As(reject(service), &interval) || interval.From.Unix() != int64(stamp+10) {
+		t.Fatal("missing lower cutoff")
 	}
-	deadline, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
-	defer cancel()
-	if file, err := service.Export(deadline, user, request); err == nil || len(file.Bytes) != 0 {
-		t.Fatalf("expired export returned a file: %v", err)
+	prependHistory(t, ctx, repo, []chainbundle.Bundle{genesis})
+	tail, _ := testfixture.New(testfixture.Options{Number: 2, ParentHash: block.Block.Hash(), Timestamp: stamp + 11, TransactionTypes: []uint8{types.LegacyTxType}})
+	commitCanonical(t, ctx, repo, tail)
+	request.To = request.To.Add(time.Nanosecond)
+	if !errors.As(reject(service), &interval) || interval.To.Unix() != int64(stamp+11) {
+		t.Fatal("unfinalized tail silently clipped")
+	}
+	request.To = interval.To
+	file, err := service.Export(ctx, user, session, request)
+	if err != nil || file.BlockHash != block.Block.Hash().Hex() || !strings.Contains(string(file.Bytes), file.BlockHash) || strings.Contains(string(file.Bytes), tail.Block.Hash().Hex()) {
+		t.Fatalf("finalized export %s %v", file.Bytes, err)
+	}
+	for _, withdraw := range []string{"core", "token", "session"} {
+		t.Run(withdraw, func(t *testing.T) {
+			execFixture(t, ctx, db, `DELETE FROM address_export_admissions WHERE released`)
+			if withdraw == "token" {
+				markTokenStageComplete(t, ctx, db, block)
+				request.Kind = "all"
+				request.From = time.Unix(int64(stamp+10), 0)
+			} else {
+				request.Kind = "transaction"
+			}
+			observed := &watchSnapshotDatabase{Database: db, afterSnapshot: func() {
+				switch withdraw {
+				case "core":
+					repaired, err := withIntegrationBlockRawField(block, "providerNote", "corrected")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = repo.RefreshCanonical(ctx, "1", repaired, store.RefreshOptions{AllowFinalized: true}); err != nil {
+						t.Fatal(err)
+					}
+				case "token":
+					execFixture(t, ctx, db, `DELETE FROM block_stage_results WHERE stage='token' AND block_number=1`)
+				case "session":
+					execFixture(t, ctx, db, `UPDATE user_sessions SET revoked_at=now() WHERE id=$1`, session)
+				}
+			}}
+			fenced, _ := watchlist.New(observed, 1, watchlist.PushOptions{})
+			_ = reject(fenced)
+			if observed.afterSnapshot != nil {
+				t.Fatal("export never pinned inputs")
+			}
+		})
 	}
 }
 
-// The real writer transaction remains open while another connection commits the
-// reorg, immediately after the snapshot's first query has established visibility.
+// The first writer read pins the range after the admission transaction.
 type watchSnapshotDatabase struct {
 	dbaccess.Database
-	test          *testing.T
 	afterSnapshot func()
 }
 
-func (d *watchSnapshotDatabase) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	deadline, ok := ctx.Deadline()
-	if !ok || time.Until(deadline) > 15*time.Second {
-		d.test.Fatal("export database work lacks its 15-second deadline")
+func (d *watchSnapshotDatabase) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	row := d.Database.QueryRow(ctx, query, args...)
+	if d.afterSnapshot == nil {
+		return row
 	}
-	tx, err := d.Database.BeginTx(ctx, options)
-	if err != nil || options.IsoLevel != pgx.RepeatableRead {
-		return tx, err
-	}
-	if options.AccessMode != pgx.ReadOnly {
-		d.test.Fatal("export snapshot permits writes")
-	}
-	return &watchSnapshotTransaction{Tx: tx, afterSnapshot: d.afterSnapshot}, nil
-}
-
-type watchSnapshotTransaction struct {
-	pgx.Tx
-	once          sync.Once
-	afterSnapshot func()
-}
-
-func (t *watchSnapshotTransaction) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
-	return watchSnapshotRow{Row: t.Tx.QueryRow(ctx, query, args...), afterScan: func() { t.once.Do(t.afterSnapshot) }}
+	return watchSnapshotRow{Row: row, afterScan: func() { d.afterSnapshot(); d.afterSnapshot = nil }}
 }
 
 type watchSnapshotRow struct {

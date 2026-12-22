@@ -334,7 +334,7 @@ baselines can still be queried.
 
 `GET /api/v1/addresses/{address}/balance` accepts exactly one of
 `block_number` and `block_hash`. It never calls RPC or submits acquisition
-work. Gaps can yield HTTP 503. Address summaries and latest Etherscan balance
+work. Gaps can yield HTTP 503. Address summaries and current developer balance
 methods may still request exact state from Sync. No Engine JWT is required.
 Block gas utilization uses the maximum of the execution/state dimensions;
 execution fees and base-fee burn use
@@ -452,10 +452,11 @@ backfill. Reinitialize the development database and recollect into the new
 namespace when adopting it; do not delete old archives automatically. Confirm
 upstream retention before relying on recollection of historical bodies.
 
-External clients use `/v2/api?chainid=<id>&module=blob&action=getblob&blockhash=<hash>&index=<index>`
-with an `api:read` key, preferably in `X-API-Key`. The fixed weight is 5, multiplied
-by the configured base atomic price. User keys spend their owner's balance;
-operator keys and billing-disabled deployments retain free exceptions.
+For programmatic downloads, send an `api:read` key in `X-API-Key` to
+`GET /api/v1/developer/blocks/{hash}/blobs/{index}/content`. Supply the
+full block hash and a canonical zero-based decimal index. Expect 131072
+raw bytes. Each successful user request costs five base units when billing
+is enabled. Operator keys retain their quota and exemption.
 
 Anonymous blob content access is unavailable. The former browser POST is removed.
 The free browser GET `/api/v1/blocks/{hash}/blobs/{index}/content` requires
@@ -479,6 +480,6 @@ An `invalid_cursor` after backfill or replay requires restarting pagination.
 Browsing coverage and revisions are maintained inside PostgreSQL publication
 transactions, identically for all and split roles. They require the current
 fresh-database baseline; no startup backfill or legacy readiness path is added.
-Existing balances, holder totals, CSV exports and Etherscan reads retain their
+Existing balances, holder totals and CSV exports retain their
 strict exact-state/coverage rules. Partial browsing is not evidence that a
 release synchronization or payment acceptance gate has passed.

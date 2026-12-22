@@ -11,6 +11,169 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const catalogERC20HoldingCandidates = `-- name: CatalogERC20HoldingCandidates :many
+WITH candidates AS (
+    SELECT delta.token_address
+    FROM token_balance_deltas AS delta
+    JOIN canonical_blocks AS canonical
+      ON canonical.chain_id = delta.chain_id
+     AND canonical.number = delta.block_number
+     AND canonical.block_hash = delta.block_hash
+    WHERE delta.chain_id = $1::numeric
+      AND delta.block_number <= $2::numeric
+      AND delta.owner_address = $4
+      AND delta.token_id IS NULL
+    GROUP BY delta.token_address
+)
+SELECT candidates.token_address, metadata.name, metadata.symbol,
+       metadata.decimals
+FROM candidates
+JOIN LATERAL (
+    SELECT token.standard, token.name, token.symbol, token.decimals
+    FROM token_contracts AS token
+    JOIN canonical_blocks AS observed
+      ON observed.chain_id = token.chain_id
+     AND observed.number = token.observed_block_number
+     AND observed.block_hash = token.observed_block_hash
+    WHERE token.chain_id = $1::numeric
+      AND token.address = candidates.token_address
+      AND token.observed_block_number <= $2::numeric
+    ORDER BY token.observed_block_number DESC, token.updated_at DESC,
+             token.code_hash DESC
+    LIMIT 1
+) AS metadata ON TRUE
+WHERE metadata.standard = 'erc20'
+ORDER BY candidates.token_address
+LIMIT $3
+`
+
+type CatalogERC20HoldingCandidatesParams struct {
+	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	MaxBlockNumber pgtype.Numeric `db:"max_block_number" json:"max_block_number"`
+	Limit          int32          `db:"limit" json:"limit"`
+	OwnerAddress   []byte         `db:"owner_address" json:"owner_address"`
+}
+
+type CatalogERC20HoldingCandidatesRow struct {
+	TokenAddress []byte  `db:"token_address" json:"token_address"`
+	Name         *string `db:"name" json:"name"`
+	Symbol       *string `db:"symbol" json:"symbol"`
+	Decimals     *int32  `db:"decimals" json:"decimals"`
+}
+
+func (q *Queries) CatalogERC20HoldingCandidates(ctx context.Context, arg CatalogERC20HoldingCandidatesParams) ([]CatalogERC20HoldingCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, catalogERC20HoldingCandidates,
+		arg.ChainID,
+		arg.MaxBlockNumber,
+		arg.Limit,
+		arg.OwnerAddress,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CatalogERC20HoldingCandidatesRow{}
+	for rows.Next() {
+		var i CatalogERC20HoldingCandidatesRow
+		if err := rows.Scan(
+			&i.TokenAddress,
+			&i.Name,
+			&i.Symbol,
+			&i.Decimals,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const catalogERC721HoldingCandidates = `-- name: CatalogERC721HoldingCandidates :many
+WITH candidates AS (
+    SELECT delta.token_address, delta.token_id
+    FROM token_balance_deltas AS delta
+    JOIN canonical_blocks AS canonical
+      ON canonical.chain_id = delta.chain_id
+     AND canonical.number = delta.block_number
+     AND canonical.block_hash = delta.block_hash
+    WHERE delta.chain_id = $1::numeric
+      AND delta.block_number <= $2::numeric
+      AND delta.owner_address = $4
+      AND delta.token_id IS NOT NULL
+      AND ($5::bytea IS NULL OR delta.token_address = $5::bytea)
+    GROUP BY delta.token_address, delta.token_id
+)
+SELECT candidates.token_address, candidates.token_id::text AS token_id,
+       metadata.name, metadata.symbol
+FROM candidates
+JOIN LATERAL (
+    SELECT token.standard, token.name, token.symbol
+    FROM token_contracts AS token
+    JOIN canonical_blocks AS observed
+      ON observed.chain_id = token.chain_id
+     AND observed.number = token.observed_block_number
+     AND observed.block_hash = token.observed_block_hash
+    WHERE token.chain_id = $1::numeric
+      AND token.address = candidates.token_address
+      AND token.observed_block_number <= $2::numeric
+    ORDER BY token.observed_block_number DESC, token.updated_at DESC,
+             token.code_hash DESC
+    LIMIT 1
+) AS metadata ON TRUE
+WHERE metadata.standard = 'erc721'
+ORDER BY candidates.token_address, candidates.token_id
+LIMIT $3
+`
+
+type CatalogERC721HoldingCandidatesParams struct {
+	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	MaxBlockNumber pgtype.Numeric `db:"max_block_number" json:"max_block_number"`
+	Limit          int32          `db:"limit" json:"limit"`
+	OwnerAddress   []byte         `db:"owner_address" json:"owner_address"`
+	TokenAddress   []byte         `db:"token_address" json:"token_address"`
+}
+
+type CatalogERC721HoldingCandidatesRow struct {
+	TokenAddress []byte  `db:"token_address" json:"token_address"`
+	TokenID      string  `db:"token_id" json:"token_id"`
+	Name         *string `db:"name" json:"name"`
+	Symbol       *string `db:"symbol" json:"symbol"`
+}
+
+func (q *Queries) CatalogERC721HoldingCandidates(ctx context.Context, arg CatalogERC721HoldingCandidatesParams) ([]CatalogERC721HoldingCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, catalogERC721HoldingCandidates,
+		arg.ChainID,
+		arg.MaxBlockNumber,
+		arg.Limit,
+		arg.OwnerAddress,
+		arg.TokenAddress,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CatalogERC721HoldingCandidatesRow{}
+	for rows.Next() {
+		var i CatalogERC721HoldingCandidatesRow
+		if err := rows.Scan(
+			&i.TokenAddress,
+			&i.TokenID,
+			&i.Name,
+			&i.Symbol,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const catalogTokenContract = `-- name: CatalogTokenContract :one
 SELECT
 tc.chain_id::text AS chain_id,

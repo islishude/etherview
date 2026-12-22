@@ -137,17 +137,15 @@ export function useSubmitSourcifyVerification(accepted: Accepted) {
   return useBrowserMutation<
     | { kind: "sources"; body: SourcifySubmission }
     | { kind: "etherscan"; body: SourcifyFromEtherscanSubmission }
-  >(async (request, options) => {
-    try {
-      return requireEnvelope(
+  >(
+    async (request, options) =>
+      requireEnvelope(
         request.kind === "sources"
           ? await sdk.submitBrowserSourcifyVerification({ ...options, body: request.body })
           : await sdk.submitBrowserSourcifyFromEtherscan({ ...options, body: request.body }),
-      ).data;
-    } finally {
-      if (request.kind === "etherscan") delete request.body.etherscan_api_key;
-    }
-  }, accepted);
+      ).data,
+    accepted,
+  );
 }
 
 export function useVerificationJob(id: string) {

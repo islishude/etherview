@@ -2,8 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
-	"math"
 
 	"github.com/islishude/etherview/internal/components"
 	"github.com/islishude/etherview/internal/consensus"
@@ -18,7 +16,6 @@ import (
 )
 
 func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error {
-	ctx := assembly.ctx
 	cfg := assembly.cfg
 	db := assembly.db
 	logger := assembly.logger
@@ -44,7 +41,7 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 		MaxReorgDepth: cfg.Chain.MaxReorgDepth, Repository: repository,
 		Source: bundleSource, HeadSource: headBundleSource,
 	}
-	coreRPCSource := &syncer.RPCSource{Pool: rpcBuild.Pool, Fetcher: fetcher}
+	coreRPCSource := &syncer.RPCSource{Pool: rpcBuild.Pool, Fetcher: fetcher, HeadNames: rpcBuild.HeadNames}
 	if err := componentRegistry.Register(components.RoleSync, "06-rpc-recovery", func() (components.Service, error) { return rpcBuild.Recovery, nil }); err != nil {
 		return err
 	}
@@ -59,18 +56,6 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 	}
 	if len(rpcBuild.Pool.Names(ethrpc.PurposeHead)) == 0 {
 		return errors.New("sync role requires HTTP RPC endpoints for both head and history purposes")
-	}
-	head, err := coreRPCSource.Head(ctx)
-	if err != nil {
-		return fmt.Errorf("read initial RPC head: %w", err)
-	}
-	if cfg.Chain.StartBlock <= head {
-		if head == math.MaxUint64 {
-			return errors.New("RPC head exceeds partition provisioning range")
-		}
-		if err := repository.EnsureBlockPartitions(ctx, cfg.Chain.StartBlock, head+1); err != nil {
-			return fmt.Errorf("provision block partitions through RPC head: %w", err)
-		}
 	}
 	service := &syncer.Service{
 		ChainID: chainID, StartBlock: cfg.Chain.StartBlock,
@@ -99,6 +84,12 @@ func (assembly runtimeAssembly) registerSyncComponents(rpcBuild *RPCBuild) error
 	}
 	if err := componentRegistry.Register(components.RoleSync, "10-core-sync", func() (components.Service, error) {
 		return service, nil
+	}); err != nil {
+		return err
+	}
+	if err := componentRegistry.Register(components.RoleSync, "11-execution-inputs", func() (components.Service, error) {
+		return &syncer.ExecutionInputs{DB: db, ChainID: chainID, Trace: cfg.Features.Trace, StateDiff: cfg.Features.StateDiff,
+			PollInterval: cfg.Runtime.PollInterval, Logger: logger}, nil
 	}); err != nil {
 		return err
 	}

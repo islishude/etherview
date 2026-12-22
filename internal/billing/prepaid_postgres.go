@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -393,46 +394,6 @@ func (ledger *PrepaidLedger) MarkTopupSettlementPending(
 	return topupTransitionError("mark top-up settlement pending", err)
 }
 
-func (ledger *PrepaidLedger) CreditTopup(
-	ctx context.Context,
-	paymentID, owner string,
-	transactionHash common.Hash,
-	observedAt time.Time,
-) (Account, error) {
-	if zeroTransactionHash(transactionHash) || observedAt.IsZero() {
-		return Account{}, ErrInvalidInput
-	}
-	payment, fence, err := transitionIDs(paymentID, owner)
-	if err != nil {
-		return Account{}, ErrInvalidInput
-	}
-	entryID, err := uuid.NewRandom()
-	if err != nil {
-		return Account{}, errors.New("generate billing top-up credit entry ID")
-	}
-	var row dbgen.CreditBillingTopupRow
-	err = dbaccess.WithQueries(ctx, ledger.db, func(queries *dbgen.Queries) error {
-		var queryErr error
-		row, queryErr = queries.CreditBillingTopup(ctx, dbgen.CreditBillingTopupParams{
-			PaymentID: payment, ReservationOwner: fence,
-			TransactionHash: transactionHash[:], TransitionedAt: postgresTime(observedAt),
-			EntryID: uuidValue(entryID),
-		})
-		return queryErr
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Account{}, ErrStateConflict
-	}
-	if err != nil {
-		return Account{}, fmt.Errorf("credit billing top-up: %w", err)
-	}
-	return accountFromValues(
-		row.UserID, row.ChainID,
-		row.TotalCreditAtomic, row.TotalDebitAtomic, row.ReservedAtomic,
-		row.CreatedAt, row.UpdatedAt,
-	)
-}
-
 func (ledger *PrepaidLedger) ReconcileTopupSettled(
 	ctx context.Context,
 	paymentID string,
@@ -549,6 +510,8 @@ func (ledger *PrepaidLedger) FailTopupSettlement(
 	return topupTransitionError("fail top-up settlement", err)
 }
 
+var billingRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
 func (ledger *PrepaidLedger) ReserveUsage(
 	ctx context.Context,
 	input ReserveUsageInput,
@@ -557,7 +520,7 @@ func (ledger *PrepaidLedger) ReserveUsage(
 	amount, ok := decimal.ParsePositiveUint256(input.AmountAtomic)
 	if err != nil || !ok || input.ObservedAt.IsZero() ||
 		(input.Method != http.MethodGet && input.Method != http.MethodPost) ||
-		!auth.ValidAPIKeyPrefix(input.APIKeyPrefix) || !validUsageOperation(input.Operation) {
+		!auth.ValidAPIKeyPrefix(input.APIKeyPrefix) || !validUsageOperation(input.Operation) || input.PriceWeight <= 0 || !billingRequestID.MatchString(input.RequestID) {
 		return UsageReservation{}, ErrInvalidInput
 	}
 	id, err := uuid.NewRandom()
@@ -572,7 +535,7 @@ func (ledger *PrepaidLedger) ReserveUsage(
 	err = dbaccess.WithQueries(ctx, ledger.db, func(queries *dbgen.Queries) error {
 		var queryErr error
 		row, queryErr = queries.ReserveBillingUsage(ctx, dbgen.ReserveBillingUsageParams{
-			ApiKeyPrefix: input.APIKeyPrefix, UserID: userID,
+			ApiKeyPrefix: input.APIKeyPrefix, UserID: userID, RequestID: input.RequestID, PriceWeight: input.PriceWeight,
 			ChainID:      ledger.chainNumeric,
 			AmountAtomic: pgtype.Numeric{Int: amount, Valid: true},
 			ID:           uuidValue(id), ReservationOwner: uuidValue(owner),
@@ -584,7 +547,24 @@ func (ledger *PrepaidLedger) ReserveUsage(
 		return queryErr
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return UsageReservation{}, ErrInsufficientCredit
+		// A concurrent insert may have committed after the reservation
+		// statement took its snapshot. Read again, including at zero credit.
+		prior, e := dbgen.New(ledger.db).FindBillingUsageRequest(ctx, dbgen.FindBillingUsageRequestParams{ChainID: ledger.chainNumeric, UserID: userID, RequestID: input.RequestID, ApiKeyPrefix: input.APIKeyPrefix})
+		if errors.Is(e, pgx.ErrNoRows) {
+			return UsageReservation{}, ErrInsufficientCredit
+		}
+		if e != nil {
+			return UsageReservation{}, e
+		}
+		charge, e := usageFromModel(prior)
+		if e != nil {
+			return UsageReservation{}, e
+		}
+		if charge.Method != input.Method || charge.Operation != input.Operation || charge.ResourceDigest != input.Resource {
+			return UsageReservation{}, ErrStateConflict
+		}
+		charge.Owner = ""
+		return UsageReservation{Charge: charge, Replayed: true}, nil
 	}
 	if err != nil {
 		return UsageReservation{}, fmt.Errorf("reserve billing usage: %w", err)
@@ -740,7 +720,8 @@ func (ledger *PrepaidLedger) Adjust(
 	userID, err := parseUUID(input.UserID)
 	amount, ok := decimal.ParsePositiveUint256(input.AmountAtomic)
 	reason := strings.TrimSpace(input.Reason)
-	if err != nil || !ok || input.ObservedAt.IsZero() ||
+	actor, actorErr := parseUUID(input.ActorID)
+	if err != nil || actorErr != nil || !billingRequestID.MatchString(input.RequestID) || !ok || input.ObservedAt.IsZero() ||
 		(input.Direction != "credit" && input.Direction != "debit") ||
 		reason == "" || len(reason) > 256 {
 		return Account{}, ErrInvalidInput
@@ -753,10 +734,10 @@ func (ledger *PrepaidLedger) Adjust(
 	if err != nil {
 		return Account{}, errors.New("generate billing adjustment source ID")
 	}
-	var row dbgen.AdjustBillingAccountRow
+	var row dbgen.BillingAccount
 	err = dbaccess.WithQueries(ctx, ledger.db, func(queries *dbgen.Queries) error {
 		var queryErr error
-		row, queryErr = queries.AdjustBillingAccount(ctx, dbgen.AdjustBillingAccountParams{
+		row, queryErr = queries.AdjustBillingAccount(ctx, dbgen.AdjustBillingAccountParams{ActorID: actor, RequestID: input.RequestID,
 			UserID: userID, ChainID: ledger.chainNumeric,
 			Direction:    input.Direction,
 			AmountAtomic: pgtype.Numeric{Int: amount, Valid: true},
@@ -766,7 +747,21 @@ func (ledger *PrepaidLedger) Adjust(
 		return queryErr
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Account{}, ErrInsufficientCredit
+		prior, e := dbgen.New(ledger.db).FindBillingAdjustment(ctx, ledger.chainNumeric, actor, input.RequestID)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return Account{}, ErrInsufficientCredit
+		}
+		if e != nil {
+			return Account{}, e
+		}
+		saved, e := integerNumericString(prior.AmountAtomic)
+		if e != nil {
+			return Account{}, ErrIntegrity
+		}
+		if prior.UserID != userID || prior.Direction != input.Direction || saved != input.AmountAtomic || *prior.Reason != reason {
+			return Account{}, ErrStateConflict
+		}
+		return ledger.Account(ctx, input.UserID)
 	}
 	if err != nil {
 		return Account{}, fmt.Errorf("adjust billing account: %w", err)
@@ -1059,7 +1054,7 @@ func usageFromModel(row dbgen.BillingUsageCharge) (UsageCharge, error) {
 	if err != nil {
 		return UsageCharge{}, ErrIntegrity
 	}
-	result := UsageCharge{
+	result := UsageCharge{RequestID: row.RequestID, PriceWeight: row.PriceWeight,
 		ID: id, Owner: owner, UserID: userID, APIKeyPrefix: row.ApiKeyPrefix,
 		ChainID: chainID, Method: row.Method,
 		Operation: row.Operation, ResourceDigest: resource, AmountAtomic: amount,

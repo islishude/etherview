@@ -94,7 +94,7 @@ func (r *PostgresReader) UserOperations(
 		return publicquery.UserOperationPage{}, fmt.Errorf("begin UserOperation page: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	cursor, err := r.prepareUserOperationCursor(ctx, tx, "global", "", "", encodedCursor)
+	cursor, err := r.prepareUserOperationCursor(ctx, tx, userOperationCursor{Kind: "global"}, encodedCursor)
 	if err != nil {
 		return publicquery.UserOperationPage{}, err
 	}
@@ -134,7 +134,7 @@ func (r *PostgresReader) AddressUserOperations(
 		return publicquery.UserOperationPage{}, fmt.Errorf("begin address UserOperation page: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	cursor, err := r.prepareUserOperationCursor(ctx, tx, "address", address.Hex(), "", encodedCursor)
+	cursor, err := r.prepareUserOperationCursor(ctx, tx, userOperationCursor{Kind: "address", Address: address.Hex()}, encodedCursor)
 	if err != nil {
 		return publicquery.UserOperationPage{}, err
 	}
@@ -174,35 +174,45 @@ func (r *PostgresReader) TransactionUserOperations(
 		return publicquery.UserOperationPage{}, fmt.Errorf("begin transaction UserOperation page: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	cursor, err := r.prepareUserOperationCursor(ctx, tx, "transaction", "", strings.ToLower(hash.Hex()), encodedCursor)
+	q := dbgen.New(tx)
+	inclusion, err := q.ERC4337CanonicalTransactionBlock(ctx, r.chainNumeric, hash[:])
+	if errors.Is(err, pgx.ErrNoRows) {
+		if encodedCursor != "" {
+			return publicquery.UserOperationPage{}, publicquery.ErrInvalidCursor
+		}
+		return publicquery.UserOperationPage{}, publicquery.ErrNotFound
+	}
+	if err != nil {
+		return publicquery.UserOperationPage{}, fmt.Errorf("query UserOperation bundle transaction: %w", err)
+	}
+	number, err := parseDecimalUint64(inclusion.InclusionBlockNumber)
+	if err != nil || len(inclusion.BlockHash) != common.HashLength {
+		return publicquery.UserOperationPage{}, errors.New("stored UserOperation bundle transaction identity is invalid")
+	}
+	active := false
+	for _, entry := range r.entryPoints {
+		if entry.Active(number) {
+			active = true
+			break
+		}
+	}
+	if !active || number < r.userOperationStart {
+		return publicquery.UserOperationPage{}, publicquery.NewCapabilityUnavailableError("user_operations", "unavailable", "outside_configured_range")
+	}
+	// A bundle only depends on its own canonical inclusion and publication.
+	// Unrelated historical gaps and new blocks cannot change this page.
+	cursor, err := r.prepareUserOperationCursor(ctx, tx, userOperationCursor{
+		Kind: "transaction", TransactionHash: strings.ToLower(hash.Hex()),
+		IndexStart: number, SnapshotNumber: number, SnapshotHash: common.BytesToHash(inclusion.BlockHash).Hex(),
+	}, encodedCursor)
 	if err != nil {
 		return publicquery.UserOperationPage{}, err
 	}
-	var transactionBlock string
-	var transactionBlockHash []byte
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).ERC4337CanonicalTransactionBlock(ctx, r.chainNumeric, hash[:])
-		if err != nil {
-			return err
-		}
-		transactionBlock = queryRow.InclusionBlockNumber
-		transactionBlockHash = queryRow.BlockHash
-		return nil
-	}(); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return publicquery.UserOperationPage{}, publicquery.ErrNotFound
-		}
-		return publicquery.UserOperationPage{}, fmt.Errorf("query UserOperation bundle transaction: %w", err)
-	}
-	blockNumber, err := parseDecimalUint64(transactionBlock)
-	if err != nil || len(transactionBlockHash) != common.HashLength {
-		return publicquery.UserOperationPage{}, errors.New("stored UserOperation bundle transaction identity is invalid")
-	}
-	if blockNumber >= cursor.IndexStart && blockNumber > cursor.SnapshotNumber {
-		return publicquery.UserOperationPage{}, publicquery.ErrNotReady
-	}
-	chain := r.chainNumeric
-	rows, err := dbgen.New(r.db).WithTx(tx).ERC4337ListTransactionUserOperations(ctx, dbgen.ERC4337ListTransactionUserOperationsParams{ChainID: chain, ConfigurationDigest: r.userOperationDigest, IndexStart: dbaccess.NumericFromUint64(cursor.IndexStart), SnapshotNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), TransactionHash: hash[:], AfterOperationIndex: int64(cursor.AfterOperationIndex)})
+	rows, err := q.ERC4337ListTransactionUserOperations(ctx, dbgen.ERC4337ListTransactionUserOperationsParams{
+		ChainID: r.chainNumeric, ConfigurationDigest: r.userOperationDigest,
+		BlockNumber: dbaccess.NumericFromUint64(number), BlockHash: inclusion.BlockHash,
+		HasBoundary: encodedCursor != "", PageLimit: int32(limit + 1), TransactionHash: hash[:], AfterOperationIndex: int64(cursor.AfterOperationIndex),
+	})
 	if err != nil {
 		return publicquery.UserOperationPage{}, fmt.Errorf("query transaction UserOperations: %w", err)
 	}
@@ -298,76 +308,86 @@ func (r *PostgresReader) requireUserOperations() error {
 }
 
 func (r *PostgresReader) prepareUserOperationCursor(
-	ctx context.Context,
-	tx pgx.Tx,
-	kind, address, transactionHash, encoded string,
+	ctx context.Context, tx pgx.Tx, scope userOperationCursor, encoded string,
 ) (userOperationCursor, error) {
+	scope.ChainID = r.chainID
+	scope.ConfigurationDigest = hex.EncodeToString(r.userOperationDigest)
+	if scope.Kind != "transaction" {
+		scope.IndexStart = r.userOperationStart
+	}
 	if encoded == "" {
-		snapshot, err := r.currentBrowsingUserOperationSnapshot(ctx, tx)
-		if err != nil {
+		if scope.Kind != "transaction" {
+			tip, err := r.currentBlockCursor(ctx, tx)
+			if err != nil {
+				return userOperationCursor{}, err
+			}
+			scope.SnapshotNumber, scope.SnapshotHash = tip.SnapshotNumber, tip.SnapshotHash
+		}
+		if err := r.userOperationBrowsing(ctx, tx, &scope, false); err != nil {
 			return userOperationCursor{}, err
 		}
-		snapshot.Kind, snapshot.Address, snapshot.TransactionHash = kind, address, transactionHash
-		return snapshot, nil
+		return scope, nil
 	}
 	var cursor userOperationCursor
 	if err := publicquery.DecodeCursor(encoded, &cursor); err != nil {
-		return userOperationCursor{}, fmt.Errorf("%w: %v", publicquery.ErrInvalidCursor, err)
+		return userOperationCursor{}, publicquery.ErrInvalidCursor
 	}
-	if cursor.Kind != kind || cursor.ChainID != r.chainID || cursor.ConfigurationDigest != hex.EncodeToString(r.userOperationDigest) ||
-		cursor.IndexStart != r.userOperationStart || cursor.Address != address || cursor.TransactionHash != transactionHash ||
+	if cursor.Kind != scope.Kind || cursor.ChainID != scope.ChainID || cursor.ConfigurationDigest != scope.ConfigurationDigest ||
+		cursor.IndexStart < scope.IndexStart || cursor.Address != scope.Address || cursor.TransactionHash != scope.TransactionHash ||
 		cursor.SnapshotNumber < cursor.IndexStart {
 		return userOperationCursor{}, publicquery.ErrInvalidCursor
 	}
-	snapshotHash, err := ethrpc.ParseHash(cursor.SnapshotHash)
-	if err != nil {
-		return userOperationCursor{}, publicquery.ErrInvalidCursor
-	}
-	chain := r.chainNumeric
-	valid, err := dbgen.New(tx).StateIsCanonical(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), snapshotHash[:])
-	if err != nil {
-		return userOperationCursor{}, err
-	}
-	if !valid {
-		return userOperationCursor{}, publicquery.ErrInvalidCursor
-	}
-	if err := r.userOperationBrowsing(ctx, tx, &cursor, true); err != nil {
-		return userOperationCursor{}, err
-	}
-	if kind != "transaction" {
-		if cursor.BeforeBlockNumber > cursor.SnapshotNumber || cursor.BeforeTransactionIndex > math.MaxInt64 ||
+	if scope.Kind == "transaction" {
+		if cursor.IndexStart != scope.IndexStart || cursor.SnapshotNumber != scope.SnapshotNumber || cursor.SnapshotHash != scope.SnapshotHash || cursor.AfterOperationIndex > math.MaxInt64 {
+			return userOperationCursor{}, publicquery.ErrInvalidCursor
+		}
+	} else {
+		if cursor.BeforeBlockNumber < cursor.IndexStart || cursor.BeforeBlockNumber > cursor.SnapshotNumber || cursor.BeforeTransactionIndex > math.MaxInt64 ||
 			cursor.BeforeOperationIndex > math.MaxInt64 {
 			return userOperationCursor{}, publicquery.ErrInvalidCursor
 		}
 		if _, err := ethrpc.ParseHash(cursor.BeforeUserOpHash); err != nil {
 			return userOperationCursor{}, publicquery.ErrInvalidCursor
 		}
-	} else if cursor.AfterOperationIndex > math.MaxInt64 {
-		return userOperationCursor{}, publicquery.ErrInvalidCursor
+		snapshotHash, err := ethrpc.ParseHash(cursor.SnapshotHash)
+		if err != nil {
+			return userOperationCursor{}, publicquery.ErrInvalidCursor
+		}
+		valid, err := dbgen.New(tx).StateIsCanonical(ctx, r.chainNumeric, dbaccess.NumericFromUint64(cursor.SnapshotNumber), snapshotHash[:])
+		if err != nil {
+			return userOperationCursor{}, err
+		}
+		if !valid {
+			return userOperationCursor{}, publicquery.ErrInvalidCursor
+		}
 	}
-	return cursor, nil
-}
-
-func (r *PostgresReader) currentBrowsingUserOperationSnapshot(ctx context.Context, tx pgx.Tx) (userOperationCursor, error) {
-	tip, err := r.currentBlockCursor(ctx, tx)
-	if err != nil {
+	if err := r.userOperationBrowsing(ctx, tx, &cursor, true); err != nil {
 		return userOperationCursor{}, err
-	}
-	cursor := userOperationCursor{ChainID: r.chainID, ConfigurationDigest: hex.EncodeToString(r.userOperationDigest), IndexStart: r.userOperationStart, SnapshotNumber: tip.SnapshotNumber, SnapshotHash: tip.SnapshotHash}
-	if err := r.userOperationBrowsing(ctx, tx, &cursor, false); err != nil {
-		return cursor, err
 	}
 	return cursor, nil
 }
 
 func (r *PostgresReader) userOperationBrowsing(ctx context.Context, tx pgx.Tx, cursor *userOperationCursor, continuation bool) error {
-	status, err := browsing.Read(ctx, tx, r.chainID, strconv.FormatUint(cursor.SnapshotNumber, 10), cursor.SnapshotHash, stagecontract.UserOperation, strconv.FormatUint(cursor.IndexStart, 10), cursor.ConfigurationDigest)
+	requested := r.userOperationStart
+	if cursor.Kind == "transaction" {
+		requested = cursor.SnapshotNumber
+	}
+	tip := strconv.FormatUint(cursor.SnapshotNumber, 10)
+	status, err := browsing.ReadPositions(ctx, tx, r.chainID, tip, cursor.SnapshotHash, stagecontract.UserOperation, browsing.Window{
+		RequestedFrom: strconv.FormatUint(requested, 10), FrozenFrom: strconv.FormatUint(cursor.IndexStart, 10),
+		To: tip, ConfigurationDigest: cursor.ConfigurationDigest,
+	})
 	if err != nil {
 		return err
 	}
-	if continuation && (cursor.Revision == "" || cursor.Revision != status.Revision) {
+	start, err := parseDecimalUint64(status.FromBlock)
+	if err != nil {
+		return err
+	}
+	if continuation && (start != cursor.IndexStart || cursor.Revision == "" || cursor.Revision != status.Revision) {
 		return publicquery.ErrInvalidCursor
 	}
+	cursor.IndexStart = start
 	cursor.Revision, cursor.Browsing = status.Revision, status
 	return nil
 }

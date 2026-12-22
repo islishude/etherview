@@ -36,8 +36,10 @@ type Job struct {
 	// Generation is the durable replay generation claimed by this attempt.
 	// Zero is accepted for direct, non-queue processor fixtures; production
 	// PostgreSQL claims always return a positive generation.
-	Generation  uint64
-	publication *stagePublication
+	Generation uint64
+	// PostgreSQL fixes this at claim, including zero for a noncanonical job.
+	attachment, revision *int64
+	publication          *stagePublication
 }
 
 func (job Job) Validate() error {
@@ -604,7 +606,7 @@ func (worker *Worker) observe(transition JobTransition) {
 
 func isKnownDerivedStage(stage StageID) bool {
 	switch stage.Name {
-	case RequestsStage.Name, ConsensusStage.Name, BlobStage.Name, NativeBalanceStage.Name, ProxyStage.Name, ABIStage.Name, TokenStage.Name, StatsStage.Name, TraceStage.Name, StateDiffStage.Name, UserOperationStage.Name, HolderStage.Name:
+	case RequestsStage.Name, ConsensusStage.Name, BlobStage.Name, NativeBalanceStage.Name, ProxyStage.Name, ABIStage.Name, TokenStage.Name, StatsStage.Name, TraceStage.Name, StateDiffStage.Name, UserOperationStage.Name:
 		return true
 	default:
 		return false

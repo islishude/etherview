@@ -18,9 +18,9 @@ import (
 )
 
 type collectedBlock struct {
-	Header     *types.Header
-	Logs       []types.Log
-	Attachment pgtype.Timestamptz
+	Header                     *types.Header
+	Logs                       []types.Log
+	Attachment, BundleRevision int64
 }
 type verifiedDeployment struct {
 	Deployment Deployment
@@ -85,7 +85,7 @@ func (r *Repository) localBlock(ctx context.Context, m Manifest, number uint64, 
 		return block, err
 	}
 	block.Header = header
-	block.Attachment = row.UpdatedAt
+	block.Attachment, block.BundleRevision = row.Attachment, row.BundleRevision
 	addresses := [][]byte{}
 	for _, d := range m.Deployments {
 		if d.Number <= number {

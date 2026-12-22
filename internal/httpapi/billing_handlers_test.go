@@ -128,7 +128,7 @@ func TestBillingConfigIsFreeSortedAndSecretFree(t *testing.T) {
 		response.Data.PaymentChains[0].Tokens[0].Asset != "0x52908400098527886E0F7030069857D2E4169EE7" ||
 		len(response.Data.PaymentChains[0].Tokens) != 1 ||
 		response.Data.PaymentChains[0].Tokens[0].Recipient != "0xde709f2102306220921060314715629080e2fb77" ||
-		len(response.Data.Operations) != 31 ||
+		len(response.Data.Operations) != 28 ||
 		response.Data.Operations[0].Operation != "etherview.account.addresstokenbalance" ||
 		response.Data.Operations[0].AmountAtomic != "500" ||
 		response.Data.Operations[0].ComplexityWeight != 100 ||
@@ -147,7 +147,7 @@ func TestBillingConfigIsFreeSortedAndSecretFree(t *testing.T) {
 	body := recorder.Body.String()
 	for _, forbidden := range []string{
 		"facilitator-secret.example", "facilitator-secret", "203.0.113.0/24",
-		"fingerprint", "pepper",
+		"fingerprint", "pepper", "etherview.stats.ethprice",
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("billing config leaked %q: %s", forbidden, body)

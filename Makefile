@@ -233,7 +233,7 @@ security-check: security-tool-check web-build compiler-install
 	test-hardhat3-e2e test-hardhat3-offline-compile test-hardhat3-e2e-prebuilt test-foundry-e2e \
 	test-foundry-offline-compile test-foundry-e2e-prebuilt test-vyper-e2e test-vyper-e2e-prebuilt \
 	test-vyper-matrix test-vyper-release test-vyper-wasm-candidate \
-	test-vyper-update benchmark benchmark-integration benchmark-vyper-wasm test-load test-soak
+	test-vyper-update benchmark benchmark-integration benchmark-vyper-wasm test-load test-soak test-history-load test-history-load-prebuilt
 
 test: test-go web-test test-vyper-release
 
@@ -412,6 +412,14 @@ benchmark-integration: web-build
 benchmark-vyper-wasm: compiler-install
 	$(NODE) compiler/vyper/wasm/packages.mjs
 	$(PYTHON) compiler/vyper/wasm/benchmark.py
+
+test-history-load: docker-build
+	@$(MAKE) --no-print-directory test-history-load-prebuilt
+
+test-history-load-prebuilt:
+	@$(call require-image,$(IMAGE),test-history-load-prebuilt: image $(IMAGE) is not loaded; run 'make docker-build' first)
+	@IMAGE="$(IMAGE)" $(GO) test -count=1 -v -timeout=15m -tags=runtimee2e,historyload \
+		-run '^TestProductionHistoryLoad$$' ./e2e/runtime
 
 test-load:
 	@$(GO) run ./e2e/cmd/loadtest

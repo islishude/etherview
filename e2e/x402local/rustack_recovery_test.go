@@ -105,18 +105,33 @@ func (h *rustackHarness) installProxy(t *testing.T, artifacts string) {
 	}
 }
 
-func rustackDB(t *testing.T, h *rustackHarness) *pgxpool.Pool {
+func rustackDB(t *testing.T, h *rustackHarness, database string) *pgxpool.Pool {
 	t.Helper()
 	binding, err := h.project.Port(t.Context(), "postgres", 5432)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := pgxpool.New(t.Context(), "postgres://etherview:etherview-x402-local@"+binding+"/etherview?sslmode=disable")
+	cfg, err := pgxpool.ParseConfig("postgres://etherview:etherview-x402-local@" + binding + "/etherview?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Database = database
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	db, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
 	return db
+}
+
+// Only the disposable Postgres service sees the dumps. No API, worker or
+// facilitator connects to either restored database.
+func restoreRustackLedger(t *testing.T, h *rustackHarness, name string) *pgxpool.Pool {
+	t.Helper()
+	h.run(t, "exec", "-T", "postgres", "createdb", "-U", "etherview", name)
+	h.run(t, "exec", "-T", "postgres", "pg_restore", "-U", "etherview", "--exit-on-error", "-d", name, "/tmp/"+name+".dump")
+	return rustackDB(t, h, name)
 }
 
 func assertRustackRecovery(t *testing.T, h *rustackHarness, codec *x402wire.Codec, owner common.Address) {
@@ -137,7 +152,7 @@ func assertRustackRecovery(t *testing.T, h *rustackHarness, codec *x402wire.Code
 	if response.StatusCode == http.StatusOK {
 		t.Fatal("uncertain broadcast reported settled")
 	}
-	db := rustackDB(t, h)
+	db := rustackDB(t, h, "etherview")
 	var id, broadcast string
 	var hash, raw []byte
 	var nonce uint64
@@ -155,6 +170,7 @@ func assertRustackRecovery(t *testing.T, h *rustackHarness, codec *x402wire.Code
 		t.Fatalf("unknown transaction credited: %+v", account)
 	}
 	h.run(t, "stop", "x402-facilitator")
+	h.run(t, "exec", "-T", "postgres", "pg_dump", "-U", "etherview", "-Fc", "-f", "/tmp/pending.dump", "etherview")
 	h.dropBroadcast.Store(false)
 	if err = chain.Client().CallContext(t.Context(), nil, "evm_mine"); err != nil {
 		t.Fatal(err)
@@ -192,13 +208,42 @@ func assertRustackRecovery(t *testing.T, h *rustackHarness, codec *x402wire.Code
 	}
 	waitTopupCredit(t, h.client, h.origin, h.csrf, pending.intentID)
 	assertRustackReplay(t, h, pending)
+	// A backup behind the payment chain must retain the unresolved obligation,
+	// even though the original service has already credited the receipt.
+	copyDB := restoreRustackLedger(t, h, "pending")
+	var unresolved int
+	err = copyDB.QueryRow(t.Context(), `SELECT count(*)
+		FROM billing_topup_intents i
+		JOIN billing_payments p ON p.id=i.active_payment_id AND p.topup_intent_id=i.id
+		JOIN facilitator_settlements s ON s.authorization_id=p.authorization_id AND s.network=p.network
+		JOIN billing_accounts a ON a.user_id=i.user_id AND a.chain_id=i.chain_id
+		WHERE i.id=$1 AND i.state='settling' AND p.state='settling'
+		  AND s.state='signed' AND s.broadcast_status='unknown'
+		  AND s.transaction_hash=$2 AND s.raw_transaction=$3 AND s.nonce=$4
+		  AND a.total_credit_atomic=700 AND a.total_debit_atomic=2
+		  AND NOT EXISTS (SELECT FROM billing_account_entries WHERE source_id=p.id)`,
+		pending.intentID, hash, raw, nonce).Scan(&unresolved)
+	if err != nil || unresolved != 1 {
+		t.Fatalf("restored pending obligation: count=%d err=%v", unresolved, err)
+	}
 	t.Logf("uncertain broadcast recovered unchanged hash=%s nonce=%d; one-shot credit and replay passed", common.BytesToHash(hash), nonce)
 }
 
 func reconcileRustack(t *testing.T, h *rustackHarness) {
 	t.Helper()
-	db := rustackDB(t, h)
-	rows, err := db.Query(t.Context(), `SELECT network,raw_transaction,transaction_hash,nonce::text::bigint FROM facilitator_settlements WHERE state='succeeded' ORDER BY network,nonce`)
+	h.run(t, "exec", "-T", "postgres", "pg_dump", "-U", "etherview", "-Fc", "-f", "/tmp/credited.dump", "etherview")
+	db := restoreRustackLedger(t, h, "credited")
+	rows, err := db.Query(t.Context(), `SELECT s.network,s.raw_transaction,s.transaction_hash,s.nonce::text::bigint
+		FROM facilitator_settlements s
+		JOIN billing_payments p ON p.authorization_id=s.authorization_id AND p.network=s.network
+		  AND p.transaction_hash=s.transaction_hash AND p.request_digest=s.request_digest
+		JOIN billing_topup_intents i ON i.id=p.topup_intent_id AND i.active_payment_id=p.id
+		  AND i.network=p.network AND i.transaction_hash=p.transaction_hash
+		  AND i.user_id=p.user_id AND i.chain_id=p.chain_id AND i.amount_atomic=p.amount_atomic
+		JOIN billing_account_entries e ON e.source_id=p.id AND e.user_id=i.user_id AND e.chain_id=i.chain_id
+		  AND e.kind='topup' AND e.direction='credit' AND e.amount_atomic=i.credit_amount_atomic
+		WHERE s.state='succeeded' AND p.state='settled' AND i.state='credited'
+		ORDER BY s.network,s.nonce`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +267,7 @@ func reconcileRustack(t *testing.T, h *rustackHarness) {
 		t.Fatal(err)
 	}
 	var failedUnsigned, outstanding int
-	if err = db.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE state='failed' AND raw_transaction IS NULL), count(*) FILTER (WHERE state IN ('reserved','signed') OR (state='failed' AND raw_transaction IS NOT NULL)) FROM facilitator_settlements`).Scan(&failedUnsigned, &outstanding); err != nil {
+	if err = db.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE state='failed' AND raw_transaction IS NULL), count(*) FILTER (WHERE state IN ('reserved','signed','reconciling') OR (state='failed' AND raw_transaction IS NOT NULL)) FROM facilitator_settlements`).Scan(&failedUnsigned, &outstanding); err != nil {
 		t.Fatal(err)
 	}
 	if failedUnsigned != 1 || outstanding != 0 {
@@ -298,7 +343,7 @@ func reconcileRustack(t *testing.T, h *rustackHarness) {
 	if credit != "800" || debit != "2" || reserved != "0" || entries != 8 || unique != 8 || sum != "800" || account.TotalCreditAtomic != credit || account.TotalDebitAtomic != debit || account.AvailableAtomic != "798" {
 		t.Fatalf("writer/API/ledger mismatch: credit=%s debit=%s reserved=%s entries=%d unique=%d sum=%s account=%+v", credit, debit, reserved, entries, unique, sum, account)
 	}
-	t.Log("independent receipts, transfer logs, journal bytes/sender/nonces, 8 unique credits=800 and priced debit=2 reconciled")
+	t.Log("pending and credited backups restored offline, independent receipts, transfer logs, journal bytes/sender/nonces, 8 unique credits=800 and priced debit=2 reconciled")
 }
 
 // A KMS outage after entering settlement leaves a valid authorization unresolved.

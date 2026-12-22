@@ -7,11 +7,11 @@ import (
 
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/islishude/etherview/internal/apiops"
 	"github.com/islishude/etherview/internal/billing"
 	"github.com/islishude/etherview/internal/billing/x402wire"
 	"github.com/islishude/etherview/internal/components"
 	"github.com/islishude/etherview/internal/config"
-	"github.com/islishude/etherview/internal/etherscanops"
 )
 
 func newBillingServices(
@@ -88,7 +88,7 @@ func newPrepaidServices(
 	if err != nil {
 		return nil, nil, err
 	}
-	prices, err := etherscanops.Prices(cfg.Billing.BasePriceAtomic)
+	prices, err := apiops.UsagePrices(cfg.Billing.BasePriceAtomic)
 	if err != nil {
 		return nil, nil, err
 	}

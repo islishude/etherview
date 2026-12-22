@@ -49,7 +49,6 @@ func TestProxyCodeEpochPlanUsesCodeOnlyPartialIndex(t *testing.T) {
 		WHERE change.chain_id = 1::numeric
 		  AND change.address = $1
 		  AND change.field_kind = 'code'
-		  AND change.canonical = TRUE
 		  AND change.block_number <= 999999::numeric
 		  AND lower(change.before_value) IS DISTINCT FROM lower(change.after_value)`,
 		testAddress(9_699).Bytes(),

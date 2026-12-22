@@ -266,7 +266,7 @@ func TestPreviewX402(t *testing.T) {
 		}
 		run("stop", "x402-facilitator")
 		run("up", "-d", "--no-build", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "180", "api")
-		if err := consumeBalanceOnChain(client, origin, key, owner, "48815"); err != nil {
+		if err := consumeBalanceOnChain(client, origin, key, owner, "48815", false); err != nil {
 			t.Fatal(err)
 		}
 		account := billingAccount(t, client, origin)

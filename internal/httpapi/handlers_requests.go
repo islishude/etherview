@@ -40,14 +40,15 @@ func (h *Handler) blockRequests(w http.ResponseWriter, r *http.Request) {
 		h.handleReaderError(w, r, ErrUnavailable)
 		return
 	}
-	data, next, err := reader.BlockRequests(r.Context(), id, filter, values.Get("cursor"), limit)
+	cursor, ok := h.pageToken(w, r, values, "cursor")
+	if !ok {
+		return
+	}
+	data, next, err := reader.BlockRequests(r.Context(), id, filter, cursor, limit)
 	if err != nil {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := h.pageMeta(r, next)
 	writeJSON(w, http.StatusOK, gen.BlockRequestsResponse{Data: data, Meta: meta})
 }

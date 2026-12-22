@@ -4,7 +4,7 @@ package integration_test
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -12,46 +12,8 @@ import (
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/islishude/etherview/internal/maintenance"
+	"github.com/islishude/etherview/internal/testpgx"
 )
-
-func TestSearchCatalogFunctionsRemainBoundToTheirMigrationSchema(t *testing.T) {
-	first, second := newMigratedPostgres(t), newMigratedPostgres(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	firstSchema, secondSchema := currentTestSchema(t, ctx, first), currentTestSchema(t, ctx, second)
-	for _, db := range []*pgxpool.Pool{first, second} {
-		execFixture(t, ctx, db, `INSERT INTO chains (chain_id) VALUES (1)`)
-	}
-	execFixture(t, ctx, second, `INSERT INTO operator_labels
-		(chain_id, object_kind, object_key, label)
-		VALUES (1, 'address', $1, 'second schema')`, testAddress(940).String())
-	if got := catalogGeneration(t, ctx, second, secondSchema); got != 1 {
-		t.Fatalf("second generation before cross-schema write=%d", got)
-	}
-	if _, err := second.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.operator_labels
-		(chain_id, object_kind, object_key, label)
-		VALUES (1, 'address', $1, 'first schema')`, quoteIdentifier(firstSchema)), testAddress(941).String()); err != nil {
-		t.Fatal(err)
-	}
-	if got := catalogGeneration(t, ctx, second, firstSchema); got != 1 {
-		t.Fatalf("first generation after explicit trigger=%d", got)
-	}
-	if got := catalogGeneration(t, ctx, second, secondSchema); got != 1 {
-		t.Fatalf("second generation changed after first-schema trigger=%d", got)
-	}
-	var minimum int64
-	if err := second.QueryRow(ctx, fmt.Sprintf(
-		`SELECT %s.prune_search_catalog(1, 1000)`, quoteIdentifier(firstSchema),
-	)).Scan(&minimum); err != nil {
-		t.Fatal(err)
-	}
-	if got := catalogGeneration(t, ctx, second, firstSchema); got != 2 {
-		t.Fatalf("first generation after explicit prune=%d minimum=%d", got, minimum)
-	}
-	if got := catalogGeneration(t, ctx, second, secondSchema); got != 1 {
-		t.Fatalf("second generation changed after first-schema prune=%d", got)
-	}
-}
 
 func TestPostgresCatalogMaintenanceUsesTryLockAndBoundedAdapterBatch(t *testing.T) {
 	db := newMigratedPostgres(t)
@@ -84,10 +46,10 @@ func TestPostgresCatalogMaintenanceUsesTryLockAndBoundedAdapterBatch(t *testing.
 	}
 	defer lock.Rollback(context.Background()) //nolint:errcheck
 	if _, err := lock.Exec(ctx, `SELECT pg_advisory_xact_lock(
-		hashtext('etherview:search-catalog-maintenance'), hashtext('1'))`); err != nil {
+		hashtext('etherview:catalog-maintenance'), hashtext('1'))`); err != nil {
 		t.Fatal(err)
 	}
-	result, err := cleaner.Sweep(ctx, 1, 1000, 2, now)
+	result, err := cleaner.Sweep(ctx, 1, 2, now)
 	if err != nil || result.Ran || result.Deleted != 0 {
 		t.Fatalf("locked sweep result=%+v error=%v", result, err)
 	}
@@ -96,38 +58,17 @@ func TestPostgresCatalogMaintenanceUsesTryLockAndBoundedAdapterBatch(t *testing.
 		t.Fatal(err)
 	}
 
-	result, err = cleaner.Sweep(ctx, 1, 1000, 2, now)
-	if err != nil || !result.Ran || result.MinGeneration != 0 || result.Deleted != 2 {
+	result, err = cleaner.Sweep(ctx, 1, 2, now)
+	if err != nil || !result.Ran || result.Deleted != 2 {
 		t.Fatalf("first sweep result=%+v error=%v", result, err)
 	}
 	assertAdapterObservationCounts(t, ctx, db, 1, now, 2, 1)
-	result, err = cleaner.Sweep(ctx, 1, 1000, 2, now)
+	result, err = cleaner.Sweep(ctx, 1, 2, now)
 	if err != nil || !result.Ran || result.Deleted != 2 {
 		t.Fatalf("second sweep result=%+v error=%v", result, err)
 	}
 	assertAdapterObservationCounts(t, ctx, db, 1, now, 0, 1)
 	assertAdapterObservationCounts(t, ctx, db, 2, now, 1, 0)
-}
-
-func currentTestSchema(t *testing.T, ctx context.Context, db *pgxpool.Pool) string {
-	t.Helper()
-	var schema string
-	if err := db.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
-		t.Fatal(err)
-	}
-	return schema
-}
-
-func catalogGeneration(t *testing.T, ctx context.Context, db *pgxpool.Pool, schema string) int64 {
-	t.Helper()
-	var generation int64
-	if err := db.QueryRow(ctx, fmt.Sprintf(
-		`SELECT COALESCE((SELECT generation FROM %s.search_catalog_generations WHERE chain_id = 1), 0)`,
-		quoteIdentifier(schema),
-	)).Scan(&generation); err != nil {
-		t.Fatal(err)
-	}
-	return generation
 }
 
 func assertAdapterObservationCounts(
@@ -149,5 +90,67 @@ func assertAdapterObservationCounts(
 	}
 	if gotExpired != expired || gotFresh != fresh {
 		t.Fatalf("adapter observations expired=%d fresh=%d want=%d/%d", gotExpired, gotFresh, expired, fresh)
+	}
+}
+
+// A popular token can have many more observations than the suggestion
+// budget. Count rows visited even when no publication can be returned.
+// Both misses and hits used to read every occurrence before deduplication.
+func TestSearchSkipsRepeatedObservations(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	execFixture(t, ctx, db, `INSERT INTO chains(chain_id) VALUES(1)`)
+	execFixture(t, ctx, db, `INSERT INTO blocks(chain_id,number,hash,parent_hash,timestamp,raw)
+		SELECT 1,n,decode(lpad(to_hex(n),64,'0'),'hex'),decode(repeat('00',32),'hex'),n,'{}'
+		FROM generate_series(1,20000) AS n`)
+	execFixture(t, ctx, db, `INSERT INTO token_contracts (
+		chain_id,address,code_hash,standard,confidence,name,symbol,observed_block_number,observed_block_hash)
+		SELECT 1, decode(lpad(to_hex(CASE WHEN number<=16000 THEN 1 ELSE number::int END),40,'0'),'hex'),
+		       parent_hash,'erc20','high','Zebras','ZEB',number,hash
+		FROM blocks`)
+	execFixture(t, ctx, db, "ANALYZE token_contracts")
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background()) //nolint:errcheck
+	_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode=force_generic_plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(ctx, "PREPARE find_search AS "+testpgx.Statement("QuerySearchDirectory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type node struct {
+		Table    string  `json:"Relation Name"`
+		Rows     float64 `json:"Actual Rows"`
+		Loops    int     `json:"Actual Loops"`
+		Children []node  `json:"Plans"`
+	}
+	for _, prefix := range []string{"aa", "ze"} {
+		var raw []byte
+		if err := tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) EXECUTE find_search(20, NULL, 1, '"+prefix+"',20,NULL,20000)").Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var plans []struct{ Plan node }
+		if err := json.Unmarshal(raw, &plans); err != nil {
+			t.Fatal(err)
+		}
+		var visited float64
+		var visit func(node)
+		visit = func(n node) {
+			if n.Table == "token_contracts" {
+				visited += n.Rows * float64(n.Loops)
+			}
+			for _, child := range n.Children {
+				visit(child)
+			}
+		}
+		visit(plans[0].Plan)
+		if visited >= 1000 {
+			t.Fatalf("prefix %q read %.0f token observations for 20 suggestions", prefix, visited)
+		}
 	}
 }

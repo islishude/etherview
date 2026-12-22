@@ -363,7 +363,6 @@ config:
     max_response_bytes: 16777216
   maintenance:
     interval: 15m
-    search_retention_generations: 100000
     adapter_delete_batch: 1000
   observability:
     environment: production
@@ -392,7 +391,6 @@ config:
     verification: false
     sourcify: false
     nft_metadata: false
-    pricing: false
     ens: false
     user_auth: false
     user_api_keys: false
@@ -524,12 +522,6 @@ config:
     s3_session_token: ""
     s3_path_style: false
     s3_max_object_bytes: 16777216
-    price_base_url: ""
-    fetch_timeout: 5s
-    max_response_bytes: 1048576
-    max_redirects: 2
-    price_freshness: 5m
-    failure_ttl: 30s
 
 serviceMonitor:
   enabled: false

@@ -47,7 +47,6 @@ func hardhatProxyAdmissionDiagnostics(
 		       AND canonical.block_hash = observation.block_hash
 		      WHERE observation.chain_id = 1
 		        AND observation.proxy_address = $1
-		        AND observation.canonical
 		      ORDER BY observation.block_number DESC, observation.block_hash DESC
 		      LIMIT 8
 		    ) AS row
@@ -100,7 +99,6 @@ func hardhatProxyAdmissionDiagnostics(
 		       AND published.job_generation = evidence.job_generation
 		      WHERE evidence.chain_id = 1
 		        AND evidence.address = $1
-		        AND evidence.canonical
 		      ORDER BY evidence.block_number DESC, evidence.job_generation DESC
 		      LIMIT 8
 		    ) AS row
@@ -139,7 +137,6 @@ func hardhatProxyAdmissionDiagnostics(
 		      WHERE change.chain_id = 1
 		        AND change.address = $1
 		        AND change.field_kind = 'code'
-		        AND change.canonical
 		      ORDER BY change.block_number DESC
 		      LIMIT 8
 		    ) AS row
@@ -314,7 +311,6 @@ func captureHardhatProxySnapshot(
 		 AND canonical.block_hash = observation.block_hash
 		WHERE observation.chain_id = 1
 		  AND observation.proxy_address = $1
-		  AND observation.canonical
 		ORDER BY observation.block_number DESC
 		LIMIT 1`, common.HexToAddress(proxy).Bytes()).Scan(
 		&result.CurrentProxy, &result.CurrentImpl, &result.CurrentProxyKind,
@@ -331,7 +327,6 @@ func captureHardhatProxySnapshot(
 		     AND canonical.block_hash = snapshot.block_hash
 		    WHERE snapshot.chain_id = 1
 		      AND snapshot.diamond_address = $1
-		      AND snapshot.canonical
 		    ORDER BY snapshot.block_number DESC, snapshot.id DESC
 		    LIMIT 1
 		)
@@ -341,8 +336,8 @@ func captureHardhatProxySnapshot(
 		   WHERE snapshot_id IN (SELECT id FROM latest)),
 		  (SELECT count(*) FROM diamond_loupe_selectors
 		   WHERE snapshot_id IN (SELECT id FROM latest)),
-		  (SELECT count(*) FROM diamond_cut_events
-		   WHERE chain_id = 1 AND diamond_address = $1 AND canonical),
+		  (SELECT count(*) FROM canonical_diamond_cut_events
+		   WHERE chain_id = 1 AND diamond_address = $1),
 		  (SELECT count(*) FROM proxy_observations
 		   WHERE chain_id = 1 AND proxy_address = $1)`,
 		common.HexToAddress(diamond).Bytes(),
@@ -372,7 +367,6 @@ func captureHardhatProxySnapshot(
 		    WHERE evidence.chain_id = 1
 		      AND evidence.address = $1
 		      AND evidence.candidate_kind = 'proxy_resolution'
-		      AND evidence.canonical
 		    ORDER BY evidence.block_number DESC, evidence.job_generation DESC
 		    LIMIT 1
 		)
@@ -387,9 +381,9 @@ func captureHardhatProxySnapshot(
 		  COALESCE((SELECT (details #>> '{primary,official_singleton}')::boolean FROM current), false),
 		  (SELECT count(*) FROM proxy_observations
 		   WHERE chain_id = 1 AND proxy_address = $1),
-		  (SELECT count(*) FROM normalized_traces
+		  (SELECT count(*) FROM canonical_normalized_traces
 		   WHERE chain_id = 1 AND created_address = $1
-		     AND call_type = 'CREATE2' AND NOT reverted AND canonical)`,
+		     AND call_type = 'CREATE2' AND NOT reverted)`,
 		common.HexToAddress(safeProxy).Bytes(),
 	).Scan(
 		&result.SafeState, &result.SafeDetector, &result.SafeFamily,

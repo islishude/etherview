@@ -31,6 +31,7 @@ dependencies. This catalog groups the child plans by responsibility.
 ## Engineering
 
 - [P80 — Architecture consolidation](P80-architecture.md)
+- [P81 — Backend rewrite](P81-backend.md)
 
 ## Consolidated capability ownership
 
@@ -72,7 +73,7 @@ request billing) was replaced by P60. Neither has active work.
 Never renumber or reuse an allocated ID, including removed items. Allocate a
 new item only when the planning threshold is met, above both the watermark
 below and every item currently in its plan. Advance the watermark in the same
-change. New plan IDs start at P81; all lower gaps and retired prefixes stay reserved.
+change. New plan IDs start at P82; all lower gaps and retired prefixes stay reserved.
 
 | Plan          | Highest allocated task number |
 | ------------- | ----------------------------- |
@@ -85,5 +86,6 @@ change. New plan IDs start at P81; all lower gaps and retired prefixes stay rese
 | P60           | 32                            |
 | P70           | 52                            |
 | P80           | 5                             |
+| P81           | 8                             |
 | P55 (retired) | 4                             |
 | P66 (retired) | 8                             |

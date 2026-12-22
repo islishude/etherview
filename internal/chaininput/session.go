@@ -91,6 +91,13 @@ func (s *Session) Err() error {
 	defer s.mu.Unlock()
 	return s.issue
 }
+
+// ForObservation shares the exact input group and endpoint pin while tracking
+// pending probes independently for a separately publishable observation.
+func (s *Session) ForObservation() *Session {
+	return &Session{q: s.q, group: s.group, hash: s.hash, balanceDiffGeneration: s.balanceDiffGeneration}
+}
+
 func (s *Session) record(err error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

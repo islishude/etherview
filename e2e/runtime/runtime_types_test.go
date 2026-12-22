@@ -27,6 +27,7 @@ type rpcBlock struct {
 }
 
 type rpcReceipt struct {
+	BlockHash       string `json:"blockHash"`
 	Status          string `json:"status"`
 	ContractAddress string `json:"contractAddress"`
 	Logs            []struct {

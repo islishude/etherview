@@ -110,7 +110,7 @@ func (q *Queries) GetENSSyncAddressCursor(ctx context.Context, sourceID int64) (
 }
 
 const getENSSyncCoreBlock = `-- name: GetENSSyncCoreBlock :one
-SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.updated_at
+SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.bundle_revision
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= $1 AND ch.genesis_hash= $2 AND c.number= $3
@@ -118,11 +118,12 @@ WHERE c.chain_id= $1 AND ch.genesis_hash= $2 AND c.number= $3
 `
 
 type GetENSSyncCoreBlockRow struct {
-	Number     string             `db:"number" json:"number"`
-	Hash       []byte             `db:"hash" json:"hash"`
-	ParentHash []byte             `db:"parent_hash" json:"parent_hash"`
-	Raw        []byte             `db:"raw" json:"raw"`
-	UpdatedAt  pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	Number         string `db:"number" json:"number"`
+	Hash           []byte `db:"hash" json:"hash"`
+	ParentHash     []byte `db:"parent_hash" json:"parent_hash"`
+	Raw            []byte `db:"raw" json:"raw"`
+	Attachment     int64  `db:"attachment" json:"attachment"`
+	BundleRevision int64  `db:"bundle_revision" json:"bundle_revision"`
 }
 
 func (q *Queries) GetENSSyncCoreBlock(ctx context.Context, chainID pgtype.Numeric, genesisHash []byte, number pgtype.Numeric) (GetENSSyncCoreBlockRow, error) {
@@ -133,7 +134,8 @@ func (q *Queries) GetENSSyncCoreBlock(ctx context.Context, chainID pgtype.Numeri
 		&i.Hash,
 		&i.ParentHash,
 		&i.Raw,
-		&i.UpdatedAt,
+		&i.Attachment,
+		&i.BundleRevision,
 	)
 	return i, err
 }
@@ -147,7 +149,7 @@ SELECT code,code_hash,document_digest FROM (
  UNION ALL
  SELECT o.code,o.code_hash,NULL::bytea AS document_digest FROM contract_code_observations o
  JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
- WHERE o.chain_id= $1 AND o.address= $2 AND o.block_hash= $3 AND o.canonical AND o.block_number > 0 AND o.code IS NOT NULL
+ WHERE o.chain_id= $1 AND o.address= $2 AND o.block_hash= $3 AND o.block_number > 0 AND o.code IS NOT NULL
 ) evidence ORDER BY document_digest NULLS LAST LIMIT 1
 `
 
@@ -165,7 +167,7 @@ func (q *Queries) GetENSSyncCoreDeploymentCode(ctx context.Context, chainID pgty
 }
 
 const getENSSyncCoreTip = `-- name: GetENSSyncCoreTip :one
-SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.updated_at
+SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.bundle_revision
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= $1 AND ch.genesis_hash= $2
@@ -173,11 +175,12 @@ ORDER BY c.number DESC LIMIT 1
 `
 
 type GetENSSyncCoreTipRow struct {
-	Number     string             `db:"number" json:"number"`
-	Hash       []byte             `db:"hash" json:"hash"`
-	ParentHash []byte             `db:"parent_hash" json:"parent_hash"`
-	Raw        []byte             `db:"raw" json:"raw"`
-	UpdatedAt  pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	Number         string `db:"number" json:"number"`
+	Hash           []byte `db:"hash" json:"hash"`
+	ParentHash     []byte `db:"parent_hash" json:"parent_hash"`
+	Raw            []byte `db:"raw" json:"raw"`
+	Attachment     int64  `db:"attachment" json:"attachment"`
+	BundleRevision int64  `db:"bundle_revision" json:"bundle_revision"`
 }
 
 func (q *Queries) GetENSSyncCoreTip(ctx context.Context, chainID pgtype.Numeric, genesisHash []byte) (GetENSSyncCoreTipRow, error) {
@@ -188,7 +191,8 @@ func (q *Queries) GetENSSyncCoreTip(ctx context.Context, chainID pgtype.Numeric,
 		&i.Hash,
 		&i.ParentHash,
 		&i.Raw,
-		&i.UpdatedAt,
+		&i.Attachment,
+		&i.BundleRevision,
 	)
 	return i, err
 }
@@ -240,7 +244,7 @@ func (q *Queries) GetENSSyncProgress(ctx context.Context, sourceID int64) (EnsSy
 }
 
 const getENSSyncScan = `-- name: GetENSSyncScan :one
-SELECT source_id, block_number, block_hash, core_canonical_at FROM ens_sync_scans WHERE source_id= $1 AND block_hash= $2
+SELECT source_id, block_number, block_hash, core_attachment, core_bundle_revision FROM ens_sync_scans WHERE source_id= $1 AND block_hash= $2
 `
 
 func (q *Queries) GetENSSyncScan(ctx context.Context, sourceID int64, blockHash []byte) (EnsSyncScan, error) {
@@ -250,7 +254,8 @@ func (q *Queries) GetENSSyncScan(ctx context.Context, sourceID int64, blockHash 
 		&i.SourceID,
 		&i.BlockNumber,
 		&i.BlockHash,
-		&i.CoreCanonicalAt,
+		&i.CoreAttachment,
+		&i.CoreBundleRevision,
 	)
 	return i, err
 }
@@ -439,8 +444,9 @@ WITH RECURSIVE lineage AS (
  ON parent.source_id=child.source_id AND parent.hash=child.parent_hash AND parent.number=child.number-1
  WHERE child.depth+1 < $2
 )
-SELECT b.number,b.hash,s.core_canonical_at,c.updated_at AS current_attachment,
-       COALESCE(c.block_hash=b.hash,false)::boolean AS current_canonical
+SELECT b.number,b.hash,
+       COALESCE(c.block_hash=b.hash AND c.attachment=s.core_attachment
+           AND c.bundle_revision=s.core_bundle_revision,false)::boolean AS current_canonical
 FROM lineage b JOIN ens_sync_scans s ON b.source_id=s.source_id AND b.hash=s.block_hash
 LEFT JOIN canonical_blocks c ON c.chain_id= $1 AND c.number=b.number
 ORDER BY b.depth LIMIT $2
@@ -454,11 +460,9 @@ type ListENSSyncRewindBlocksParams struct {
 }
 
 type ListENSSyncRewindBlocksRow struct {
-	Number            pgtype.Numeric     `db:"number" json:"number"`
-	Hash              []byte             `db:"hash" json:"hash"`
-	CoreCanonicalAt   pgtype.Timestamptz `db:"core_canonical_at" json:"core_canonical_at"`
-	CurrentAttachment pgtype.Timestamptz `db:"current_attachment" json:"current_attachment"`
-	CurrentCanonical  bool               `db:"current_canonical" json:"current_canonical"`
+	Number           pgtype.Numeric `db:"number" json:"number"`
+	Hash             []byte         `db:"hash" json:"hash"`
+	CurrentCanonical bool           `db:"current_canonical" json:"current_canonical"`
 }
 
 func (q *Queries) ListENSSyncRewindBlocks(ctx context.Context, arg ListENSSyncRewindBlocksParams) ([]ListENSSyncRewindBlocksRow, error) {
@@ -475,13 +479,7 @@ func (q *Queries) ListENSSyncRewindBlocks(ctx context.Context, arg ListENSSyncRe
 	items := []ListENSSyncRewindBlocksRow{}
 	for rows.Next() {
 		var i ListENSSyncRewindBlocksRow
-		if err := rows.Scan(
-			&i.Number,
-			&i.Hash,
-			&i.CoreCanonicalAt,
-			&i.CurrentAttachment,
-			&i.CurrentCanonical,
-		); err != nil {
+		if err := rows.Scan(&i.Number, &i.Hash, &i.CurrentCanonical); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -542,16 +540,17 @@ func (q *Queries) RewindENSSyncProgress(ctx context.Context, arg RewindENSSyncPr
 }
 
 const saveENSSyncScan = `-- name: SaveENSSyncScan :exec
-INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_canonical_at)
-VALUES ($1,$2,$3,$4)
-ON CONFLICT(source_id,block_hash) DO UPDATE SET core_canonical_at=EXCLUDED.core_canonical_at
+INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_attachment,core_bundle_revision)
+VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT(source_id,block_hash) DO UPDATE SET core_attachment=EXCLUDED.core_attachment,core_bundle_revision=EXCLUDED.core_bundle_revision
 `
 
 type SaveENSSyncScanParams struct {
-	SourceID        int64              `db:"source_id" json:"source_id"`
-	BlockNumber     pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash       []byte             `db:"block_hash" json:"block_hash"`
-	CoreCanonicalAt pgtype.Timestamptz `db:"core_canonical_at" json:"core_canonical_at"`
+	SourceID           int64          `db:"source_id" json:"source_id"`
+	BlockNumber        pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash          []byte         `db:"block_hash" json:"block_hash"`
+	CoreAttachment     int64          `db:"core_attachment" json:"core_attachment"`
+	CoreBundleRevision int64          `db:"core_bundle_revision" json:"core_bundle_revision"`
 }
 
 func (q *Queries) SaveENSSyncScan(ctx context.Context, arg SaveENSSyncScanParams) error {
@@ -559,7 +558,8 @@ func (q *Queries) SaveENSSyncScan(ctx context.Context, arg SaveENSSyncScanParams
 		arg.SourceID,
 		arg.BlockNumber,
 		arg.BlockHash,
-		arg.CoreCanonicalAt,
+		arg.CoreAttachment,
+		arg.CoreBundleRevision,
 	)
 	return err
 }

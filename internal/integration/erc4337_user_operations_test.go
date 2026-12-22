@@ -120,7 +120,7 @@ func TestERC4337StagePublishesCanonicalAPIsAndWithdrawsOnReorg(t *testing.T) {
 		len(*addressPage.Items[0].ParticipatingRoles) != 1 || (*addressPage.Items[0].ParticipatingRoles)[0] != gen.UserOperationRoleSender {
 		t.Fatalf("address UserOperations=%+v err=%v", addressPage, err)
 	}
-	results, _, err := reader.Search(ctx, userOpHash.Hex(), "", 20)
+	results, err := reader.Search(ctx, userOpHash.Hex(), 20)
 	if err != nil || !containsSearchKind(results, gen.SearchResultKindUserOperation) {
 		t.Fatalf("UserOperation search=%+v err=%v", results, err)
 	}
@@ -128,8 +128,31 @@ func TestERC4337StagePublishesCanonicalAPIsAndWithdrawsOnReorg(t *testing.T) {
 	if err != nil || status.Completeness.UserOperations != gen.StageStateComplete {
 		t.Fatalf("UserOperation status=%+v err=%v", status.Completeness, err)
 	}
+	// A second inclusion on the selected branch must still conflict.
+	if _, err := db.Exec(ctx, `INSERT INTO erc4337_user_operations
+		SELECT (jsonb_populate_record(op, '{"operation_index":1}')).*
+		FROM erc4337_user_operations op`); err == nil || !strings.Contains(err.Error(), "canonical userOpHash already belongs") {
+		t.Fatalf("duplicate selected UserOperation error=%v", err)
+	}
+	var publication string
+	if err := db.QueryRow(ctx, "SELECT xmin::text FROM erc4337_user_operations").Scan(&publication); err != nil {
+		t.Fatal(err)
+	}
+	checkRetained := func() {
+		t.Helper()
+		var total, rewritten int
+		if err := db.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE xmin::text <> $1)
+			FROM (SELECT xmin FROM erc4337_user_operations UNION ALL SELECT xmin FROM erc4337_user_operation_events
+			  UNION ALL SELECT xmin FROM erc4337_user_operation_participants) f`, publication).Scan(&total, &rewritten); err != nil {
+			t.Fatal(err)
+		}
+		if total != 7 || rewritten != 0 {
+			t.Errorf("UserOperation rows=%d rewritten=%d", total, rewritten)
+		}
+	}
 	replacement := testBundle(1, testHash(86_001), genesis.Block.Hash(), testHash(87_001), "userop-new")
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{userOperationBlock}, []chainbundle.Bundle{replacement}, "replace UserOperation block")
+	checkRetained()
 	processUserOperationOutbox(t, ctx, db, registry)
 	page, err = reader.UserOperations(ctx, "", 25)
 	if err != nil || len(page.Items) != 0 || page.CoverageEnd != 1 {
@@ -138,17 +161,9 @@ func TestERC4337StagePublishesCanonicalAPIsAndWithdrawsOnReorg(t *testing.T) {
 	if _, err := reader.UserOperation(ctx, userOpHash.Hex()); !errors.Is(err, publicquery.ErrNotFound) {
 		t.Fatalf("orphan UserOperation detail error=%v", err)
 	}
-	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM erc4337_user_operations
-		WHERE chain_id = 1 AND user_op_hash = $1 AND canonical = FALSE`, 1, userOpHash[:])
-	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM erc4337_user_operation_events
-		WHERE chain_id = 1 AND transaction_hash = $1 AND canonical = FALSE`, 1, txHash[:])
-	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM erc4337_user_operation_participants
-		WHERE chain_id = 1 AND transaction_hash = $1 AND canonical = FALSE`, 5, txHash[:])
 
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{userOperationBlock}, "reattach UserOperation block")
+	checkRetained()
 	processUserOperationOutbox(t, ctx, db, registry)
 	page, err = reader.UserOperations(ctx, "", 25)
 	if err != nil || len(page.Items) != 1 || page.CoverageEnd != 1 || page.Items[0].Hash != strings.ToLower(userOpHash.Hex()) {
@@ -157,15 +172,17 @@ func TestERC4337StagePublishesCanonicalAPIsAndWithdrawsOnReorg(t *testing.T) {
 	if _, err := reader.UserOperation(ctx, userOpHash.Hex()); err != nil {
 		t.Fatalf("reattached UserOperation detail: %v", err)
 	}
-	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM erc4337_user_operations
-		WHERE chain_id = 1 AND user_op_hash = $1 AND canonical = TRUE`, 1, userOpHash[:])
-	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM erc4337_user_operation_events
-		WHERE chain_id = 1 AND transaction_hash = $1 AND canonical = TRUE`, 1, txHash[:])
-	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM erc4337_user_operation_participants
-		WHERE chain_id = 1 AND transaction_hash = $1 AND canonical = TRUE`, 5, txHash[:])
+
+	// The same hash can be included on a competing branch. Only the
+	// selected inclusion and its events may be visible.
+	competing := integrationUserOperationBundle(t, 1, genesis.Block.Hash(), []byte("userop-fork"), entryPoint, sender, beneficiary, userOpHash)
+	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{userOperationBlock}, []chainbundle.Bundle{competing}, "move UserOperation to competing branch")
+	processUserOperationOutbox(t, ctx, db, registry)
+	detail, err = reader.UserOperation(ctx, userOpHash.Hex())
+	if err != nil || detail.BlockHash != competing.Block.Hash().Hex() || len(detail.Events) != 1 {
+		t.Fatalf("competing UserOperation detail=%+v error=%v", detail, err)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM erc4337_user_operations", 2)
 }
 
 func integrationUserOperationBundle(
@@ -300,4 +317,137 @@ func containsSearchKind(results []gen.SearchResult, kind gen.SearchResultKind) b
 		}
 	}
 	return false
+}
+
+func TestERC4337BundleUsesOnlyItsOwnPublication(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	entryPoint := common.HexToAddress("0x433709009B8330FDa32311DF1C2AFA402eD8D009")
+	registry := integrationUserOperationRegistry(t, entryPoint)
+	genesis := testBundle(0, testHash(78101), common.Hash{}, testHash(78102), "userop-genesis")
+	first := testBundle(1, testHash(78103), genesis.Block.Hash(), testHash(78104), "userop-gap")
+	block := integrationUserOperationBundle(t, 2, first.Block.Hash(), []byte("bundle"), entryPoint, testAddress(103), testAddress(104), testHash(78105))
+	if _, err = repo.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis, first, block}); err != nil {
+		t.Fatal(err)
+	}
+	processUserOperationOutbox(t, ctx, db, registry)
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1, UserOperationRegistry: &registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := func(bundle chainbundle.Bundle) {
+		t.Helper()
+		if _, err := queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.UserOperationStage, ChainID: "1", BlockHash: bundle.Block.Hash(), BlockNumber: bundle.Block.NumberU64(), Replay: enrich.ReplaySource{Kind: "test", Key: "repair-userops"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	txHash := block.Block.Transactions()[0].Hash().Hex()
+	replay(first)
+	global, err := reader.UserOperations(ctx, "", 25)
+	if err != nil || global.Browsing == nil || global.Browsing.State != "partial" || len(global.Items) != 1 {
+		t.Fatalf("global %+v %v", global, err)
+	}
+	page, err := reader.TransactionUserOperations(ctx, txHash, "", 25)
+	if err != nil || page.Browsing == nil || page.Browsing.State != "complete" || page.CoverageStart != 2 || page.CoverageEnd != 2 ||
+		page.Browsing.BlockHash != block.Block.Hash().Hex() || len(page.Items) != 1 {
+		t.Fatalf("independent bundle %+v %v", page, err)
+	}
+	hash := page.Items[0].Hash
+	hits, err := reader.Search(ctx, hash, 1)
+	if err != nil || len(hits) != 1 || hits[0].Key != hash || hits[0].Source != gen.SearchResultSourceUserOperation {
+		t.Fatalf("exact operation during unrelated gap %+v %v", hits, err)
+	}
+	revision := page.Browsing.Revision
+	processUserOperationOutbox(t, ctx, db, registry)
+	tip := testBundle(3, testHash(78108), block.Block.Hash(), testHash(78109), "userop-tip")
+	commitCanonical(t, ctx, repo, tip)
+	page, err = reader.TransactionUserOperations(ctx, txHash, "", 25)
+	if err != nil || page.Browsing == nil || page.Browsing.Revision != revision || page.CoverageEnd != 2 {
+		t.Fatalf("unrelated progress changed bundle %+v %v", page, err)
+	}
+	replay(block)
+	if hits, err = reader.Search(ctx, hash, 1); err != nil || len(hits) != 0 {
+		t.Fatalf("withdrawn operation %+v %v", hits, err)
+	}
+	page, err = reader.TransactionUserOperations(ctx, txHash, "", 25)
+	if err != nil || page.Browsing == nil || page.Browsing.State != "pending" || len(page.Items) > 0 {
+		t.Fatalf("replayed bundle %+v %v", page, err)
+	}
+}
+
+func TestUserOperationPagesPinConnectedRange(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	entryPoint := common.HexToAddress("0x433709009B8330FDa32311DF1C2AFA402eD8D009")
+	registry := integrationUserOperationRegistry(t, entryPoint)
+	sender := testAddress(101)
+	blocks := []chainbundle.Bundle{testBundle(0, testHash(78200), common.Hash{}, testHash(78210), "genesis")}
+	for n := uint64(1); n <= 3; n++ {
+		blocks = append(blocks, integrationUserOperationBundle(t, n, blocks[n-1].Block.Hash(), []byte{byte(n)}, entryPoint, sender, testAddress(110+n), testHash(78220+n)))
+	}
+	if _, err = repo.CommitCanonicalSegment(ctx, "1", blocks[2:]); err != nil {
+		t.Fatal(err)
+	}
+	processUserOperationOutbox(t, ctx, db, registry)
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1, UserOperationRegistry: &registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := map[string]func(string) (publicquery.UserOperationPage, error){
+		"global": func(cursor string) (publicquery.UserOperationPage, error) {
+			return reader.UserOperations(ctx, cursor, 1)
+		},
+		"participant": func(cursor string) (publicquery.UserOperationPage, error) {
+			return reader.AddressUserOperations(ctx, sender.Hex(), cursor, 1)
+		},
+	}
+	cursors := map[string]string{}
+	for name, read := range pages {
+		first, err := read("")
+		if err != nil || first.NextCursor == "" || first.Browsing.State != "partial" || len(first.Items) != 1 || first.Items[0].BlockNumber != "3" {
+			t.Fatalf("%s first=%+v err=%v", name, first, err)
+		}
+		cursors[name] = first.NextCursor
+	}
+	prependHistory(t, ctx, repo, blocks[:2])
+	processUserOperationOutbox(t, ctx, db, registry)
+	for name, read := range pages {
+		second, err := read(cursors[name])
+		if err != nil || second.NextCursor != "" || second.CoverageStart != 2 || second.Browsing.State != "partial" || len(second.Items) != 1 || second.Items[0].BlockNumber != "2" {
+			t.Errorf("%s after backfill=%+v err=%v", name, second, err)
+		}
+		fresh, err := read("")
+		if err != nil || fresh.CoverageStart != 1 || fresh.Browsing.State != "complete" {
+			t.Fatalf("%s fresh=%+v err=%v", name, fresh, err)
+		}
+		cursors[name] = fresh.NextCursor
+	}
+	repaired, err := withIntegrationBlockRawField(blocks[2], "providerNote", "corrected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.RefreshCanonical(ctx, "1", repaired, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range pages {
+		if _, err = read(cursors[name]); !errors.Is(err, publicquery.ErrInvalidCursor) {
+			t.Errorf("%s after repair: %v", name, err)
+		}
+	}
 }

@@ -11,103 +11,198 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const verifyLockCreation = `-- name: VerifyLockCreation :one
+SELECT number::text AS block_number FROM canonical_blocks
+WHERE chain_id=$1::numeric AND block_hash=$2
+  AND attachment=$3 AND bundle_revision=$4
+FOR SHARE
+`
+
+type VerifyLockCreationParams struct {
+	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockHash      []byte         `db:"block_hash" json:"block_hash"`
+	Attachment     int64          `db:"attachment" json:"attachment"`
+	BundleRevision int64          `db:"bundle_revision" json:"bundle_revision"`
+}
+
+func (q *Queries) VerifyLockCreation(ctx context.Context, arg VerifyLockCreationParams) (string, error) {
+	row := q.db.QueryRow(ctx, verifyLockCreation,
+		arg.ChainID,
+		arg.BlockHash,
+		arg.Attachment,
+		arg.BundleRevision,
+	)
+	var block_number string
+	err := row.Scan(&block_number)
+	return block_number, err
+}
+
+const verifyLockCreationTrace = `-- name: VerifyLockCreationTrace :one
+SELECT job.id
+FROM durable_jobs job
+JOIN current_block_stage_results publication
+  ON publication.durable_job_id=job.id AND publication.job_generation=job.requested_generation
+WHERE job.id=$1 AND job.requested_generation=$2
+  AND publication.chain_id=$3::numeric AND publication.block_hash=$4
+  AND publication.stage='trace' AND publication.stage_version=4 AND publication.state='complete'
+FOR SHARE OF job
+`
+
+type VerifyLockCreationTraceParams struct {
+	JobID      int64          `db:"job_id" json:"job_id"`
+	Generation int64          `db:"generation" json:"generation"`
+	ChainID    pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockHash  []byte         `db:"block_hash" json:"block_hash"`
+}
+
+func (q *Queries) VerifyLockCreationTrace(ctx context.Context, arg VerifyLockCreationTraceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, verifyLockCreationTrace,
+		arg.JobID,
+		arg.Generation,
+		arg.ChainID,
+		arg.BlockHash,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const verifyResolveTarget = `-- name: VerifyResolveTarget :one
 WITH current_code AS (
     SELECT observation.code_hash, observation.block_hash,
-           observation.block_number, observation.code
+           observation.block_number, observation.code,
+           canonical.attachment, canonical.bundle_revision
     FROM contract_code_observations AS observation
     JOIN canonical_blocks AS canonical
       ON canonical.chain_id = observation.chain_id
      AND canonical.number = observation.block_number
      AND canonical.block_hash = observation.block_hash
-    WHERE observation.chain_id = $2::numeric
-      AND observation.address = $1
-      AND observation.canonical = TRUE
-    ORDER BY observation.block_number DESC,
-             observation.observed_at DESC,
-             observation.code_hash DESC
+    WHERE observation.chain_id = $1::numeric
+      AND observation.address = $3
+    ORDER BY observation.block_number DESC
     LIMIT 1
 )
-SELECT
-current_code.code_hash,
-current_code.block_hash,
-current_code.code,
-COALESCE((creation.creation_bytecode),'')::text AS creation_bytecode,
-EXISTS (
-           SELECT 1
-           FROM genesis_state_imports AS imported
-           JOIN canonical_blocks AS genesis_canonical
-             ON genesis_canonical.chain_id = imported.chain_id
-            AND genesis_canonical.number = 0
-            AND genesis_canonical.block_hash = imported.block_hash
-           JOIN genesis_account_observations AS account
-             ON account.chain_id = imported.chain_id
-            AND account.block_hash = imported.block_hash
-            AND account.address = $1
-           WHERE imported.chain_id = $2::numeric
-             AND imported.state = 'complete'
-             AND octet_length(account.code) > 0
-             AND account.code_hash = current_code.code_hash
-             AND account.code = current_code.code
-       ) AS genesis_predeploy,
-(creation.creation_bytecode IS NOT NULL)::boolean AS creation_bytecode_present
+SELECT current_code.code_hash, current_code.block_hash, current_code.code,
+       COALESCE(creation.creation_bytecode,'')::text AS creation_bytecode,
+       (creation.tx_index = -1)::boolean AS genesis_predeploy,
+       current_code.attachment, current_code.bundle_revision,
+       creation.block_hash::bytea AS creation_hash,
+       creation.attachment::bigint AS creation_attachment,
+       creation.bundle_revision::bigint AS creation_revision,
+       creation.tx_index::bigint AS creation_index,
+       creation.trace_path::text AS trace_path,
+       COALESCE(publication.durable_job_id,0)::bigint AS trace_job,
+       COALESCE(publication.job_generation,0)::bigint AS trace_generation
 FROM current_code
-LEFT JOIN LATERAL (
-    SELECT candidate.creation_bytecode
+CROSS JOIN LATERAL (
+    -- Select the last actual creation before testing its publication.
+    -- A withheld trace must not expose an older deployment or Genesis.
+    SELECT candidate.creation_bytecode, candidate.block_number, candidate.block_hash, candidate.tx_index, candidate.tx_hash, candidate.trace_path, candidate.attachment, candidate.bundle_revision
     FROM (
-        SELECT inclusion.raw->>'input' AS creation_bytecode,
-               receipt.block_number, receipt.tx_index,
-               ''::text AS trace_path, 0 AS source_rank
-        FROM receipts AS receipt
-        JOIN canonical_blocks AS canonical
-          ON canonical.chain_id = receipt.chain_id
-         AND canonical.number = receipt.block_number
-         AND canonical.block_hash = receipt.block_hash
-        JOIN transaction_inclusions AS inclusion
-          ON inclusion.chain_id = receipt.chain_id
-         AND inclusion.block_number = receipt.block_number
-         AND inclusion.block_hash = receipt.block_hash
-         AND inclusion.tx_index = receipt.tx_index
-        WHERE receipt.chain_id = $2::numeric
-          AND lower(receipt.raw->>'contractAddress') = $3::text
-          AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
-          AND receipt.block_number <= current_code.block_number
-          AND inclusion.raw->>'input' IS NOT NULL
-
+        (SELECT inclusion.raw->>'input' AS creation_bytecode,
+                receipt.block_number, receipt.block_hash, receipt.tx_index, receipt.tx_hash,
+                ''::text AS trace_path, canonical.attachment, canonical.bundle_revision
+         FROM receipts AS receipt
+         JOIN canonical_blocks AS canonical
+           ON canonical.chain_id = receipt.chain_id
+          AND canonical.number = receipt.block_number
+          AND canonical.block_hash = receipt.block_hash
+         JOIN transaction_inclusions AS inclusion
+           ON inclusion.chain_id = receipt.chain_id
+          AND inclusion.block_number = receipt.block_number
+          AND inclusion.block_hash = receipt.block_hash
+          AND inclusion.tx_index = receipt.tx_index
+         WHERE receipt.chain_id = $1::numeric
+           AND lower(receipt.raw->>'contractAddress') = $2::text
+           AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
+         ORDER BY receipt.block_number DESC, receipt.tx_index DESC LIMIT 1)
         UNION ALL
-
-        SELECT '0x' || encode(trace.input, 'hex') AS creation_bytecode,
-               trace.block_number, trace.transaction_index,
-               trace.trace_path, 1 AS source_rank
-        FROM normalized_traces AS trace
-        JOIN canonical_blocks AS canonical
-          ON canonical.chain_id = trace.chain_id
-         AND canonical.number = trace.block_number
-         AND canonical.block_hash = trace.block_hash
-        WHERE trace.chain_id = $2::numeric
-          AND trace.created_address = $1
-          AND trace.canonical = TRUE
-          AND trace.reverted = FALSE
-          AND trace.input IS NOT NULL
-          AND trace.block_number <= current_code.block_number
+        (SELECT '0x' || encode(trace.input, 'hex') AS creation_bytecode,
+                trace.block_number, trace.block_hash, trace.transaction_index, trace.transaction_hash,
+                trace.trace_path, canonical.attachment, canonical.bundle_revision
+         FROM normalized_traces AS trace
+         JOIN canonical_blocks AS canonical
+           ON canonical.chain_id = trace.chain_id
+          AND canonical.number = trace.block_number
+          AND canonical.block_hash = trace.block_hash
+         WHERE trace.chain_id = $1::numeric
+           AND trace.created_address = $3
+           AND NOT trace.reverted
+           AND trace.call_type IN ('CREATE','CREATE2') AND trace.depth > 0
+         ORDER BY trace.block_number DESC, trace.transaction_index DESC,
+                  string_to_array(trace.trace_path,'.')::bigint[] DESC LIMIT 1)
+        UNION ALL
+        SELECT NULL::text, 0::numeric, imported.block_hash, -1::bigint, NULL::bytea, ''::text,
+               genesis_canonical.attachment, genesis_canonical.bundle_revision
+        FROM genesis_state_imports AS imported
+        JOIN canonical_blocks AS genesis_canonical
+          ON genesis_canonical.chain_id = imported.chain_id
+         AND genesis_canonical.number = 0
+         AND genesis_canonical.block_hash = imported.block_hash
+        JOIN genesis_account_observations AS account
+          ON account.chain_id = imported.chain_id
+         AND account.block_hash = imported.block_hash
+         AND account.address = $3
+        WHERE imported.chain_id = $1::numeric
+          AND imported.state = 'complete'
+          AND octet_length(account.code) > 0
+          AND account.code_hash = current_code.code_hash
+          AND account.code = current_code.code
     ) AS candidate
     ORDER BY candidate.block_number DESC, candidate.tx_index DESC,
-             candidate.source_rank DESC, candidate.trace_path DESC
-       LIMIT 1
-    ) AS creation ON TRUE
+             string_to_array(candidate.trace_path,'.')::bigint[] DESC
+    LIMIT 1
+) AS creation
+LEFT JOIN current_block_stage_results AS publication
+  ON creation.trace_path <> ''
+ AND publication.chain_id = $1::numeric
+ AND publication.block_number = creation.block_number
+ AND publication.block_hash = creation.block_hash
+ AND publication.stage = 'trace' AND publication.stage_version = 4
+ AND publication.state = 'complete'
+WHERE creation.block_number <= current_code.block_number
+  AND (creation.trace_path = '' OR publication.durable_job_id IS NOT NULL)
+  -- A hint may constrain the selected deployment, never select an older one.
+  AND ($4::bytea IS NULL OR EXISTS (
+      SELECT FROM transaction_inclusions i
+      WHERE i.chain_id = $1::numeric
+        AND i.block_number = creation.block_number AND i.block_hash = creation.block_hash
+        AND i.tx_index = creation.tx_index AND i.tx_hash = creation.tx_hash
+        AND i.tx_hash = $4::bytea
+  ))
 `
 
-type VerifyResolveTargetRow struct {
-	CodeHash                []byte `db:"code_hash" json:"code_hash"`
-	BlockHash               []byte `db:"block_hash" json:"block_hash"`
-	Code                    []byte `db:"code" json:"code"`
-	CreationBytecode        string `db:"creation_bytecode" json:"creation_bytecode"`
-	GenesisPredeploy        bool   `db:"genesis_predeploy" json:"genesis_predeploy"`
-	CreationBytecodePresent bool   `db:"creation_bytecode_present" json:"creation_bytecode_present"`
+type VerifyResolveTargetParams struct {
+	ChainID            pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	ContractAddressHex string         `db:"contract_address_hex" json:"contract_address_hex"`
+	Address            []byte         `db:"address" json:"address"`
+	CreationTxHash     []byte         `db:"creation_tx_hash" json:"creation_tx_hash"`
 }
 
-func (q *Queries) VerifyResolveTarget(ctx context.Context, address []byte, chainID pgtype.Numeric, contractAddressHex string) (VerifyResolveTargetRow, error) {
-	row := q.db.QueryRow(ctx, verifyResolveTarget, address, chainID, contractAddressHex)
+type VerifyResolveTargetRow struct {
+	CodeHash           []byte `db:"code_hash" json:"code_hash"`
+	BlockHash          []byte `db:"block_hash" json:"block_hash"`
+	Code               []byte `db:"code" json:"code"`
+	CreationBytecode   string `db:"creation_bytecode" json:"creation_bytecode"`
+	GenesisPredeploy   bool   `db:"genesis_predeploy" json:"genesis_predeploy"`
+	Attachment         int64  `db:"attachment" json:"attachment"`
+	BundleRevision     int64  `db:"bundle_revision" json:"bundle_revision"`
+	CreationHash       []byte `db:"creation_hash" json:"creation_hash"`
+	CreationAttachment int64  `db:"creation_attachment" json:"creation_attachment"`
+	CreationRevision   int64  `db:"creation_revision" json:"creation_revision"`
+	CreationIndex      int64  `db:"creation_index" json:"creation_index"`
+	TracePath          string `db:"trace_path" json:"trace_path"`
+	TraceJob           int64  `db:"trace_job" json:"trace_job"`
+	TraceGeneration    int64  `db:"trace_generation" json:"trace_generation"`
+}
+
+func (q *Queries) VerifyResolveTarget(ctx context.Context, arg VerifyResolveTargetParams) (VerifyResolveTargetRow, error) {
+	row := q.db.QueryRow(ctx, verifyResolveTarget,
+		arg.ChainID,
+		arg.ContractAddressHex,
+		arg.Address,
+		arg.CreationTxHash,
+	)
 	var i VerifyResolveTargetRow
 	err := row.Scan(
 		&i.CodeHash,
@@ -115,7 +210,32 @@ func (q *Queries) VerifyResolveTarget(ctx context.Context, address []byte, chain
 		&i.Code,
 		&i.CreationBytecode,
 		&i.GenesisPredeploy,
-		&i.CreationBytecodePresent,
+		&i.Attachment,
+		&i.BundleRevision,
+		&i.CreationHash,
+		&i.CreationAttachment,
+		&i.CreationRevision,
+		&i.CreationIndex,
+		&i.TracePath,
+		&i.TraceJob,
+		&i.TraceGeneration,
 	)
+	return i, err
+}
+
+const verifyTargetPosition = `-- name: VerifyTargetPosition :one
+SELECT attachment, bundle_revision FROM canonical_blocks
+WHERE chain_id=$1::numeric AND block_hash=$2
+`
+
+type VerifyTargetPositionRow struct {
+	Attachment     int64 `db:"attachment" json:"attachment"`
+	BundleRevision int64 `db:"bundle_revision" json:"bundle_revision"`
+}
+
+func (q *Queries) VerifyTargetPosition(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (VerifyTargetPositionRow, error) {
+	row := q.db.QueryRow(ctx, verifyTargetPosition, chainID, blockHash)
+	var i VerifyTargetPositionRow
+	err := row.Scan(&i.Attachment, &i.BundleRevision)
 	return i, err
 }

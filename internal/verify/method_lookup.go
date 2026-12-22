@@ -52,7 +52,9 @@ func LookupMethods(request MethodLookupRequest) ([]MethodSource, error) {
 	if err != nil {
 		return nil, errors.New("method lookup ABI is invalid")
 	}
-	instructions, err := decodeInstructions(code)
+	// Solidity can append child creation code and CBOR data to the mapped
+	// instructions. These bytes are neither dispatchers nor PUSH operands.
+	instructions, err := decodeInstructions(code, 1+strings.Count(request.SourceMap, ";"))
 	if err != nil {
 		return nil, err
 	}
@@ -117,9 +119,9 @@ func LookupMethods(request MethodLookupRequest) ([]MethodSource, error) {
 	return methods, nil
 }
 
-func decodeInstructions(code []byte) ([]evmInstruction, error) {
+func decodeInstructions(code []byte, mapped int) ([]evmInstruction, error) {
 	instructions := make([]evmInstruction, 0, len(code)/2)
-	for pc := 0; pc < len(code); {
+	for pc := 0; pc < len(code) && len(instructions) < mapped; {
 		op := vm.OpCode(code[pc])
 		size := 0
 		if op >= vm.PUSH1 && op <= vm.PUSH32 {

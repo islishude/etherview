@@ -19,14 +19,15 @@ import (
 const maxReadTimeLogABICandidates = 16
 
 type logABICandidate struct {
-	abi           []byte
-	source        abicontract.Source
-	sourceKind    string
-	address       common.Address
-	codeHash      common.Hash
-	selectorScope common.Hash
-	validFrom     uint64
-	validTo       pgtype.Text
+	fixedImplementation bool
+	abi                 []byte
+	source              abicontract.Source
+	sourceKind          string
+	address             common.Address
+	codeHash            common.Hash
+	selectorScope       common.Hash
+	validFrom           uint64
+	validTo             pgtype.Text
 }
 
 type logReadBudget struct{ bytes, candidates int }
@@ -47,14 +48,20 @@ func resolveTransactionLogDecodingBudget(
 	if err != nil {
 		return TransactionLogDecoding{}, err
 	}
-	if hasStored && !bytes.Equal(row.TargetAddress, address[:]) {
+	if hasStored && (!bytes.Equal(row.TargetAddress, address[:]) ||
+		row.Source != nil && *row.Source == string(abicontract.SourceProxyImplementation)) {
 		hasStored = false
+	}
+	var executionHash *common.Hash
+	if row.ExecutionCodeHash != nil {
+		executionHash = new(common.BytesToHash(row.ExecutionCodeHash))
+		hasStored = hasStored && bytes.Equal(row.TargetCodeHash, row.ExecutionCodeHash)
 	}
 	if hasStored && (stored.Confidence == "verified" || stored.Confidence == "high") {
 		return stored, nil
 	}
 
-	identity, candidates, err := loadLogABICandidates(ctx, tx, chainID, blockNumber, blockHash, address)
+	identity, candidates, err := loadLogABICandidatesForCodeHash(ctx, tx, chainID, blockNumber, blockHash, address, executionHash)
 	if err != nil {
 		return TransactionLogDecoding{}, err
 	}
@@ -100,6 +107,9 @@ func resolveTransactionLogDecodingBudget(
 		}
 	}
 	result := registry.DecodeLog(identity, topics, data)
+	if result.Source == abicontract.SourceProxyImplementation && !candidates[0].fixedImplementation {
+		return emptyLogDecoding("ambiguous", "no execution frame identifies the implementation for this log"), nil
+	}
 	if result.Status == abidecode.DecodeUnknown && hasStored {
 		return stored, nil
 	}
@@ -165,7 +175,8 @@ func loadLogABICandidatesForCodeHash(
 		}
 		identity.CodeHash = common.BytesToHash(row.TargetCodeHash)
 		candidates = append(candidates, logABICandidate{
-			abi: row.Abi, source: abicontract.Source(row.RegistrySource), sourceKind: row.SourceKind,
+			fixedImplementation: row.FixedImplementation,
+			abi:                 row.Abi, source: abicontract.Source(row.RegistrySource), sourceKind: row.SourceKind,
 			address: common.BytesToAddress(row.SourceAddress), codeHash: common.BytesToHash(row.SourceCodeHash),
 			selectorScope: common.BytesToHash(row.SelectorScope), validFrom: validFrom, validTo: validTo,
 		})

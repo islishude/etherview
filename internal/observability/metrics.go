@@ -14,7 +14,6 @@ import (
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/islishude/etherview/internal/apiops"
-	"github.com/islishude/etherview/internal/etherscanops"
 	"github.com/islishude/etherview/internal/events"
 )
 
@@ -439,7 +438,7 @@ func (registry *Registry) RecordMaintenanceRequest(operation, result string) {
 // RecordAnalyticsRollup records a bounded recompute outcome.
 func (registry *Registry) RecordAnalyticsRollup(result string) {
 	switch result {
-	case "succeeded", "retry", "failed":
+	case "succeeded", "pending", "failed":
 	default:
 		result = "failed"
 	}
@@ -625,7 +624,7 @@ func (registry *Registry) Gather() string {
 	fmt.Fprintf(&output, "etherview_analytics_backfill_percent %s\n", formatFloat(registry.analyticsBackfill))
 	writeCounters(&output, "etherview_rate_limit_decisions_total", "Rate limit decisions grouped by outcome.", "decision", registry.rateLimits)
 	writePairCounters(&output, "etherview_billing_topups_total", "x402 account top-up attempts grouped by transfer method and terminal outcome.", "method", "result", registry.billingTopups)
-	writePairCounters(&output, "etherview_billing_usage_total", "Prepaid API usage attempts grouped by priced Etherscan operation and terminal outcome.", "operation", "result", registry.billingUsage)
+	writePairCounters(&output, "etherview_billing_usage_total", "Prepaid API usage attempts grouped by priced developer operation and terminal outcome.", "operation", "result", registry.billingUsage)
 	return output.String()
 }
 
@@ -833,8 +832,6 @@ func boundedJobStage(value string) string {
 		return "abi"
 	case "token", "token@1", "token@2":
 		return "token"
-	case "holder", "holder@1":
-		return "holder"
 	case "stats", "stats@2", "stats@3", "stats@4":
 		return "stats"
 	case "trace", "trace@1", "trace@2", "trace@3", "trace@4":
@@ -975,8 +972,8 @@ func boundedTopupResult(value string) string {
 }
 
 func boundedUsageOperation(value string) string {
-	operation, ok := etherscanops.Lookup(strings.TrimSpace(value))
-	if !ok || !operation.BillingEligible {
+	operation, ok := apiops.LookupUsage(strings.TrimSpace(value))
+	if !ok {
 		return "other"
 	}
 	return operation.ID
@@ -1018,7 +1015,7 @@ func formatFloat(value float64) string {
 
 func (registry *Registry) RecordBrowserPush(result string) {
 	switch result {
-	case "sent", "failed", "dropped", "expired":
+	case "sent", "failed", "dropped", "expired", "unknown":
 	default:
 		return
 	}

@@ -136,6 +136,8 @@ BEGIN
         RAISE EXCEPTION 'billing usage charges are durable audit records';
     END IF;
     IF NEW.id IS DISTINCT FROM OLD.id
+        OR NEW.request_id IS DISTINCT FROM OLD.request_id
+        OR NEW.price_weight IS DISTINCT FROM OLD.price_weight
         OR NEW.reservation_owner IS DISTINCT FROM OLD.reservation_owner
         OR NEW.user_id IS DISTINCT FROM OLD.user_id
         OR NEW.api_key_prefix IS DISTINCT FROM OLD.api_key_prefix
@@ -185,6 +187,10 @@ CREATE TABLE billing_account_entries (
     kind text NOT NULL,
     amount_atomic numeric(78,0) NOT NULL,
     source_id uuid NOT NULL,
+    actor_id uuid REFERENCES users(id),
+    request_id text,
+    CONSTRAINT billing_entries_actor_check CHECK ((kind='adjustment') = (actor_id IS NOT NULL AND request_id IS NOT NULL)),
+    UNIQUE(chain_id,actor_id,request_id),
     reason text,
     occurred_at timestamp with time zone NOT NULL,
     CONSTRAINT billing_account_entries_amount_atomic_check CHECK ((amount_atomic > (0)::numeric)),
@@ -361,6 +367,9 @@ CREATE TABLE billing_payment_events (
 );
 
 CREATE TABLE billing_usage_charges (
+    request_id text NOT NULL CHECK (length(request_id) BETWEEN 1 AND 128),
+    price_weight bigint NOT NULL CHECK (price_weight>0),
+    UNIQUE(chain_id,user_id,request_id),
     id uuid NOT NULL,
     reservation_owner uuid NOT NULL,
     user_id uuid NOT NULL,
@@ -483,6 +492,13 @@ CREATE INDEX facilitator_pending_by_network
 
 CREATE INDEX billing_payments_reconciliation_idx ON billing_payments (chain_id, updated_at, id) WHERE state='settling' AND authorization_id IS NOT NULL;
 
-CREATE UNIQUE INDEX billing_payment_transfer_evidence_unique
-ON billing_payments (network, settlement_transaction_hash, (settlement_evidence->>'logIndex'))
-WHERE settlement_evidence IS NOT NULL;
+-- Both supported flows settle a single direct authorization per transaction.
+-- Operator reconciliation must share the automatic transfer identity, even
+-- when no log index was available to the operator.
+CREATE UNIQUE INDEX billing_payment_settlement_unique
+ON billing_payments (network, COALESCE(settlement_transaction_hash,transaction_hash))
+WHERE purpose='account_topup' AND state='settled';
+
+CREATE UNIQUE INDEX billing_payment_authorization_unique
+ON billing_payments (network,authorization_id)
+WHERE purpose='account_topup' AND state='settled' AND authorization_id IS NOT NULL;

@@ -1164,7 +1164,14 @@ test("core explorer keeps canonical cursor pages and retained orphan context exp
   await search.fill("activity");
   await search.press("Enter");
   await expect(page.getByRole("link", { name: /Canonical transaction/ })).toBeVisible();
-  await activateInView(page.getByRole("button", { name: "Next page" }));
+  await expect(page.getByRole("button", { name: "Next page" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Activity.*Token metadata/ })).toHaveAttribute(
+    "href",
+    `/token/0x${"01".repeat(20)}`,
+  );
+  await expect(page.getByRole("link", { name: /Activity.*Public label/ })).toContainText(
+    `0x${"22".repeat(20)}`,
+  );
   const orphan = page.getByRole("link", { name: /Retained orphan block #1/ });
   await expect(orphan).toBeVisible();
   await expect(orphan.getByText("Orphan", { exact: true })).toBeVisible();
@@ -2435,7 +2442,6 @@ for (const initiallyConnected of [false, true]) {
             historical_state: true,
             verification: false,
             nft_metadata: true,
-            pricing: false,
             sourcify: false,
             user_auth: true,
             user_api_keys: true,

@@ -38,8 +38,8 @@ type UserAdministration interface {
 	UserByAddress(context.Context, string) (userauth.User, error)
 	UserCount(context.Context) (uint64, error)
 	Users(context.Context, *userauth.UserPageAfter, int, string) ([]userauth.User, error)
-	UpdateUser(context.Context, string, userauth.AdminUserUpdate, time.Time) (userauth.AdminUserUpdateResult, error)
-	RevokeAllSessions(context.Context, string, time.Time) (uint64, error)
+	UpdateUser(context.Context, userauth.AdminActor, string, userauth.AdminUserUpdate, time.Time) (userauth.AdminUserUpdateResult, error)
+	RevokeAllSessions(context.Context, userauth.AdminActor, string, time.Time) (uint64, error)
 }
 
 // SessionAuthentication keeps CSRF verification opaque to HTTP fakes while
@@ -233,7 +233,7 @@ func (h *Handler) listAdminUsers(w http.ResponseWriter, r *http.Request) {
 			h.writeUserAuthUnavailable(w, r)
 			return
 		}
-		meta.NextCursor = &cursor
+		meta.NextCursor = h.nextCursor(cursor)
 		users = users[:limit]
 	}
 	models := make([]gen.User, len(users))
@@ -277,7 +277,7 @@ func (h *Handler) updateAdminUser(w http.ResponseWriter, r *http.Request) {
 		update.Status = &status
 	}
 	result, err := h.userAdministration.UpdateUser(
-		r.Context(), userID, update, h.now().UTC().Truncate(time.Microsecond),
+		r.Context(), userauth.AdminActor(authentication.Session.ID), userID, update, h.now().UTC().Truncate(time.Microsecond),
 	)
 	if err != nil {
 		h.handleUserAuthError(w, r, err)
@@ -303,7 +303,7 @@ func (h *Handler) revokeAdminUserSessions(w http.ResponseWriter, r *http.Request
 		return
 	}
 	count, err := h.userAdministration.RevokeAllSessions(
-		r.Context(), userID, h.now().UTC().Truncate(time.Microsecond),
+		r.Context(), userauth.AdminActor(authentication.Session.ID), userID, h.now().UTC().Truncate(time.Microsecond),
 	)
 	if err != nil {
 		h.handleUserAuthError(w, r, err)
@@ -472,7 +472,10 @@ func (h *Handler) decodeUserCursor(
 	r *http.Request,
 	query string,
 ) (*userauth.UserPageAfter, bool) {
-	raw := r.URL.Query().Get("cursor")
+	raw, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
+		return nil, false
+	}
 	if raw == "" {
 		return nil, true
 	}

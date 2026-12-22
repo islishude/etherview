@@ -106,7 +106,7 @@ func (c *Collector) rewind(ctx context.Context, source int64, expected dbgen.Ens
 		rewind := dbgen.RewindENSSyncProgressParams{SourceID: source, Revision: current.Revision}
 		invalid := 0
 		for i, row := range rows {
-			if i == c.options.MaxBlocks || (row.CurrentCanonical && row.CoreCanonicalAt.Valid && row.CurrentAttachment.Valid && row.CoreCanonicalAt.Time.Equal(row.CurrentAttachment.Time)) {
+			if i == c.options.MaxBlocks || row.CurrentCanonical {
 				rewind.ScannedNumber = row.Number
 				rewind.ScannedHash = row.Hash
 				break
@@ -167,7 +167,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 				if e != nil {
 					return ErrFenceLost
 				}
-				if !bytes.Equal(row.Hash, b.Header.Hash().Bytes()) || !row.UpdatedAt.Time.Equal(b.Attachment.Time) {
+				if !bytes.Equal(row.Hash, b.Header.Hash().Bytes()) || row.Attachment != b.Attachment || row.BundleRevision != b.BundleRevision {
 					return ErrFenceLost
 				}
 			}
@@ -225,7 +225,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 			if e = c.projectBlock(ctx, q, source, b, &progress.ProjectionRevision); e != nil {
 				return e
 			}
-			if e = q.SaveENSSyncScan(ctx, dbgen.SaveENSSyncScanParams{SourceID: source, BlockNumber: dbaccess.NumericFromUint64(b.Header.Number.Uint64()), BlockHash: b.Header.Hash().Bytes(), CoreCanonicalAt: b.Attachment}); e != nil {
+			if e = q.SaveENSSyncScan(ctx, dbgen.SaveENSSyncScanParams{SourceID: source, BlockNumber: dbaccess.NumericFromUint64(b.Header.Number.Uint64()), BlockHash: b.Header.Hash().Bytes(), CoreAttachment: b.Attachment, CoreBundleRevision: b.BundleRevision}); e != nil {
 				return e
 			}
 			n, e = q.AdvanceENSSyncCoverage(ctx, source, b.Header.Hash().Bytes(), progress.Revision)

@@ -94,8 +94,8 @@ func TestTransactionFailureProjectsExactCustomErrorShape(t *testing.T) {
 		catalogQueryStep{contains: "AND trace_path = ''", rows: catalogRows(18,
 			failureRootRow(from, target, revertData, target[:], codeHash, "direct"),
 		)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, []byte(abiJSON), "verified", "exact_address", target[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, []byte(abiJSON), "verified", "exact_address", target[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 
@@ -158,8 +158,8 @@ func TestTransactionFailureDoesNotGuessCustomErrorFromSignatureDatabase(t *testi
 		catalogQueryStep{contains: "AND trace_path = ''", rows: catalogRows(18,
 			failureRootRow(from, target, revertData, target[:], codeHash, "direct"),
 		)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, []byte(abiJSON), "signature_database", "selector_guess", target[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, []byte(abiJSON), "signature_database", "selector_guess", target[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 
