@@ -116,38 +116,6 @@ SELECT EXISTS (
 			  AND verified.abi @> '[{"type":"function","name":"facetAddress","inputs":[{"type":"bytes4"}]}]'::jsonb
 		);
 
--- name: EnrichInlineLoadABIConstructorsStatement1 :many
-SELECT DISTINCT ON (trace.transaction_hash, trace.trace_path)
-		       trace.transaction_hash, trace.transaction_index, trace.trace_path, trace.created_address,
-		       trace.input, verified.constructor_arguments, verified.abi,
-		       verified.code_hash
-		FROM canonical_normalized_traces AS trace
-		JOIN contract_code_observations AS code
-		  ON code.chain_id = trace.chain_id
-		 AND code.block_number = trace.block_number
-		 AND code.block_hash = trace.block_hash
-		 AND code.address = trace.created_address
-		JOIN verified_contract_documents AS verified
-		  ON verified.chain_id = trace.chain_id
-		 AND verified.address = trace.created_address
-		 AND verified.code_hash = code.code_hash
-		 AND verified.valid_from_block <= trace.block_number
-		 AND verification_deployment_at(verified.verification_job_id, trace.block_number)
-		 AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= trace.block_number)
-		 AND verified.abi IS NOT NULL
-		JOIN verification_results AS result
-		  ON result.job_id = verified.verification_job_id
-		 AND result.request_digest = verified.request_digest
-		 AND result.outcome_kind = 'verification_success'
-		 AND result.outcome->'creation_match'->>'match_type' = 'full'
-		WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
-		  AND trace.block_number = sqlc.arg('block_number')::numeric
-		  AND trace.block_hash = sqlc.arg('block_hash')
-		  AND trace.call_type IN ('CREATE', 'CREATE2')
-		  AND trace.created_address IS NOT NULL
-		  AND NOT trace.reverted
-		ORDER BY trace.transaction_hash, trace.trace_path, verified.valid_from_block DESC;
-
 -- name: EnrichInlineLoadABILogsStatement1 :many
 SELECT log.log_index, log.tx_hash, log.address, log.raw,
 		       attribution.execution_address, attribution.execution_code_hash,

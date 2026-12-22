@@ -94,10 +94,7 @@ func (catalog *Postgres) decorateTraceFrames(
 			needsABI = true
 			break
 		}
-		if (frame.CallType == "CREATE" || frame.CallType == "CREATE2") && frame.CreatedAddress != nil && frame.Input != nil {
-			needsABI = true
-			break
-		}
+
 	}
 	persisted := map[string]*persistedTraceDecoding{}
 	if needsABI {
@@ -172,10 +169,7 @@ func (catalog *Postgres) decorateTraceFrame(
 	verifiedSelectorLookups *int,
 ) error {
 	if frame.CallType == "CREATE" || frame.CallType == "CREATE2" {
-		if err := catalog.decorateConstructorFrame(ctx, tx, identity, frame, persisted); err != nil {
-			return err
-		}
-		return nil
+		return decorateConstructorFrame(ctx, tx, identity.ChainID, blockNumber, blockHash, frame)
 	}
 	if !callLikeTraceType(frame.CallType) {
 		return nil
@@ -246,20 +240,16 @@ func (catalog *Postgres) decorateTraceFrame(
 	codeHash := key.codeHash()
 	path := tracePathText(frame.Path)
 	storedCall := persisted[path+"\x00"+"trace_calldata"]
-	storedRevert := persisted[path+"\x00"+"trace_revert"]
-	if storedCall.strongFor(target, codeHash) && storedCall.source.String != string(abicontract.SourceProxyImplementation) {
+	useStored := storedCall.strongFor(target, codeHash) && storedCall.source.String != string(abicontract.SourceProxyImplementation)
+	if useStored {
 		decoding, err := storedCall.publicCall(frame.DirectReverted)
 		if err != nil {
 			return err
 		}
-		if frame.DirectReverted && storedRevert.strongFor(target, codeHash) {
-			decoding.Revert, err = storedRevert.publicRevert()
-			if err != nil {
-				return err
-			}
-		}
 		frame.Decoding = decoding
-		return nil
+		if !frame.DirectReverted {
+			return nil
+		}
 	}
 	registryResult, err := lookup(key)
 	if err != nil {
@@ -282,6 +272,10 @@ func (catalog *Postgres) decorateTraceFrame(
 			return ErrCorruptData
 		}
 	}
+	if useStored {
+		frame.Decoding.Revert = publicTraceRevert(registryResult.registry.DecodeRevert(registryResult.identity, output))
+		return nil
+	}
 	decoded := registryResult.registry.DecodeCall(
 		registryResult.identity, input, output, frame.DirectReverted,
 	)
@@ -302,10 +296,10 @@ func (catalog *Postgres) decorateTraceFrame(
 	}
 	return nil
 }
-func (catalog *Postgres) decorateConstructorFrame(
-	ctx context.Context, tx pgx.Tx, identity traceIdentity, frame *TraceFrame,
-	persisted map[string]*persistedTraceDecoding,
-) error {
+
+// Decode creation inputs only for requested traces, against the exact
+// deployment visible in this read snapshot.
+func decorateConstructorFrame(ctx context.Context, tx pgx.Tx, chainID string, blockNumber uint64, blockHash []byte, frame *TraceFrame) error {
 	frame.Decoding = &TraceCallDecoding{
 		Kind: "constructor", Status: "unavailable", Inputs: []ABIValue{},
 		OutputStatus: string(abidecode.ReturnNotApplicable), Outputs: []ABIValue{},
@@ -326,25 +320,8 @@ func (catalog *Postgres) decorateConstructorFrame(
 		return ErrCorruptData
 	}
 	target := common.BytesToAddress(targetBytes)
-	path := tracePathText(frame.Path)
-	if stored := persisted[path+"\x00"+"trace_constructor"]; stored.strongFor(target, nil) {
-		decoding, err := stored.publicConstructor()
-		if err != nil {
-			return err
-		}
-		frame.Decoding = decoding
-		return nil
-	}
-	blockNumber, err := strconv.ParseUint(identity.BlockNumber, 10, 64)
-	if err != nil {
-		return ErrCorruptData
-	}
-	blockHash, err := decodeFixedHex(identity.BlockHash, common.HashLength)
-	if err != nil {
-		return ErrCorruptData
-	}
 	registry, abiIdentity, arguments, warning, err := loadExactConstructorRegistry(
-		ctx, tx, identity.ChainID, blockNumber, blockHash, target, *frame.Input,
+		ctx, tx, chainID, blockNumber, blockHash, target, *frame.Input,
 	)
 	if err != nil {
 		return err
@@ -818,57 +795,6 @@ func (value *persistedTraceDecoding) publicCall(directReverted bool) (*TraceCall
 			result.OutputStatus = string(abidecode.ReturnUnknown)
 		}
 		result.ABISource = nil
-	}
-	return result, nil
-}
-
-func (value *persistedTraceDecoding) publicConstructor() (*TraceCallDecoding, error) {
-	inputs, err := decodeStoredABIValues(value.arguments)
-	if err != nil {
-		return nil, err
-	}
-	candidates, err := decodeStoredCandidates(value.candidates)
-	if err != nil {
-		return nil, err
-	}
-	result := &TraceCallDecoding{
-		Kind: "constructor", Status: value.status.String,
-		FunctionName: "constructor", Signature: value.signature.String,
-		Inputs: inputs, OutputStatus: string(abidecode.ReturnNotApplicable), Outputs: []ABIValue{},
-		Candidates: candidates, Confidence: value.confidence.String, Warning: value.warning.String,
-	}
-	result.ABISource, err = value.publicSource()
-	if err != nil {
-		return nil, err
-	}
-	if result.Status == string(abidecode.DecodeAmbiguous) {
-		result.FunctionName, result.Signature = "", ""
-		result.Inputs, result.ABISource = []ABIValue{}, nil
-	}
-	return result, nil
-}
-
-func (value *persistedTraceDecoding) publicRevert() (*TraceRevertDecoding, error) {
-	arguments, err := decodeStoredABIValues(value.arguments)
-	if err != nil {
-		return nil, err
-	}
-	candidates, err := decodeStoredCandidates(value.candidates)
-	if err != nil {
-		return nil, err
-	}
-	source, err := value.publicSource()
-	if err != nil {
-		return nil, err
-	}
-	result := &TraceRevertDecoding{
-		Status: value.status.String, ErrorName: signatureName(value.signature.String),
-		Signature: value.signature.String, Arguments: arguments, Candidates: candidates,
-		ABISource: source, Confidence: value.confidence.String, Warning: value.warning.String,
-	}
-	if result.Status == string(abidecode.DecodeAmbiguous) {
-		result.ErrorName, result.Signature = "", ""
-		result.Arguments, result.ABISource = []ABIValue{}, nil
 	}
 	return result, nil
 }

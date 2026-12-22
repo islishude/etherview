@@ -52,7 +52,7 @@ func (r *PostgresReader) BlockTransactions(
 	}
 	target, err := r.resolveBlockPageTarget(ctx, tx, identifier)
 	if err != nil {
-		if encodedCursor != "" && errors.Is(err, publicquery.ErrNotFound) {
+		if encodedCursor != "" && (errors.Is(err, publicquery.ErrNotFound) || errors.Is(err, publicquery.ErrNotReady)) {
 			return nil, "", ErrInvalidCursor
 		}
 		return nil, "", err
@@ -126,7 +126,7 @@ func (r *PostgresReader) resolveBlockPageTarget(ctx context.Context, tx pgx.Tx, 
 		row = dbgen.GetBlockTransactionTargetByHashRow(canonical)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return blockPageTarget{}, publicquery.ErrNotFound
+		return blockPageTarget{}, r.coreMiss(ctx, q)
 	}
 	if err != nil {
 		return blockPageTarget{}, fmt.Errorf("query block page target: %w", err)

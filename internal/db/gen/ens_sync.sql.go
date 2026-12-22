@@ -216,6 +216,18 @@ func (q *Queries) CreateENSSyncSource(ctx context.Context, arg CreateENSSyncSour
 	return id, err
 }
 
+const eNSPublicationDeadline = `-- name: ENSPublicationDeadline :one
+SELECT least(lease_until,deadline)::timestamptz AS expires_at
+FROM ens_sync_jobs WHERE id = $1 AND state='leased' AND lease_token = $2 FOR UPDATE
+`
+
+func (q *Queries) ENSPublicationDeadline(ctx context.Context, jobID int64, leaseToken pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, eNSPublicationDeadline, jobID, leaseToken)
+	var expires_at pgtype.Timestamptz
+	err := row.Scan(&expires_at)
+	return expires_at, err
+}
+
 const enqueueENSSyncJob = `-- name: EnqueueENSSyncJob :execrows
 INSERT INTO ens_sync_jobs(source_id, candidate_id, generation, source_revision, target_hash, core_attachment, core_bundle_revision, max_attempts, deadline)
 SELECT c.source_id, c.id, c.requested_generation, p.revision, p.target_hash, cb.attachment, cb.bundle_revision, $1, $2

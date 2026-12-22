@@ -215,7 +215,7 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 		}
 		live, liveErr := queries.CurrentInteraction(ctx, address.Bytes(), chainID, snapshot.SnapshotHash)
 		if liveErr == nil {
-			result.InteractionID = fmt.Sprintf("%s/%d/%d", live.Identity, snapshot.DurableJobID, snapshot.JobGeneration)
+			result.InteractionID = fmt.Sprintf("%s/%d/%d/%d", live.Identity, snapshot.DurableJobID, snapshot.JobGeneration, snapshot.HistoryEpoch)
 			if live.CodeHash != "" {
 				result.InteractionCodeHash = "0x" + live.CodeHash
 			}
@@ -223,13 +223,17 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 			return liveErr
 		}
 		summary, summaryErr := queries.GetLatestPublishedProxyDetectionSummary(
-			ctx, chainID, snapshot.SnapshotHash, address.Bytes(),
+			ctx, snapshot.SnapshotHash, chainID, address.Bytes(),
 		)
 		if summaryErr == nil {
-			if !json.Valid(summary) {
+			if !summary.Continuous {
+				result.InteractionID = ""
+				result.InteractionCodeHash = ""
+			}
+			if !json.Valid(summary.Details) {
 				return errors.New("stored proxy detection is invalid JSON")
 			}
-			result.Detection = append(json.RawMessage(nil), summary...)
+			result.Detection = append(json.RawMessage(nil), summary.Details...)
 		} else if !errors.Is(summaryErr, pgx.ErrNoRows) {
 			return summaryErr
 		}
@@ -255,6 +259,10 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 		}
 		if detectionErr != nil {
 			return detectionErr
+		}
+		if errors.Is(summaryErr, pgx.ErrNoRows) {
+			// A displayed observation alone cannot prove uninterrupted coverage.
+			result.InteractionID, result.InteractionCodeHash = "", ""
 		}
 		if queryErr = applyProxyDetection(&result, address, detection); queryErr != nil {
 			return queryErr

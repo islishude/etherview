@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -853,19 +854,21 @@ func TestNativeBalanceOverlappingPoWRewards(t *testing.T) {
 	}
 }
 
-func startExactCollector(t *testing.T, db *pgxpool.Pool, pool *ethrpc.Pool, chain string) {
+func startExactCollector(t *testing.T, db *pgxpool.Pool, pool *ethrpc.Pool, chain string) func() {
 	t.Helper()
 	ctx := t.Context()
 	collector := syncer.StateInputCollector{DB: db, ChainID: chain, Pool: pool, Timeout: time.Second, PollInterval: time.Millisecond}
 	collectorCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- collector.Run(collectorCtx) }()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	})
+	t.Cleanup(stop)
+	return stop
 }
 func waitExactInputs(t *testing.T, db *pgxpool.Pool, n int) {
 	t.Helper()

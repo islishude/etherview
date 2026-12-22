@@ -16,6 +16,25 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle/testfixture"
 )
 
+func TestReorgPreparationLimits(t *testing.T) {
+	block := storeTestBundle(0, common.Hash{}, 1)
+	size, err := chainbundle.MeasureWork(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := chainbundle.WorkSize{RawBytes: MaxReorgRawBytes - size.RawBytes, Rows: MaxReorgRows - size.Rows}
+	if err := AccountReorgWork(&total, block); err != nil {
+		t.Fatal(err)
+	}
+	if err := AccountReorgWork(&total, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("path limit: %v", err)
+	}
+	block.RawBlock = append(block.RawBlock, bytes.Repeat([]byte{' '}, preparationBytes)...)
+	if err := AccountReorgWork(&chainbundle.WorkSize{}, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("oversize preparation: %v", err)
+	}
+}
+
 func TestRepositoryOwnsRootNormalizedBundleBeforePersistence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

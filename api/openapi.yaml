@@ -1000,7 +1000,8 @@ paths:
         - APIKey: []
       description: |-
         Requires api:read. Uses the etherview.contract.getcontractcreation price (weight 10).
-        One to five unique comma-separated addresses in request order. The earliest observed successful creation is definitive only with complete Core and Trace history. Missing proof returns 503 with error.details.batch when an address cannot be resolved.
+        One to five unique comma-separated addresses in request order. An authenticated Genesis deployment has no creation transaction, creator or initialization bytecode.
+        history_complete covers successful creation transactions and frames through the snapshot. When genesis_complete is false, not_found only excludes those transactions and frames. Missing transaction history returns 503 with error.details.batch when an address cannot be resolved.
       parameters:
         - $ref: "#/components/parameters/BillingRequestID"
         - name: addresses
@@ -6630,6 +6631,8 @@ components:
       additionalProperties: false
       required: [metric, points, to_time]
       properties:
+        rule_version:
+          $ref: "#/components/schemas/Quantity"
         to_time:
           type: string
           format: date-time
@@ -10153,7 +10156,7 @@ components:
           enum: [found, not_found, unavailable]
         kind:
           type: string
-          enum: [top_level, CREATE, CREATE2]
+          enum: [genesis, top_level, CREATE, CREATE2]
         block_number:
           $ref: "#/components/schemas/Quantity"
         block_hash:
@@ -10174,7 +10177,7 @@ components:
           type: string
     DeveloperCreations:
       type: object
-      required: [block_number, block_hash, history_complete, items]
+      required: [block_number, block_hash, history_complete, genesis_complete, items]
       properties:
         block_number:
           $ref: "#/components/schemas/Quantity"
@@ -10182,6 +10185,9 @@ components:
           $ref: "#/components/schemas/Hash"
         history_complete:
           type: boolean
+        genesis_complete:
+          type: boolean
+          description: An authenticated allocation for canonical block zero is available.
         items:
           type: array
           items:

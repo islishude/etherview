@@ -71,20 +71,30 @@ func (r *PostgresReader) AddressOrigin(
 			return result, nil
 		}
 	}
-	// Prove the entire observed window before interpreting any candidate
-	// or absence. An authenticated allocation remains a separate fact.
-	complete, err := queries.QueryAddressOriginCoverage(ctx, r.chainNumeric, reference)
-	if err != nil {
-		return gen.AddressOrigin{}, fmt.Errorf("check address origin coverage: %w", err)
-	}
-	if !complete {
-		return result, nil
-	}
+	// A positive creation needs no evidence after that block. Prove
+	// the prefix through the creation (including earlier frames in the
+	// same block), or through the reference for a negative or funding.
+	through := reference
 	var source, hash []byte
 	if kind == gen.ContractCreation {
 		row, queryErr := queries.QueryFirstContractOrigin(ctx, r.chainNumeric, reference, address.Bytes())
 		source, hash, err = row.SourceAddress, row.TransactionHash, queryErr
-	} else {
+		if err == nil {
+			if scanErr := through.Scan(row.BlockNumber); scanErr != nil {
+				return gen.AddressOrigin{}, scanErr
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return gen.AddressOrigin{}, fmt.Errorf("query contract creation: %w", err)
+		}
+	}
+	complete, coverageErr := queries.QueryAddressOriginCoverage(ctx, r.chainNumeric, through)
+	if coverageErr != nil {
+		return gen.AddressOrigin{}, fmt.Errorf("check address origin coverage: %w", coverageErr)
+	}
+	if !complete {
+		return result, nil
+	}
+	if kind != gen.ContractCreation {
 		row, queryErr := queries.QueryFirstFunding(ctx, r.chainNumeric, reference, address.Bytes())
 		source, hash, err = row.SourceAddress, row.TransactionHash, queryErr
 	}
@@ -103,11 +113,11 @@ func (r *PostgresReader) AddressOrigin(
 		return result, nil
 	case kind == gen.ContractCreation:
 		// The allocation import must also rule out a genesis deployment.
-		trusted, err := queries.QueryOriginGenesisComplete(ctx, r.chainNumeric)
-		if err != nil {
+		_, err := queries.QueryOriginGenesis(ctx, r.chainNumeric)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return gen.AddressOrigin{}, fmt.Errorf("check genesis coverage: %w", err)
 		}
-		if trusted {
+		if err == nil {
 			result.State = gen.AddressOriginStateNotFound
 		}
 		return result, nil

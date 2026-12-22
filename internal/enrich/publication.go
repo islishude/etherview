@@ -150,6 +150,13 @@ func (queue *PostgresJobQueue) publishSuccess(
 	// row lock.
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
+	deadline, err := dbgen.New(tx).EnrichLeaseDeadline(ctx, identity.jobID, new(lease.Token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StageResult{}, ErrLeaseLost
+	}
+	if err != nil {
+		return StageResult{}, err
+	}
 	updated, err := func() (int64, error) {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(lease.Job.ChainID); err != nil {
@@ -172,6 +179,9 @@ func (queue *PostgresJobQueue) publishSuccess(
 			if err := wakeBalanceAfterDiff(ctx, tx, lease.Job); err != nil {
 				return StageResult{}, err
 			}
+		}
+		if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
+			return StageResult{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			if failed {
@@ -219,6 +229,9 @@ func (queue *PostgresJobQueue) publishSuccess(
 		return StageResult{}, err
 	}
 	if err := persistDurablePublicationTx(ctx, tx, lease.Job, result, identity, "superseded"); err != nil {
+		return StageResult{}, err
+	}
+	if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
 		return StageResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

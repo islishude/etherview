@@ -392,6 +392,9 @@ function PreviewCard({
         <span>{metricLabel(metric, t)}</span>
         <strong className={value.length > 16 ? "long-value" : undefined}>{value}</strong>
         <Change value={preview?.change_percent} />
+        {(metric === "erc20-transfers" || metric === "nft-transfers") && preview?.rule_version && (
+          <small>{t("charts.transferRule", { version: preview.rule_version })}</small>
+        )}
         {preview?.to_time && (
           <small>
             {t("charts.cutoff")}{" "}

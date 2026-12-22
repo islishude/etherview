@@ -188,6 +188,7 @@ function resultSummary(job: BrowserVerificationJob, external: boolean) {
       : "verification.successSummary";
   if (job.status === "cancelled") return "verification.cancelledSummary";
   if (job.status !== "failed") return "verification.pendingSummary";
+  if (external) return "verification.externalUnknown";
   if (job.error_code === "target_not_canonical") return "verification.targetChanged";
   if (job.error_code?.includes("too_large")) return "verification.resourceLimit";
   if (job.error_code?.startsWith("compiler_") || job.error_code === "sandbox_required")
@@ -195,7 +196,6 @@ function resultSummary(job: BrowserVerificationJob, external: boolean) {
   if (job.error_code === "sourcify_not_found") return "verification.importNotFound";
   if (job.error_code === "sourcify_target_mismatch") return "verification.importMismatch";
   if (job.error_code === "sourcify_invalid_source") return "verification.importInvalid";
-  if (job.error_code === "sourcify_outcome_unknown") return "verification.externalUnknown";
   if (job.error_code?.startsWith("sourcify_")) return "verification.upstreamUnavailable";
   return "verification.failedSummary";
 }

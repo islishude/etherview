@@ -164,7 +164,7 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	}
 	if canonicalExists && canonical.Hash == candidateRef.Hash {
 		if authoritativeHead && candidateRef.Number < tip.Number {
-			if err := c.CheckMarkers(ctx, canonical.Number, nil, markers...); err != nil {
+			if err := c.CheckMarkers(ctx, canonical, nil, markers...); err != nil {
 				return ApplyResult{}, err
 			}
 			return c.truncateHead(ctx, oldTip, canonical, anchor)
@@ -185,9 +185,7 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 		return ApplyResult{}, fmt.Errorf("read finality before ancestry traversal: %w", err)
 	}
 	var old priorBranch
-	if err := store.AccountReorgWork(&old.work, candidate); err != nil {
-		return ApplyResult{}, err
-	}
+
 	backward := []chainbundle.Bundle{candidate}
 	cursor := candidate
 	var ancestor store.BlockRef
@@ -229,6 +227,9 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 				return ApplyResult{}, ErrFinalizedReorg
 			}
 		}
+		if err := store.AccountReorgWork(&old.work, cursor); err != nil {
+			return ApplyResult{}, err
+		}
 		if cursorRef.Number == 0 || cursorRef.Number <= c.StartBlock {
 			return ApplyResult{}, fmt.Errorf("%w above configured start block %d", ErrNoCommonAncestor, c.StartBlock)
 		}
@@ -245,9 +246,7 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 		if err := chainbundle.ValidateParent(cursor, parent); err != nil {
 			return ApplyResult{}, fmt.Errorf("%w: %v", ErrSourceInconsistent, err)
 		}
-		if err := store.AccountReorgWork(&old.work, parent); err != nil {
-			return ApplyResult{}, err
-		}
+
 		backward = append(backward, parent)
 		cursor = parent
 	}
@@ -257,7 +256,7 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	for index, bundle := range attachedBundles {
 		attachedRefs[index], _ = store.RefFromBundle(bundle)
 	}
-	if err := c.CheckMarkers(ctx, ancestor.Number, attachedRefs, markers...); err != nil {
+	if err := c.CheckMarkers(ctx, ancestor, attachedRefs, markers...); err != nil {
 		return ApplyResult{}, err
 	}
 	if ancestor.Hash == tip.Hash {
@@ -311,12 +310,16 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 
 // CheckMarkers validates the retained prefix and the actual replacement path
 // before publishing either. Markers beyond the selected segment stay pending.
-func (c *Canonicalizer) CheckMarkers(ctx context.Context, ancestor uint64, branch []store.BlockRef, markers ...*store.BlockRef) error {
+func (c *Canonicalizer) CheckMarkers(ctx context.Context, ancestor store.BlockRef, branch []store.BlockRef, markers ...*store.BlockRef) error {
 	for _, m := range markers {
 		if m == nil {
 			continue
 		}
-		if m.Number <= ancestor {
+		if m.Number == ancestor.Number {
+			if m.Hash != ancestor.Hash {
+				return ErrFinalizedReorg
+			}
+		} else if m.Number < ancestor.Number {
 			b, ok, err := c.Repository.CanonicalBlock(ctx, c.ChainID, m.Number)
 			if err != nil {
 				return err
@@ -324,7 +327,7 @@ func (c *Canonicalizer) CheckMarkers(ctx context.Context, ancestor uint64, branc
 			if ok && b.Hash != m.Hash {
 				return ErrFinalizedReorg
 			}
-		} else if offset := m.Number - ancestor - 1; offset < uint64(len(branch)) && branch[offset].Hash != m.Hash {
+		} else if offset := m.Number - ancestor.Number - 1; offset < uint64(len(branch)) && branch[offset].Hash != m.Hash {
 			return ErrFinalizedReorg
 		}
 	}

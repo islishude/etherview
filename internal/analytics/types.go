@@ -134,6 +134,7 @@ type Series struct {
 }
 
 type Preview struct {
+	RuleVersion   string
 	ToTime        time.Time
 	Metric        Metric
 	CurrentValue  *string

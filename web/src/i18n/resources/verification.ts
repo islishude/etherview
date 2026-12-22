@@ -143,7 +143,7 @@ export const verificationResources = {
         proxyTemporarilyUnavailable:
           "The latest proxy stage is temporarily unavailable. This call was not sent; the displayed published target is unchanged. Try again.",
         confirmManagement:
-          "Confirm {{signature}}\nOwner {{owner}}\nManager {{manager}}\nProxy {{proxy}}\nAffected proxies {{count}}\nArguments {{args}}\nValue (wei) {{value}}",
+          "Confirm {{signature}}\nOperator {{owner}}\nManager {{manager}}\nProxy {{proxy}}\nAffected proxies {{count}}\nArguments {{args}}\nValue (wei) {{value}}",
         upgradeRisk:
           "High-risk upgrade operation: verify the actual target and affected scope before confirming in the wallet.",
         ownershipRisk:
@@ -519,7 +519,7 @@ export const verificationResources = {
         proxyTemporarilyUnavailable:
           "最新代理阶段暂时不可用。本次调用未发送，当前显示的已发布目标保持不变；请重试。",
         confirmManagement:
-          "确认 {{signature}}\n所有者 {{owner}}\n管理合约 {{manager}}\n代理 {{proxy}}\n涉及代理数 {{count}}\n参数 {{args}}\n金额（wei）{{value}}",
+          "确认 {{signature}}\n操作者 {{owner}}\n管理合约 {{manager}}\n代理 {{proxy}}\n涉及代理数 {{count}}\n参数 {{args}}\n金额（wei）{{value}}",
         upgradeRisk: "高风险升级操作：在钱包中确认前，请核对实际目标和影响范围。",
         ownershipRisk: "高风险所有权操作：转移或放弃所有权可能移除所有关联代理的升级控制权。",
         selectorCollision:

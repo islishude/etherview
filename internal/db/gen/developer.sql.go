@@ -789,29 +789,6 @@ func (q *Queries) DeveloperWithdrawals(ctx context.Context, arg DeveloperWithdra
 	return items, nil
 }
 
-const hasCompleteCoreHistory = `-- name: HasCompleteCoreHistory :one
-SELECT EXISTS (
-    SELECT 1
-    FROM core_index_configuration AS configuration
-    JOIN core_coverage_ranges AS coverage ON coverage.chain_id = configuration.chain_id
-    WHERE configuration.chain_id = $1::numeric
-      AND configuration.configured_start = 0
-      AND coverage.range_start = 0
-      AND coverage.range_end = (
-          SELECT max(canonical.number)
-          FROM canonical_blocks AS canonical
-          WHERE canonical.chain_id = configuration.chain_id
-      )
-) AS complete
-`
-
-func (q *Queries) HasCompleteCoreHistory(ctx context.Context, chainID pgtype.Numeric) (bool, error) {
-	row := q.db.QueryRow(ctx, hasCompleteCoreHistory, chainID)
-	var complete bool
-	err := row.Scan(&complete)
-	return complete, err
-}
-
 const publishedRevertOutput = `-- name: PublishedRevertOutput :one
 SELECT t.output
 FROM canonical_normalized_traces t

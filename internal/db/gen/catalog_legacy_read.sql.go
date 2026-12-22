@@ -2266,7 +2266,7 @@ FROM canonical_abi_decodings AS decoding
 WHERE decoding.chain_id = $1::numeric
   AND decoding.block_hash = $2
   AND decoding.transaction_hash = $3
-  AND decoding.object_kind IN ('trace_calldata', 'trace_constructor', 'trace_revert')
+  AND decoding.object_kind = 'trace_calldata'
   AND EXISTS (
       SELECT 1
       FROM published_block_stage_results AS published

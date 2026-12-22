@@ -146,9 +146,15 @@ func (p *HolderPublisher) Step(ctx context.Context) (bool, error) {
 	err = dbaccess.WithTransaction(ctx, p.DB, func(tx *dbgen.Queries) error {
 		if task.State == "scan" {
 			n, err := tx.HolderScan(ctx, task.ID, task.ClaimToken, topicTransfer[:])
-			return checkHolderClaim(n, err)
+			if err := checkHolderClaim(n, err); err != nil {
+				return err
+			}
+		} else if err := p.balancePage(ctx, tx, task); err != nil {
+			return err
 		}
-		return p.balancePage(ctx, tx, task)
+		// Publishing retires the page's inputs. That cleanup can wait beyond
+		// the original claim even after HolderPublish clears its token.
+		return dbaccess.CheckPublicationDeadline(ctx, tx, task.DueAt, errHolderClaimLost)
 	})
 	return true, err
 }
@@ -231,6 +237,11 @@ func (p *HolderPublisher) balancePage(ctx context.Context, q *dbgen.Queries, tas
 	endpoint, err := q.StateInputEndpoint(ctx, group)
 	if err != nil {
 		return err
+	}
+	// A replacement endpoint may finish the new group before any of its
+	// responses pinned it. Keep discovery, but never mix the old balances.
+	if task.Endpoint != nil && *task.Endpoint != endpoint {
+		return release("holder_endpoint_changed")
 	}
 	members := make([]map[string]string, len(addresses))
 	for i, address := range addresses {

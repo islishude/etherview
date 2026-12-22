@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -114,22 +115,43 @@ func TestStatsPreserveUnknownReceiptOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, err := newIntegrationBundle(integrationBundleOptions{Transactions: []integrationTransactionOptions{{ContractCreation: true}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	commitCanonical(t, ctx, repository, block)
-	execFixture(t, ctx, db, `UPDATE receipts SET raw=(raw-'status')||jsonb_build_object('root',$1::text)
-		WHERE block_hash=$2`, testHash(13).Hex(), block.Block.Hash().Bytes())
-	processor, err := enrich.NewPostgresStatsProcessor(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := processor.Process(ctx, derivedJob(t, block, enrich.StatsStage)); err != nil {
-		t.Fatal(err)
-	}
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_statistics WHERE block_hash=$1 AND transaction_count=1
+	var previous string
+	for _, status := range []any{nil, "0x0", "0x1"} {
+		block, err := newIntegrationBundle(integrationBundleOptions{Transactions: []integrationTransactionOptions{{ContractCreation: true, Unprotected: true, PostState: testHash(13).Bytes(), ReceiptRawExtra: map[string]any{"status": status}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if previous != "" && previous != block.Block.Hash().Hex() {
+			t.Fatal("receipt root changed across representations")
+		}
+		hash := block.Block.Transactions()[0].Hash()
+		if previous == "" {
+			commitCanonical(t, ctx, repository, block)
+		} else if err := repository.RefreshCanonical(ctx, "1", block, store.RefreshOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		previous = block.Block.Hash().Hex()
+		reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := reader.Transaction(ctx, hash.Hex())
+		if err != nil || tx.Status == nil || *tx.Status != gen.TransactionStatusUnknown {
+			t.Fatalf("status %v: %+v %v", status, tx.Status, err)
+		}
+		if _, err := (catalog.BlockReader{DB: db, ChainID: 1}).Receipt(ctx, hash, false); !errors.Is(err, catalog.ErrNotApplicable) {
+			t.Fatalf("compatibility status %v: %v", status, err)
+		}
+		processor, err := enrich.NewPostgresStatsProcessor(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := processor.Process(ctx, derivedJob(t, block, enrich.StatsStage)); err != nil {
+			t.Fatal(err)
+		}
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM block_statistics WHERE block_hash=$1 AND transaction_count=1
 		AND failed_transaction_count IS NULL AND contract_creation_count IS NULL`, 1, block.Block.Hash().Bytes())
+	}
 }
 
 func TestStatsV2ConfiguredStartRemainsParentlessWithRetainedBlockFacts(t *testing.T) {

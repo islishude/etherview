@@ -12,7 +12,12 @@ import (
 )
 
 const coreHistoryComplete = `-- name: CoreHistoryComplete :one
-SELECT EXISTS (SELECT FROM core_coverage_ranges WHERE chain_id=$1::numeric AND range_start=0) AS complete
+SELECT EXISTS (
+    SELECT FROM core_coverage_ranges r
+    LEFT JOIN sync_runtime_status s USING (chain_id)
+    WHERE r.chain_id = $1::numeric AND r.range_start = 0
+      AND (s.latest_number IS NULL OR r.range_end >= s.latest_number)
+) AS complete
 `
 
 func (q *Queries) CoreHistoryComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error) {

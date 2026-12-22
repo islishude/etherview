@@ -127,7 +127,7 @@ func runProduct(t *testing.T, suite string) {
 		if err := json.NewEncoder(stdin).Encode(map[string]string{"api": h.baseURL, "node": h.rpcProxy.upstream, "key": token, "origin": "https://picture.example"}); err != nil {
 			t.Fatal(err)
 		}
-		if suite != "products" {
+		if suite != "products" && suite != "routes" {
 			if err := stdin.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -135,6 +135,24 @@ func runProduct(t *testing.T, suite string) {
 		var evidence map[string]any
 		for lines.Scan() {
 			summary := lines.Text()
+			if suite == "routes" && (summary == "hold storage" || summary == "release storage") {
+				if summary == "hold storage" {
+					gate := make(chan struct{})
+					h.rpcProxy.holdStorage.Store(&gate)
+				} else {
+					gate := h.rpcProxy.holdStorage.Swap(nil)
+					close(*gate)
+				}
+				if _, err := stdin.Write([]byte("ready\n")); err != nil {
+					t.Fatal(err)
+				}
+				if summary == "release storage" {
+					if err := stdin.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				continue
+			}
 			if data, ok := strings.CutPrefix(summary, "evidence "); ok {
 				if evidence != nil || json.Unmarshal([]byte(data), &evidence) != nil {
 					t.Fatal("invalid product evidence")
@@ -157,6 +175,15 @@ func runProduct(t *testing.T, suite string) {
 		}
 		if err := cmd.Wait(); err != nil {
 			t.Fatal(err)
+		}
+		if suite == "products" {
+			var unknown, ticketed, total int
+			err := h.db.QueryRow(ctx, `SELECT count(*) FILTER(WHERE j.error_code='sourcify_outcome_unknown' AND d.verification_id IS NULL),
+                count(*) FILTER(WHERE j.status='succeeded' AND d.verification_id='00000000-0000-4000-8000-000000000002' AND d.verification_id=j.outcome->>'verification_id'),
+                count(*) FROM sourcify_dispatches d JOIN verification_jobs j ON j.id=d.job_id`).Scan(&unknown, &ticketed, &total)
+			if err != nil || unknown != 1 || ticketed != 1 || total != 2 {
+				t.Fatalf("dispatch ledger unknown=%d acknowledged=%d total=%d err=%v", unknown, ticketed, total, err)
+			}
 		}
 		transactions, _ := evidence["transactions"].([]any)
 		jobs, _ := evidence["jobs"].([]any)

@@ -30,7 +30,7 @@ CREATE TABLE abi_decodings (
     CONSTRAINT abi_decodings_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT abi_decodings_check1 CHECK (((status = ANY (ARRAY['decoded'::text, 'ambiguous'::text])) OR (signature IS NULL))),
     CONSTRAINT abi_decodings_decoding_kind_check CHECK ((decoding_kind = ANY (ARRAY['function'::text, 'constructor'::text, 'event'::text, 'error'::text]))),
-    CONSTRAINT abi_decodings_object_kind_v3_check CHECK ((object_kind = ANY (ARRAY['transaction_calldata'::text, 'log'::text, 'trace_calldata'::text, 'trace_constructor'::text, 'trace_revert'::text]))),
+    CONSTRAINT abi_decodings_object_kind_v3_check CHECK ((object_kind = ANY (ARRAY['transaction_calldata'::text, 'log'::text, 'trace_calldata'::text]))),
     CONSTRAINT abi_decodings_return_arguments_array_check CHECK ((jsonb_typeof(return_arguments) = 'array'::text)),
     CONSTRAINT abi_decodings_return_status_check CHECK ((return_status = ANY (ARRAY['decoded'::text, 'empty'::text, 'unknown'::text, 'malformed'::text, 'unavailable'::text, 'not_applicable'::text]))),
     CONSTRAINT abi_decodings_source_address_length_check CHECK (((source_address IS NULL) OR (octet_length(source_address) = 20))),

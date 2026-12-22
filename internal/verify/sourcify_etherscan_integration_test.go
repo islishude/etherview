@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
 func TestSourcifyKeylessPostgresWorkerRestart(t *testing.T) {
@@ -78,7 +82,7 @@ func TestSourcifyKeylessPostgresWorkerRestart(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("process: found=%t err=%v", found, err)
 	}
-	if _, err := db.Exec(t.Context(), `UPDATE verification_jobs SET lease_expires_at=now() WHERE status='running'`); err != nil {
+	if _, err := db.Exec(t.Context(), `UPDATE verification_jobs SET lease_expires_at=now(),attempt_count=max_attempts WHERE status='running'`); err != nil {
 		t.Fatal(err)
 	}
 	resumed, err := NewWorker(repository, compiler, WorkerOptions{WorkerID: "resume-ticket", Sourcify: client})
@@ -135,5 +139,93 @@ func TestSourcifyAcceptedWithoutResponseIsNeverPostedTwice(t *testing.T) {
 	again, created, err := repo.SubmitV2(t.Context(), request)
 	if err != nil || created || again.ID != job.ID || again.ErrorCode != ErrorSourcifyUnknown || posts.Load() != 1 {
 		t.Fatalf("identity=%v created=%v result=%v posts=%d err=%v", again.ID == job.ID, created, again.ErrorCode, posts.Load(), err)
+	}
+}
+
+func TestSourcifyLastClaimRecoveryAndRetention(t *testing.T) {
+	for _, ticket := range []bool{false, true} {
+		t.Run(map[bool]string{true: "acknowledged", false: "unknown"}[ticket], func(t *testing.T) {
+			ctx, db := t.Context(), bytecodeDBPostgres(t)
+			repo, err := NewPostgresRepository(db, RepositoryOptions{MaxAttempts: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := strings.Replace(sourcifyEtherscanTestRequest, "0x11", "0xAb", 1)
+			input := SubmissionV2{Kind: JobSourcifyFromEtherscan, SourcifyRequest: json.RawMessage(raw)}
+			job, created, err := repo.SubmitV2(ctx, input)
+			if err != nil || !created {
+				t.Fatal(created, err)
+			}
+			lease, ok, err := repo.Claim(ctx, "start", time.Minute)
+			if err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			const upstream = "https://fixture.invalid"
+			if _, err := repo.startDispatch(ctx, lease, upstream); err != nil {
+				t.Fatal(err)
+			}
+			const id = "123e4567-e89b-42d3-a456-426614174011"
+			if ticket {
+				if err := repo.acknowledgeDispatch(ctx, job.ID, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.Exec(ctx, `UPDATE verification_jobs SET lease_expires_at=now() WHERE id=$1`, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			lease, ok, err = repo.Claim(ctx, "recovery", time.Minute)
+			if err != nil || ok != ticket {
+				t.Fatal(ok, err)
+			}
+			if ticket {
+				if got, err := repo.startDispatch(ctx, lease, upstream); err != nil || got != id {
+					t.Fatal(got, err)
+				}
+				if err := repo.Fail(ctx, lease, ErrorSourcifyUnavailable); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE verification_jobs SET updated_at=now()-interval '8 days' WHERE id=$1`, job.ID); err != nil {
+					t.Fatal(err)
+				}
+				if count, err := dbgen.New(db).VerifyCleanupInputs(ctx); err != nil || count != 1 {
+					t.Fatal(count, err)
+				}
+			}
+			input.SourcifyRequest = json.RawMessage(strings.ToLower(raw))
+			again, created, err := repo.SubmitV2(ctx, input)
+			if err != nil || created || again.ID != job.ID || again.Status != JobFailed || (!ticket && again.ErrorCode != ErrorSourcifyUnknown) {
+				t.Fatalf("created=%v status=%s code=%s err=%v", created, again.Status, again.ErrorCode, err)
+			}
+		})
+	}
+}
+
+func TestSourcifyMetadataDispatchIdentity(t *testing.T) {
+	repo, err := NewPostgresRepository(bytecodeDBPostgres(t), RepositoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := func(address, name, metadata string, wantNew bool) VerificationJob {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"chain_id": "1", "address": address,
+			"files": map[string]string{name: metadata, "A.sol": "contract A {}"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, created, err := repo.SubmitV2(t.Context(), SubmissionV2{Kind: JobSourcify, SourcifyRequest: raw})
+		if err != nil || created != wantNew {
+			t.Fatalf("created=%v want=%v err=%v", created, wantNew, err)
+		}
+		return job
+	}
+	const address = "0xAb11111111111111111111111111111111111111"
+	const metadata = `{"compiler":{},"settings":{"runs":9007199254740992},"output":{}}`
+	first := submit(address, "metadata.json", metadata, true)
+	again := submit(strings.ToLower(address), "other.json", `{ "output": {}, "settings":{"runs":9007199254740992}, "compiler":{} }`, false)
+	changed := submit(address, "metadata.json", strings.Replace(metadata, "992", "993", 1), true)
+	if again.ID != first.ID || changed.ID == first.ID {
+		t.Fatal("dispatch identity did not follow the exact metadata sent upstream")
 	}
 }

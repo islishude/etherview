@@ -110,6 +110,13 @@ func (processor *PostgresABIProcessor) decodeObservations(
 				activeRegistry = routeRegistry
 			}
 		}
+		// Keep the selector route for Diamond calls whose position within a
+		// block determines the facet. Ordinary frames and revert payloads
+		// are displayed only in trace details. Their ABI bindings above
+		// suffice, so do not decode and store every frame here.
+		if observation.objectKind == abiObjectTraceRevert || (observation.objectKind == abiObjectTraceCalldata && activeRegistry == registry) {
+			continue
+		}
 		result := decodeABIObservation(activeRegistry, identity, observation, mutable[identity])
 		appendDecodeWarning(&result, routeWarning)
 		if err := persistABIDecoding(ctx, tx, job, identity, observation, result); err != nil {

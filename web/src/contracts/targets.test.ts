@@ -117,6 +117,7 @@ describe("contract interaction targets", () => {
       expect(targets.map(({ kind }) => kind)).toEqual(["contract", "implementation_as_proxy"]);
       const implementation = targetOfKind(targets, "implementation_as_proxy");
       expect(isInteractionFunctionAllowed(implementation, "value()")).toBe(true);
+      expect(isInteractionFunctionAllowed(implementation, "setValue(uint256)", true)).toBe(false);
       expect(isInteractionFunctionAllowed(implementation, "upgradeToAndCall(address,bytes)")).toBe(
         false,
       );
@@ -124,6 +125,33 @@ describe("contract interaction targets", () => {
       expect(Object.isFrozen(targets[0])).toBe(true);
     }
   });
+
+  it.each(["transparent", "beacon", "uups", "clone"] as const)(
+    "blocks ordinary writes when the %s binding disappears but detection remains",
+    async (pattern) => {
+      const loaded = proxyDetails(pattern);
+      const target = targetOfKind(
+        buildContractInteractionTargets(PROXY, loaded),
+        "implementation_as_proxy",
+      );
+      const fresh = { ...loaded, status: "detected_unverified" as const, binding_id: undefined };
+      const send = vi.fn();
+      const result = await submitFencedTransaction({
+        fence: captureInteractionFence(target, "31337", wallet),
+        signature: "setValue(uint256)",
+        getCurrentWallet: () => wallet,
+        loadFreshProxy: async () => proxyResponse(fresh),
+        send,
+      });
+      expect(result).toMatchObject({ status: "not_submitted", error: { code: "BINDING_CHANGED" } });
+      expect(send).not.toHaveBeenCalled();
+      const next = targetOfKind(
+        buildContractInteractionTargets(PROXY, fresh),
+        "implementation_as_proxy",
+      );
+      expect(next.supportsWrites).toBe(false);
+    },
+  );
 
   it("keeps code-hash implementation artifacts readable but never write-authorized", () => {
     for (const pattern of ["uups", "clone", "beacon"] as const) {
@@ -631,6 +659,7 @@ describe("fenced transaction outcomes", () => {
     const send = vi.fn(async () => TRANSACTION_HASH);
     const submit = (details: ProxyDetails, validFrom = "1") =>
       submitFencedTransaction({
+        signature: "setValue(uint256)",
         fence: captureInteractionFence(direct, "31337", wallet),
         getCurrentWallet: () => wallet,
         loadFreshProxy: async () => details,
@@ -671,6 +700,7 @@ describe("fenced transaction outcomes", () => {
     const send = vi.fn(async () => TRANSACTION_HASH);
     for (const interaction_id of [undefined, "new"]) {
       const result = await submitFencedTransaction({
+        signature: "setValue(uint256)",
         fence,
         getCurrentWallet: () => wallet,
         loadFreshDelegation: async () => ({ ...binding, interaction_id }),
@@ -693,6 +723,7 @@ describe("fenced transaction outcomes", () => {
       const stale = proxyResponse({ ...details });
       delete stale.data.interaction_id;
       const result = await submitFencedTransaction({
+        signature: "setValue(uint256)",
         fence: captureInteractionFence(target, "31337", wallet),
         getCurrentWallet: () => wallet,
         loadFreshProxy: async () => stale,
@@ -704,10 +735,27 @@ describe("fenced transaction outcomes", () => {
     },
   );
 
+  it("blocks a Diamond page opened during withdrawal even on repeated identical reads", async () => {
+    const details = diamondProxyDetails();
+    delete details.interaction_id;
+    const facet = targetOfKind(buildContractInteractionTargets(PROXY, details), "diamond_facet");
+    const send = vi.fn(async () => TRANSACTION_HASH);
+    const outcome = await submitFencedTransaction({
+      signature: "setValue(uint256)",
+      fence: captureInteractionFence(facet, "31337", wallet),
+      getCurrentWallet: () => wallet,
+      loadFreshProxy: async () => proxyResponse(details),
+      send,
+    });
+    expect(outcome.status).toBe("not_submitted");
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("submits exactly once after a matching fresh binding", async () => {
     const send = vi.fn(async () => TRANSACTION_HASH);
     const loadFreshProxy = vi.fn(async () => proxyResponse());
     const outcome = await submitFencedTransaction({
+      signature: "setValue(uint256)",
       fence: uupsFence(),
       getCurrentWallet: () => wallet,
       loadFreshProxy,
@@ -733,6 +781,7 @@ describe("fenced transaction outcomes", () => {
       proxyResponse(changedInteraction("implementation", `0x${"77".repeat(32)}`)),
     );
     const outcome = await submitFencedTransaction({
+      signature: "setValue(uint256)",
       fence: uupsFence(),
       getCurrentWallet: () => wallet,
       loadFreshProxy,
@@ -758,6 +807,7 @@ describe("fenced transaction outcomes", () => {
   ])("keeps %s distinct as an unknown, non-retryable outcome", async (_label, send) => {
     const submit = vi.fn(send);
     const outcome = await submitFencedTransaction({
+      signature: "setValue(uint256)",
       fence: uupsFence(),
       getCurrentWallet: () => wallet,
       loadFreshProxy: async () => proxyResponse(),
@@ -775,6 +825,7 @@ describe("fenced transaction outcomes", () => {
       return TRANSACTION_HASH;
     });
     const outcome = await submitFencedTransaction({
+      signature: "setValue(uint256)",
       fence: uupsFence(),
       getCurrentWallet: () => current,
       loadFreshProxy: async () => proxyResponse(),
@@ -790,6 +841,7 @@ describe("fenced transaction outcomes", () => {
 
   it("keeps an explicit wallet rejection in the not-submitted state", async () => {
     const outcome = await submitFencedTransaction({
+      signature: "setValue(uint256)",
       fence: uupsFence(),
       getCurrentWallet: () => wallet,
       loadFreshProxy: async () => proxyResponse(),

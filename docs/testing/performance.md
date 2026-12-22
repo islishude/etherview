@@ -95,7 +95,8 @@ Use the fixture's developer key to query the transfer recipient before
 and after gap repair. Require HTTP 503 for both first funding and contract
 creation history while coverage is incomplete. After processing, require
 the first transfer at block 1, transaction index zero, and a covered 404
-for contract creation. The public address origin must withhold the source
+for creation transactions. Require `history_complete=true` and
+`genesis_complete=false` in the returned batch. The public address origin must withhold the source
 and transaction while incomplete, then agree with the developer response.
 
 Before releasing the gap, check an untouched account with a positive

@@ -13,7 +13,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/islishude/etherview/internal/abicalldata"
 	"github.com/islishude/etherview/internal/abicontract"
 	"github.com/islishude/etherview/internal/abidecode"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -28,7 +27,6 @@ const (
 	abiObjectTransactionCalldata = "transaction_calldata"
 	abiObjectLog                 = "log"
 	abiObjectTraceCalldata       = "trace_calldata"
-	abiObjectTraceConstructor    = "trace_constructor"
 	abiObjectTraceRevert         = "trace_revert"
 	abiSignatureCandidatesPerID  = 64
 )
@@ -324,7 +322,6 @@ type abiObservation struct {
 	data              []byte
 	output            []byte
 	directReverted    bool
-	malformed         string
 	executionCodeHash *common.Hash
 	delegate          abidecode.DelegateRoute
 	identity          abidecode.Identity
@@ -357,66 +354,11 @@ func loadABIObservations(
 			}
 		}
 	}
-	constructors, err := loadABIConstructors(ctx, tx, job)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]abiObservation, 0, len(transactions)+len(logs)+len(traces)+len(constructors))
+	result := make([]abiObservation, 0, len(transactions)+len(logs)+len(traces))
 	result = append(result, transactions...)
 	result = append(result, logs...)
 	result = append(result, traces...)
-	result = append(result, constructors...)
 	return result, nil
-}
-
-func loadABIConstructors(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, error) {
-	rows, err := func() ([]dbgen.EnrichInlineLoadABIConstructorsStatement1Row, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichInlineLoadABIConstructorsStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}()
-	if err != nil {
-		return nil, fmt.Errorf("query exact constructor observations: %w", err)
-	}
-
-	var observations []abiObservation
-	for _, storedRow := range rows {
-		var transactionHashBytes, targetBytes, initcode, arguments, abiJSON, codeHashBytes []byte
-		var transactionIndex int64
-		var tracePath string
-		{
-			transactionHashBytes = storedRow.TransactionHash
-			transactionIndex = storedRow.TransactionIndex
-			tracePath = storedRow.TracePath
-			targetBytes = storedRow.CreatedAddress
-			initcode = storedRow.Input
-			arguments = storedRow.ConstructorArguments
-			abiJSON = storedRow.Abi
-			codeHashBytes = storedRow.CodeHash
-		}
-		transactionHash, err := WordFromBytes(transactionHashBytes)
-		if err != nil || transactionIndex < 0 || len(targetBytes) != common.AddressLength || len(codeHashBytes) != common.HashLength {
-			return nil, Permanent(errors.New("exact constructor identity is invalid"))
-		}
-		observation := abiObservation{
-			objectKind: abiObjectTraceConstructor, transactionHash: transactionHash,
-			transactionIndex: uint64(transactionIndex),
-			objectIndex:      tracePath, target: common.BytesToAddress(targetBytes), input: common.CopyBytes(arguments),
-		}
-		codeHash := common.BytesToHash(codeHashBytes)
-		observation.executionCodeHash = &codeHash
-		if !bytes.HasSuffix(initcode, arguments) {
-			observation.malformed = "verified constructor arguments are not an exact initcode suffix"
-		} else if err := abicalldata.ValidateConstructor(abiJSON, arguments); err != nil {
-			observation.malformed = "verified constructor arguments do not re-encode exactly"
-		}
-		observations = append(observations, observation)
-	}
-
-	return observations, nil
 }
 
 func loadABITransactions(executions []effectiveTransactionExecution) []abiObservation {
@@ -1228,17 +1170,6 @@ func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Ident
 			}
 		}
 		return decodedABIObservation{result: decoded.Input, returnStatus: decoded.ReturnStatus, returns: decoded.Returns}
-	case abiObjectTraceConstructor:
-		if observation.malformed != "" {
-			return decodedABIObservation{result: abidecode.DecodeResult{
-				Status: abidecode.DecodeMalformed, Kind: abidecode.KindConstructor, Warning: observation.malformed,
-			}, returnStatus: abidecode.ReturnNotApplicable}
-		}
-		return decodedABIObservation{
-			result: registry.DecodeConstructor(identity, observation.input), returnStatus: abidecode.ReturnNotApplicable,
-		}
-	case abiObjectTraceRevert:
-		return decodedABIObservation{result: registry.DecodeRevert(identity, observation.input), returnStatus: abidecode.ReturnNotApplicable}
 	case abiObjectLog:
 		decoded := registry.DecodeLog(identity, observation.topics, observation.data)
 		if mutableProxy && decoded.Source == abicontract.SourceProxyImplementation {
@@ -1272,6 +1203,11 @@ func persistABIDecoding(
 		if err != nil {
 			return Permanent(fmt.Errorf("encode event definition: %w", err))
 		}
+	}
+	// Lists use the resolved method and its attribution. Parameter values
+	// belong to transaction details, where the input and ABI are available.
+	if observation.objectKind == abiObjectTransactionCalldata {
+		result.Arguments = []abidecode.DecodedArgument{}
 	}
 	arguments, err := json.Marshal(result.Arguments)
 	if err != nil {

@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
+
+	"github.com/islishude/etherview/internal/enrich"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -49,7 +52,7 @@ type CreationOrigin struct {
 // TargetResolver pins native requests to the chain's writer.
 type TargetResolver struct {
 	TraceEnabled  bool
-	DB            dbgen.DBTX
+	DB            dbaccess.Database
 	ChainID       uint64
 	MaxInputBytes int
 }
@@ -75,7 +78,7 @@ func (r TargetResolver) ResolveVerificationTarget(ctx context.Context, address s
 	row, err := dbgen.New(r.DB).VerifyResolveTarget(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if creationTx != nil && r.TraceEnabled {
-			if err := dbgen.New(r.DB).VerifyRequestCreationTrace(ctx, params.Address, params.ChainID, params.CreationTxHash); err != nil {
+			if err := r.requestCreationTrace(ctx, params); err != nil {
 				return VerificationTarget{}, err
 			}
 		}
@@ -109,4 +112,56 @@ func (r TargetResolver) ResolveVerificationTarget(ctx context.Context, address s
 			TraceJob: row.TraceJob, TraceGeneration: row.TraceGeneration,
 		},
 	}, nil
+}
+
+// Request only the hinted block. Allow one retry per canonical attachment
+// and bundle revision, independent of previous operator replays. A worker
+// can never observe the new input without its corresponding stage request.
+func (r TargetResolver) requestCreationTrace(ctx context.Context, params dbgen.VerifyResolveTargetParams) error {
+	tx, err := r.DB.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	q := dbgen.New(tx)
+	row, err := q.VerifyRequestCreationTrace(ctx, params.ChainID, params.CreationTxHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	number, err := strconv.ParseUint(row.Height, 10, 64)
+	if err != nil {
+		return err
+	}
+	queue, err := enrich.NewPostgresJobQueue(r.DB)
+	if err != nil {
+		return err
+	}
+	request := enrich.EnqueueRequest{Stage: enrich.TraceStage, ChainID: strconv.FormatUint(r.ChainID, 10), BlockHash: common.BytesToHash(row.BlockHash), BlockNumber: number}
+	if row.Generation > 1 {
+		request.Replay = enrich.ReplaySource{Kind: "verification-trace", Key: strconv.FormatInt(row.Attachment, 10) + "/" + strconv.FormatInt(row.BundleRevision, 10)}
+	}
+	result, err := queue.EnqueueTx(ctx, tx, request)
+	if err != nil {
+		return err
+	}
+	if row.Generation > 1 && !result.Created && !result.Replayed {
+		return nil
+	}
+	// The canonical position can change while enqueue waits for publication.
+	_, err = q.VerifyLockCreation(ctx, dbgen.VerifyLockCreationParams{
+		ChainID: params.ChainID, BlockHash: row.BlockHash, Attachment: row.Attachment, BundleRevision: row.BundleRevision,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := q.BlockInputSubmit(ctx, dbgen.BlockInputSubmitParams{ChainID: params.ChainID, BlockNumber: dbaccess.NumericFromUint64(number), BlockHash: row.BlockHash, Kind: enrich.TraceStage.String(), Generation: row.Generation}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

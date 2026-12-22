@@ -80,7 +80,6 @@ func TestAddressOriginRequiresCompleteCanonicalHistory(t *testing.T) {
 	if got := lookup(funded, gen.AddressSummaryTypeEoa); got.State != gen.AddressOriginStateUnavailable {
 		t.Fatalf("funding jumped over late Trace: %+v", got)
 	}
-	markTraceStageComplete(t, ctx, db, blocks[4])
 	nested := testAddress(16)
 	first := blocks[0].Block
 	execFixture(t, ctx, db, `
@@ -97,6 +96,13 @@ func TestAddressOriginRequiresCompleteCanonicalHistory(t *testing.T) {
             (1,0,$1,$2,0,'5','',1,'CALL',$3,$6,NULL,5,5000,1000,'','',FALSE),
             (1,0,$1,$2,0,'2','',1,'CREATE2',$3,NULL,$5,0,50000,21000,'','',FALSE)`,
 		first.Hash().Bytes(), first.Transactions()[0].Hash().Bytes(), factory.Bytes(), funded.Bytes(), contract.Bytes(), nested.Bytes())
+	if got := lookup(contract, gen.AddressSummaryTypeContract); got.State != gen.AddressOriginStateFound || got.TransactionHash == nil || *got.TransactionHash != first.Transactions()[0].Hash().Hex() {
+		t.Fatalf("later trace gap hid proven creation: %+v", got)
+	}
+	if got := lookup(testAddress(15), gen.AddressSummaryTypeContract); got.State != gen.AddressOriginStateUnavailable {
+		t.Fatalf("negative without full trace: %+v", got)
+	}
+	markTraceStageComplete(t, ctx, db, blocks[4])
 	if got := lookup(nested, gen.AddressSummaryTypeEoa); got.SourceAddress == nil || *got.SourceAddress != factory.Hex() {
 		t.Fatalf("numeric call order = %+v", got)
 	}

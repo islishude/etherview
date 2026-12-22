@@ -186,7 +186,8 @@ func TestTransactionStateChangesRejectMissingEvidence(t *testing.T) {
 		want        error
 		wantMessage string
 	}{
-		{"unknown transaction", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(6)}}, ErrNotFound, ""},
+		{"gap", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(6)}, {contains: "CoreHistoryComplete", rows: catalogRows(1, []any{false})}}, ErrUnavailable, ""},
+		{"unknown transaction", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(6)}, {contains: "CoreHistoryComplete", rows: catalogRows(1, []any{true})}}, ErrNotFound, ""},
 		{"missing generation", []catalogQueryStep{transactionResourceIdentityStep(bytesOf(1, 32)),
 			{contains: "CatalogTransactionStageState", rows: catalogRows(2, []any{"complete", nil})}}, nil, "read transaction stage state: invalid stored query value"},
 		{"both values null", []catalogQueryStep{transactionResourceIdentityStep(bytesOf(1, 32)), transactionResourceStageStep("complete", 1),

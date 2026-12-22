@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
@@ -68,6 +69,28 @@ func TestPreparedRangeInvisibleUntilAuthorizedRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := reader.Transaction(ctx, th); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO sync_runtime_status(chain_id,writer_term,latest_number,last_poll_at) VALUES(1,1,5,now()) ON CONFLICT(chain_id) DO UPDATE SET latest_number=5,ready=false,backfill_complete=false`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Block(ctx, "3"); !errors.Is(err, publicquery.ErrNotReady) {
+		t.Fatalf("ahead block: %v", err)
+	}
+	if _, _, err := reader.BlockTransactions(ctx, "3", "", 10); !errors.Is(err, publicquery.ErrNotReady) {
+		t.Fatalf("ahead transactions: %v", err)
+	}
+	counts := catalog.BlockReader{DB: db, ChainID: 1}
+	if _, err := counts.Counts(ctx, "3"); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Fatalf("ahead counts: %v", err)
+	}
+	if _, err := counts.Counts(ctx, "6"); !errors.Is(err, catalog.ErrNotFound) {
+		t.Fatalf("future counts: %v", err)
+	}
+	if _, err := reader.Search(ctx, "3", 10); !errors.Is(err, publicquery.ErrNotReady) {
+		t.Fatalf("ahead search: %v", err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE sync_runtime_status SET latest_number=2 WHERE chain_id=1`); err != nil {
 		t.Fatal(err)
 	}
 	hidden := testBundle(2, testHash(607), b.Block.Hash(), testHash(608), "unselected")
@@ -556,6 +579,54 @@ func TestRestoredDatasetFencesCopiedWork(t *testing.T) {
 	}
 }
 
+type forkHistory map[common.Hash]chainbundle.Bundle
+
+func (h forkHistory) BundleByHash(_ context.Context, hash common.Hash) (chainbundle.Bundle, bool, error) {
+	b, ok := h[hash]
+	return b, ok, nil
+}
+
+func TestPostgresForkBeforeWindowChecksAncestorBeforePublication(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	ancestor := testBundle(2, testHash(5502), testHash(5501), testHash(6502), "common")
+	history := forkHistory{ancestor.Block.Hash(): ancestor}
+	branch := func(seed uint64) []chainbundle.Bundle {
+		var result []chainbundle.Bundle
+		parent := ancestor.Block.Hash()
+		for n := uint64(3); n <= 5; n++ {
+			block := testBundle(n, testHash(seed+n), parent, testHash(seed+1000+n), "branch")
+			parent = block.Block.Hash()
+			history[parent] = block
+			result = append(result, block)
+		}
+		return result
+	}
+	old, next := branch(5510), branch(5520)
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", old[1:]); err != nil {
+		t.Fatal(err)
+	}
+	c := indexer.Canonicalizer{ChainID: "1", Repository: repo, Source: history, MaxReorgDepth: 10}
+	marker := mustBlockRef(t, ancestor)
+	marker.Hash = testHash(5532)
+	if _, err := c.ApplyHead(ctx, next[2], &marker); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Fatalf("inconsistent ancestor: %v", err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_blocks WHERE block_hash IN ($1,$2)`, 2, old[1].Block.Hash().Bytes(), old[2].Block.Hash().Bytes())
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM chain_changes`, 1)
+	marker = mustBlockRef(t, ancestor)
+	if _, err := c.ApplyHead(ctx, next[2], &marker); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_blocks WHERE block_hash IN ($1,$2,$3,$4)`, 4, ancestor.Block.Hash().Bytes(), next[0].Block.Hash().Bytes(), next[1].Block.Hash().Bytes(), next[2].Block.Hash().Bytes())
+}
+
 func TestReorgPreparesBoundedBatchesBeforeOneSwitch(t *testing.T) {
 	db, ctx := newMigratedPostgres(t), t.Context()
 	repo, err := store.NewPostgresRepository(db)
@@ -573,6 +644,17 @@ func TestReorgPreparesBoundedBatchesBeforeOneSwitch(t *testing.T) {
 		change.Attached = append(change.Attached, parent)
 	}
 	change.Checkpoint = store.NewCoreCheckpoint(mustBlockRef(t, parent))
+	// Fail the second batch after the first has committed. No new block can
+	// become public until a retry finishes the whole replacement.
+	execFixture(t, ctx, db, `ALTER TABLE core_bundle_seals ADD CONSTRAINT stop_last_batch CHECK (number < 65)`)
+	if err := repo.ApplyReorg(ctx, "1", change); err == nil {
+		t.Fatal("unexpected success with an unsealable final batch")
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM core_bundle_seals`, 66)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_blocks`, 2)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_blocks WHERE block_hash=$1`, 1, old.Block.Hash().Bytes())
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM chain_changes`, 2)
+	execFixture(t, ctx, db, `ALTER TABLE core_bundle_seals DROP CONSTRAINT stop_last_batch`)
 	if err := repo.ApplyReorg(ctx, "1", change); err != nil {
 		t.Fatal(err)
 	}

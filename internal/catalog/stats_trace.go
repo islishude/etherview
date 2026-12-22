@@ -386,10 +386,11 @@ func (catalog *Postgres) readTraceIdentity(ctx context.Context, chainID string, 
 }
 
 func (catalog *Postgres) resolveTraceIdentity(ctx context.Context, tx pgx.Tx, chainID string, transactionHash []byte) (traceIdentity, []byte, error) {
+	var queryValue0 pgtype.Numeric
 	var blockNumber, transactionIndex string
 	var blockHash []byte
 	err := func() error {
-		var queryValue0 pgtype.Numeric
+
 		if err := queryValue0.Scan(chainID); err != nil {
 			return err
 		}
@@ -403,7 +404,7 @@ func (catalog *Postgres) resolveTraceIdentity(ctx context.Context, tx pgx.Tx, ch
 		return nil
 	}()
 	if errors.Is(err, pgx.ErrNoRows) {
-		return traceIdentity{}, nil, ErrNotFound
+		return traceIdentity{}, nil, transactionMiss(ctx, tx, queryValue0)
 	}
 	if err != nil {
 		return traceIdentity{}, nil, fmt.Errorf("resolve canonical transaction inclusion: %w", err)

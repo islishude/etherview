@@ -489,15 +489,30 @@ func (q *Queries) ListDeFiCandidateLogs(ctx context.Context, arg ListDeFiCandida
 }
 
 const listDeFiCandidates = `-- name: ListDeFiCandidates :many
-SELECT key,candidate FROM defi_candidates WHERE run_id= $1 AND observed_at IS NULL
-ORDER BY attempted_at,key LIMIT 11
+WITH pending AS MATERIALIZED (
+ SELECT c.run_id,c.key,c.owner,c.candidate FROM defi_candidates c
+ WHERE c.run_id= $1 AND c.observed_at IS NULL
+ ORDER BY c.attempted_at,c.key LIMIT 11
+)
+SELECT c.key,c.candidate,o.position AS settlement
+FROM pending c
+JOIN defi_runs r ON r.id=c.run_id
+LEFT JOIN defi_runs prior ON c.candidate->>'kind'='withdrawal'
+ AND prior.id=r.previous_run AND prior.source_id=r.source_id
+ AND prior.state='complete' AND prior.coverage_start=r.coverage_start
+LEFT JOIN defi_observations o ON o.run_id=prior.id AND o.key=c.key AND o.owner=c.owner
+ AND o.state='claimed' AND o.position->>'protocol'='lido'
+ AND jsonb_typeof(o.position->'claim')='object'
 `
 
 type ListDeFiCandidatesRow struct {
-	Key       string `db:"key" json:"key"`
-	Candidate []byte `db:"candidate" json:"candidate"`
+	Key        string `db:"key" json:"key"`
+	Candidate  []byte `db:"candidate" json:"candidate"`
+	Settlement []byte `db:"settlement" json:"settlement"`
 }
 
+// Only an already paid withdrawal has immutable settlement facts. A
+// transferred ticket can return to the owner and must be observed again.
 func (q *Queries) ListDeFiCandidates(ctx context.Context, runID string) ([]ListDeFiCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listDeFiCandidates, runID)
 	if err != nil {
@@ -507,7 +522,7 @@ func (q *Queries) ListDeFiCandidates(ctx context.Context, runID string) ([]ListD
 	items := []ListDeFiCandidatesRow{}
 	for rows.Next() {
 		var i ListDeFiCandidatesRow
-		if err := rows.Scan(&i.Key, &i.Candidate); err != nil {
+		if err := rows.Scan(&i.Key, &i.Candidate, &i.Settlement); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

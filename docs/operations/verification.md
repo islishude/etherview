@@ -26,6 +26,29 @@ intent or change credentials to bypass deduplication. Polling exhaustion
 also gives no authority to send again. A confirmed publication can be
 imported locally.
 
+The principal, normalized service path and outbound body identify the
+operation. Address case, JSON key order and the local metadata filename
+do not create a new request. If the worker stops on its last claim, one
+additional claim may poll an acknowledged ticket with GET. An unacknowledged
+intent stays unknown. Record the original UUID, digest, ticket, timestamps
+and outcome for reconciliation. An operator can check these on the writer
+using a read-only session and the original job UUID as the psql variable
+`job_id`.
+
+```sql
+SELECT j.id, j.kind, encode(j.request_digest, 'hex') AS digest,
+       j.status, j.error_code, d.dispatched_at, d.verification_id,
+       d.acknowledged_at, j.poll_recovery_used
+FROM verification_jobs j
+LEFT JOIN sourcify_dispatches d ON d.job_id = j.id
+WHERE j.id = :'job_id'::uuid
+  AND j.kind IN ('sourcify', 'sourcify_from_etherscan');
+```
+
+Keep this evidence private. A missing ticket cannot establish rejection.
+Match a known ticket on the original service using read-only records.
+Retain any unresolved case across database restoration.
+
 For `POST /api/v1/verifier/sourcify/from-etherscan`, send only `chain_id`
 and `address` in the JSON body. The Etherview `X-API-Key` authenticates the
 programmatic caller. The browser uses its session and requires explicit
@@ -81,6 +104,15 @@ source publication or change the separate metadata, bytecode database or compile
 download policies.
 
 ## Factory-derived verification rollout and backfill
+
+For an address verification request, an exact canonical transaction hint
+can schedule missing creation traces when trace collection is enabled.
+Allow the input collector and trace worker to publish that block, then
+check the target again. The same attachment and bundle revision can receive
+one verification-triggered retry after a failed trace input. Further unchanged
+hints do not reset the retry budget. A trace cannot replace the runtime code
+observation.
+This lookup grants no permission to publish sources.
 
 Factory-derived verification consumes only PostgreSQL-persisted authenticated
 compilation units, canonical `trace@4` CREATE/CREATE2 frames, and canonical code
@@ -335,6 +367,7 @@ at least the returned `Retry-After: 30` seconds before another submission.
 The verification role removes at most 100 failed/cancelled inputs older than
 seven days each hour, retaining audit metadata/digests and status lookup. It
 preserves successful and referenced inputs and unresolved dispatch evidence.
-Dispatch records survive input cleanup. There is no startup purge or backfill.
+Dispatch records and the original UUID survive input cleanup. A matching
+submission returns the retained status even after the body has expired. There is no startup purge or backfill.
 Monitor `verification_budget.jobs` and `verification_budget.bytes` alongside task
 status; do not manually reset these counters to admit extra work.

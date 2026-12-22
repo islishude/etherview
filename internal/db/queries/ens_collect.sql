@@ -19,7 +19,14 @@ SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.b
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= @chain_id AND ch.genesis_hash= @genesis_hash AND c.number= @number
-  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number) FOR SHARE OF c;
+  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number);
+
+-- name: LockENSSyncCoreBlock :one
+-- This is the collector's last check, after acquiring the source cursor.
+-- Never wait for a concurrent fork that may itself need that cursor.
+SELECT c.block_hash AS hash,c.attachment,c.bundle_revision
+FROM canonical_blocks c WHERE c.chain_id = @chain_id AND c.number = @number
+FOR SHARE OF c NOWAIT;
 
 -- name: ListENSSyncCoreLogs :many
 SELECT log_index,tx_index,tx_hash,address,raw FROM logs

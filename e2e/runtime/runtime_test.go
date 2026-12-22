@@ -1825,6 +1825,7 @@ type receiptProxy struct {
 	transactionTraces atomic.Uint64
 	ensOffline        atomic.Bool
 	rejectStateDiff   atomic.Bool
+	holdStorage       atomic.Pointer[chan struct{}]
 }
 
 func startReceiptProxy(t *testing.T, upstream string) *receiptProxy {
@@ -1891,6 +1892,15 @@ func (p *receiptProxy) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		p.balanceRequests.Add(1)
 	}
 	requestMethod := rpcRequestMethod(body)
+	if requestMethod == "eth_getStorageAt" {
+		if gate := p.holdStorage.Load(); gate != nil {
+			select {
+			case <-*gate:
+			case <-request.Context().Done():
+				return
+			}
+		}
+	}
 	if requestMethod == "eth_getBlockByNumber" {
 		if n := p.missingHeight.Load(); n != 0 && bytes.Contains(body, []byte(fmt.Sprintf(`"0x%x",true`, n))) {
 			p.historyMisses.Add(1)

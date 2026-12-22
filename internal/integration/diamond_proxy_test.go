@@ -198,7 +198,7 @@ func (service *integrationDiamondService) record(
 
 func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 	db := newMigratedPostgres(t)
-	repository, err := store.NewPostgresRepository(db)
+	repository, err := watchRepository(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,6 +376,31 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 		}
 	}
 
+	tip, err := newIntegrationBundle(integrationBundleOptions{Number: 3, ParentHash: newTwo.Block.Hash()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	states[tip.Block.Hash().String()] = states[newTwo.Block.Hash().String()]
+	commitCanonical(t, ctx, repository, tip)
+	publishEmptyProxyVerificationCoverage(t, ctx, db, mustBlockRef(t, tip))
+	watchLive(t, db)
+	active, err := reader.Proxy(ctx, diamond.Hex())
+	if err != nil || active.InteractionID == "" {
+		t.Fatalf("missing live Diamond: %+v %v", active, err)
+	}
+	corrected, err := withIntegrationBlockRawField(newTwo, "providerNote", "withdrawn cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RefreshCanonical(ctx, "1", corrected, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		stale, err := reader.Proxy(ctx, diamond.Hex())
+		if err != nil || stale.InteractionID != "" || stale.Snapshot.Hash != tip.Block.Hash().Hex() {
+			t.Fatalf("stale Diamond writable: %+v %v", stale, err)
+		}
+	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	for _, block := range []chainbundle.Bundle{blockOne, oldTwo, newTwo} {

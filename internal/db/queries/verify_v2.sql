@@ -32,7 +32,9 @@ LIMIT 1;
 -- name: VerifyV2ClaimRunnable :one
 WITH exhausted AS (
     UPDATE verification_jobs
-    SET status = 'failed', error_code = 'attempts_exhausted',
+    SET status = 'failed', error_code = CASE
+          WHEN EXISTS (SELECT FROM sourcify_dispatches d WHERE d.job_id=verification_jobs.id)
+          THEN 'sourcify_outcome_unknown' ELSE 'attempts_exhausted' END,
         leased_by = NULL, lease_token = NULL, lease_expires_at = NULL,
         updated_at = clock_timestamp()
     WHERE id = (
@@ -44,6 +46,8 @@ WITH exhausted AS (
                OR (sqlc.arg('vyper_enabled')::boolean AND language = 'vyper')
                OR (sqlc.arg('vyper_prepared_enabled')::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
           AND attempt_count >= max_attempts
+          AND (poll_recovery_used OR NOT EXISTS (SELECT FROM sourcify_dispatches d
+            WHERE d.job_id=verification_jobs.id AND d.verification_id IS NOT NULL))
         ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1
     )
     RETURNING id
@@ -55,7 +59,8 @@ WITH exhausted AS (
            OR (sqlc.arg('geas_enabled')::boolean AND language = 'geas')
                OR (sqlc.arg('vyper_enabled')::boolean AND language = 'vyper')
                OR (sqlc.arg('vyper_prepared_enabled')::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
-      AND attempt_count < max_attempts
+      AND (attempt_count < max_attempts OR (NOT poll_recovery_used AND EXISTS (
+          SELECT FROM sourcify_dispatches d WHERE d.job_id=verification_jobs.id AND d.verification_id IS NOT NULL)))
       AND NOT EXISTS (SELECT 1 FROM exhausted WHERE exhausted.id = verification_jobs.id)
     AND (NOT EXISTS (SELECT 1 FROM bytecode_db_attempts a WHERE a.job_id=verification_jobs.id)
       OR NOT EXISTS (SELECT 1 FROM verification_jobs active JOIN bytecode_db_attempts a ON a.job_id=active.id
@@ -65,7 +70,8 @@ WITH exhausted AS (
 UPDATE verification_jobs AS job
 SET status = 'running', leased_by = sqlc.arg('leased_by'), lease_token = sqlc.arg('lease_token'),
     lease_expires_at = clock_timestamp() + (sqlc.arg('lease_microseconds')::bigint * INTERVAL '1 microsecond'),
-    attempt_count = job.attempt_count + 1, updated_at = clock_timestamp()
+    poll_recovery_used = job.attempt_count = job.max_attempts,
+    attempt_count = LEAST(job.max_attempts,job.attempt_count + 1), updated_at = clock_timestamp()
 FROM candidate
 WHERE job.id = candidate.id
 RETURNING job.id::text AS id, job.kind, job.language, job.compiler_version,
@@ -122,7 +128,7 @@ UPDATE sourcify_dispatches SET verification_id=sqlc.arg(ticket)::text, acknowled
 WHERE job_id=sqlc.arg(job_id)::uuid AND verification_id IS NULL;
 
 -- name: VerifyLeaseDeadline :one
-SELECT lease_expires_at FROM verification_jobs WHERE id=sqlc.arg(id)::uuid;
+SELECT lease_expires_at FROM verification_jobs WHERE id=sqlc.arg(id)::uuid FOR UPDATE;
 
--- name: VerifyDeadlineValid :one
+-- name: PublicationDeadlineValid :one
 SELECT clock_timestamp()<sqlc.arg(deadline)::timestamptz AS valid;

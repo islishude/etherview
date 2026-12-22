@@ -144,6 +144,18 @@ func (q *Queries) EnrichClaimCandidate(ctx context.Context, arg EnrichClaimCandi
 	return i, err
 }
 
+const enrichLeaseDeadline = `-- name: EnrichLeaseDeadline :one
+SELECT lease_expires_at FROM durable_jobs WHERE id=$1 AND status='leased'
+  AND lease_token=$2 FOR UPDATE
+`
+
+func (q *Queries) EnrichLeaseDeadline(ctx context.Context, iD int64, leaseToken *string) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, enrichLeaseDeadline, iD, leaseToken)
+	var lease_expires_at pgtype.Timestamptz
+	err := row.Scan(&lease_expires_at)
+	return lease_expires_at, err
+}
+
 const enrichLockExhaustedJob = `-- name: EnrichLockExhaustedJob :one
 SELECT exhausted_job.id, exhausted_job.chain_id::text AS chain_id,
        exhausted_job.stage, exhausted_job.stage_version,

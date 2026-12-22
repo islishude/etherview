@@ -222,7 +222,8 @@ hashes.
 Set `chain.amsterdam_time` to the network activation Unix timestamp in seconds
 on every role. Omit it for networks without activation. Zero activates the
 fork at genesis. The first registration binds the schedule in PostgreSQL.
-A different value prevents startup. Resolve configuration disagreement
+A different value stops startup before the process can update the shared
+capability record. Resolve configuration disagreement
 against the network schedule before restarting. Use the fresh schema and
 matching binaries across roles. Ingestion and repair validate both header
 fields at the block timestamp, including exactly at activation.

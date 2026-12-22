@@ -180,7 +180,7 @@ func (r *PostgresReader) TransactionUserOperations(
 		if encodedCursor != "" {
 			return publicquery.UserOperationPage{}, publicquery.ErrInvalidCursor
 		}
-		return publicquery.UserOperationPage{}, publicquery.ErrNotFound
+		return publicquery.UserOperationPage{}, r.coreMiss(ctx, q)
 	}
 	if err != nil {
 		return publicquery.UserOperationPage{}, fmt.Errorf("query UserOperation bundle transaction: %w", err)

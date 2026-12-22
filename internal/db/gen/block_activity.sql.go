@@ -140,7 +140,7 @@ func (q *Queries) BeneficiaryBlocksDesc(ctx context.Context, arg BeneficiaryBloc
 }
 
 const blockActivityCounts = `-- name: BlockActivityCounts :one
-SELECT coverage.range_end::text AS tip, c.block_hash,
+SELECT greatest(coverage.range_end, status.latest_number)::text AS tip, c.block_hash,
        (SELECT count(*)::text FROM transaction_inclusions i
         WHERE i.chain_id=c.chain_id AND i.block_number=c.number AND i.block_hash=c.block_hash) AS transactions,
        COALESCE(tr.state, 'pending')::text AS trace_state,
@@ -150,6 +150,7 @@ SELECT coverage.range_end::text AS tip, c.block_hash,
           AND t.block_hash=c.block_hash AND t.depth>0) AS internal_count,
        transfers.erc20_count, transfers.erc721_count, transfers.erc1155_count
 FROM core_coverage_ranges coverage
+LEFT JOIN sync_runtime_status status USING (chain_id)
 LEFT JOIN canonical_blocks c ON c.chain_id=coverage.chain_id
  AND c.number=$1::text::numeric
  AND c.number BETWEEN coverage.range_start AND coverage.range_end

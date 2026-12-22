@@ -429,6 +429,7 @@ CREATE TABLE compiler_catalog_heads (
 );
 
 CREATE TABLE verification_jobs (
+    poll_recovery_used boolean NOT NULL DEFAULT false,
     id uuid NOT NULL,
     kind text NOT NULL,
     language text,

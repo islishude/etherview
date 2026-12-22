@@ -78,7 +78,7 @@ LEFT JOIN LATERAL (
 ) prev ON true
 WHERE r.chain_id=sqlc.arg(chain_id)::numeric AND r.active
  AND CASE
-   WHEN prev.state IS NULL OR prev.state='withdrawn' THEN true
+   WHEN prev.state IS NULL OR prev.state='withdrawn' OR prev.last_error='holder_endpoint_changed' THEN true
    WHEN prev.state IN ('scan','balances') THEN false
    WHEN r.refresh_request_id IS NOT NULL THEN true
    WHEN prev.updated_at>statement_timestamp()-interval '5 minutes' THEN false
@@ -113,8 +113,8 @@ WITH task AS (
  JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
  LEFT JOIN erc20_holder_snapshots p ON p.id=sqlc.arg(previous_id) AND p.rule_id=t.id
    AND t.refresh_request_id IS NULL AND p.block_number<=c.number
-   AND (p.state='published' OR (p.state='failed' AND p.last_error='holder_state_unavailable'))
- CROSS JOIN LATERAL (SELECT p.state='failed' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
+   AND (p.state='published' OR (p.state='failed' AND p.last_error IN ('holder_state_unavailable','holder_endpoint_changed')))
+ CROSS JOIN LATERAL (SELECT p.last_error='holder_state_unavailable' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
    AND p.bundle_revision=c.bundle_revision AND p.reused_count=0 AND p.total_supply IS NOT NULL AS allowed) reuse
  ON CONFLICT DO NOTHING RETURNING rule_id,refresh_request_id
 )
@@ -131,7 +131,7 @@ UPDATE erc20_holder_snapshots s SET claim_token=gen_random_uuid(),
  due_at=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
 FROM next n,erc20_holder_rules r
 WHERE s.id=n.id AND s.rule_id=r.id AND r.active
-RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.state,r.token_address,r.code_hash;
+RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.due_at,s.state,s.endpoint,r.token_address,r.code_hash;
 
 -- name: HolderScan :execrows
 -- Use the raw address/topic index in execution order. Registration, not

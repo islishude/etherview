@@ -1657,6 +1657,7 @@ func (e DerivedVerificationProvenanceCallType) Valid() bool {
 const (
 	DeveloperCreationKindCREATE   DeveloperCreationKind = "CREATE"
 	DeveloperCreationKindCREATE2  DeveloperCreationKind = "CREATE2"
+	DeveloperCreationKindGenesis  DeveloperCreationKind = "genesis"
 	DeveloperCreationKindTopLevel DeveloperCreationKind = "top_level"
 )
 
@@ -1666,6 +1667,8 @@ func (e DeveloperCreationKind) Valid() bool {
 	case DeveloperCreationKindCREATE:
 		return true
 	case DeveloperCreationKindCREATE2:
+		return true
+	case DeveloperCreationKindGenesis:
 		return true
 	case DeveloperCreationKindTopLevel:
 		return true
@@ -6317,6 +6320,9 @@ type ChartPreview struct {
 	// PreviousValue A canonical non-negative fixed-point decimal with at most 18 fractional digits.
 	PreviousValue *Decimal `json:"previous_value,omitempty"`
 
+	// RuleVersion A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	RuleVersion *Quantity `json:"rule_version,omitempty"`
+
 	// ToTime Exclusive UTC cutoff for this metric, including proven hours without blocks.
 	ToTime time.Time `json:"to_time"`
 }
@@ -6919,7 +6925,10 @@ type DeveloperCreations struct {
 	BlockHash Hash `json:"block_hash"`
 
 	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	BlockNumber     Quantity            `json:"block_number"`
+	BlockNumber Quantity `json:"block_number"`
+
+	// GenesisComplete An authenticated allocation for canonical block zero is available.
+	GenesisComplete bool                `json:"genesis_complete"`
 	HistoryComplete bool                `json:"history_complete"`
 	Items           []DeveloperCreation `json:"items"`
 }

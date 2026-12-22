@@ -3,11 +3,13 @@
 package integration_test
 
 import (
+	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgtype"
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/enssync"
@@ -29,6 +31,18 @@ func TestENSEffectivePublicationAtomicSnapshotAndWithdrawal(t *testing.T) {
 	}
 	f.enqueue(t, 3)
 	job := f.claim(t)
+	execFixture(t, ctx, f.db, `CREATE FUNCTION stall_ens() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_sleep_until(OLD.lease_until); RETURN NEW; END $$`)
+	execFixture(t, ctx, f.db, `CREATE CONSTRAINT TRIGGER stall_ens AFTER UPDATE OF state ON ens_sync_jobs
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='complete') EXECUTE FUNCTION stall_ens()`)
+	execFixture(t, ctx, f.db, `UPDATE ens_sync_jobs SET lease_until=clock_timestamp()+interval '500 milliseconds' WHERE id=$1`, job.ID)
+	if _, err := f.repo.Publish(ctx, f.publication(job)); !errors.Is(err, enssync.ErrFenceLost) {
+		t.Fatalf("expired publication: %v", err)
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_effective_publications`, 0)
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_observations`, 0)
+	execFixture(t, ctx, f.db, `DROP TRIGGER stall_ens ON ens_sync_jobs`)
+	job = f.claim(t)
 	if _, e = f.repo.Publish(ctx, f.publication(job)); e != nil {
 		t.Fatal(e)
 	}

@@ -1116,8 +1116,11 @@ func (q *Queries) GetLatestPublishedProxyDetection(ctx context.Context, chainID 
 }
 
 const getLatestPublishedProxyDetectionSummary = `-- name: GetLatestPublishedProxyDetectionSummary :one
-SELECT evidence.details
+SELECT evidence.details,
+       proxy_interaction_coverage_contains(evidence.chain_id,evidence.block_number,evidence.block_hash,
+          tip.number,tip.block_hash)::boolean AS continuous
 FROM proxy_detection_evidence AS evidence
+JOIN canonical_blocks tip ON tip.chain_id=evidence.chain_id AND tip.block_hash=$1::bytea
 JOIN canonical_blocks AS canonical
   ON canonical.chain_id = evidence.chain_id
  AND canonical.number = evidence.block_number
@@ -1130,12 +1133,8 @@ JOIN published_block_stage_results AS published
  AND published.durable_job_id = evidence.durable_job_id
  AND published.job_generation = evidence.job_generation
  AND published.state = 'complete'
-WHERE evidence.chain_id = $1::numeric
-  AND evidence.block_number <= (
-      SELECT number FROM canonical_blocks
-      WHERE chain_id = $1::numeric
-        AND block_hash = $2::bytea
-  )
+WHERE evidence.chain_id = $2::numeric
+  AND evidence.block_number <= tip.number
   AND evidence.address = $3::bytea
   AND evidence.candidate_kind = 'proxy_resolution'
   AND evidence.stage_version = 2
@@ -1144,11 +1143,16 @@ ORDER BY evidence.block_number DESC, evidence.block_hash DESC,
 LIMIT 1
 `
 
-func (q *Queries) GetLatestPublishedProxyDetectionSummary(ctx context.Context, chainID pgtype.Numeric, snapshotHash []byte, proxyAddress []byte) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getLatestPublishedProxyDetectionSummary, chainID, snapshotHash, proxyAddress)
-	var details []byte
-	err := row.Scan(&details)
-	return details, err
+type GetLatestPublishedProxyDetectionSummaryRow struct {
+	Details    []byte `db:"details" json:"details"`
+	Continuous bool   `db:"continuous" json:"continuous"`
+}
+
+func (q *Queries) GetLatestPublishedProxyDetectionSummary(ctx context.Context, snapshotHash []byte, chainID pgtype.Numeric, proxyAddress []byte) (GetLatestPublishedProxyDetectionSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getLatestPublishedProxyDetectionSummary, snapshotHash, chainID, proxyAddress)
+	var i GetLatestPublishedProxyDetectionSummaryRow
+	err := row.Scan(&i.Details, &i.Continuous)
+	return i, err
 }
 
 const getLatestPublishedProxyNegativeEvidence = `-- name: GetLatestPublishedProxyNegativeEvidence :one

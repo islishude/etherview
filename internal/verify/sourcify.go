@@ -290,27 +290,9 @@ func (c *SourcifyClient) runV2(ctx context.Context, kind JobKind, raw json.RawMe
 		return SourcifyWorkflowResult{}, errors.New("invalid Sourcify workflow request")
 	}
 	var ticket SourcifyTicket
-	var submit func() error
-	switch kind {
-	case JobSourcify:
-		endpoint, payload, err := c.metadataSubmission(raw)
-		if err != nil {
-			return SourcifyWorkflowResult{}, err
-		}
-		submit = func() error {
-			return c.doJSON(ctx, http.MethodPost, endpoint, payload, http.StatusAccepted, &ticket)
-		}
-	case JobSourcifyFromEtherscan:
-		chain, address, err := validateSourcifyEtherscanSubmission(raw)
-		if err != nil {
-			return SourcifyWorkflowResult{}, err
-		}
-		endpoint := c.endpoint(fmt.Sprintf("/v2/verify/etherscan/%s/%s", chain, strings.ToLower(address)))
-		submit = func() error {
-			return c.doJSON(ctx, http.MethodPost, endpoint, struct{}{}, http.StatusAccepted, &ticket)
-		}
-	default:
-		return SourcifyWorkflowResult{}, errors.New("invalid Sourcify workflow kind")
+	path, payload, err := sourcifyOperation(kind, raw, c.maxRequestBytes)
+	if err != nil {
+		return SourcifyWorkflowResult{}, err
 	}
 	var target struct {
 		Chain   string `json:"chain_id"`
@@ -321,7 +303,7 @@ func (c *SourcifyClient) runV2(ctx context.Context, kind JobKind, raw json.RawMe
 	}
 	ticket.VerificationID = prior
 	if prior == "" {
-		if err := submit(); err != nil {
+		if err := c.doJSON(ctx, http.MethodPost, c.endpoint(path), payload, http.StatusAccepted, &ticket); err != nil {
 			if errors.Is(err, ErrSourcifyRejected) || errors.Is(err, ErrSourcifyAlreadyVerified) {
 				return SourcifyWorkflowResult{Successful: false}, nil
 			}
@@ -360,20 +342,30 @@ func (c *SourcifyClient) runV2(ctx context.Context, kind JobKind, raw json.RawMe
 	return SourcifyWorkflowResult{}, ErrSourcifyUnavailable
 }
 
-func (c *SourcifyClient) metadataSubmission(
-	raw json.RawMessage,
-) (*url.URL, any, error) {
-	chainID, address, sources, metadata, err := validateSourcifyMetadataSubmission(raw, c.maxRequestBytes)
-	if err != nil {
-		return nil, nil, err
+// The durable identity and the initial POST use the same canonical path and body.
+func sourcifyOperation(kind JobKind, raw json.RawMessage, maximum int) (string, any, error) {
+	if maximum <= 0 || len(raw) == 0 || len(raw) > maximum || !jsonObject(raw) {
+		return "", nil, errors.New("invalid Sourcify request")
 	}
-	endpoint := c.endpoint(fmt.Sprintf(
-		"/v2/verify/metadata/%s/%s", chainID, strings.ToLower(address),
-	))
-	return endpoint, struct {
-		Sources  map[string]string `json:"sources"`
-		Metadata map[string]any    `json:"metadata"`
-	}{sources, metadata}, nil
+	switch kind {
+	case JobSourcifyFromEtherscan:
+		chain, address, err := validateSourcifyEtherscanSubmission(raw)
+		if err != nil {
+			return "", nil, err
+		}
+		return fmt.Sprintf("/v2/verify/etherscan/%s/%s", chain, strings.ToLower(address)), struct{}{}, nil
+	case JobSourcify:
+		chain, address, sources, metadata, err := validateSourcifyMetadataSubmission(raw, maximum)
+		if err != nil {
+			return "", nil, err
+		}
+		return fmt.Sprintf("/v2/verify/metadata/%s/%s", chain, strings.ToLower(address)), struct {
+			Sources  map[string]string `json:"sources"`
+			Metadata map[string]any    `json:"metadata"`
+		}{sources, metadata}, nil
+	default:
+		return "", nil, errors.New("invalid Sourcify workflow kind")
+	}
 }
 
 func validateSourcifyMetadataSubmission(
@@ -396,9 +388,8 @@ func validateSourcifyMetadataSubmission(
 		if !validStandardJSONSourceName(name) || len(content) > maximum {
 			return "", "", nil, nil, errors.New("invalid Sourcify source file")
 		}
-		var candidate map[string]any
-		looksLikeMetadata := validateUniqueJSON([]byte(content)) == nil &&
-			json.Unmarshal([]byte(content), &candidate) == nil &&
+		candidate, err := decodeStandardJSONObject([]byte(content))
+		looksLikeMetadata := err == nil &&
 			candidate["compiler"] != nil && candidate["settings"] != nil && candidate["output"] != nil
 		if looksLikeMetadata {
 			if metadata != nil {
@@ -430,19 +421,8 @@ func validateSourcifyEtherscanSubmission(raw json.RawMessage) (string, string, e
 }
 
 func ValidateSourcifyV2Request(kind JobKind, raw json.RawMessage, maximum int) error {
-	if maximum <= 0 || len(raw) == 0 || len(raw) > maximum || !jsonObject(raw) {
-		return errors.New("sourcify request is invalid")
-	}
-	switch kind {
-	case JobSourcify:
-		_, _, _, _, err := validateSourcifyMetadataSubmission(raw, maximum)
-		return err
-	case JobSourcifyFromEtherscan:
-		_, _, err := validateSourcifyEtherscanSubmission(raw)
-		return err
-	default:
-		return errors.New("sourcify request kind is invalid")
-	}
+	_, _, err := sourcifyOperation(kind, raw, maximum)
+	return err
 }
 
 func (c *SourcifyClient) retry(ctx context.Context, operation func() error) error {

@@ -21,6 +21,8 @@ import (
 
 type integrationTransactionOptions struct {
 	Type             uint8
+	Unprotected      bool
+	PostState        []byte
 	BlobHashes       []common.Hash
 	To               *common.Address
 	ContractCreation bool
@@ -77,7 +79,11 @@ func newIntegrationBundle(options integrationBundleOptions) (chainbundle.Bundle,
 		if err != nil {
 			return chainbundle.Bundle{}, fmt.Errorf("build transaction %d: %w", index, err)
 		}
-		transaction, err := types.SignTx(unsigned, signer, key)
+		txSigner := signer
+		if transactionOptions.Unprotected {
+			txSigner = types.FrontierSigner{}
+		}
+		transaction, err := types.SignTx(unsigned, txSigner, key)
 		if err != nil {
 			return chainbundle.Bundle{}, fmt.Errorf("sign transaction %d: %w", index, err)
 		}
@@ -97,6 +103,7 @@ func newIntegrationBundle(options integrationBundleOptions) (chainbundle.Bundle,
 		receipt := &types.Receipt{
 			Type:              transaction.Type(),
 			Status:            types.ReceiptStatusSuccessful,
+			PostState:         transactionOptions.PostState,
 			CumulativeGasUsed: cumulativeGas,
 			Logs:              logs,
 			TxHash:            transaction.Hash(),

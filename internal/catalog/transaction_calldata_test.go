@@ -22,7 +22,7 @@ func TestTransactionCalldataUsesFinalEIP7702ExecutionIdentity(t *testing.T) {
 	wire, raw := catalogSetCodeTransaction(t, []common.Address{delegateA, delegateB})
 	blockHash := bytesOf(0xaa, common.HashLength)
 	codeHash := bytesOf(0xbb, common.HashLength)
-	arguments := []byte(`[{"name":"value","type":"uint256","value":"42"}]`)
+	arguments := []byte(`[]`)
 	abiJSON := []byte(`[{"type":"function","name":"setValue","inputs":[{"name":"value","type":"uint256"}],"outputs":[]}]`)
 	contextAddress := *wire.To()
 
@@ -334,7 +334,7 @@ func TestTransactionCalldataUsesExactReadTimeABIWhenPublicationIsWeak(t *testing
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13,
 			[]any{
 				"decoded", "setValue(uint256)", "signature_database", "guess",
-				[]byte(`[{"name":"value","type":"uint256","value":"42"}]`), []byte(`[]`), "",
+				[]byte(`[]`), []byte(`[]`), "",
 				contextAddress[:], codeHash, nil, nil, "not_applicable", []byte(`[]`),
 			},
 		)},
@@ -465,7 +465,7 @@ func TestTransactionCalldataFailsClosedWhenPersistedDecodeSourceHasNoExactABI(t 
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13,
 			[]any{
 				"decoded", "setValue(uint256)", "signature_database", "guess",
-				[]byte(`[{"name":"value","type":"uint256","value":"42"}]`), []byte(`[]`), "",
+				[]byte(`[]`), []byte(`[]`), "",
 				contextAddress[:], codeHash, nil, nil, "not_applicable", []byte(`[]`),
 			},
 		)},

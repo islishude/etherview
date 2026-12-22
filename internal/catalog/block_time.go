@@ -37,7 +37,7 @@ type BlockCountdown struct {
 }
 
 func (b BlockReader) requireFullCore(ctx context.Context, q *dbgen.Queries) error {
-	complete, err := q.HasCompleteCoreHistory(ctx, dbaccess.NumericFromUint64(b.ChainID))
+	complete, err := q.CoreHistoryComplete(ctx, dbaccess.NumericFromUint64(b.ChainID))
 	if err != nil {
 		return fmt.Errorf("read canonical coverage: %w", err)
 	}

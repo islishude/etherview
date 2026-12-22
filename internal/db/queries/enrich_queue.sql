@@ -245,3 +245,7 @@ SELECT pg_try_advisory_xact_lock(-(sqlc.arg('job_id')::bigint));
 -- name: EnrichTryClaimRow :one
 SELECT id FROM durable_jobs WHERE id = sqlc.arg('job_id')::bigint
 FOR UPDATE SKIP LOCKED;
+
+-- name: EnrichLeaseDeadline :one
+SELECT lease_expires_at FROM durable_jobs WHERE id=sqlc.arg(id) AND status='leased'
+  AND lease_token=sqlc.arg(lease_token) FOR UPDATE;

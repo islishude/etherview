@@ -151,6 +151,27 @@ func TestProductionTraceAndStateDiffModes(t *testing.T) {
 					t.Fatalf("%s shutdown: %s %v", h.phase, status, err)
 				}
 			}
+			// All roles are stopped. Make the next startup disagree with the
+			// database and leave a capability value the enabled role would replace.
+			if _, err := h.db.Exec(ctx, `UPDATE chain_fork_schedules SET amsterdam_time=1 WHERE chain_id=1;
+                                     UPDATE sync_capabilities SET trace='unavailable' WHERE chain_id=1`); err != nil {
+				t.Fatal(err)
+			}
+			role := "etherview"
+			if mode == "distributed" {
+				role = "sync"
+			}
+			startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+			output, startErr := project.Run(startup, "run", "--rm", "--no-deps", role)
+			cancel()
+			if startErr == nil || !strings.Contains(string(output), "inconsistent chain fork schedule") {
+				t.Fatalf("expected Amsterdam activation conflict, got %s", output)
+			}
+			var capability string
+			if err := h.db.QueryRow(ctx, `SELECT trace FROM sync_capabilities WHERE chain_id=1`).Scan(&capability); err != nil || capability != "unavailable" {
+				t.Fatalf("rejected startup changed capability to %q: %v", capability, err)
+			}
+
 		})
 	}
 }

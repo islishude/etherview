@@ -164,9 +164,15 @@ func (r *MemoryRepository) ApplyReorg(_ context.Context, chainID string, reorg R
 	if err != nil {
 		return err
 	}
-	reorg, err = ownReorg(reorg)
+	reorg, err = planReorg(reorg)
 	if err != nil {
 		return err
+	}
+	for i, bundle := range reorg.Attached {
+		reorg.Attached[i], err = cloneBundle(bundle)
+		if err != nil {
+			return fmt.Errorf("own attached block %d: %w", i, err)
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

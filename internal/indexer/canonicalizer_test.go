@@ -306,6 +306,13 @@ func TestCanonicalizerForkBeforeRecentWindow(t *testing.T) {
 	four := indexerTestBundle(4, alternate.Block.Hash(), 152)
 	five := indexerTestBundle(5, four.Block.Hash(), 153)
 	c := testCanonicalizer(repo, newMapSource(old[2], old[3], alternate, four))
+	conflict := mustIndexerTestRef(t, indexerTestBundle(2, old[1].Block.Hash(), 199))
+	if _, err := c.ApplyHead(ctx, five, &conflict); !errors.Is(err, ErrFinalizedReorg) {
+		t.Fatalf("ancestor conflict: %v", err)
+	}
+	if coverage, _, err := repo.Coverage(ctx, "1"); err != nil || coverage.Lowest.Hash != old[4].Block.Hash() {
+		t.Fatalf("published before marker validation: %+v %v", coverage, err)
+	}
 	result, err := c.ApplyHead(ctx, five)
 	if err != nil {
 		t.Fatal(err)

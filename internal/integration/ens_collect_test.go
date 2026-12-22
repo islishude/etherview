@@ -247,6 +247,33 @@ func TestENSCollectorMissingHistoryAndDeployment(t *testing.T) {
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_progress WHERE state='unsupported'`, 1)
 }
+func TestENSCollectorYieldsToCoreBeforeLockingTip(t *testing.T) {
+	f := newENSCollectorFixture(t)
+	ctx := t.Context()
+	lock, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx) //nolint:errcheck
+	if _, err := lock.Exec(ctx, `SELECT FROM canonical_blocks WHERE number=0 FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := f.collector.Step(wait, true); !errors.Is(err, enssync.ErrFenceLost) {
+		t.Fatalf("contended source: %v", err)
+	}
+	if _, err := lock.Exec(ctx, `SELECT FROM canonical_blocks WHERE number=1 FOR UPDATE NOWAIT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.collector.Step(ctx, true); err != nil || result.Scanned != 1 {
+		t.Fatal(result, err)
+	}
+}
+
 func TestENSCollectorConcurrentCursor(t *testing.T) {
 	f := newENSCollectorFixture(t)
 	lock, err := f.db.Begin(t.Context())

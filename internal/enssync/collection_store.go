@@ -16,6 +16,7 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func collectionError(err error) error {
@@ -137,34 +138,6 @@ func putHeader(ctx context.Context, q *dbgen.Queries, source int64, h *types.Hea
 }
 func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.EnsSyncProgress, target *types.Header, deployments []verifiedDeployment, blocks []collectedBlock) error {
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
-		chain, _ := unsignedNumeric(c.manifest.SourceChainID)
-		{
-			tip, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(target.Number.Uint64()))
-			if errors.Is(e, pgx.ErrNoRows) {
-				return ErrCoverageGap
-			}
-			if e != nil {
-				return e
-			}
-			if !bytes.Equal(tip.Hash, target.Hash().Bytes()) {
-				return ErrFenceLost
-			}
-			for _, b := range blocks {
-				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(b.Header.Number.Uint64()))
-				if e != nil {
-					return ErrFenceLost
-				}
-				if !bytes.Equal(row.Hash, b.Header.Hash().Bytes()) || row.Attachment != b.Attachment || row.BundleRevision != b.BundleRevision {
-					return ErrFenceLost
-				}
-			}
-			for _, d := range deployments {
-				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(d.Deployment.Number))
-				if e != nil || !bytes.Equal(row.Hash, d.Deployment.Hash.Bytes()) {
-					return ErrFenceLost
-				}
-			}
-		}
 		progress, e := q.LockENSSyncSource(ctx, source)
 		if e != nil {
 			return e
@@ -236,7 +209,39 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 			}
 		}
 		if progress.ProjectionRevision != expected.ProjectionRevision {
-			return q.EmitENSInvalidation(ctx, strconv.FormatInt(source, 10))
+			if err := q.EmitENSInvalidation(ctx, strconv.FormatInt(source, 10)); err != nil {
+				return err
+			}
+		}
+		chain, _ := unsignedNumeric(c.manifest.SourceChainID)
+		// Lock only for the final identity check. Never wait for Core
+		// while holding the source progress row or another canonical row.
+		check := func(number uint64, hash common.Hash, attachment, revision int64) error {
+			row, err := q.LockENSSyncCoreBlock(ctx, chain, dbaccess.NumericFromUint64(number))
+			if err != nil {
+				pgErr, ok := errors.AsType[*pgconn.PgError](err)
+				if errors.Is(err, pgx.ErrNoRows) || ok && pgErr.Code == "55P03" {
+					return ErrFenceLost
+				}
+				return err
+			}
+			if !bytes.Equal(row.Hash, hash[:]) || attachment != 0 && (row.Attachment != attachment || row.BundleRevision != revision) {
+				return ErrFenceLost
+			}
+			return nil
+		}
+		if err := check(target.Number.Uint64(), target.Hash(), 0, 0); err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			if err := check(b.Header.Number.Uint64(), b.Header.Hash(), b.Attachment, b.BundleRevision); err != nil {
+				return err
+			}
+		}
+		for _, d := range deployments {
+			if err := check(d.Deployment.Number, d.Deployment.Hash, 0, 0); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

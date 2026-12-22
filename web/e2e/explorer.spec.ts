@@ -3281,7 +3281,7 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
         from: walletAccount,
         to: address,
       }),
-      "latest",
+      { blockHash: codeHash, requireCanonical: true },
     ],
   });
   expect(requests.find(({ method }) => method === "eth_sendTransaction")).toEqual({
@@ -3298,6 +3298,9 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
     ({ method }) => method === "eth_call" || method === "eth_sendTransaction",
   );
   for (const request of generatedCalls) {
+    if (request.method === "eth_call") {
+      expect(request.params?.[1]).toEqual({ blockHash: codeHash, requireCanonical: true });
+    }
     const transaction = request.params?.[0] as Record<string, unknown>;
     expect(transaction.data).toMatch(/^0x[0-9a-f]+$/u);
     expect(transaction.data).not.toBe("0x1234");

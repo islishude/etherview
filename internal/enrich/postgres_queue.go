@@ -1052,6 +1052,13 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 	if err := lockPublicationJobTx(ctx, tx, identity.jobID); err != nil {
 		return err
 	}
+	deadline, err := dbgen.New(tx).EnrichLeaseDeadline(ctx, identity.jobID, new(lease.Token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
+	if err != nil {
+		return err
+	}
 	var replayPending bool
 	err = func() error {
 		var queryValue0 pgtype.Numeric
@@ -1103,6 +1110,9 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 			return err
 		}
 	}
+	if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil && (lease.Job.Stage != NativeBalanceStage || !queue.confirmBalanceOutcome(ctx, identity, replayPending, string(stageResult.State), stageResult.Error)) {
 		return fmt.Errorf("commit finished enrichment job: %w", err)
 	}
@@ -1142,6 +1152,13 @@ func (queue *PostgresJobQueue) retryOnce(ctx context.Context, lease Lease, retry
 		return err
 	}
 	var status string
+	deadline, err := dbgen.New(tx).EnrichLeaseDeadline(ctx, identity.jobID, new(lease.Token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
+	if err != nil {
+		return err
+	}
 	var replayPending bool
 	err = func() error {
 		var queryValue0 pgtype.Numeric
@@ -1191,6 +1208,9 @@ func (queue *PostgresJobQueue) retryOnce(ctx context.Context, lease Lease, retry
 		}
 	} else if status != "queued" {
 		return fmt.Errorf("retry enrichment job returned invalid status %q", status)
+	}
+	if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil && (lease.Job.Stage != NativeBalanceStage || (!replayPending && status != "failed") || !queue.confirmBalanceOutcome(ctx, identity, replayPending, string(ResultFailed), retry.Reason)) {
 		return fmt.Errorf("commit enrichment job retry: %w", err)

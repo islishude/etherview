@@ -69,6 +69,12 @@ func openFakeSQLDB(t *testing.T, backend *fakeSQLBackend) *fakeSQLConn {
 	return &fakeSQLConn{backend: backend}
 }
 func (connection *fakeSQLConn) Query(_ context.Context, query string, arguments ...any) (pgx.Rows, error) {
+	if strings.Contains(query, "-- name: EnrichLeaseDeadline ") {
+		return &testpgx.Rows{ColumnNames: []string{"lease_expires_at"}, ValuesList: [][]any{{time.Now().Add(time.Hour)}}}, nil
+	}
+	if strings.Contains(query, "-- name: PublicationDeadlineValid ") {
+		return &testpgx.Rows{ColumnNames: []string{"valid"}, ValuesList: [][]any{{true}}}, nil
+	}
 	if strings.Contains(query, "-- name: EnrichTryPublicationLock ") {
 		return &testpgx.Rows{ColumnNames: []string{"locked"}, ValuesList: [][]any{{true}}}, nil
 	}
@@ -81,6 +87,9 @@ func (connection *fakeSQLConn) Query(_ context.Context, query string, arguments 
 	return connection.backend.query(query, arguments)
 }
 func (connection *fakeSQLConn) Exec(_ context.Context, query string, arguments ...any) (pgconn.CommandTag, error) {
+	if strings.Contains(query, "-- name: StoreFlushDeferred ") {
+		return pgconn.CommandTag{}, nil
+	}
 	if connection.backend.exec == nil {
 		return pgconn.CommandTag{}, errors.New("unexpected exec")
 	}

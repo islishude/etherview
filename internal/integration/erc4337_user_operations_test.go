@@ -409,6 +409,9 @@ func TestUserOperationPagesPinConnectedRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := reader.BlockTransactions(ctx, "1", "", 10); !errors.Is(err, publicquery.ErrNotReady) {
+		t.Fatalf("pre-window block: %v", err)
+	}
 	pages := map[string]func(string) (publicquery.UserOperationPage, error){
 		"global": func(cursor string) (publicquery.UserOperationPage, error) {
 			return reader.UserOperations(ctx, cursor, 1)
@@ -451,8 +454,20 @@ func TestUserOperationPagesPinConnectedRange(t *testing.T) {
 		}
 	}
 
+	other, err := withIntegrationBlockRawField(blocks[1], "providerNote", "withdraw earlier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RefreshCanonical(ctx, "1", other, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	for i := range 2 {
 		id := testHash(78222).Hex()
+		if i == 0 {
+			if _, err := reader.UserOperation(ctx, testHash(78221).Hex()); !errors.Is(err, publicquery.ErrNotReady) {
+				t.Fatalf("earlier withdrawal: %v", err)
+			}
+		}
 		if _, err := reader.UserOperation(ctx, id); !errors.Is(err, publicquery.ErrNotReady) {
 			t.Errorf("withdrawn operation: %v", err)
 		}
@@ -461,11 +476,19 @@ func TestUserOperationPagesPinConnectedRange(t *testing.T) {
 		}
 		for name, read := range pages {
 			page, err := read("")
-			if err == nil && page.Browsing.State == "complete" {
-				t.Errorf("%s falsely complete", name)
+			if err != nil || page.Browsing.State != "partial" {
+				t.Errorf("%s expected partial: %+v err=%v", name, page, err)
 			}
 		}
 		processUserOperationOutbox(t, ctx, db, registry)
+		if _, err := reader.UserOperation(ctx, testHash(78221).Hex()); err != nil {
+			t.Fatalf("earlier recovery: %v", err)
+		}
+		for name, read := range pages {
+			if page, err := read(""); err != nil || page.Browsing.State != "complete" {
+				t.Fatalf("%s after recovery: %+v err=%v", name, page, err)
+			}
+		}
 		if _, err := reader.UserOperation(ctx, id); err != nil {
 			t.Fatal(err)
 		}

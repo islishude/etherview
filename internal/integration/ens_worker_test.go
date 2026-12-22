@@ -19,6 +19,7 @@ import (
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/enssync"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/store"
 )
 
 const ensWorkerABI = `[{"type":"function","name":"resolve","inputs":[{"name":"name","type":"bytes"},{"name":"data","type":"bytes"}],"outputs":[{"type":"bytes"},{"type":"address"}]},{"type":"function","name":"reverse","inputs":[{"name":"address","type":"bytes"},{"name":"coinType","type":"uint256"}],"outputs":[{"type":"string"},{"type":"address"},{"type":"address"}]}]`
@@ -341,6 +342,9 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if err := repo.RegisterPolicy(ctx, enssync.EffectivePolicy{TargetChainID: "1", CoinType: "60", Digest: f.manifest.Policy, SourceID: result.SourceID}); err != nil {
+		t.Fatal(err)
+	}
 	parsed, _ := abi.JSON(strings.NewReader(ensWorkerABI))
 	service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{genesis: f.genesis.Block.Header(), block: block}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
 	server := rpc.NewServer()
@@ -381,6 +385,13 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 		t.Fatal(got, e)
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_observations WHERE evidence='projection'`, 1)
+	third := testBundle(3, testHash(168001), block.Block.Hash(), testHash(168002), "ens-third")
+	fourth := testBundle(4, testHash(168003), third.Block.Hash(), testHash(168004), "ens-fourth")
+	commitCanonical(t, ctx, f.core, third)
+	commitCanonical(t, ctx, f.core, fourth)
+	if _, err := collector.Step(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	execFixture(t, ctx, f.db, `UPDATE ens_sync_candidates SET refresh_at=now()-interval '1 second' WHERE direction='forward'`)
 	if e = worker.Schedule(ctx, 100); e != nil {
 		t.Fatal(e)
@@ -401,9 +412,33 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 		t.Fatalf("standard refresh called RPC: %d -> %d", before, after)
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_observations WHERE evidence='projection'`, 2)
+	effective := enscontract.EffectiveLookup{TargetChainID: "1", PolicyDigest: f.manifest.Policy, Direction: enscontract.Forward, Key: "alice.test", Snapshot: -1}
+	if value, err := repo.LookupEffective(ctx, effective); err != nil || value.State != enscontract.Resolved {
+		t.Fatalf("before rewind: %+v %v", value, err)
+	}
+	corrected, err := withIntegrationBlockRawField(third, "providerNote", "corrected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.core.RefreshCanonical(ctx, "1", corrected, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_progress WHERE scanned_number=2`, 1)
+	if value, err := repo.LookupEffective(ctx, effective); err != nil || value.State != enscontract.Unavailable {
+		t.Fatalf("projected after rewind: %+v %v", value, err)
+	}
+	if value, err := repo.Lookup(ctx, lookup); err != nil || value.State != enscontract.Unavailable {
+		t.Fatalf("direct after rewind: %+v %v", value, err)
+	}
+	if _, err := collector.Step(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := repo.LookupEffective(ctx, effective); err != nil || value.State != enscontract.Resolved {
+		t.Fatalf("after rescan: %+v %v", value, err)
+	}
 	// A record change invalidates a retained publication before any scheduler or
 	// bounded fanout has run. The next job must obtain fresh exact-block evidence.
-	changed, e := newIntegrationBundle(integrationBundleOptions{Number: 3, ParentHash: block.Block.Hash(), ExtraData: []byte("ens-standard-change"), Transactions: []integrationTransactionOptions{{Type: types.DynamicFeeTxType, To: &ur, Logs: []*types.Log{ensCollectorLog(t, "resolver", "AddrChanged", f.manifest.Deployments[1].Address, node, testAddress(160102))}}}})
+	changed, e := newIntegrationBundle(integrationBundleOptions{Number: 5, ParentHash: fourth.Block.Hash(), ExtraData: []byte("ens-standard-change"), Transactions: []integrationTransactionOptions{{Type: types.DynamicFeeTxType, To: &ur, Logs: []*types.Log{ensCollectorLog(t, "resolver", "AddrChanged", f.manifest.Deployments[1].Address, node, testAddress(160102))}}}})
 	if e != nil {
 		t.Fatal(e)
 	}

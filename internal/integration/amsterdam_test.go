@@ -396,3 +396,37 @@ func TestAmsterdamStatisticsSeparateGrossAndChargedGas(t *testing.T) {
 		t.Fatalf("gross=%s burn=%s fee=%s priority=%s", gross, burn, fee, priority)
 	}
 }
+
+func TestAmsterdamWriterScheduleAndRestart(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	const activation = uint64(1700000001)
+	if err := repo.BindForkSchedule(ctx, 1, new(activation)); err != nil {
+		t.Fatal(err)
+	}
+	for _, stamp := range []uint64{activation - 1, activation, activation + 1} {
+		for _, active := range []bool{false, true} {
+			bundle, err := newIntegrationBundle(integrationBundleOptions{Number: stamp - (activation - 1), Amsterdam: active, Timestamp: stamp})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = repo.PrepareRange(ctx, "1", []chainbundle.Bundle{bundle})
+			if (err == nil) != (active == (stamp >= activation)) {
+				t.Fatalf("time=%d fields=%v: %v", stamp, active, err)
+			}
+		}
+	}
+	reopened, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.BindForkSchedule(ctx, 1, nil); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("conflicting schedule: %v", err)
+	}
+}

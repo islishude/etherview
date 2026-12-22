@@ -9,8 +9,11 @@ import (
 	"sync"
 	"testing"
 
+	"bytes"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
@@ -29,6 +32,7 @@ type defiWorkerRPC struct {
 	hash                         common.Hash
 	factory, pair, owner, t0, t1 common.Address
 	calls                        int
+	withdrawalCalls              int
 	balance                      int64
 	reserve                      int64
 	failBalance                  bool
@@ -59,6 +63,9 @@ func (f *defiWorkerRPC) Call(request map[string]json.RawMessage, block rpc.Block
 	word := func(n int64) []byte { return big.NewInt(n).FillBytes(make([]byte, 32)) }
 	addr := func(a common.Address) []byte { return common.LeftPadBytes(a[:], 32) }
 	switch {
+	case is("getWithdrawalStatus(uint256[])"):
+		f.withdrawalCalls++
+		return bytes.Join([][]byte{word(32), word(1), word(9), word(1), addr(f.owner), word(10), word(1), word(1)}, nil), nil
 	case is("allPairsLength()"), is("pool_count()"):
 		return word(1), nil
 	case is("allPairs(uint256)"), is("getPair(address,address)"), is("pool_list(uint256)"):
@@ -341,4 +348,69 @@ func TestDeFiWorkerPublishesBeforeHTTPAndRefreshesIdleHoldings(t *testing.T) {
 		t.Fatal("exhausted repair budget kept issuing RPC")
 	}
 
+}
+
+func TestLidoSettlementRetainsOnlyProvenClaims(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := testBundle(0, testHash(4510), common.Hash{}, testHash(4511), "lido")
+	commitCanonical(t, ctx, repo, genesis)
+	execFixture(t, ctx, db, `UPDATE chains SET genesis_hash=$1 WHERE chain_id=1`, genesis.Block.Hash().Bytes())
+	owner, old, queue, receiver := testAddress(45), testAddress(46), testAddress(47), testAddress(48)
+	svc := &defiWorkerRPC{owner: owner}
+	client := newIntegrationRPCClient(t, "eth", svc)
+	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "lido", Client: client, Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := defi.Deployment{ID: "queue", Protocol: deficontract.Lido, StartHash: genesis.Block.Hash()}
+	for role, address := range map[string]common.Address{"withdrawal_queue": queue, "steth": testAddress(49), "wsteth": testAddress(50)} {
+		d.Contracts = append(d.Contracts, defi.Contract{Role: role, Address: address, CodeHash: crypto.Keccak256Hash([]byte{1})})
+	}
+	m := defi.Manifest{Version: 1, ChainID: "1", Genesis: genesis.Block.Hash(), Deployments: []defi.Deployment{d}}
+	source := m.Digest() + ":" + d.ID
+	claim := func() *types.Log {
+		return &types.Log{Address: queue, Topics: []common.Hash{crypto.Keccak256Hash([]byte("WithdrawalClaimed(uint256,address,address,uint256)")), {31: 8}, common.BytesToHash(owner[:]), common.BytesToHash(receiver[:])}, Data: common.Hash{31: 7}.Bytes()}
+	}
+	mint := func(holder common.Address, id byte) *types.Log {
+		return &types.Log{Address: queue, Topics: []common.Hash{crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)")), {}, common.BytesToHash(holder[:]), {31: id}}}
+	}
+	parent := genesis.Block.Hash()
+	for i, logs := range [][]*types.Log{{mint(owner, 8), mint(old, 9), claim()}, nil, {claim()}, nil} {
+		block, err := newIntegrationBundle(integrationBundleOptions{Number: uint64(i + 1), ParentHash: parent, Transactions: []integrationTransactionOptions{{To: &queue, Logs: logs}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitCanonical(t, ctx, repo, block)
+		parent = block.Block.Hash()
+		svc.mu.Lock()
+		svc.hash = parent
+		svc.withdrawalCalls = 0
+		svc.mu.Unlock()
+		for range 10 {
+			execFixture(t, ctx, db, `UPDATE defi_sources SET next_run_at=clock_timestamp()-interval '1 second' WHERE id=$1`, source)
+			w := defi.Worker{DB: db, Pool: pool, Manifest: m}
+			if err := w.Step(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			var done bool
+			if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM defi_runs WHERE source_id=$1 AND block_hash=$2 AND state='complete')`, source, parent.Bytes()).Scan(&done); err != nil {
+				t.Fatal(err)
+			}
+			if done {
+				break
+			}
+		}
+		want := []int{2, 1, 1, 2}[i]
+		svc.mu.Lock()
+		calls := svc.withdrawalCalls
+		svc.mu.Unlock()
+		if calls != want {
+			t.Fatalf("block %d observed %d positions, want %d", i+1, calls, want)
+		}
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM defi_observations o JOIN defi_runs r ON r.id=o.run_id WHERE r.state='complete' AND r.block_hash=$1 AND o.position->>'block_hash'=$2 AND ((o.owner=$3 AND o.state='transferred' AND NOT o.position?'claim') OR (o.owner=$4 AND o.state='claimed' AND (o.position?'claim')=$5))`, 2, parent.Bytes(), parent.Hex(), old.Bytes(), owner.Bytes(), i < 2)
+	}
 }

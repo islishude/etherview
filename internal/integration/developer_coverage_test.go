@@ -237,6 +237,20 @@ func publishTraceFixture(t *testing.T, ctx context.Context, db *pgxpool.Pool, bl
 	if err != nil {
 		t.Fatal(err)
 	}
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
+		Stage: enrich.TraceStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number, Replay: replay,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runTracePublication(t, ctx, db, reference.Number, traceFixturePool(t, block, response))
+}
+
+func traceFixturePool(t *testing.T, block chainbundle.Bundle, response json.RawMessage) *ethrpc.Pool {
+	t.Helper()
 	hashes := make([]common.Hash, len(block.Block.Transactions()))
 	for index, transaction := range block.Block.Transactions() {
 		hashes[index] = transaction.Hash()
@@ -256,6 +270,11 @@ func publishTraceFixture(t *testing.T, ctx context.Context, db *pgxpool.Pool, bl
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pool
+}
+
+func runTracePublication(t *testing.T, ctx context.Context, db *pgxpool.Pool, height uint64, pool *ethrpc.Pool) {
+	t.Helper()
 	processor, err := enrich.NewTraceRPCProcessor(db, pool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
@@ -264,19 +283,14 @@ func publishTraceFixture(t *testing.T, ctx context.Context, db *pgxpool.Pool, bl
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
-		Stage: enrich.TraceStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number, Replay: replay,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	worker, err := enrich.NewWorker(queue, []enrich.Processor{processor}, enrich.WorkerOptions{
-		ID: "developer-trace-" + fmt.Sprint(reference.Number), LeaseDuration: time.Second,
+		ID: "developer-trace-" + fmt.Sprint(height), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	processed, err := worker.ProcessOne(ctx)
 	if err != nil || !processed {
-		t.Fatalf("publish trace stage for block %d: processed=%t error=%v", reference.Number, processed, err)
+		t.Fatalf("publish trace stage for block %d: processed=%t error=%v", height, processed, err)
 	}
 }

@@ -60,10 +60,11 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION refresh_browsing_block(target_chain numeric, target_number numeric, target_stage text) RETURNS void
+CREATE VIEW browsing_stages AS SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_balance', 2), ('state_diff', 3), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version);
+
+CREATE FUNCTION refresh_browsing_block(target_chain numeric, target_number numeric, target_stage text, target_version integer) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE
-    target record;
     publication record;
     previous browsing_blocks%ROWTYPE;
     canonical_hash bytea;
@@ -76,63 +77,59 @@ DECLARE
 BEGIN
     IF target_chain IS NULL OR target_number IS NULL THEN RETURN; END IF;
     singleton := nummultirange(numrange(target_number, target_number + 1, '[)'));
-    -- A stable order is shared by every trigger and role.
-    FOR target IN SELECT * FROM (VALUES ('core', 1), ('abi', 5), ('native_balance', 2), ('state_diff', 3), ('token', 2), ('trace', 4), ('userop', 1)) AS stages(name, version) WHERE name = target_stage ORDER BY name LOOP
-        PERFORM pg_advisory_xact_lock(hashtextextended('browsing:' || target_chain::text || ':' || target.name, 0));
-        SELECT block_hash, bundle_revision, attachment INTO canonical_hash, selected_revision, selected_attachment FROM canonical_blocks
-        WHERE chain_id = target_chain AND number = target_number;
-        SELECT state, durable_job_id, job_generation, details INTO publication
-        FROM published_block_stage_results
-        WHERE chain_id = target_chain AND block_number = target_number
-          AND block_hash = canonical_hash AND stage = target.name AND stage_version = target.version;
-        IF target.name = 'core' THEN
-            -- Canonical Core bundles and receipts commit atomically; Core has no enrichment job.
-            publication.state := CASE WHEN canonical_hash IS NOT NULL THEN 'complete' ELSE 'pending' END;
-        END IF;
-        is_complete := COALESCE(publication.state = 'complete', false)
-            AND (target.name <> 'native_balance' OR COALESCE(publication.details->>'outcome' = 'indexed', false));
-        new_digest := COALESCE(publication.details->>'configuration_digest', '');
-        new_identity := COALESCE(encode(canonical_hash, 'hex'), '') || ':' ||
-            COALESCE(publication.state, 'pending') || ':' ||
-            COALESCE(publication.durable_job_id::text, '') || ':' ||
-            COALESCE(publication.job_generation::text, '') || ':' || new_digest;
-        IF target.name = 'core' THEN
-            new_identity := new_identity || ':' || COALESCE(selected_attachment::text,'') || ':' || COALESCE(selected_revision::text,'');
-        END IF;
-        SELECT * INTO previous FROM browsing_blocks
-        WHERE chain_id = target_chain AND stage = target.name
-          AND stage_version = target.version AND block_number = target_number;
-        -- Missing results are implicit. Keep a revision on withdrawal so
-        -- that a continuation cannot skip a change below its upper bound.
-        IF NOT FOUND AND NOT is_complete THEN CONTINUE; END IF;
-        IF FOUND AND previous.identity = new_identity THEN CONTINUE; END IF;
-        IF target.name = 'abi' AND is_complete THEN
-            PERFORM refresh_address_event_block(target_chain, target_number, canonical_hash);
-        END IF;
-        IF target.name <> 'core' AND previous.complete AND
-            (NOT is_complete OR previous.configuration_digest <> new_digest) THEN
-            UPDATE browsing_coverage SET covered = covered - singleton
-            WHERE chain_id = target_chain AND stage = target.name
-              AND stage_version = target.version AND configuration_digest = previous.configuration_digest;
-        END IF;
-        INSERT INTO browsing_blocks(chain_id, stage, stage_version, block_number, identity, configuration_digest, complete)
-        VALUES (target_chain, target.name, target.version, target_number, new_identity, new_digest, is_complete)
-        ON CONFLICT (chain_id, stage, stage_version, block_number) DO UPDATE
-        SET identity = EXCLUDED.identity, configuration_digest = EXCLUDED.configuration_digest,
-            complete = EXCLUDED.complete, revision = EXCLUDED.revision;
-        IF target.name <> 'core' AND is_complete AND
-            (NOT COALESCE(previous.complete,false) OR previous.configuration_digest <> new_digest) THEN
-            INSERT INTO browsing_coverage(chain_id, stage, stage_version, configuration_digest, covered)
-            VALUES (target_chain, target.name, target.version, new_digest, singleton)
-            ON CONFLICT (chain_id, stage, stage_version, configuration_digest) DO UPDATE
-            SET covered = browsing_coverage.covered + EXCLUDED.covered;
-        END IF;
-        -- Only transitions of published data wake browsers, not every queued job.
-        IF is_complete OR COALESCE(previous.complete, false) THEN
-            INSERT INTO runtime_events(chain_id, event_type, payload)
-            VALUES (target_chain, 'status', jsonb_build_object('reason', 'browsing_publication', 'stage', target.name, 'block_number', target_number::text));
-        END IF;
-    END LOOP;
+    SELECT block_hash, bundle_revision, attachment INTO canonical_hash, selected_revision, selected_attachment FROM canonical_blocks
+    WHERE chain_id = target_chain AND number = target_number;
+    SELECT state, durable_job_id, job_generation, details INTO publication
+    FROM published_block_stage_results
+    WHERE target_stage <> 'core' AND chain_id = target_chain AND block_number = target_number
+      AND block_hash = canonical_hash AND stage = target_stage AND stage_version = target_version;
+    IF target_stage = 'core' THEN
+        -- Canonical Core bundles and receipts commit atomically; Core has no enrichment job.
+        publication.state := CASE WHEN canonical_hash IS NOT NULL THEN 'complete' ELSE 'pending' END;
+    END IF;
+    is_complete := COALESCE(publication.state = 'complete', false)
+        AND (target_stage <> 'native_balance' OR COALESCE(publication.details->>'outcome' = 'indexed', false));
+    new_digest := COALESCE(publication.details->>'configuration_digest', '');
+    new_identity := COALESCE(encode(canonical_hash, 'hex'), '') || ':' ||
+        COALESCE(publication.state, 'pending') || ':' ||
+        COALESCE(publication.durable_job_id::text, '') || ':' ||
+        COALESCE(publication.job_generation::text, '') || ':' || new_digest;
+    IF target_stage = 'core' THEN
+        new_identity := new_identity || ':' || COALESCE(selected_attachment::text,'') || ':' || COALESCE(selected_revision::text,'');
+    END IF;
+    SELECT * INTO previous FROM browsing_blocks
+    WHERE chain_id = target_chain AND stage = target_stage
+      AND stage_version = target_version AND block_number = target_number;
+    -- Missing results are implicit. Keep a revision on withdrawal so
+    -- that a continuation cannot skip a change below its upper bound.
+    IF NOT FOUND AND NOT is_complete THEN RETURN; END IF;
+    IF FOUND AND previous.identity = new_identity THEN RETURN; END IF;
+    IF target_stage = 'abi' AND is_complete THEN
+        PERFORM refresh_address_event_block(target_chain, target_number, canonical_hash);
+    END IF;
+    IF target_stage <> 'core' AND previous.complete AND
+        (NOT is_complete OR previous.configuration_digest <> new_digest) THEN
+        UPDATE browsing_coverage SET covered = covered - singleton
+        WHERE chain_id = target_chain AND stage = target_stage
+          AND stage_version = target_version AND configuration_digest = previous.configuration_digest;
+    END IF;
+    INSERT INTO browsing_blocks(chain_id, stage, stage_version, block_number, identity, configuration_digest, complete)
+    VALUES (target_chain, target_stage, target_version, target_number, new_identity, new_digest, is_complete)
+    ON CONFLICT (chain_id, stage, stage_version, block_number) DO UPDATE
+    SET identity = EXCLUDED.identity, configuration_digest = EXCLUDED.configuration_digest,
+        complete = EXCLUDED.complete, revision = EXCLUDED.revision;
+    IF target_stage <> 'core' AND is_complete AND
+        (NOT COALESCE(previous.complete,false) OR previous.configuration_digest <> new_digest) THEN
+        INSERT INTO browsing_coverage(chain_id, stage, stage_version, configuration_digest, covered)
+        VALUES (target_chain, target_stage, target_version, new_digest, singleton)
+        ON CONFLICT (chain_id, stage, stage_version, configuration_digest) DO UPDATE
+        SET covered = browsing_coverage.covered + EXCLUDED.covered;
+    END IF;
+    -- Only transitions of published data wake browsers, not every queued job.
+    IF is_complete OR COALESCE(previous.complete, false) THEN
+        INSERT INTO runtime_events(chain_id, event_type, payload)
+        VALUES (target_chain, 'status', jsonb_build_object('reason', 'browsing_publication', 'stage', target_stage, 'block_number', target_number::text));
+    END IF;
 END
 $$;
 
@@ -147,7 +144,10 @@ CREATE TABLE browsing_refresh_work (
 );
 
 CREATE FUNCTION flush_browsing_refresh() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE target record;
+DECLARE
+    target record;
+    locked_chain numeric;
+    locked_stage text;
 BEGIN
     -- Source-table trigger order may schedule this drain before the deferred
     -- proxy/chart drains. Acquire their lock prefix before any browsing lock,
@@ -160,14 +160,23 @@ BEGIN
             PERFORM pg_advisory_xact_lock(hashtextextended('chart-source:'||target.chain_id::text,0));
         END IF;
     END LOOP;
+    -- Drain the transaction in one delete. Take each stage lock once
+    -- and use the same order for all writers, including multi-block repairs.
     FOR target IN
-        SELECT chain_id, block_number, stage FROM browsing_refresh_work
-        WHERE transaction_id = pg_current_xact_id()
-        ORDER BY chain_id, stage, block_number
+        WITH affected AS (
+            DELETE FROM browsing_refresh_work WHERE transaction_id = pg_current_xact_id()
+            RETURNING chain_id, block_number, stage
+        )
+        SELECT a.chain_id, a.block_number, a.stage, s.version
+        FROM affected a JOIN browsing_stages s ON s.name=a.stage
+        ORDER BY a.chain_id, a.stage, a.block_number
     LOOP
-        DELETE FROM browsing_refresh_work WHERE transaction_id = pg_current_xact_id()
-            AND chain_id = target.chain_id AND stage = target.stage AND block_number = target.block_number;
-        PERFORM refresh_browsing_block(target.chain_id, target.block_number, target.stage);
+        IF locked_chain IS DISTINCT FROM target.chain_id OR locked_stage IS DISTINCT FROM target.stage THEN
+            PERFORM pg_advisory_xact_lock(hashtextextended('browsing:' || target.chain_id::text || ':' || target.stage, 0));
+            locked_chain := target.chain_id;
+            locked_stage := target.stage;
+        END IF;
+        PERFORM refresh_browsing_block(target.chain_id, target.block_number, target.stage, target.version);
     END LOOP;
     RETURN NULL;
 END
@@ -222,7 +231,7 @@ BEGIN
         IF target_number IS NULL THEN CONTINUE; END IF;
         INSERT INTO browsing_refresh_work(chain_id, block_number, stage)
         SELECT (source->>'chain_id')::numeric, target_number, name
-        FROM (VALUES ('core',1),('abi',5),('native_balance',2),('state_diff',3),('token',2),('trace',4),('userop',1)) AS stages(name,version)
+        FROM browsing_stages
         WHERE ((TG_TABLE_NAME = 'canonical_blocks' OR TG_TABLE_NAME='transactional_outbox')
              AND (name='core' OR EXISTS (
                SELECT FROM browsing_blocks b WHERE b.chain_id=(source->>'chain_id')::numeric

@@ -103,6 +103,7 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	}
 
 	var rpcBuild *RPCBuild
+	var saveCapabilities func(context.Context) error
 	if needsRPC(roleSet) {
 		built, err := buildRPC(ctx, cfg, logger, businessObserver)
 		if err != nil {
@@ -116,15 +117,12 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		if err := chain.Scan(built.Identity.ChainID); err != nil {
 			return err
 		}
-		saveCapabilities := func(ctx context.Context) error {
+		saveCapabilities = func(ctx context.Context) error {
 			value := configuredCompleteness(cfg, rpcBuild)
 			return dbgen.New(db).RecordSyncCapabilities(ctx, dbgen.RecordSyncCapabilitiesParams{
 				ChainID: chain, HistoricalState: string(value.State), Trace: string(value.Trace),
 				StateDiff: string(stateDiffCapability(cfg, rpcBuild)),
 			})
-		}
-		if err := saveCapabilities(ctx); err != nil {
-			return err
 		}
 		built.Recovery.recovered = func(ctx context.Context, endpoint ethrpc.Endpoint) error {
 			rpcBuild.Reports[endpoint.Name] = endpoint.Capabilities
@@ -175,6 +173,11 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	}
 	if err := repository.BindForkSchedule(ctx, cfg.Chain.ID, cfg.Chain.AmsterdamTime); err != nil {
 		return err
+	}
+	if saveCapabilities != nil {
+		if err := saveCapabilities(ctx); err != nil {
+			return err
+		}
 	}
 	pendingRepository, err := mempool.NewPostgres(db, mempool.PostgresOptions{
 		ChainID: cfg.Chain.ID, Enabled: cfg.Features.Mempool,

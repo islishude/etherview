@@ -176,6 +176,10 @@ WITH expired AS (
 UPDATE ens_sync_jobs j SET state = 'failed', failure_code = 'retry_exhausted', lease_token = NULL, lease_until = NULL
 FROM expired WHERE j.id = expired.id;
 
+-- name: ENSPublicationDeadline :one
+SELECT least(lease_until,deadline)::timestamptz AS expires_at
+FROM ens_sync_jobs WHERE id = @job_id AND state='leased' AND lease_token = @lease_token FOR UPDATE;
+
 -- name: PublishENSSyncObservation :one
 WITH finished AS (
     UPDATE ens_sync_jobs j SET state = 'complete', lease_token = NULL, lease_until = NULL, failure_code = NULL

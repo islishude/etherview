@@ -46,7 +46,7 @@ const catalogHolderReadSnapshot = `-- name: CatalogHolderReadSnapshot :one
 SELECT s.block_number::text AS number,s.block_hash,s.id AS release_id,
  s.holder_count::text AS holder_count,COALESCE(s.total_supply::text,'')::text AS total_supply,s.balance_sum::text AS balance_sum
 FROM erc20_holder_rules r JOIN LATERAL (
- SELECT p.id, p.rule_id, p.refresh_request_id, p.chain_id, p.block_number, p.block_hash, p.attachment, p.bundle_revision, p.state, p.base_release_id, p.copy_after, p.reused_count, p.scan_number, p.scan_tx, p.scan_log, p.holder_count, p.balance_sum, p.total_supply, p.endpoint, p.last_error, p.claim_token, p.due_at, p.updated_at FROM erc20_holder_snapshots p WHERE p.rule_id=r.id AND p.state='published'
+ SELECT p.id, p.rule_id, p.refresh_request_id, p.chain_id, p.block_number, p.block_hash, p.attachment, p.bundle_revision, p.state, p.base_release_id, p.published_at, p.copy_after, p.reused_count, p.scan_number, p.scan_tx, p.scan_log, p.holder_count, p.balance_sum, p.total_supply, p.endpoint, p.last_error, p.claim_token, p.due_at, p.updated_at FROM erc20_holder_snapshots p WHERE p.rule_id=r.id AND p.state='published'
  ORDER BY p.block_number DESC,p.id DESC LIMIT 1
 ) s ON true
 WHERE r.chain_id=$1 AND r.token_address=$2 AND r.active
@@ -145,18 +145,20 @@ UPDATE erc20_holder_snapshots s SET claim_token=gen_random_uuid(),
  due_at=clock_timestamp()+$1::bigint*interval '1 millisecond'
 FROM next n,erc20_holder_rules r
 WHERE s.id=n.id AND s.rule_id=r.id AND r.active
-RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.state,r.token_address,r.code_hash
+RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.due_at,s.state,s.endpoint,r.token_address,r.code_hash
 `
 
 type HolderClaimRow struct {
-	ID           int64          `db:"id" json:"id"`
-	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockNumber  pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash    []byte         `db:"block_hash" json:"block_hash"`
-	ClaimToken   pgtype.UUID    `db:"claim_token" json:"claim_token"`
-	State        string         `db:"state" json:"state"`
-	TokenAddress []byte         `db:"token_address" json:"token_address"`
-	CodeHash     []byte         `db:"code_hash" json:"code_hash"`
+	ID           int64              `db:"id" json:"id"`
+	ChainID      pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber  pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash    []byte             `db:"block_hash" json:"block_hash"`
+	ClaimToken   pgtype.UUID        `db:"claim_token" json:"claim_token"`
+	DueAt        pgtype.Timestamptz `db:"due_at" json:"due_at"`
+	State        string             `db:"state" json:"state"`
+	Endpoint     *string            `db:"endpoint" json:"endpoint"`
+	TokenAddress []byte             `db:"token_address" json:"token_address"`
+	CodeHash     []byte             `db:"code_hash" json:"code_hash"`
 }
 
 func (q *Queries) HolderClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (HolderClaimRow, error) {
@@ -168,7 +170,9 @@ func (q *Queries) HolderClaim(ctx context.Context, leaseMs int64, chainID pgtype
 		&i.BlockNumber,
 		&i.BlockHash,
 		&i.ClaimToken,
+		&i.DueAt,
 		&i.State,
+		&i.Endpoint,
 		&i.TokenAddress,
 		&i.CodeHash,
 	)
@@ -208,7 +212,7 @@ LEFT JOIN LATERAL (
 ) prev ON true
 WHERE r.chain_id=$1::numeric AND r.active
  AND CASE
-   WHEN prev.state IS NULL OR prev.state='withdrawn' THEN true
+   WHEN prev.state IS NULL OR prev.state='withdrawn' OR prev.last_error='holder_endpoint_changed' THEN true
    WHEN prev.state IN ('scan','balances') THEN false
    WHEN r.refresh_request_id IS NOT NULL THEN true
    WHEN prev.updated_at>statement_timestamp()-interval '5 minutes' THEN false
@@ -459,7 +463,7 @@ func (q *Queries) HolderRetireRules(ctx context.Context, chainID pgtype.Numeric,
 
 const holderScan = `-- name: HolderScan :execrows
 WITH task AS MATERIALIZED (
- SELECT s.id, s.rule_id, s.refresh_request_id, s.chain_id, s.block_number, s.block_hash, s.attachment, s.bundle_revision, s.state, s.base_release_id, s.copy_after, s.reused_count, s.scan_number, s.scan_tx, s.scan_log, s.holder_count, s.balance_sum, s.total_supply, s.endpoint, s.last_error, s.claim_token, s.due_at, s.updated_at,r.token_address,r.initial_holders FROM erc20_holder_snapshots s
+ SELECT s.id, s.rule_id, s.refresh_request_id, s.chain_id, s.block_number, s.block_hash, s.attachment, s.bundle_revision, s.state, s.base_release_id, s.published_at, s.copy_after, s.reused_count, s.scan_number, s.scan_tx, s.scan_log, s.holder_count, s.balance_sum, s.total_supply, s.endpoint, s.last_error, s.claim_token, s.due_at, s.updated_at,r.token_address,r.initial_holders FROM erc20_holder_snapshots s
  JOIN erc20_holder_rules r ON r.id=s.rule_id AND r.active
  WHERE s.id=$1::bigint AND s.claim_token=$2::uuid
    AND s.state='scan' AND s.due_at>clock_timestamp() FOR UPDATE OF s
@@ -535,8 +539,8 @@ WITH task AS (
  JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
  LEFT JOIN erc20_holder_snapshots p ON p.id=$2 AND p.rule_id=t.id
    AND t.refresh_request_id IS NULL AND p.block_number<=c.number
-   AND (p.state='published' OR (p.state='failed' AND p.last_error='holder_state_unavailable'))
- CROSS JOIN LATERAL (SELECT p.state='failed' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
+   AND (p.state='published' OR (p.state='failed' AND p.last_error IN ('holder_state_unavailable','holder_endpoint_changed')))
+ CROSS JOIN LATERAL (SELECT p.last_error='holder_state_unavailable' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
    AND p.bundle_revision=c.bundle_revision AND p.reused_count=0 AND p.total_supply IS NOT NULL AS allowed) reuse
  ON CONFLICT DO NOTHING RETURNING rule_id,refresh_request_id
 )

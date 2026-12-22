@@ -114,7 +114,7 @@ SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.b
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= $1 AND ch.genesis_hash= $2 AND c.number= $3
-  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number) FOR SHARE OF c
+  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number)
 `
 
 type GetENSSyncCoreBlockRow struct {
@@ -489,6 +489,27 @@ func (q *Queries) ListENSSyncRewindBlocks(ctx context.Context, arg ListENSSyncRe
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockENSSyncCoreBlock = `-- name: LockENSSyncCoreBlock :one
+SELECT c.block_hash AS hash,c.attachment,c.bundle_revision
+FROM canonical_blocks c WHERE c.chain_id = $1 AND c.number = $2
+FOR SHARE OF c NOWAIT
+`
+
+type LockENSSyncCoreBlockRow struct {
+	Hash           []byte `db:"hash" json:"hash"`
+	Attachment     int64  `db:"attachment" json:"attachment"`
+	BundleRevision int64  `db:"bundle_revision" json:"bundle_revision"`
+}
+
+// This is the collector's last check, after acquiring the source cursor.
+// Never wait for a concurrent fork that may itself need that cursor.
+func (q *Queries) LockENSSyncCoreBlock(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric) (LockENSSyncCoreBlockRow, error) {
+	row := q.db.QueryRow(ctx, lockENSSyncCoreBlock, chainID, number)
+	var i LockENSSyncCoreBlockRow
+	err := row.Scan(&i.Hash, &i.Attachment, &i.BundleRevision)
+	return i, err
 }
 
 const putENSSyncGenesisBaseline = `-- name: PutENSSyncGenesisBaseline :exec

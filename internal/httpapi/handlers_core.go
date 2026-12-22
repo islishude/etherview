@@ -207,14 +207,11 @@ func (h *Handler) transaction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, gen.TransactionResponse{Data: detail, Meta: h.meta(r)})
 		return
 	}
-	if !errors.Is(err, ErrNotFound) {
+	if !h.cfg.Features.Mempool || (!errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotReady)) {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	if !h.cfg.Features.Mempool {
-		h.handleReaderError(w, r, ErrNotFound)
-		return
-	}
+	coreErr := err
 	if h.mempool == nil {
 		h.handleMempoolError(w, r, mempool.CapabilityError{State: mempool.StateUnavailable, Code: "reader_unavailable"})
 		return
@@ -222,7 +219,7 @@ func (h *Handler) transaction(w http.ResponseWriter, r *http.Request) {
 	mempoolDetail, err := h.mempool.Lookup(r.Context(), strings.ToLower(hash))
 	if err != nil {
 		if errors.Is(err, mempool.ErrNotFound) {
-			h.handleReaderError(w, r, ErrNotFound)
+			h.handleReaderError(w, r, coreErr)
 			return
 		}
 		h.handleMempoolError(w, r, err)

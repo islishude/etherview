@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const publicationDeadlineValid = `-- name: PublicationDeadlineValid :one
+SELECT clock_timestamp()<$1::timestamptz AS valid
+`
+
+func (q *Queries) PublicationDeadlineValid(ctx context.Context, deadline pgtype.Timestamptz) (bool, error) {
+	row := q.db.QueryRow(ctx, publicationDeadlineValid, deadline)
+	var valid bool
+	err := row.Scan(&valid)
+	return valid, err
+}
+
 const verifyAcknowledgeDispatch = `-- name: VerifyAcknowledgeDispatch :execrows
 UPDATE sourcify_dispatches SET verification_id=$1::text, acknowledged_at=clock_timestamp()
 WHERE job_id=$2::uuid AND verification_id IS NULL
@@ -24,19 +35,8 @@ func (q *Queries) VerifyAcknowledgeDispatch(ctx context.Context, ticket string, 
 	return result.RowsAffected(), nil
 }
 
-const verifyDeadlineValid = `-- name: VerifyDeadlineValid :one
-SELECT clock_timestamp()<$1::timestamptz AS valid
-`
-
-func (q *Queries) VerifyDeadlineValid(ctx context.Context, deadline pgtype.Timestamptz) (bool, error) {
-	row := q.db.QueryRow(ctx, verifyDeadlineValid, deadline)
-	var valid bool
-	err := row.Scan(&valid)
-	return valid, err
-}
-
 const verifyLeaseDeadline = `-- name: VerifyLeaseDeadline :one
-SELECT lease_expires_at FROM verification_jobs WHERE id=$1::uuid
+SELECT lease_expires_at FROM verification_jobs WHERE id=$1::uuid FOR UPDATE
 `
 
 func (q *Queries) VerifyLeaseDeadline(ctx context.Context, id pgtype.UUID) (pgtype.Timestamptz, error) {
@@ -75,7 +75,9 @@ func (q *Queries) VerifyStartDispatch(ctx context.Context, iD pgtype.UUID, lease
 const verifyV2ClaimRunnable = `-- name: VerifyV2ClaimRunnable :one
 WITH exhausted AS (
     UPDATE verification_jobs
-    SET status = 'failed', error_code = 'attempts_exhausted',
+    SET status = 'failed', error_code = CASE
+          WHEN EXISTS (SELECT FROM sourcify_dispatches d WHERE d.job_id=verification_jobs.id)
+          THEN 'sourcify_outcome_unknown' ELSE 'attempts_exhausted' END,
         leased_by = NULL, lease_token = NULL, lease_expires_at = NULL,
         updated_at = clock_timestamp()
     WHERE id = (
@@ -87,6 +89,8 @@ WITH exhausted AS (
                OR ($6::boolean AND language = 'vyper')
                OR ($7::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
           AND attempt_count >= max_attempts
+          AND (poll_recovery_used OR NOT EXISTS (SELECT FROM sourcify_dispatches d
+            WHERE d.job_id=verification_jobs.id AND d.verification_id IS NOT NULL))
         ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1
     )
     RETURNING id
@@ -98,7 +102,8 @@ WITH exhausted AS (
            OR ($5::boolean AND language = 'geas')
                OR ($6::boolean AND language = 'vyper')
                OR ($7::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
-      AND attempt_count < max_attempts
+      AND (attempt_count < max_attempts OR (NOT poll_recovery_used AND EXISTS (
+          SELECT FROM sourcify_dispatches d WHERE d.job_id=verification_jobs.id AND d.verification_id IS NOT NULL)))
       AND NOT EXISTS (SELECT 1 FROM exhausted WHERE exhausted.id = verification_jobs.id)
     AND (NOT EXISTS (SELECT 1 FROM bytecode_db_attempts a WHERE a.job_id=verification_jobs.id)
       OR NOT EXISTS (SELECT 1 FROM verification_jobs active JOIN bytecode_db_attempts a ON a.job_id=active.id
@@ -108,7 +113,8 @@ WITH exhausted AS (
 UPDATE verification_jobs AS job
 SET status = 'running', leased_by = $1, lease_token = $2,
     lease_expires_at = clock_timestamp() + ($3::bigint * INTERVAL '1 microsecond'),
-    attempt_count = job.attempt_count + 1, updated_at = clock_timestamp()
+    poll_recovery_used = job.attempt_count = job.max_attempts,
+    attempt_count = LEAST(job.max_attempts,job.attempt_count + 1), updated_at = clock_timestamp()
 FROM candidate
 WHERE job.id = candidate.id
 RETURNING job.id::text AS id, job.kind, job.language, job.compiler_version,

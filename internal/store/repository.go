@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -147,6 +148,8 @@ func ValidateReorg(reorg Reorg) error {
 	return validateReorg(reorg, true)
 }
 
+var ErrReorgBudget = errors.New("reorg exceeds preparation budget")
+
 // AccountReorgWork bounds owned raw buffers and relational expansion on
 // both paths, including ancestry proofs outside the connected window.
 func AccountReorgWork(total *chainbundle.WorkSize, bundle chainbundle.Bundle) error {
@@ -157,13 +160,19 @@ func AccountReorgWork(total *chainbundle.WorkSize, bundle chainbundle.Bundle) er
 	if err := total.Add(size); err != nil {
 		return err
 	}
-	if total.RawBytes > MaxReorgRawBytes || total.Rows > MaxReorgRows {
-		return errors.New("reorg exceeds preparation budget")
+	if size.RawBytes > preparationBytes || size.Rows > preparationRows || total.RawBytes > MaxReorgRawBytes || total.Rows > MaxReorgRows {
+		return ErrReorgBudget
 	}
 	return nil
 }
 
-func ownReorg(reorg Reorg) (Reorg, error) {
+// planReorg fixes the branch order and checks the proof without retaining
+// a second decoded path. Each repository takes ownership of the new blocks
+// when it stores them, before making any change visible.
+func planReorg(reorg Reorg) (Reorg, error) {
+	if len(reorg.Detached) > MaxReorgRows {
+		return Reorg{}, ErrReorgBudget
+	}
 	var total chainbundle.WorkSize
 	for _, path := range [][]chainbundle.Bundle{reorg.Attached, reorg.BeforeWindow} {
 		for _, b := range path {
@@ -172,31 +181,16 @@ func ownReorg(reorg Reorg) (Reorg, error) {
 			}
 		}
 	}
-	owned := reorg
-	owned.Detached = append([]BlockRef(nil), reorg.Detached...)
-	if len(reorg.BeforeWindow) > 0 {
-		_, proof, err := validateCanonicalSegment(reorg.BeforeWindow)
-		if err != nil {
-			return Reorg{}, err
-		}
-		owned.BeforeWindow = proof
-	}
-	owned.Attached = make([]chainbundle.Bundle, len(reorg.Attached))
-	for index, bundle := range reorg.Attached {
-		copy, err := cloneBundle(bundle)
-		if err != nil {
-			return Reorg{}, fmt.Errorf("own attached block %d: %w", index, err)
-		}
-		owned.Attached[index] = copy
-	}
-	if err := validateReorg(owned, false); err != nil {
+	reorg.Detached = slices.Clone(reorg.Detached)
+	reorg.Attached = slices.Clone(reorg.Attached)
+	if err := validateReorg(reorg, false); err != nil {
 		return Reorg{}, err
 	}
-	if len(owned.BeforeWindow) > 0 {
+	if len(reorg.BeforeWindow) > 0 {
 		// Only the common block from the proof enters the public window.
-		owned.Attached = append([]chainbundle.Bundle{owned.BeforeWindow[0]}, owned.Attached...)
+		reorg.Attached = append([]chainbundle.Bundle{reorg.BeforeWindow[0]}, reorg.Attached...)
 	}
-	return owned, nil
+	return reorg, nil
 }
 
 func validateReorg(reorg Reorg, validateAttached bool) error {
@@ -211,16 +205,22 @@ func validateReorg(reorg Reorg, validateAttached bool) error {
 		if len(reorg.Detached) == 0 {
 			return errors.New("replacement has no previous window")
 		}
-		if validateAttached {
-			if _, _, err := validateCanonicalSegment(reorg.BeforeWindow); err != nil {
+		for index, bundle := range reorg.BeforeWindow {
+			if err := chainbundle.Validate(bundle); err != nil {
+				return fmt.Errorf("old path block %d: %w", index, err)
+			}
+			ref, err := RefFromBundle(bundle)
+			if err != nil {
 				return err
 			}
+			if index == 0 && ref != reorg.Ancestor {
+				return errors.New("old path does not start at common ancestor")
+			}
+			if index > 0 && (ref.Number == 0 || ref.Number-1 != boundary.Number || ref.ParentHash != boundary.Hash) {
+				return fmt.Errorf("%w: discontinuous old path at block %d", ErrConflict, index)
+			}
+			boundary = ref
 		}
-		first, _ := RefFromBundle(reorg.BeforeWindow[0])
-		if first != reorg.Ancestor {
-			return errors.New("old path does not start at common ancestor")
-		}
-		boundary, _ = RefFromBundle(reorg.BeforeWindow[len(reorg.BeforeWindow)-1])
 	}
 	for index, detached := range reorg.Detached {
 		if err := validateBlockRef(detached); err != nil {

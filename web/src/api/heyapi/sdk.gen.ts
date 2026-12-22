@@ -440,7 +440,8 @@ export const getDeveloperContractSource = <ThrowOnError extends boolean = false>
 
 /**
  * Requires api:read. Uses the etherview.contract.getcontractcreation price (weight 10).
- * One to five unique comma-separated addresses in request order. The earliest observed successful creation is definitive only with complete Core and Trace history. Missing proof returns 503 with error.details.batch when an address cannot be resolved.
+ * One to five unique comma-separated addresses in request order. An authenticated Genesis deployment has no creation transaction, creator or initialization bytecode.
+ * history_complete covers successful creation transactions and frames through the snapshot. When genesis_complete is false, not_found only excludes those transactions and frames. Missing transaction history returns 503 with error.details.batch when an address cannot be resolved.
  */
 export const getDeveloperContractCreations = <ThrowOnError extends boolean = false>(options: Options<GetDeveloperContractCreationsData, ThrowOnError>): RequestResult<GetDeveloperContractCreationsResponses, GetDeveloperContractCreationsErrors, ThrowOnError> => options.client.get<GetDeveloperContractCreationsResponses, GetDeveloperContractCreationsErrors, ThrowOnError>({
     security: [{ name: 'X-API-Key', type: 'apiKey' }],

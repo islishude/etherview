@@ -132,6 +132,29 @@ describe("browser verification flow", () => {
     await waitFor(() => expect(view.client.getMutationCache().getAll()).toHaveLength(0));
   });
 
+  it.each(["sourcify_outcome_unknown", "attempts_exhausted", "sourcify_unavailable"])(
+    "retains a reconciliation ID and avoids resubmission advice after %s",
+    (code) => {
+      render(
+        <VerificationJobPanel
+          loading={false}
+          error={null}
+          job={{
+            id,
+            kind: "sourcify_from_etherscan",
+            status: "failed",
+            error_code: code,
+            created_at: "2026-10-25T00:00:00Z",
+            updated_at: "2026-10-25T00:00:01Z",
+          }}
+        />,
+      );
+      expect(screen.getByText(/It will not be sent again/)).toBeVisible();
+      expect(screen.getByText(id)).toBeInTheDocument();
+      expect(screen.queryByText(/before submitting again/)).toBeNull();
+    },
+  );
+
   it("does not claim that every contract in a completed batch was verified", () => {
     render(
       <VerificationJobPanel

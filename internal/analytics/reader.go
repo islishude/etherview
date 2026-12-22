@@ -177,7 +177,7 @@ func (reader *Reader) Overview(ctx context.Context, chainID string, now time.Tim
 				continue
 			}
 			currentFrom, previousFrom := until.Add(-24*time.Hour), until.Add(-48*time.Hour)
-			preview := Preview{Metric: metric, ToTime: until}
+			preview := Preview{Metric: metric, ToTime: until, RuleVersion: snapshots[metric].RuleVersion}
 			if !from.After(currentFrom) {
 				preview.CurrentValue = aggregateWindow(hours, metric, currentFrom, until)
 			}

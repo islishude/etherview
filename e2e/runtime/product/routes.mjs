@@ -35,7 +35,18 @@ function deploy(name, ...args) {
 function call(to, name, functionName, ...args) {
   return { to, data: encodeFunctionData({ abi: artifacts[name].abi, functionName, args }) };
 }
-export async function routes({ api, rpc, from, mine, job, until, request, contract, bound }) {
+export async function routes({
+  inputLines,
+  api,
+  rpc,
+  from,
+  mine,
+  job,
+  until,
+  request,
+  contract,
+  bound,
+}) {
   const [first, second, router] = await mine(
     ["First", "Second", "Router"].map((name) => deploy(name)),
   );
@@ -164,18 +175,30 @@ export async function routes({ api, rpc, from, mine, job, until, request, contra
     const send = page.getByRole("button", { name: "Send transaction" });
     await page.locator(".abi-function-card input").first().fill("3");
     await expect(send).toBeEnabled();
+    console.log("hold storage");
+    assert.equal((await inputLines.next()).value, "ready");
     const [prior, , ambiguous, after] = await mine([
       record(p),
       call(addr(beacon), "UpgradeableBeacon", "upgradeTo", b),
       { ...call(addr(router), "Router", "invoke", addr(split)), value: "0x3" },
       record(p),
     ]);
-    const next = await inspect(path, (data) => data.implementation?.address === b);
-    assert.notEqual(next.binding_id, before.binding_id);
-    assert.equal(next.management, undefined);
+    const gap = await inspect(path, (data) => !data.interaction_id);
+    assert.equal(gap.implementation?.address, a);
     const refresh = page.waitForResponse((res) => res.url().includes(path));
     await send.click();
-    await refresh;
+    assert.equal((await (await refresh).json()).data.interaction_id, undefined);
+    await expect(page.getByText(/binding or target changed/).first()).toBeVisible();
+    assert.deepEqual(sends, []);
+    console.log("release storage");
+    assert.equal((await inputLines.next()).value, "ready");
+    const next = await inspect(
+      path,
+      (data) => data.implementation?.address === b && data.interaction_id,
+    );
+    assert.notEqual(next.binding_id, before.binding_id);
+    assert.equal(next.management, undefined);
+    await page.reload();
     await expect(management).toHaveCount(0);
     assert.deepEqual(sends, []);
     console.log("stale proxy write stopped before wallet, management withdrawn");

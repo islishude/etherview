@@ -551,6 +551,9 @@ type BrowsingRefreshWork struct {
 	Stage         string         `db:"stage" json:"stage"`
 }
 
+type BrowsingStage struct {
+}
+
 type BytecodeDbAttempt struct {
 	ServiceID       []byte      `db:"service_id" json:"service_id"`
 	TargetDigest    []byte      `db:"target_digest" json:"target_digest"`
@@ -1777,6 +1780,7 @@ type Erc20HolderSnapshot struct {
 	BundleRevision   int64              `db:"bundle_revision" json:"bundle_revision"`
 	State            string             `db:"state" json:"state"`
 	BaseReleaseID    *int64             `db:"base_release_id" json:"base_release_id"`
+	PublishedAt      pgtype.Timestamptz `db:"published_at" json:"published_at"`
 	CopyAfter        []byte             `db:"copy_after" json:"copy_after"`
 	ReusedCount      int64              `db:"reused_count" json:"reused_count"`
 	ScanNumber       pgtype.Numeric     `db:"scan_number" json:"scan_number"`
@@ -3399,6 +3403,7 @@ type VerificationImportInput struct {
 }
 
 type VerificationJob struct {
+	PollRecoveryUsed    bool               `db:"poll_recovery_used" json:"poll_recovery_used"`
 	ID                  pgtype.UUID        `db:"id" json:"id"`
 	Kind                string             `db:"kind" json:"kind"`
 	Language            *string            `db:"language" json:"language"`

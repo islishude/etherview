@@ -143,7 +143,7 @@ func TestDeveloperContractCreationIncludesFactoryTraceFacts(t *testing.T) {
 	}
 	markTraceStageComplete(t, ctx, db, genesis)
 	batch, err = reader.ContractCreations(ctx, addresses)
-	if err != nil || !batch.HistoryComplete || batch.Items[1].Status != "not_found" || *batch.Items[0].TracePath != "0" || *batch.Items[0].Kind != "CREATE2" {
+	if err != nil || !batch.HistoryComplete || batch.GenesisComplete || batch.Items[1].Status != "not_found" || *batch.Items[0].TracePath != "0" || *batch.Items[0].Kind != "CREATE2" {
 		t.Fatalf("complete creation batch=%+v err=%v", batch, err)
 	}
 	item := batch.Items[0]

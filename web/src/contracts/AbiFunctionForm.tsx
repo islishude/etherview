@@ -46,6 +46,7 @@ import {
   submitFencedTransaction,
   type ContractInteractionTarget,
   type TransparentProxyAdminTarget,
+  type ImplementationAsProxyTarget,
   type BeaconManagementTarget,
 } from "@/contracts/targets";
 import { chainsMatch, WalletBoundaryError, walletErrorTranslationKey } from "@/wallet/eip6963";
@@ -286,7 +287,11 @@ function AbiFunctionCard({
           requireExactDelegationSnapshot: write,
         });
         assertInteractionFunctionAllowed(freshTarget, entry.signature, write);
-        const output = await wallet.readContract(walletCall(freshTarget, encoded), expectedChainID);
+        if (!freshTarget.blockHash) throw new InteractionFenceError("FRESH_BINDING_REQUIRED");
+        const output = await wallet.readContract(
+          { ...walletCall(freshTarget, encoded), blockHash: freshTarget.blockHash },
+          expectedChainID,
+        );
         const decoded = decodeFunctionResult({
           abi: entry.abi,
           functionName: entry.fn.name,
@@ -311,6 +316,7 @@ function AbiFunctionCard({
         }
       } else {
         const outcome = await submitFencedTransaction({
+          signature: entry.signature,
           loadArtifact: getVerifiedContractArtifact,
           authorizeManagement: (management) =>
             confirmManagement(
@@ -605,7 +611,7 @@ function walletCall(target: ContractInteractionTarget, encoded: EncodedFunctionC
 }
 
 async function confirmManagement(
-  management: TransparentProxyAdminTarget | BeaconManagementTarget,
+  management: TransparentProxyAdminTarget | BeaconManagementTarget | ImplementationAsProxyTarget,
   entry: AbiFunctionEntry,
   encoded: EncodedFunctionCall,
   wallet: ReturnType<typeof useWallet>,
@@ -619,15 +625,26 @@ async function confirmManagement(
     String(encoded.args[0]).toLowerCase() !== management.proxyAddress.toLowerCase()
   )
     return false;
-  const owner = await wallet.readContract(
-    {
-      to: management.transactionTarget,
-      data: toFunctionSelector("owner()"),
-      blockHash: management.blockHash,
-    },
-    expectedChainID,
-  );
-  if (owner.toLowerCase() !== "0x" + account.slice(2).toLowerCase().padStart(64, "0")) return false;
+  if (!management.blockHash) return false;
+  if (management.kind === "implementation_as_proxy") {
+    // Authorization lives in the implementation. Simulate the exact calldata
+    // as the active account against the bound proxy, including payable value.
+    await wallet.readContract(
+      { ...walletCall(management, encoded), blockHash: management.blockHash },
+      expectedChainID,
+    );
+  } else {
+    const owner = await wallet.readContract(
+      {
+        to: management.transactionTarget,
+        data: toFunctionSelector("owner()"),
+        blockHash: management.blockHash,
+      },
+      expectedChainID,
+    );
+    if (owner.toLowerCase() !== "0x" + account.slice(2).toLowerCase().padStart(64, "0"))
+      return false;
+  }
   return window.confirm(
     t("contracts.functions.confirmManagement", {
       signature: entry.signature,
@@ -637,7 +654,8 @@ async function confirmManagement(
       args: encoded.args.map(String).join(", "),
       value: encoded.callValue ?? "0x0",
       count:
-        management.kind === "transparent_proxy_admin" && entry.fn.name === "upgradeAndCall"
+        management.kind === "implementation_as_proxy" ||
+        (management.kind === "transparent_proxy_admin" && entry.fn.name === "upgradeAndCall")
           ? "1"
           : (management.affectedProxyCount ?? "—"),
     }),

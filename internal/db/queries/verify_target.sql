@@ -122,23 +122,23 @@ WHERE job.id=sqlc.arg('job_id') AND job.requested_generation=sqlc.arg('generatio
   AND publication.stage='trace' AND publication.stage_version=4 AND publication.state='complete'
 FOR SHARE OF job;
 
--- name: VerifyRequestCreationTrace :exec
+-- name: VerifyRequestCreationTrace :one
 -- An authenticated submission may accelerate one exact canonical input.
 -- Missing, ambiguous or superseded hints must not start a history scan.
 WITH matches AS MATERIALIZED (
- SELECT i.chain_id,i.block_number,i.block_hash
+ SELECT i.chain_id,i.block_number,i.block_hash,c.attachment,c.bundle_revision
  FROM transaction_inclusions i JOIN canonical_blocks c
    ON (c.chain_id,c.number,c.block_hash)=(i.chain_id,i.block_number,i.block_hash)
  WHERE i.chain_id= @chain_id AND i.tx_hash= @tx_hash
  LIMIT 2
 )
-INSERT INTO block_inputs(chain_id,block_number,block_hash,kind,version,generation)
-SELECT m.chain_id,m.block_number,m.block_hash,'trace@4',1,1 FROM matches m
+SELECT m.block_number::text AS height,m.block_hash,m.attachment,m.bundle_revision,
+       COALESCE(i.generation+1,1)::bigint AS generation
+FROM matches m LEFT JOIN block_inputs i
+ ON (i.chain_id,i.block_number,i.block_hash)=(m.chain_id,m.block_number,m.block_hash)
+ AND i.kind='trace@4' AND i.version=1
 WHERE (SELECT count(*) FROM matches)=1
-  AND EXISTS (SELECT FROM contract_code_observations o JOIN canonical_blocks c
-    ON (c.chain_id,c.number,c.block_hash)=(o.chain_id,o.block_number,o.block_hash)
-    WHERE o.chain_id=m.chain_id AND o.address= @address AND o.block_number>=m.block_number)
+  AND (i.generation IS NULL OR (i.error_code<>'' AND i.claim_token IS NULL))
   AND NOT EXISTS (SELECT FROM current_block_stage_results p
     WHERE p.chain_id=m.chain_id AND p.block_hash=m.block_hash AND p.stage='trace'
-      AND p.stage_version=4 AND p.state='complete')
-ON CONFLICT DO NOTHING;
+      AND p.stage_version=4 AND p.state='complete');

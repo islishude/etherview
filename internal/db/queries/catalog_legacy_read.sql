@@ -847,7 +847,7 @@ FROM canonical_abi_decodings AS decoding
 WHERE decoding.chain_id = sqlc.arg('chain_id')::numeric
   AND decoding.block_hash = sqlc.arg('block_hash')
   AND decoding.transaction_hash = sqlc.arg('transaction_hash')
-  AND decoding.object_kind IN ('trace_calldata', 'trace_constructor', 'trace_revert')
+  AND decoding.object_kind = 'trace_calldata'
   AND EXISTS (
       SELECT 1
       FROM published_block_stage_results AS published

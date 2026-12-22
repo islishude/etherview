@@ -1197,6 +1197,7 @@ export type ChartMetricSeries = {
 };
 
 export type ChartPreview = {
+    rule_version?: Quantity;
     /**
      * Exclusive UTC cutoff for this metric, including proven hours without blocks.
      */
@@ -2826,7 +2827,7 @@ export type DeveloperSourceResponse = {
 export type DeveloperCreation = {
     address: Address;
     status: 'found' | 'not_found' | 'unavailable';
-    kind?: 'top_level' | 'CREATE' | 'CREATE2';
+    kind?: 'genesis' | 'top_level' | 'CREATE' | 'CREATE2';
     block_number?: Quantity;
     block_hash?: Hash;
     timestamp?: Quantity;
@@ -2842,6 +2843,10 @@ export type DeveloperCreations = {
     block_number: Quantity;
     block_hash: Hash;
     history_complete: boolean;
+    /**
+     * An authenticated allocation for canonical block zero is available.
+     */
+    genesis_complete: boolean;
     items: Array<DeveloperCreation>;
 };
 

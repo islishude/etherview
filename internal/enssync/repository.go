@@ -92,6 +92,10 @@ func (r *Repository) Publish(ctx context.Context, input dbgen.PublishENSSyncObse
 		if err != nil {
 			return err
 		}
+		deadline, err := q.ENSPublicationDeadline(ctx, input.JobID, input.LeaseToken)
+		if err != nil {
+			return err
+		}
 		id, err = q.PublishENSSyncObservation(ctx, input)
 		if err != nil {
 			return err
@@ -115,7 +119,10 @@ func (r *Repository) Publish(ctx context.Context, input dbgen.PublishENSSyncObse
 				return err
 			}
 		}
-		return publishEffective(ctx, q, input.SourceID, input.CandidateID, input.RetainUntil)
+		if err := publishEffective(ctx, q, input.SourceID, input.CandidateID, input.RetainUntil); err != nil {
+			return err
+		}
+		return dbaccess.CheckPublicationDeadline(ctx, q, deadline, ErrFenceLost)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrFenceLost

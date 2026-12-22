@@ -165,6 +165,7 @@ CREATE TABLE erc20_holder_snapshots (
     bundle_revision bigint NOT NULL,
     state text NOT NULL DEFAULT 'scan' CHECK (state IN ('scan','balances','published','withdrawn','failed')),
     base_release_id bigint REFERENCES erc20_holder_snapshots(id),
+    published_at timestamptz,
     copy_after bytea NOT NULL DEFAULT ''::bytea,
     reused_count bigint NOT NULL DEFAULT 0,
     scan_number numeric(78,0) NOT NULL DEFAULT 0,
@@ -181,6 +182,16 @@ CREATE TABLE erc20_holder_snapshots (
     CHECK (state<>'published' OR (total_supply IS NOT NULL AND balance_sum=total_supply AND endpoint IS NOT NULL)),
     FOREIGN KEY(chain_id,block_number,block_hash) REFERENCES blocks(chain_id,number,hash)
 );
+-- A withdrawn release may still be referenced by a historical audit.
+CREATE FUNCTION mark_holder_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.published_at := clock_timestamp();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER holder_first_publication BEFORE INSERT OR UPDATE OF state ON erc20_holder_snapshots
+FOR EACH ROW WHEN (NEW.state='published' AND NEW.published_at IS NULL) EXECUTE FUNCTION mark_holder_publication();
+
 CREATE UNIQUE INDEX erc20_holder_work ON erc20_holder_snapshots(rule_id) WHERE state IN ('scan','balances');
 CREATE INDEX erc20_holder_due ON erc20_holder_snapshots(chain_id,due_at,id) WHERE state IN ('scan','balances');
 CREATE INDEX erc20_holder_recent ON erc20_holder_snapshots(rule_id,id DESC);
@@ -196,14 +207,16 @@ CREATE TABLE erc20_holder_balances (
 CREATE INDEX erc20_holder_pending ON erc20_holder_balances(release_id,holder_address) WHERE balance IS NULL;
 CREATE INDEX erc20_holder_members ON erc20_holder_balances(release_id,holder_address) INCLUDE(balance) WHERE balance>0;
 
--- A failed attempt never served a cursor. Its amounts are staging data
--- only after a successor exists and no active discovery can copy from it.
-CREATE INDEX erc20_holder_failed ON erc20_holder_snapshots(chain_id,updated_at,id) WHERE state='failed';
+-- Never prune a published release. Retain the most recent resumable
+-- failure of each active rule until a successor takes over.
+CREATE INDEX erc20_holder_failed ON erc20_holder_snapshots(chain_id,updated_at,id)
+WHERE state IN ('failed','withdrawn') AND published_at IS NULL;
 CREATE INDEX erc20_holder_copying ON erc20_holder_snapshots(base_release_id) WHERE state IN ('scan','balances');
 CREATE VIEW reclaimable_holder_work AS
 SELECT s.id,s.chain_id,s.updated_at FROM erc20_holder_snapshots s
-WHERE s.state='failed' AND s.updated_at<statement_timestamp()-interval '7 days'
- AND EXISTS(SELECT FROM erc20_holder_snapshots n WHERE n.rule_id=s.rule_id AND n.id>s.id)
+WHERE s.state IN ('failed','withdrawn') AND s.published_at IS NULL AND s.updated_at<statement_timestamp()-interval '7 days'
+ AND (s.state='withdrawn' OR EXISTS(SELECT FROM erc20_holder_rules r WHERE r.id=s.rule_id AND NOT r.active)
+      OR EXISTS(SELECT FROM erc20_holder_snapshots n WHERE n.rule_id=s.rule_id AND n.id>s.id))
  AND NOT EXISTS(SELECT FROM erc20_holder_snapshots n WHERE n.base_release_id=s.id AND n.state IN ('scan','balances'));
 
 -- Check each touched release once per statement, including bulk discovery.

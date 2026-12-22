@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -16,7 +17,7 @@ import (
 )
 
 // Bump when the validation or normalized block representation changes.
-const bundleRuleVersion = 2
+const bundleRuleVersion = 3
 
 // BindForkSchedule runs before any role starts. Existing prepared ranges
 // can only be resumed by a process with the same activation policy.
@@ -62,31 +63,40 @@ func (r *PostgresRepository) prepare(ctx context.Context, chainID string, bundle
 }
 
 // Bound the two retained branches before ownership cloning. Each preparation
-// transaction is smaller. A single large block may occupy a batch by itself.
+// transaction is smaller. Reject oversize blocks before cloning.
 const (
+	preparationBytes = 16 << 20
+	preparationRows  = 16_384
 	MaxReorgRawBytes = 128 << 20
 	MaxReorgRows     = 100_000
 )
 
-func (r *PostgresRepository) prepareReorg(ctx context.Context, chainID string, refs []BlockRef, owned []chainbundle.Bundle) (preparedRange, error) {
+func (r *PostgresRepository) prepareReorg(ctx context.Context, chainID string, refs []BlockRef, path []chainbundle.Bundle) (preparedRange, error) {
 	result := preparedRange{refs: refs, revisions: make([]int64, 0, len(refs))}
 	for start := 0; start < len(refs); {
 		var size chainbundle.WorkSize
 		end := start
 		for end < len(refs) && end-start < 64 {
-			next, err := chainbundle.MeasureWork(owned[end])
+			next, err := chainbundle.MeasureWork(path[end])
 			if err != nil {
 				return preparedRange{}, err
 			}
 			if err := size.Add(next); err != nil {
 				return preparedRange{}, err
 			}
-			if end > start && (size.RawBytes > 16<<20 || size.Rows > 16_384) {
+			if end > start && (size.RawBytes > preparationBytes || size.Rows > preparationRows) {
 				break
 			}
 			end++
 		}
-		part, err := r.seal(ctx, chainID, refs[start:end], owned[start:end])
+		batch, owned, err := validateCanonicalSegment(path[start:end])
+		if err != nil {
+			return preparedRange{}, err
+		}
+		if !slices.Equal(batch, refs[start:end]) {
+			return preparedRange{}, ErrConflict
+		}
+		part, err := r.seal(ctx, chainID, batch, owned)
 		if err != nil {
 			return preparedRange{}, err
 		}

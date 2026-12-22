@@ -242,6 +242,9 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 		{number: 3, bundle: blockThree},
 	} {
 		commitCanonical(t, ctx, repository, fixture.bundle)
+		if fixture.number == 3 {
+			publishProxyVerificationInteractionCoverage(t, ctx, db, mustBlockRef(t, fixture.bundle))
+		}
 		jobs[fixture.number] = runDurableProxyBlock(t, ctx, db, queue, worker, fixture.bundle)
 	}
 
@@ -449,6 +452,20 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 	afterReorg, err := reader.Proxy(ctx, clone.Hex())
 	if err != nil || afterReorg.Snapshot.Hash != blockFour.Block.Hash().Hex() || afterReorg.BindingID != "" || afterReorg.Implementation != nil {
 		t.Fatalf("orphan snapshot leaked after reorg: %+v %v", afterReorg, err)
+	}
+	firstPage, err = reader.ProxyUpgrades(ctx, proxy.Hex(), "", 1)
+	if err != nil || firstPage.NextCursor == "" {
+		t.Fatalf("withdrawal cursor: %+v %v", firstPage, err)
+	}
+	corrected, err := withIntegrationBlockRawField(blockTwo, "providerNote", "withdraw middle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RefreshCanonical(ctx, "1", corrected, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ProxyUpgrades(ctx, proxy.Hex(), firstPage.NextCursor, 1); !errors.Is(err, query.ErrInvalidCursor) {
+		t.Fatalf("cursor after withdrawal: %v", err)
 	}
 
 }

@@ -249,6 +249,23 @@ func (b Bundle) WithReceipts(rawReceipts []json.RawMessage) (Bundle, error) {
 	result := b
 	result.Receipts = receipts
 	result.RawReceipts = cloneRawSlice(rawReceipts)
+	// A pre-Byzantium trie commits the post-state root. Some clients also
+	// serialize a synthetic status. It must not become a fact in SQL or on replay.
+	for i, receipt := range receipts {
+		if len(receipt.PostState) == 0 {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rawReceipts[i], &fields); err != nil {
+			return Bundle{}, err
+		}
+		delete(fields, "status")
+		canonical, err := json.Marshal(fields)
+		if err != nil {
+			return Bundle{}, err
+		}
+		result.RawReceipts[i] = canonical
+	}
 	result.RawLogs = cloneNestedRawSlice(rawLogs)
 	return result, nil
 }
@@ -263,6 +280,18 @@ func DecodeTransaction(
 	index uint64,
 ) (*types.Transaction, common.Address, error) {
 	return decodeTransaction(raw, "transaction", blockHash, blockNumber, index)
+}
+
+// Included pre-Homestead transactions can have unprotected signatures.
+func includedSender(tx *types.Transaction) (common.Address, error) {
+	if !tx.Protected() {
+		return types.Sender(types.FrontierSigner{}, tx)
+	}
+	id := tx.ChainId()
+	if id.Sign() <= 0 {
+		return common.Address{}, ErrInvalidWireValue
+	}
+	return types.Sender(types.LatestSignerForChainID(id), tx)
 }
 
 func decodeTransaction(
@@ -339,7 +368,7 @@ func decodeTransaction(
 	if computed := transaction.Hash(); computed != wireHash {
 		return nil, common.Address{}, validation(path+".hash", "does not match the go-ethereum transaction hash")
 	}
-	sender, err := types.Sender(types.LatestSignerForChainID(transaction.ChainId()), &transaction)
+	sender, err := includedSender(&transaction)
 	if err != nil {
 		return nil, common.Address{}, fmt.Errorf("%w: recover %s.from: %v", ErrInvalidWireValue, path, err)
 	}
@@ -577,6 +606,9 @@ func decodeReceipt(
 	if err := json.Unmarshal(raw, &receipt); err != nil {
 		return nil, nil, nextLogIndex, fmt.Errorf("%w: decode %s: %v", ErrInvalidWireValue, path, err)
 	}
+	if rootPresent {
+		receipt.Status = 0
+	}
 	if wireHash != transaction.Hash() || receipt.TxHash != transaction.Hash() {
 		return nil, nil, nextLogIndex, validation(path+".transactionHash", "does not match transaction hash")
 	}
@@ -746,10 +778,7 @@ func validateReceiptContractAddress(
 		}
 		return nil
 	}
-	sender, err := types.Sender(
-		types.LatestSignerForChainID(transaction.ChainId()),
-		transaction,
-	)
+	sender, err := includedSender(transaction)
 	if err != nil {
 		return fmt.Errorf(
 			"%w: recover %s contract creator: %v",

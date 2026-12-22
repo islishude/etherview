@@ -1,5 +1,5 @@
 -- name: QueryAddressOriginCoverage :one
--- One proof through the account observation, even if the candidate is older.
+-- Prove the prefix through the selected creation or account observation.
 SELECT EXISTS (
     SELECT 1 FROM core_coverage_ranges c
     JOIN browsing_coverage t ON t.chain_id=c.chain_id AND t.stage='trace'
@@ -146,7 +146,7 @@ WITH candidates AS (
 )
 SELECT block_number::text, source_address, transaction_hash
 FROM candidates
-ORDER BY block_number, tx_index, source_rank, trace_order
+ORDER BY candidates.block_number, tx_index, source_rank, trace_order
 LIMIT 1;
 
 -- name: QueryFirstFunding :one
@@ -187,24 +187,19 @@ WITH candidates AS (
 SELECT block_number::text,block_hash,origin_kind,COALESCE(withdrawal_index,'')::text AS withdrawal_index
 FROM candidates ORDER BY block_number,withdrawal_index IS NULL LIMIT 1;
 
--- name: QueryOriginGenesisComplete :one
-SELECT EXISTS (SELECT 1 FROM native_balance_genesis WHERE chain_id=sqlc.arg(chain_id)::numeric);
+-- name: QueryOriginGenesis :one
+SELECT g.block_hash, b.timestamp::text AS block_time
+FROM native_balance_genesis g
+JOIN blocks b ON b.chain_id=g.chain_id AND b.number=0 AND b.hash=g.block_hash
+WHERE g.chain_id=sqlc.arg(chain_id)::numeric;
 
 -- name: QueryGenesisAddressOrigin :one
 SELECT EXISTS (
-    SELECT 1
-    FROM genesis_account_observations AS observation
-    JOIN genesis_state_imports AS imported
-      ON imported.chain_id = observation.chain_id
-     AND imported.block_hash = observation.block_hash
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = observation.chain_id
-     AND canonical.number = 0
-     AND canonical.block_hash = observation.block_hash
+    SELECT FROM genesis_account_observations observation
+    JOIN native_balance_genesis g USING (chain_id,block_hash)
     WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
       AND observation.address = sqlc.arg('address')
       AND (NOT sqlc.arg(require_code)::boolean OR octet_length(observation.code)>0)
-      AND imported.state = 'complete'
 );
 
 -- name: QueryListBlocks :many

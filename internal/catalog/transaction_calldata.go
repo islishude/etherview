@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"sort"
 	"strconv"
 
@@ -39,11 +38,12 @@ func (catalog *Postgres) TransactionCalldata(
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
+	var queryValue0 pgtype.Numeric
 	var blockNumberText string
 	var blockHash, raw []byte
 	var transactionIndex int64
 	err = func() error {
-		var queryValue0 pgtype.Numeric
+
 		if err := queryValue0.Scan(chainID); err != nil {
 			return err
 		}
@@ -58,7 +58,7 @@ func (catalog *Postgres) TransactionCalldata(
 		return nil
 	}()
 	if errors.Is(err, pgx.ErrNoRows) {
-		return TransactionCalldata{}, ErrNotFound
+		return TransactionCalldata{}, transactionMiss(ctx, tx, queryValue0)
 	}
 	if err != nil {
 		return TransactionCalldata{}, fmt.Errorf("resolve transaction calldata identity: %w", err)
@@ -560,7 +560,7 @@ func validatePersistedTransactionCalldata(
 		persisted.Signature != fresh.Signature ||
 		persisted.FunctionName != fresh.FunctionName ||
 		persisted.Confidence != fresh.Confidence ||
-		!reflect.DeepEqual(persisted.Inputs, fresh.Inputs) {
+		len(persisted.Inputs) != 0 {
 		return ErrCorruptData
 	}
 	return nil

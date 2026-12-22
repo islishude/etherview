@@ -324,7 +324,11 @@ func (h *harness) exerciseHistory(timestamp uint64) historyResult {
 	if origin := repaired.Data.Origin; origin == nil || origin.State != "found" || origin.TransactionHash == nil || *origin.TransactionHash != first.TransactionHash || origin.SourceAddress == nil || *origin.SourceAddress != first.SourceAddress {
 		t.Fatalf("public first funding after backfill: %+v", origin)
 	}
-	checkError(creationPath, http.StatusNotFound, "not_found")
+	miss := checkError(creationPath, http.StatusNotFound, "not_found")
+	batch, ok := miss["batch"].(map[string]any)
+	if !ok || batch["history_complete"] != true || batch["genesis_complete"] != false {
+		t.Fatalf("creation history must distinguish absent transactions from missing genesis: %v", miss)
+	}
 	h.enterPhase("same-depth branch costs")
 	h.installSwitchProbe(ctx)
 	var orphans []string

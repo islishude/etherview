@@ -231,36 +231,13 @@ func (w *Worker) advanceRun(ctx context.Context, d Deployment, source, lease str
 				if json.Unmarshal(row.Candidate, &candidate) != nil {
 					return deficontract.ErrIntegrity
 				}
-				point := State{RPC: state.RPC, Hash: state.Hash, cache: state.cache}
-				var probe *chaininput.Session
-				if inputs != nil {
-					probe = inputs.ForObservation()
-					point.RPC = probe
-				}
-				sub, cancel := context.WithTimeout(ctx, 3*time.Second)
-				p, err := Observe(sub, &point, d, candidate, text.String)
-				cancel()
-				if probe != nil && probe.Err() != nil {
-					if !errors.Is(probe.Err(), chaininput.ErrPending) {
-						return probe.Err()
-					}
+				p, err := observeCandidate(ctx, state, inputs, d, candidate, row.Settlement, text.String)
+				if errors.Is(err, chaininput.ErrPending) {
 					pending = append(pending, row.Key)
 					continue
 				}
 				if err != nil {
-					p.Assets = []deficontract.Asset{}
-					p.Debts = []deficontract.Asset{}
-					p.Claimable = []deficontract.Asset{}
-					p.UnsettledFees = []deficontract.Asset{}
-					p.ReceiptAmount = ""
-					p.ReceiptAsset = nil
-					p.Liquidity = ""
-					p.Range = nil
-					p.State = "unavailable"
-					if errors.Is(err, deficontract.ErrUnsupported) {
-						p.State = "unsupported"
-					}
-					p.Limitations = append(p.Limitations, failureCode(err))
+					return err
 				}
 				positions = append(positions, p)
 			}
@@ -374,6 +351,61 @@ func releaseSource(ctx context.Context, tx *dbgen.Queries, source, lease string,
 		return deficontract.ErrUnavailable
 	}
 	return nil
+}
+
+// A paid request is final. The batch has already verified the queue
+// code at this hash. Recheck metadata and the unique receipt separately.
+func observeCandidate(ctx context.Context, state *State, inputs *chaininput.Session, d Deployment, candidate Candidate, settlement []byte, height string) (deficontract.Position, error) {
+	point := State{RPC: state.RPC, Hash: state.Hash, cache: state.cache}
+	var probe *chaininput.Session
+	if inputs != nil {
+		probe = inputs.ForObservation()
+		point.RPC = probe
+	}
+	sub, cancel := context.WithTimeout(ctx, 3*time.Second)
+	var p deficontract.Position
+	var err error
+	if len(settlement) != 0 {
+		p, err = settledWithdrawal(d, candidate, settlement, state.Hash, height)
+		if err != nil {
+			cancel()
+			return p, err
+		}
+		point.displayMetadata(sub, &p)
+	} else {
+		p, err = Observe(sub, &point, d, candidate, height)
+	}
+	cancel()
+	if probe != nil && probe.Err() != nil {
+		return p, probe.Err()
+	}
+	if err != nil {
+		p.Assets = []deficontract.Asset{}
+		p.Debts = []deficontract.Asset{}
+		p.Claimable = []deficontract.Asset{}
+		p.UnsettledFees = []deficontract.Asset{}
+		p.ReceiptAmount = ""
+		p.ReceiptAsset = nil
+		p.Liquidity = ""
+		p.Range = nil
+		p.State = "unavailable"
+		if errors.Is(err, deficontract.ErrUnsupported) {
+			p.State = "unsupported"
+		}
+		p.Limitations = append(p.Limitations, failureCode(err))
+	}
+
+	return p, nil
+}
+
+func settledWithdrawal(d Deployment, c Candidate, raw []byte, hash common.Hash, height string) (deficontract.Position, error) {
+	var p deficontract.Position
+	if json.Unmarshal(raw, &p) != nil || d.Protocol != deficontract.Lido || p.ID != c.Key() || p.Deployment != d.ID || c.Contract != d.Address("withdrawal_queue") {
+		return deficontract.Position{}, deficontract.ErrIntegrity
+	}
+	p.BlockHash, p.BlockNumber = hash.Hex(), height
+	p.Claim = nil
+	return p, nil
 }
 
 var claimTopic = crypto.Keccak256Hash([]byte("WithdrawalClaimed(uint256,address,address,uint256)"))

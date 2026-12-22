@@ -704,7 +704,7 @@ func TestBlockedHistoryWorkerDoesNotConsumeWakeOrDelayLiveHeadLane(t *testing.T)
 
 func TestFatalClassificationStopsUnsafeReorgs(t *testing.T) {
 	t.Parallel()
-	for _, err := range []error{indexer.ErrFinalizedReorg, indexer.ErrReorgTooDeep, indexer.ErrNoCommonAncestor, indexer.ErrSourceInconsistent} {
+	for _, err := range []error{store.ErrReorgBudget, indexer.ErrFinalizedReorg, indexer.ErrReorgTooDeep, indexer.ErrNoCommonAncestor, indexer.ErrSourceInconsistent} {
 		if !isFatal(err) {
 			t.Fatalf("%v must be fatal", err)
 		}
@@ -730,6 +730,10 @@ func TestRunKeepsFatalSafetyHaltObservableUntilOperatorStopsIt(t *testing.T) {
 	go func() { done <- service.Run(ctx) }()
 	select {
 	case reason := <-observer.halted:
+		if held, err := repository.WithChainWriter(ctx, "1", time.Minute, func(context.Context, store.Repository) error { return nil }); err != nil || !held {
+			cancel()
+			t.Fatalf("halted session still owns the writer: %v", err)
+		}
 		if reason != "finalized_reorg" {
 			t.Fatalf("halt reason=%q", reason)
 		}
@@ -951,6 +955,35 @@ func (source *observedHeadSource) ObserveHead(context.Context) (HeadObservation,
 func (source *observedHeadSource) Finality(context.Context) (*store.BlockRef, *store.BlockRef, error) {
 	source.finalityCalls++
 	return source.safe, source.finalized, nil
+}
+
+func TestFinalityContradictionDoesNotPublishPrefix(t *testing.T) {
+	chain := testChain(5)
+	repo := store.NewMemoryRepository()
+	source := &observedHeadSource{fakeSource: &fakeSource{head: 1, bundles: chain}}
+	service := &Service{ChainID: "1", Source: source, Repository: repo, Tracker: &Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err := service.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fork := testBundle(2, chain[1].Block.Hash(), 93)
+	chain[3] = testBundle(3, fork.Block.Hash(), 94)
+	chain[4] = testBundle(4, chain[3].Block.Hash(), 95)
+	f := mustSyncTestRef(chain[3])
+	first := mustSyncTestRef(chain[2])
+	source.head, source.safe, source.finalized = 4, &f, &first
+	if err := service.Cycle(t.Context()); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Fatalf("second marker contradiction: %v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(t.Context(), "1"); err != nil || tip.Number != 1 {
+		t.Fatalf("first marker published: %v %v", tip, err)
+	}
+	source.head, source.finalized = 4, &f
+	if err := service.Cycle(t.Context()); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Fatalf("contradiction: %v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(t.Context(), "1"); err != nil || tip.Number != 1 {
+		t.Fatalf("prefix published: %v %v", tip, err)
+	}
 }
 
 func TestLiveFinalityWaitsForHistoryAndRejectsConflictingAdvance(t *testing.T) {

@@ -243,7 +243,7 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	if err != nil {
 		return err
 	}
-	reorg, err = ownReorg(reorg)
+	reorg, err = planReorg(reorg)
 	if err != nil {
 		return err
 	}
@@ -261,6 +261,11 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 			return err
 		}
 	}
+	// Bound the atomic switch separately from input preparation. This covers
+	// row locks, dependent withdrawals, outbox writes and deferred projections.
+	const switchTimeout = time.Minute
+	ctx, cancel := context.WithTimeout(ctx, switchTimeout)
+	defer cancel()
 	// A block-bound enrichment write may hold KEY SHARE on a canonical row
 	// while this fork-choice waits to detach it. Core fork-choice is already
 	// serialized by the chain advisory lock and canonical row locks. Keep
@@ -695,8 +700,8 @@ func deleteBundleFactsTx(ctx context.Context, tx pgx.Tx, chainID string, referen
 	// and quarantine. A same-hash Core refresh cannot settle disputes. Other
 	// state-root evidence and cross-block token knowledge also remain stable.
 	// Other block hashes, including orphan inclusions, are outside every
-	// predicate. Repair never schedules enrichment: operators must explicitly
-	// reindex the affected ABI/token/stats/trace range after core refresh.
+	// predicate. The replacement revision schedules business work through
+	// the transactional outbox after withdrawing the previous results.
 	if err := func() error {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(chainID); err != nil {

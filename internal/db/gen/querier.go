@@ -280,6 +280,7 @@ type Querier interface {
 	DeveloperVerifiedOrigin(ctx context.Context, jobID string) (DeveloperVerifiedOriginRow, error)
 	DeveloperWithdrawals(ctx context.Context, arg DeveloperWithdrawalsParams) ([]DeveloperWithdrawalsRow, error)
 	DirtyENSSyncGraph(ctx context.Context, sourceID int64) error
+	ENSPublicationDeadline(ctx context.Context, jobID int64, leaseToken pgtype.UUID) (pgtype.Timestamptz, error)
 	ERC4337AddCoveredBlock(ctx context.Context, arg ERC4337AddCoveredBlockParams) (bool, error)
 	ERC4337CanonicalTransactionBlock(ctx context.Context, chainID pgtype.Numeric, transactionHash []byte) (ERC4337CanonicalTransactionBlockRow, error)
 	ERC4337ClearReplayOutputs(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
@@ -310,7 +311,6 @@ type Querier interface {
 	EnrichInlineDiamondHistoryCoverageCompleteStatement1(ctx context.Context, arg EnrichInlineDiamondHistoryCoverageCompleteStatement1Params) (bool, error)
 	EnrichInlineHasCanonicalCodeHistoryStatement1(ctx context.Context, chainID pgtype.Numeric, address []byte, maxBlockNumber pgtype.Numeric) (bool, error)
 	EnrichInlineHasVerifiedDiamondLoupeABIStatement1(ctx context.Context, chainID pgtype.Numeric, address []byte, maxValidFromBlock pgtype.Numeric) (bool, error)
-	EnrichInlineLoadABIConstructorsStatement1(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]EnrichInlineLoadABIConstructorsStatement1Row, error)
 	EnrichInlineLoadABILogsStatement1(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]EnrichInlineLoadABILogsStatement1Row, error)
 	EnrichInlineLoadABITracesStatement1(ctx context.Context, arg EnrichInlineLoadABITracesStatement1Params) ([]EnrichInlineLoadABITracesStatement1Row, error)
 	EnrichInlineLoadAndReplayDiamondHistoryStatement1(ctx context.Context, arg EnrichInlineLoadAndReplayDiamondHistoryStatement1Params) ([]EnrichInlineLoadAndReplayDiamondHistoryStatement1Row, error)
@@ -352,6 +352,7 @@ type Querier interface {
 	EnrichInlineResolveTransactionStartCodeStatement1(ctx context.Context, arg EnrichInlineResolveTransactionStartCodeStatement1Params) ([]EnrichInlineResolveTransactionStartCodeStatement1Row, error)
 	EnrichInlineResolveTransactionStartCodeStatement2(ctx context.Context, chainID pgtype.Numeric, address []byte, maxBlockNumber pgtype.Numeric) (EnrichInlineResolveTransactionStartCodeStatement2Row, error)
 	EnrichInlineResolveTransactionStartCodeStatement3(ctx context.Context, chainID pgtype.Numeric, address []byte, maxBlockNumber pgtype.Numeric) (EnrichInlineResolveTransactionStartCodeStatement3Row, error)
+	EnrichLeaseDeadline(ctx context.Context, iD int64, leaseToken *string) (pgtype.Timestamptz, error)
 	EnrichLegacyAtomicConsumePendingReplay(ctx context.Context, arg EnrichLegacyAtomicConsumePendingReplayParams) (int64, error)
 	EnrichLegacyBlockStatsSource(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, hash []byte) (EnrichLegacyBlockStatsSourceRow, error)
 	EnrichLegacyCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
@@ -539,7 +540,7 @@ type Querier interface {
 	GetHomeRuntimeEventID(ctx context.Context, chainID pgtype.Numeric) (int64, error)
 	GetHomeRuntimeStatus(ctx context.Context, chainID pgtype.Numeric) (GetHomeRuntimeStatusRow, error)
 	GetLatestPublishedProxyDetection(ctx context.Context, chainID pgtype.Numeric, snapshotHash []byte, proxyAddress []byte) (GetLatestPublishedProxyDetectionRow, error)
-	GetLatestPublishedProxyDetectionSummary(ctx context.Context, chainID pgtype.Numeric, snapshotHash []byte, proxyAddress []byte) ([]byte, error)
+	GetLatestPublishedProxyDetectionSummary(ctx context.Context, snapshotHash []byte, chainID pgtype.Numeric, proxyAddress []byte) (GetLatestPublishedProxyDetectionSummaryRow, error)
 	GetLatestPublishedProxyNegativeEvidence(ctx context.Context, chainID pgtype.Numeric, snapshotHash []byte, proxyAddress []byte) (GetLatestPublishedProxyNegativeEvidenceRow, error)
 	GetOrCreateUserForLogin(ctx context.Context, arg GetOrCreateUserForLoginParams) (GetOrCreateUserForLoginRow, error)
 	// Public proxy reads are executed on the PostgreSQL writer inside a
@@ -555,7 +556,6 @@ type Querier interface {
 	GetUserByAddress(ctx context.Context, chainID pgtype.Numeric, address []byte) (User, error)
 	GetUserByID(ctx context.Context, iD pgtype.UUID, chainID pgtype.Numeric) (User, error)
 	GetX402TestnetWriterFence(ctx context.Context) (GetX402TestnetWriterFenceRow, error)
-	HasCompleteCoreHistory(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	HolderClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (HolderClaimRow, error)
 	HolderCleanupFailed(ctx context.Context, chainID pgtype.Numeric) (int64, error)
 	// Coalesce updates at finality. Take the latest eligible target only when
@@ -621,6 +621,8 @@ type Querier interface {
 	ListBlockTransactions(ctx context.Context, arg ListBlockTransactionsParams) ([]ListBlockTransactionsRow, error)
 	ListCanonicalBlocks(ctx context.Context, chainID pgtype.Numeric, beforeNumber pgtype.Numeric, pageLimit int32) ([][]byte, error)
 	ListDeFiCandidateLogs(ctx context.Context, arg ListDeFiCandidateLogsParams) ([]ListDeFiCandidateLogsRow, error)
+	// Only an already paid withdrawal has immutable settlement facts. A
+	// transferred ticket can return to the owner and must be observed again.
 	ListDeFiCandidates(ctx context.Context, runID string) ([]ListDeFiCandidatesRow, error)
 	ListDeFiPositions(ctx context.Context, arg ListDeFiPositionsParams) ([]ListDeFiPositionsRow, error)
 	// At most 32 deployments per manifest. Probe their latest targets, then
@@ -661,6 +663,9 @@ type Querier interface {
 	LockActiveUserForAPIKey(ctx context.Context, userID pgtype.UUID) (pgtype.UUID, error)
 	LockENSJobTarget(ctx context.Context, jobID int64, sourceID int64) (int64, error)
 	LockENSSyncCandidate(ctx context.Context, sourceID int64, candidateID int64) (EnsSyncCandidate, error)
+	// This is the collector's last check, after acquiring the source cursor.
+	// Never wait for a concurrent fork that may itself need that cursor.
+	LockENSSyncCoreBlock(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric) (LockENSSyncCoreBlockRow, error)
 	LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyncProgress, error)
 	LockRestoredDataset(ctx context.Context) (bool, error)
 	LockStateInputGroup(ctx context.Context, id int64) (string, error)
@@ -764,6 +769,7 @@ type Querier interface {
 	// A serve connection holds this shared lock for the life of the physical
 	// writer session. Recovery takes the exclusive side before changing identity.
 	PinServingDataset(ctx context.Context) (bool, error)
+	PublicationDeadlineValid(ctx context.Context, deadline pgtype.Timestamptz) (bool, error)
 	PublishENSSyncObservation(ctx context.Context, arg PublishENSSyncObservationParams) (int64, error)
 	PublishedRevertOutput(ctx context.Context, arg PublishedRevertOutputParams) ([]byte, error)
 	PushActivate(ctx context.Context, chainID pgtype.Numeric) error
@@ -797,7 +803,7 @@ type Querier interface {
 	PutENSSyncEvent(ctx context.Context, sourceID int64, blockHash []byte, logIndex int64) (int64, error)
 	PutENSSyncGenesisBaseline(ctx context.Context, arg PutENSSyncGenesisBaselineParams) error
 	PutENSSyncProjection(ctx context.Context, arg PutENSSyncProjectionParams) (int64, error)
-	// One proof through the account observation, even if the candidate is older.
+	// Prove the prefix through the selected creation or account observation.
 	QueryAddressOriginCoverage(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric) (bool, error)
 	QueryAddressOriginReference(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (bool, error)
 	QueryBlockByHash(ctx context.Context, chainID pgtype.Numeric, hash []byte) (QueryBlockByHashRow, error)
@@ -814,7 +820,7 @@ type Querier interface {
 	QueryListTransactionsFirst(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, limit int32) ([]QueryListTransactionsFirstRow, error)
 	QueryListTransactionsWithMethod(ctx context.Context, arg QueryListTransactionsWithMethodParams) ([]QueryListTransactionsWithMethodRow, error)
 	QueryListTransactionsWithMethodFirst(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, limit int32) ([]QueryListTransactionsWithMethodFirstRow, error)
-	QueryOriginGenesisComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error)
+	QueryOriginGenesis(ctx context.Context, chainID pgtype.Numeric) (QueryOriginGenesisRow, error)
 	// These labels describe protocol activity only when no funding transfer exists.
 	QueryProtocolOrigin(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric, address []byte) (QueryProtocolOriginRow, error)
 	QuerySearchBlockNumber(ctx context.Context, chainID pgtype.Numeric, height pgtype.Numeric) (QuerySearchBlockNumberRow, error)
@@ -996,7 +1002,6 @@ type Querier interface {
 	VerifyAcknowledgeDispatch(ctx context.Context, ticket string, jobID pgtype.UUID) (int64, error)
 	VerifyCleanupInputs(ctx context.Context) (int64, error)
 	VerifyConfigureBudget(ctx context.Context, arg VerifyConfigureBudgetParams) error
-	VerifyDeadlineValid(ctx context.Context, deadline pgtype.Timestamptz) (bool, error)
 	VerifyImportAwaitCompiler(ctx context.Context, iD pgtype.UUID, token *string) (int64, error)
 	VerifyImportBindInput(ctx context.Context, iD pgtype.UUID, token *string) (int64, error)
 	VerifyImportSaveInput(ctx context.Context, arg VerifyImportSaveInputParams) (int64, error)
@@ -1035,7 +1040,7 @@ type Querier interface {
 	VerifyPublicationBlockIdentity(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (string, error)
 	// An authenticated submission may accelerate one exact canonical input.
 	// Missing, ambiguous or superseded hints must not start a history scan.
-	VerifyRequestCreationTrace(ctx context.Context, address []byte, chainID pgtype.Numeric, txHash []byte) error
+	VerifyRequestCreationTrace(ctx context.Context, chainID pgtype.Numeric, txHash []byte) (VerifyRequestCreationTraceRow, error)
 	VerifyResolveTarget(ctx context.Context, arg VerifyResolveTargetParams) (VerifyResolveTargetRow, error)
 	VerifyStartDispatch(ctx context.Context, iD pgtype.UUID, leaseToken *string, upstream string) (VerifyStartDispatchRow, error)
 	VerifyTargetPosition(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (VerifyTargetPositionRow, error)

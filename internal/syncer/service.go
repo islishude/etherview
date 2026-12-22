@@ -149,8 +149,16 @@ func (s *Service) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err != nil {
+			// Stop renewing the writer even when persisting the halt failed.
 			if isFatal(err) {
-				return err
+				reason := cycleErrorCode(err)
+				if s.Observer != nil {
+					s.Observer.RecordSyncHalt(reason)
+				}
+				s.logger().ErrorContext(ctx, "core sync halted on canonical safety boundary; operator repair and restart are required",
+					"error_code", reason, "error_type", fmt.Sprintf("%T", err))
+				<-ctx.Done()
+				return ctx.Err()
 			}
 			s.logger().WarnContext(ctx, "writer unavailable, retrying", "error_code", "chain_writer_unavailable")
 		}
@@ -171,27 +179,19 @@ func (s *syncSession) run(ctx context.Context) error {
 	defer cancel()
 	backfillWake := make(chan struct{}, 1)
 	results := make(chan error, 2)
-	var wait sync.WaitGroup
-	wait.Go(func() {
-		results <- s.runLive(runCtx, backfillWake)
-	})
-	wait.Go(func() { results <- s.runBackfill(runCtx, backfillWake, s.backfillOwner()) })
+	go func() { results <- s.runLive(runCtx, backfillWake) }()
+	go func() { results <- s.runBackfill(runCtx, backfillWake, s.backfillOwner()) }()
 	err := <-results
 	cancel()
-	wait.Wait()
-	if ctx.Err() != nil {
+	other := <-results
+	// A simultaneous writer loss must not turn a safety halt into a retry.
+	if isFatal(other) {
+		return other
+	}
+	if !isFatal(err) && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if isFatal(err) {
-		reason := cycleErrorCode(err)
-		if s.Observer != nil {
-			s.Observer.RecordSyncHalt(reason)
-		}
-		s.logger().ErrorContext(ctx, "core sync halted on canonical safety boundary; operator repair and restart are required",
-			"error_code", reason, "error_type", fmt.Sprintf("%T", err))
-		<-ctx.Done()
-		return ctx.Err()
-	}
+
 	return err
 }
 
@@ -243,10 +243,10 @@ func (s *syncSession) runLive(ctx context.Context, backfillWake chan<- struct{})
 		case backfillWake <- struct{}{}:
 		default:
 		}
+		if isFatal(err) {
+			return err
+		}
 		if err != nil && ctx.Err() == nil {
-			if isFatal(err) {
-				return err
-			}
 			logger.WarnContext(ctx, "core sync cycle failed; polling will retry",
 				"event", "core_sync_cycle_failed", "component", s.Name(), "lane", "live",
 				"latest_block", strconv.FormatUint(s.Tracker.Snapshot().Latest, 10),
@@ -270,14 +270,14 @@ func (s *syncSession) runBackfill(ctx context.Context, wake <-chan struct{}, own
 	for {
 		didWork, err := s.backfillOnce(ctx, owner)
 		s.noteRuntimeLane("backfill", err)
-		if err != nil && ctx.Err() == nil {
-			if isFatal(err) {
-				if statusErr := s.recordRuntimeStatus(ctx); statusErr != nil {
-					logger.WarnContext(ctx, "core backfill halt status persistence failed",
-						"error_code", "status_persistence_failed", "error_type", fmt.Sprintf("%T", statusErr))
-				}
-				return err
+		if isFatal(err) {
+			if statusErr := s.recordRuntimeStatus(ctx); statusErr != nil {
+				logger.WarnContext(ctx, "core backfill halt status persistence failed",
+					"error_code", "status_persistence_failed", "error_type", fmt.Sprintf("%T", statusErr))
 			}
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
 			logger.WarnContext(ctx, "core backfill range failed; retrying from durable coverage",
 				"event", "core_sync_cycle_failed", "component", s.Name(), "lane", "backfill",
 				"latest_block", strconv.FormatUint(s.Tracker.Snapshot().Latest, 10),
@@ -569,7 +569,7 @@ func cycleErrorCode(err error) string {
 		return "head_disagreement"
 	case errors.Is(err, indexer.ErrFinalizedReorg):
 		return events.CodeFinalizedReorg
-	case errors.Is(err, indexer.ErrReorgTooDeep):
+	case errors.Is(err, indexer.ErrReorgTooDeep), errors.Is(err, store.ErrReorgBudget):
 		return events.CodeReorgTooDeep
 	case errors.Is(err, indexer.ErrNoCommonAncestor):
 		return events.CodeNoCommonAncestor

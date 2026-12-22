@@ -335,6 +335,7 @@ describe("AbiFunctionExplorer", () => {
     expect(readContract).toHaveBeenCalledWith(
       expect.objectContaining({
         to: PROXY,
+        blockHash: BLOCK_HASH,
         data: encodeFunctionData({
           abi: managerABI,
           functionName: "getManager",
@@ -820,7 +821,8 @@ describe("AbiFunctionExplorer", () => {
       .fn()
       .mockResolvedValueOnce(TRANSACTION_HASH)
       .mockResolvedValueOnce(NEXT_TRANSACTION_HASH);
-    mockWallet({ sendTransaction });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { readContract } = mockWallet({ sendTransaction });
     renderExplorer(uupsABI, "write", implementationTargets());
     const user = userEvent.setup();
     const card = await openFunctionCard(user, "upgradeToAndCall(address,bytes)");
@@ -832,17 +834,49 @@ describe("AbiFunctionExplorer", () => {
     await user.click(card.getByRole("button", { name: "Send transaction" }));
     await waitFor(() => expect(sendTransaction).toHaveBeenCalledTimes(2));
 
-    expect(getContractProxyResponse).toHaveBeenCalledTimes(2);
+    expect(getContractProxyResponse).toHaveBeenCalledTimes(4);
+    expect(readContract).toHaveBeenCalledTimes(2);
+    expect(readContract).toHaveBeenCalledWith(
+      { ...sendTransaction.mock.calls[0]![0], blockHash: BLOCK_HASH },
+      "31337",
+    );
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(ACCOUNT));
+    confirm.mockRestore();
     expect(vi.mocked(getContractProxyResponse).mock.invocationCallOrder[0]).toBeLessThan(
       sendTransaction.mock.invocationCallOrder[0]!,
     );
-    expect(vi.mocked(getContractProxyResponse).mock.invocationCallOrder[1]).toBeLessThan(
+    expect(vi.mocked(getContractProxyResponse).mock.invocationCallOrder[3]).toBeLessThan(
       sendTransaction.mock.invocationCallOrder[1]!,
     );
     expect(sendTransaction.mock.calls.map(([transaction]) => transaction.to)).toEqual([
       PROXY,
       PROXY,
     ]);
+  });
+
+  it.each(["revert", "cancel", "withdraw"])("stops a UUPS upgrade on %s", async (reason) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(reason !== "cancel");
+    const readContract = vi.fn(async () => {
+      if (reason === "revert") throw new Error("not authorized");
+      return "0x" as Hex;
+    });
+    const { sendTransaction } = mockWallet({ readContract });
+    if (reason === "withdraw")
+      vi.mocked(getContractProxyResponse)
+        .mockResolvedValueOnce(proxyResponse())
+        .mockResolvedValueOnce(proxyResponse(uupsDetails({ interaction_id: undefined })));
+    renderExplorer(uupsABI, "write", implementationTargets());
+    const user = userEvent.setup();
+    const card = await openFunctionCard(user, "upgradeToAndCall(address,bytes)");
+    await user.type(card.getByLabelText(/^newImplementation/u), OTHER);
+    await user.type(card.getByLabelText(/^data/u), "0x");
+    await user.click(card.getByRole("button", { name: "Send transaction" }));
+    await screen.findByRole("alert");
+    expect(readContract).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledTimes(reason === "revert" ? 0 : 1);
+    expect(sendTransaction).not.toHaveBeenCalled();
+    confirm.mockRestore();
   });
 
   it("allows delegated reads across canonical-tip advancement while retaining the authority target", async () => {
@@ -954,6 +988,7 @@ describe("AbiFunctionExplorer", () => {
     const sendTransaction = vi.fn(async () => {
       throw new WalletBoundaryError("TRANSACTION_OUTCOME_UNKNOWN", revertData);
     });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     mockWallet({ sendTransaction });
     renderExplorer(uupsABIWithCustomError, "write", implementationTargets());
     const user = userEvent.setup();
@@ -965,8 +1000,9 @@ describe("AbiFunctionExplorer", () => {
     const alert = await card.findByRole("alert");
     expect(alert).toHaveTextContent(/outcome is unknown/u);
     expect(alert).toHaveTextContent(`Unauthorized(address): ${ACCOUNT}`);
-    expect(getContractProxyResponse).toHaveBeenCalledOnce();
+    expect(getContractProxyResponse).toHaveBeenCalledTimes(2);
     expect(sendTransaction).toHaveBeenCalledOnce();
+    confirm.mockRestore();
   });
 
   it("decodes a bounded revert reported before submission without changing its outcome class", async () => {
@@ -978,6 +1014,7 @@ describe("AbiFunctionExplorer", () => {
     const sendTransaction = vi.fn(async () => {
       throw new WalletBoundaryError("USER_REJECTED", revertData);
     });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     mockWallet({ sendTransaction });
     renderExplorer(uupsABIWithCustomError, "write", implementationTargets());
     const user = userEvent.setup();
@@ -992,6 +1029,7 @@ describe("AbiFunctionExplorer", () => {
     expect(alert).toHaveTextContent(`Unauthorized(address): ${ACCOUNT}`);
     expect(alert).not.toHaveTextContent(/outcome is unknown/iu);
     expect(sendTransaction).toHaveBeenCalledOnce();
+    confirm.mockRestore();
   });
 });
 

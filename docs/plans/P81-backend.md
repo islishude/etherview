@@ -872,9 +872,134 @@ and after each membership change.
 
 #### Acceptance repairs
 
-T08 owns the active cross-module recheck of T01–T07. The following evidence
-uses isolated fixtures on the repair working tree. The earlier samples below
-remain historical. External gates remain open.
+T08 remains in progress. The following checks use the repair working tree
+based on `2aebaa41`, fresh PostgreSQL 19 and isolated services. The
+[remaining acceptance](#remaining-acceptance) requires independent evidence.
+Never repeat an operation whose delivery is unknown.
+
+- **S01, S02, R05.** The sync tests rejected inconsistent intermediate
+  headers and markers before publishing a prefix. PostgreSQL kept [4,5]
+  intact when the conflicting marker was the common ancestor below L.
+  A rejected status write left a stored success but removed both live
+  readiness and watch finality on writer release. A forced failure at
+  replacement 65 kept the first 64 sealed blocks private. Retry switched
+  once. The store and sync tests cover exact limits, oversized blocks and
+  a terminal halt on budget exhaustion.
+- **X01, R01, P08, R06.** Missing prefixes and observed head gaps withheld
+  negative answers, including transaction resources. A known pending or
+  replaced transaction remained readable. Legacy signatures and root-only
+  or dual-field receipts preserved the unknown execution outcome.
+  Authenticated Genesis code produced a creation with no creator or
+  transaction. Funding alone did not. The Amsterdam writer passed six
+  boundary cases. Both runtime layouts rejected a different schedule
+  without updating the stored capability.
+- **S03–S05, P05–P07, P10, R03, R07.** Two corrected heights withdrew
+  ERC-4337 coverage. Verification failure, Token, ENS and Holder tests held
+  writes until the original deadline and observed rollback. ENS withdrew
+  its projection on scan rewind, resumed at coverage and yielded to the
+  conflicting Core lock. Proxy withdrawal invalidated history and wallet
+  eligibility before a replacement job was scheduled. The correction
+  contract includes outbox replay.
+- **P01–P04, R02.** Routes held the next observation while the browser
+  tried the old target. No stale send reached the wallet. UUPS tests
+  simulated the exact operation and required separate confirmation.
+  PostgreSQL recovered the same external UUID across address case and
+  metadata ordering, preserved distinct large integers and returned the
+  same failed job after input cleanup. An expired last claim preserved
+  an unknown intent or allowed one GET-only recovery for a known ticket.
+  Product checked one unknown and one acknowledged dispatch in each layout.
+- **X06, C05, P11, P12.** The creation hint test drove a failed acquisition
+  through retry, trace publication, separate code acquisition, verification
+  and public constructor decoding. A failed input after operator replay
+  allowed one retry per attachment and bundle revision. ABI tests read
+  arguments and reverts after publication and reconstructed calls after
+  an expired lease.
+  Product exercised factory reuse and Charts compared rule versions
+  between overview and detail.
+- **P09, R04, X03.** Four Lido snapshots queried 2, 1, 1 and 2 requests.
+  Duplicate receipts removed the payment details. Holder recovery read
+  200 balances before interruption, one more at the same endpoint or
+  all 201 again at a replacement endpoint. Correction required 201 new
+  reads. Cleanup left zero eligible unpublished balances and retained
+  all 402 previously published rows, including retired releases.
+  These are fixture counts, with no production size estimate.
+- **P2.1–P2.6.** `TestDeferredBrowsingAndProxyCoverageShareLockOrder`
+  and `TestProxyInteractionCoverageBatchReplayLockOrder` exercised the
+  common publication order. A transaction drains the affected heights
+  together and takes each stage lock once per chain. Per-height revisions,
+  ordered publication locks and exact Holder balance checks remain.
+  Reorg preparation caps each batch at 64 blocks, 16 MiB and 16,384
+  estimated rows. The two paths together allow 128 MiB and 100,000 rows.
+  The final switch has a one-minute deadline. The input limits do not
+  bound process memory or the number of dependent rows invalidated.
+- **P2.7.** A focused `go test -race -tags=integration -count=1 -v
+  ./internal/integration` run selected `TestWatchlistScanAndExportGrowth`,
+  `TestWatchlistEmptyHistoryGrowth` and
+  `TestHistoricalAnalyticsTenYearHourlyRollupQueryStaysBounded`. For one
+  watch and 50, 500 and 2,000 events, 1, 8 and 32 pages took 21, 166 and
+  456 ms. CSV took 89, 158 and 553 ms. At 4, 32 and 256 empty heights
+  scans took 107, 90 and 1,017 ms. CSV retained its 231-byte header.
+  P95 over five reads at 1, 5 and 10 years was 35, 45 and 65 ms.
+  Other tests were active. These measurements establish no capacity limit.
+- **Local recovery and P3.** `make test-history-load-prebuilt` checked
+  32 initially missing heights with four live arrivals, 74 execution inputs
+  and 1,200 hot reads per layout. The all/split net rates were 28.62/6.25
+  heights per second. P95 was 209/388 ms with final lag zero. Measured
+  database growth was 15,990,784/16,277,504 bytes and WAL was
+  21,137,280/21,688,344 bytes. Switching out one or 200 transactions at
+  depth one recorded 60 writes in each run. Both restored writers reached
+  40 with F at 38. Concurrent tests limit comparisons. The local RustFS
+  and Rustack dual-chain checks passed. Independent M07 evidence and
+  off-host recovery remain open. K04 stays paused.
+- **Local gates.** `make docs-check plan-check openapi-check generate-check
+  lint test test-race deployment-check`, `make test-preview-tools`,
+  `make test-rustfs`, `make benchmark benchmark-integration BENCHTIME=3x`
+  and `make test-e2e` passed with prepared dependencies. Web tests
+  passed 1,070 cases in 86 files. Chromium passed 286 cases.
+  `make test-integration` and `make test-integration-race` each used
+  two shards. Including a focused rerun for the late addition
+  `TestVerificationTraceRetryAfterOperatorReplayIsBounded`, each mode
+  covered 735 top-level names. There were 732 direct passes. The remaining
+  three run in the managed deadlock subprocess, rendered Helm acceptance
+  and the separate native Vyper matrix. These checks passed. After the
+  last code change, 33 focused integration cases passed again in both
+  modes against separate databases. PostgreSQL advisory locks on job IDs
+  span schemas within a database.
+  The aggregate `make check` and `make security-check` remain outstanding.
+- **Production layouts.** The prebuilt schema, runtime, Hardhat 3,
+  Bytecode DB, Foundry and Vyper checks passed. Hardhat and Vyper used
+  separate output storage to preserve prior results. The product suite
+  compared Allocation, MixedRepair, NameHistory, Product, Charts and
+  Routes in both layouts. Checks used successive builds. The final build
+  repeated MixedRepair and Product with `go test -count=1 -timeout=45m
+  -tags=runtimee2e,producte2e -run '^TestProduction(MixedRepair|Product)$'
+  ./e2e/runtime` and the selected `IMAGE`. Both passed.
+
+**P2.7 comparison.** Run the same three named tests above with
+`go test -tags=integration -count=1 -v` on a dedicated PostgreSQL 19
+database. For `710b54b6`, copy the two growth tests into a disposable
+checkout, use its repository and finality fixture helpers and carry over
+the three query spans. Production sources stayed at each revision.
+Running the three versions serially in all six orders yielded 54 passes.
+Each cell shows the median time in milliseconds over six runs for
+each of the three input sizes. The chart row uses the median of six
+five-read p95 values.
+
+| Workload                            | `710b54b6`          | `2aebaa41`          | Repair working tree |
+| ----------------------------------- | ------------------- | ------------------- | ------------------- |
+| Scan 50 / 500 / 2,000 events        | 14.3 / 76.0 / 291.9 | 14.6 / 73.8 / 272.4 | 14.5 / 74.2 / 272.7 |
+| Export those events                 | 43.3 / 48.7 / 241.6 | 53.9 / 56.8 / 249.4 | 54.3 / 57.4 / 250.5 |
+| Scan 4 / 32 / 256 empty heights     | 43.2 / 35.5 / 215.2 | 46.6 / 37.5 / 237.5 | 46.7 / 37.5 / 229.2 |
+| Export those empty ranges           | 24.4 / 22.9 / 35.0  | 32.8 / 30.6 / 42.1  | 33.9 / 30.8 / 42.8  |
+| Hourly detail over 1 / 5 / 10 years | 31.4 / 42.7 / 54.9  | 31.8 / 42.6 / 54.7  | 32.1 / 42.4 / 54.5  |
+
+All 2,000-event exports contained 781,193 bytes. CSV medians increased
+from the original baseline at every size. The change was already visible
+in `2aebaa41`. The measurements do not isolate its cause. Empty scans
+still advance height by height. This experiment used one watch and one
+device without delivering notifications.
+
+The earlier repair samples below cover T01–T07 and predate this recheck.
 
 - A conflicting advancing F leaves H unchanged. A compatible replacement
   advances. Same-height replacement, lease expiry, old terms and stale polls
@@ -1655,4 +1780,15 @@ identify Playwright specs or named Web test files.
   [joint Preview restore](#external-acceptance-checks) used one host.
   Follow the [restore procedure](../operations/recovery.md#restore-a-backup)
   with operational sends and payments disabled on the copy.
-- P30 and P70 retain their separate release conditions.
+- For any unresolved Sourcify dispatch, follow the
+  [read-only reconciliation procedure](../operations/verification.md#sourcify-operations).
+  Preserve the original identity and unresolved outcome if the service
+  cannot confirm the result. Never issue a replacement POST as a probe.
+- [P30-T158](P30-contract-verification.md) requires independent position
+  reconciliation against six deployed protocols in both layouts.
+  [P70-T04](P70-release.md) requires the named reference deployment,
+  representative data and independent resource measurements. Run
+  [the soak](../testing/performance.md#commands) for 30 minutes at
+  500 RPS with Holder and ENS work active. Require at least 495
+  successful RPS, p95 below 500 ms, errors below 0.1% and final lag
+  at most two blocks.

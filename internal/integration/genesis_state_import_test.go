@@ -263,6 +263,17 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 		secondPage[0].Nonce != "3" || next != "" {
 		t.Fatalf("second genesis account page = %+v cursor=%q", secondPage, next)
 	}
+	batch, err := reader.ContractCreations(ctx, []common.Address{common.HexToAddress(secondPage[0].Address), common.HexToAddress(firstPage[0].Address)})
+	if err != nil || !batch.GenesisComplete || len(batch.Items) != 2 || batch.Items[1].Status != "unavailable" {
+		t.Fatalf("genesis predeploy and funded account: %+v, err=%v", batch, err)
+	}
+	predeploy := batch.Items[0]
+	if predeploy.Status != "found" || predeploy.Kind == nil || *predeploy.Kind != "genesis" ||
+		predeploy.BlockHash == nil || *predeploy.BlockHash != "0x"+integrationGenesisBlockHash ||
+		predeploy.BlockNumber == nil || *predeploy.BlockNumber != "0" ||
+		predeploy.Creator != nil || predeploy.TransactionHash != nil || predeploy.TransactionIndex != nil || predeploy.CreationBytecode != nil {
+		t.Fatalf("genesis deployment acquired synthetic transaction evidence: %+v", predeploy)
+	}
 	for _, account := range []gen.GenesisAccount{firstPage[0], secondPage[0]} {
 		kind := gen.Funding
 		if account.Type == "contract" {

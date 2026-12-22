@@ -44,6 +44,8 @@ export async function charts({ rpc, api, mine, creation, request, until }) {
     const preview = report.metrics.find((m) => m.metric === metric);
     assert.deepEqual([preview.previous_value, preview.current_value], counts);
     const { data } = await request(root + metric + "?" + range);
+    assert.match(preview.rule_version, /^[0-9]+$/);
+    assert.equal(preview.rule_version, data.rule_version);
     assert.deepEqual(
       data.points.map((p) => p.value),
       counts,

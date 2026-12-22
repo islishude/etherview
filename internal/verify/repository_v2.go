@@ -53,8 +53,14 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if err := queries.VerifyConfigureBudget(ctx, dbgen.VerifyConfigureBudgetParams{MaxJobs: repository.options.MaxQueuedJobs, MaxBytes: repository.options.MaxQueuedBytes, MaxUserJobs: repository.options.MaxUserJobs, MaxInputBytes: int64(repository.options.MaxRequestBytes)}); err != nil {
 		return VerificationJob{}, false, err
 	}
+	var operation []byte
 	if request.Kind == JobSourcify || request.Kind == JobSourcifyFromEtherscan {
-		if err := ValidateSourcifyV2Request(request.Kind, request.SourcifyRequest, repository.options.MaxRequestBytes); err != nil {
+		path, body, err := sourcifyOperation(request.Kind, request.SourcifyRequest, repository.options.MaxRequestBytes)
+		if err != nil {
+			return VerificationJob{}, false, err
+		}
+		operation, err = json.Marshal([]any{path, body})
+		if err != nil {
 			return VerificationJob{}, false, err
 		}
 	}
@@ -84,7 +90,10 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if err != nil || len(encoded) > repository.options.MaxRequestBytes {
 		return VerificationJob{}, false, ServiceError{Code: ServiceInvalidRequest}
 	}
-	digest := sha256.Sum256(append([]byte("etherview:verification-request:v2\x00"), encoded...))
+	if operation == nil {
+		operation = encoded
+	}
+	digest := sha256.Sum256(append([]byte("etherview:verification-request:v2\x00"), operation...))
 	id, err := randomUUID(repository.random)
 	if err != nil {
 		return VerificationJob{}, false, err
@@ -604,17 +613,31 @@ func (repository *PostgresRepository) Fail(
 	if !code.valid() {
 		return errors.New("verification failure code is invalid")
 	}
-	result, err := func() (int64, error) {
-		var queryValue0 pgtype.UUID
-		if err := queryValue0.Scan(lease.Job.ID); err != nil {
-			return 0, err
-		}
-		return dbgen.New(repository.db).VerifyInlineFailStatement1(ctx, new(string(code)), queryValue0, new(lease.Token))
-	}()
+	var id pgtype.UUID
+	if err := id.Scan(lease.Job.ID); err != nil {
+		return err
+	}
+	tx, err := repository.beginCapacityTx(ctx)
 	if err != nil {
 		return err
 	}
-	return requireVerificationLease(result)
+	defer dbaccess.Rollback(ctx, tx)
+	q := dbgen.New(tx)
+	deadline, err := q.VerifyLeaseDeadline(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
+	if err != nil {
+		return err
+	}
+	result, err := q.VerifyInlineFailStatement1(ctx, new(string(code)), id, new(lease.Token))
+	if err != nil {
+		return err
+	}
+	if err := requireVerificationLease(result); err != nil {
+		return err
+	}
+	return commitVerification(ctx, tx, deadline)
 }
 
 func (repository *PostgresRepository) Job(ctx context.Context, id string) (VerificationJob, bool, error) {
@@ -664,6 +687,14 @@ func (repository *PostgresRepository) decodeV2Job(row dbgen.VerifyV2GetJobRow) (
 		generation = pgtype.Int8{Int64: *row.CatalogGenerationID, Valid: true}
 	}
 
+	// Expired terminal inputs are not needed to recover the operation.
+	if payload == nil && (job.Status == JobFailed || job.Status == JobCancelled) && len(digest) == sha256.Size {
+		copy(job.RequestDigest[:], digest)
+		if errorCode.Valid {
+			job.ErrorCode = ErrorCode(errorCode.String)
+		}
+		return job, nil
+	}
 	var decodeErr error
 	job.RequestV2, decodeErr = decodeSubmission(payload)
 	if len(payload) > repository.options.MaxRequestBytes ||
@@ -1013,16 +1044,8 @@ func (repository *PostgresRepository) acknowledgeDispatch(ctx context.Context, j
 // Updating terminal status clears its lease. Retain the database deadline
 // until every deferred consistency check and publication lock has finished.
 func commitVerification(ctx context.Context, tx pgx.Tx, deadline pgtype.Timestamptz) error {
-	q := dbgen.New(tx)
-	if err := q.StoreFlushDeferred(ctx); err != nil {
+	if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
 		return err
-	}
-	ok, err := q.VerifyDeadlineValid(ctx, deadline)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrLeaseLost
 	}
 	return tx.Commit(ctx)
 }

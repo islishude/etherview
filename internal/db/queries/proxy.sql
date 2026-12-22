@@ -369,8 +369,11 @@ ORDER BY evidence.block_number DESC, evidence.block_hash DESC,
 LIMIT 1;
 
 -- name: GetLatestPublishedProxyDetectionSummary :one
-SELECT evidence.details
+SELECT evidence.details,
+       proxy_interaction_coverage_contains(evidence.chain_id,evidence.block_number,evidence.block_hash,
+          tip.number,tip.block_hash)::boolean AS continuous
 FROM proxy_detection_evidence AS evidence
+JOIN canonical_blocks tip ON tip.chain_id=evidence.chain_id AND tip.block_hash=sqlc.arg(snapshot_hash)::bytea
 JOIN canonical_blocks AS canonical
   ON canonical.chain_id = evidence.chain_id
  AND canonical.number = evidence.block_number
@@ -384,11 +387,7 @@ JOIN published_block_stage_results AS published
  AND published.job_generation = evidence.job_generation
  AND published.state = 'complete'
 WHERE evidence.chain_id = sqlc.arg('chain_id')::numeric
-  AND evidence.block_number <= (
-      SELECT number FROM canonical_blocks
-      WHERE chain_id = sqlc.arg('chain_id')::numeric
-        AND block_hash = sqlc.arg('snapshot_hash')::bytea
-  )
+  AND evidence.block_number <= tip.number
   AND evidence.address = sqlc.arg('proxy_address')::bytea
   AND evidence.candidate_kind = 'proxy_resolution'
   AND evidence.stage_version = 2

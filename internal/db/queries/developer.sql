@@ -1,18 +1,3 @@
--- name: HasCompleteCoreHistory :one
-SELECT EXISTS (
-    SELECT 1
-    FROM core_index_configuration AS configuration
-    JOIN core_coverage_ranges AS coverage ON coverage.chain_id = configuration.chain_id
-    WHERE configuration.chain_id = sqlc.arg('chain_id')::numeric
-      AND configuration.configured_start = 0
-      AND coverage.range_start = 0
-      AND coverage.range_end = (
-          SELECT max(canonical.number)
-          FROM canonical_blocks AS canonical
-          WHERE canonical.chain_id = configuration.chain_id
-      )
-) AS complete;
-
 -- name: CanonicalTransactionReceipt :one
 SELECT receipt.raw, receipt.tx_hash, receipt.block_hash,
        receipt.block_number::text AS block_number, receipt.tx_index

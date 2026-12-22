@@ -339,7 +339,8 @@ func chartOverviewModel(item analytics.Overview) gen.ChartOverview {
 	for index := range item.Metrics {
 		preview := item.Metrics[index]
 		metrics[index] = gen.ChartPreview{
-			ToTime: preview.ToTime, Metric: gen.ChartMetric(preview.Metric), CurrentValue: preview.CurrentValue,
+			RuleVersion: &preview.RuleVersion,
+			ToTime:      preview.ToTime, Metric: gen.ChartMetric(preview.Metric), CurrentValue: preview.CurrentValue,
 			PreviousValue: preview.PreviousValue, ChangePercent: preview.ChangePercent,
 			Points: chartPointsModel(preview.Points),
 		}

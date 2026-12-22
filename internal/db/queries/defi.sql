@@ -76,8 +76,22 @@ ORDER BY l.block_number,l.log_index LIMIT 201;
 INSERT INTO defi_candidates(run_id,key,owner,candidate) VALUES(@run_id,@key,@owner,@candidate) ON CONFLICT DO NOTHING;
 
 -- name: ListDeFiCandidates :many
-SELECT key,candidate FROM defi_candidates WHERE run_id= @run_id AND observed_at IS NULL
-ORDER BY attempted_at,key LIMIT 11;
+-- Only an already paid withdrawal has immutable settlement facts. A
+-- transferred ticket can return to the owner and must be observed again.
+WITH pending AS MATERIALIZED (
+ SELECT c.run_id,c.key,c.owner,c.candidate FROM defi_candidates c
+ WHERE c.run_id= @run_id AND c.observed_at IS NULL
+ ORDER BY c.attempted_at,c.key LIMIT 11
+)
+SELECT c.key,c.candidate,o.position AS settlement
+FROM pending c
+JOIN defi_runs r ON r.id=c.run_id
+LEFT JOIN defi_runs prior ON c.candidate->>'kind'='withdrawal'
+ AND prior.id=r.previous_run AND prior.source_id=r.source_id
+ AND prior.state='complete' AND prior.coverage_start=r.coverage_start
+LEFT JOIN defi_observations o ON o.run_id=prior.id AND o.key=c.key AND o.owner=c.owner
+ AND o.state='claimed' AND o.position->>'protocol'='lido'
+ AND jsonb_typeof(o.position->'claim')='object';
 
 -- name: DeferDeFiCandidates :exec
 UPDATE defi_candidates SET attempted_at=clock_timestamp()

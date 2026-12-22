@@ -23,6 +23,17 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
+func transactionMiss(ctx context.Context, tx pgx.Tx, chainID pgtype.Numeric) error {
+	complete, err := dbgen.New(tx).CoreHistoryComplete(ctx, chainID)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		return ErrUnavailable
+	}
+	return ErrNotFound
+}
+
 type transactionAttachment struct {
 	Attachment     int64 `json:"attachment"`
 	BundleRevision int64 `json:"bundle_revision"`
@@ -273,8 +284,9 @@ func (catalog *Postgres) beginTransactionResource(
 	resolution := transactionResourceResolution{chainID: chainID, txHash: txHash, limit: limit}
 	inclusion, err := dbgen.New(tx).CatalogTransactionResourceIdentity(ctx, chainID, txHash)
 	if errors.Is(err, pgx.ErrNoRows) {
+		miss := transactionMiss(ctx, tx, chainID)
 		dbaccess.Rollback(ctx, tx) //nolint:errcheck
-		return nil, transactionResourceResolution{}, ErrNotFound
+		return nil, transactionResourceResolution{}, miss
 	}
 	if err != nil {
 		dbaccess.Rollback(ctx, tx) //nolint:errcheck

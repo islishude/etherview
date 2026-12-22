@@ -15,6 +15,7 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/events"
 	"github.com/islishude/etherview/internal/indexer"
 	"github.com/islishude/etherview/internal/maintenance"
 	"github.com/islishude/etherview/internal/mempool"
@@ -105,6 +106,82 @@ func TestLiveSyncReplicasFenceExpiredTermAndDelayedHead(t *testing.T) {
 	if err != nil || tip.Number != 2 {
 		t.Fatalf("stale writer changed tip=%v err=%v", tip, err)
 	}
+}
+
+type conflictingFinalitySource struct {
+	*replicaHeadSource
+	finalized store.BlockRef
+	conflict  chan struct{}
+}
+
+func (s *conflictingFinalitySource) ObserveHead(ctx context.Context) (syncer.HeadObservation, error) {
+	head, err := s.replicaHeadSource.ObserveHead(ctx)
+	head.Finality = func(context.Context) (*store.BlockRef, *store.BlockRef, error) {
+		ref := s.finalized
+		select {
+		case <-s.conflict:
+			ref.Hash = testHash(99)
+		default:
+		}
+		return nil, &ref, nil
+	}
+	return head, err
+}
+
+func TestSafetyHaltWithdrawsReadyAndWatchWhenStatusWriteFails(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := events.NewPostgresStore(db, "1", events.PostgresOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := testBundle(0, testHash(1), testHash(0), testHash(10), "halt-0")
+	tip := testBundle(1, testHash(2), genesis.Block.Hash(), testHash(11), "halt-1")
+	commitCanonical(t, ctx, repo, genesis)
+	commitCanonical(t, ctx, repo, tip)
+	src := &conflictingFinalitySource{&replicaHeadSource{bundle: tip}, mustBlockRef(t, genesis), make(chan struct{})}
+	wake := make(chan struct{}, 1)
+	service := syncer.Service{ChainID: "1", Workers: 1, PollInterval: time.Hour, LeaseDuration: time.Minute,
+		Source: src, Repository: repo, Tracker: &syncer.Tracker{}, Status: status, Wake: wake,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	done := make(chan error, 1)
+	go func() { done <- service.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("sync exited: %v", err)
+		}
+	}()
+	await := func(want bool) {
+		t.Helper()
+		for {
+			var stored, ready, watch bool
+			err := db.QueryRow(ctx, `SELECT s.ready,c.ready,EXISTS (SELECT FROM watch_finality WHERE chain_id=1)
+				FROM sync_runtime_status s JOIN current_sync_status c USING(chain_id) WHERE chain_id=1`).Scan(&stored, &ready, &watch)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal(err)
+			}
+			if stored && ready == want && watch == want && service.Tracker.Snapshot().Ready == want {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("stored=%v ready=%v watch=%v want=%v", stored, ready, watch, want)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	await(true)
+	// Keep the previous successful row on disk even after both lanes stop.
+	execFixture(t, ctx, db, `ALTER TABLE sync_runtime_status ADD CONSTRAINT refuse_halt CHECK(ready)`)
+	close(src.conflict)
+	wake <- struct{}{}
+	await(false)
 }
 
 func TestMaintenanceReplicasFenceLostSessionRepair(t *testing.T) {

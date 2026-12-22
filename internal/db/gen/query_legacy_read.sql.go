@@ -22,7 +22,7 @@ SELECT EXISTS (
 ) AS complete
 `
 
-// One proof through the account observation, even if the candidate is older.
+// Prove the prefix through the selected creation or account observation.
 func (q *Queries) QueryAddressOriginCoverage(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric) (bool, error) {
 	row := q.db.QueryRow(ctx, queryAddressOriginCoverage, chainID, target)
 	var complete bool
@@ -271,7 +271,7 @@ WITH candidates AS (
 )
 SELECT block_number::text, source_address, transaction_hash
 FROM candidates
-ORDER BY block_number, tx_index, source_rank, trace_order
+ORDER BY candidates.block_number, tx_index, source_rank, trace_order
 LIMIT 1
 `
 
@@ -336,19 +336,11 @@ func (q *Queries) QueryFirstFunding(ctx context.Context, chainID pgtype.Numeric,
 
 const queryGenesisAddressOrigin = `-- name: QueryGenesisAddressOrigin :one
 SELECT EXISTS (
-    SELECT 1
-    FROM genesis_account_observations AS observation
-    JOIN genesis_state_imports AS imported
-      ON imported.chain_id = observation.chain_id
-     AND imported.block_hash = observation.block_hash
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = observation.chain_id
-     AND canonical.number = 0
-     AND canonical.block_hash = observation.block_hash
+    SELECT FROM genesis_account_observations observation
+    JOIN native_balance_genesis g USING (chain_id,block_hash)
     WHERE observation.chain_id = $1::numeric
       AND observation.address = $2
       AND (NOT $3::boolean OR octet_length(observation.code)>0)
-      AND imported.state = 'complete'
 )
 `
 
@@ -1060,15 +1052,23 @@ func (q *Queries) QueryListTransactionsWithMethodFirst(ctx context.Context, chai
 	return items, nil
 }
 
-const queryOriginGenesisComplete = `-- name: QueryOriginGenesisComplete :one
-SELECT EXISTS (SELECT 1 FROM native_balance_genesis WHERE chain_id=$1::numeric)
+const queryOriginGenesis = `-- name: QueryOriginGenesis :one
+SELECT g.block_hash, b.timestamp::text AS block_time
+FROM native_balance_genesis g
+JOIN blocks b ON b.chain_id=g.chain_id AND b.number=0 AND b.hash=g.block_hash
+WHERE g.chain_id=$1::numeric
 `
 
-func (q *Queries) QueryOriginGenesisComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error) {
-	row := q.db.QueryRow(ctx, queryOriginGenesisComplete, chainID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+type QueryOriginGenesisRow struct {
+	BlockHash []byte `db:"block_hash" json:"block_hash"`
+	BlockTime string `db:"block_time" json:"block_time"`
+}
+
+func (q *Queries) QueryOriginGenesis(ctx context.Context, chainID pgtype.Numeric) (QueryOriginGenesisRow, error) {
+	row := q.db.QueryRow(ctx, queryOriginGenesis, chainID)
+	var i QueryOriginGenesisRow
+	err := row.Scan(&i.BlockHash, &i.BlockTime)
+	return i, err
 }
 
 const queryProtocolOrigin = `-- name: QueryProtocolOrigin :one

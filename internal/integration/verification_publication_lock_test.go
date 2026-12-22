@@ -3,12 +3,17 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/islishude/etherview/internal/catalog"
+	"github.com/islishude/etherview/internal/ethrpc"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/chainbundle"
@@ -337,6 +342,7 @@ func TestVerificationPublicationRechecksEvidenceAfterWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	outcome := verifierV2SuccessOutcome(t, "full")
+	assertExpiredVerificationRollback(t, db, lease, func() error { return repository.Fail(ctx, lease, verify.ErrorCompileFailed) })
 	assertExpiredVerificationRollback(t, db, lease, func() error { return repository.CompleteV2(ctx, lease, "verification_success", outcome) })
 	queue, err := enrich.NewPostgresJobQueue(db)
 	if err != nil {
@@ -399,6 +405,43 @@ func TestVerificationPublicationRechecksEvidenceAfterWaiting(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE stage='proxy' AND payload->>'block_hash'=$1`, 0, genesis.Block.Hash().Hex())
 }
 
+func TestVerificationTraceRetryAfterOperatorReplayIsBounded(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	core, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := testBundle(0, testHash(88600), testHash(0), testHash(88601), "operator-retry")
+	commitCanonical(t, ctx, core, block)
+	hint := block.Block.Transactions()[0].Hash()
+	targets := verify.TargetResolver{DB: db, ChainID: 1, TraceEnabled: true}
+	request := func() {
+		t.Helper()
+		if _, err := targets.ResolveVerificationTarget(ctx, testAddress(886).Hex(), &hint); !errors.Is(err, verify.ErrTargetUnavailable) {
+			t.Fatalf("unexpected target: %v", err)
+		}
+	}
+	request()
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
+		Stage: enrich.TraceStage, ChainID: "1", BlockHash: block.Block.Hash(),
+		Replay: enrich.ReplaySource{Kind: "operator", Key: "prior-repair"},
+	})
+	if err != nil || !result.Replayed {
+		t.Fatalf("operator replay: %+v %v", result, err)
+	}
+	execFixture(t, ctx, db, `UPDATE block_inputs SET generation=2,error_code='trace_input_unavailable',evidence='{}' WHERE kind='trace@4'`)
+	request()
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE kind='trace@4' AND generation=3 AND error_code=''`, 1)
+	execFixture(t, ctx, db, `UPDATE block_inputs SET error_code='trace_input_unavailable',evidence='{}' WHERE kind='trace@4'`)
+	request()
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE kind='trace@4' AND generation=3 AND error_code='trace_input_unavailable'`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE stage='trace' AND requested_generation=3`, 1)
+}
+
 func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 	for _, change := range []string{"code", "trace", "creation", "reattachment", "redeployment"} {
 		t.Run(change, func(t *testing.T) {
@@ -416,8 +459,6 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 			runtime := []byte{0x60, 0x02}
 			codeHash := keccak256(runtime)
 			raw := nestedImmutableCloneCreationTrace(t, creation.Block.Transactions()[0], []immutableCloneTraceCreation{{kind: "CREATE2", address: address, runtime: runtime}})
-			execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code)
-				VALUES(1,$1,1,$2,$3,$4)`, address.Bytes(), codeBlock.Block.Hash().Bytes(), codeHash, runtime)
 			targets := verify.TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 1 << 20, TraceEnabled: true}
 			creationTx := creation.Block.Transactions()[0].Hash()
 			if change == "trace" {
@@ -427,15 +468,53 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 					}
 				}
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE kind='trace@4' AND block_number=0`, 1)
+				execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=clock_timestamp() WHERE topic='core.block.canonical' AND message_key=$1`, creation.Block.Hash().String())
+				execFixture(t, ctx, db, `UPDATE block_inputs SET error_code='trace_input_unavailable', evidence='{}' WHERE kind='trace@4'`)
+				runTracePublication(t, ctx, db, 0, nil)
+				for range 2 {
+					if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx); !errors.Is(err, verify.ErrTargetUnavailable) {
+						t.Fatal(err)
+					}
+				}
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE kind='trace@4' AND generation=2 AND error_code='' AND evidence IS NULL`, 1)
+				collector := enrich.TraceInputCollector{DB: db, Pool: traceFixturePool(t, creation, raw), ChainID: "1", Trace: true, Timeout: time.Second}
+				if ok, err := collector.CollectOne(ctx); err != nil || !ok {
+					t.Fatalf("collect requested trace %v: %v", ok, err)
+				}
+				runTracePublication(t, ctx, db, 0, nil)
+				if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx); !errors.Is(err, verify.ErrTargetUnavailable) {
+					t.Fatalf("trace alone replaced pinned code: %v", err)
+				}
+				states := map[string]map[string]proxyContractState{creation.Block.Hash().Hex(): {address.Hex(): {code: runtime}}}
+				pool, err := ethrpc.NewPool([]ethrpc.Endpoint{proxyStateEndpoint(t, "factory", states, nil, &sync.Mutex{}, map[string][]string{})}, ethrpc.PoolOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				queue, err := enrich.NewPostgresJobQueue(db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				worker, err := enrich.NewWorker(queue, []enrich.Processor{processor}, enrich.WorkerOptions{ID: "factory-observer", LeaseDuration: time.Minute})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runDurableProxyBlock(t, ctx, db, queue, worker, creation)
+			} else {
+				publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{})
+				execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code)
+                VALUES(1,$1,1,$2,$3,$4)`, address.Bytes(), codeBlock.Block.Hash().Bytes(), codeHash, runtime)
 			}
-			publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{})
 			resolve := func() verify.SubmissionV2 {
 				t.Helper()
 				target, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				request := verifierV2AddressSubmission(address.Bytes(), codeHash, codeBlock.Block.Hash().Bytes(), runtime)
+				request := verifierV2AddressSubmission(address.Bytes(), codeHash, common.HexToHash(target.AtBlockHash).Bytes(), runtime)
 				request.Target = &target
 				request.Bytecodes[0].Creation = target.CreationBytecode
 				return request
@@ -549,6 +628,8 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 				}
 				publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{Kind: "repair", Key: "creation"})
 			case "trace":
+				outcome = bytes.Replace(outcome, []byte(`"abi":[]`), []byte(`"abi":[{"type":"constructor","inputs":[]}]`), 1)
+
 				queue, err := enrich.NewPostgresJobQueue(db)
 				if err != nil {
 					t.Fatal(err)
@@ -570,6 +651,21 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRowCount(t, ctx, db, `SELECT count(*) FROM verified_contracts`, 1)
+			if change == "trace" {
+				reader, err := catalog.NewPostgres(db, catalog.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				trace, err := reader.TransactionTrace(ctx, "1", creationTx.Hex())
+				if err != nil || len(trace.Frames) != 2 {
+					t.Fatalf("constructor trace: %v %v", trace, err)
+				}
+				d := trace.Frames[1].Decoding
+				if d == nil || d.Kind != "constructor" || d.Status != "decoded" || d.ABISource == nil {
+					t.Fatalf("on-demand creation decoding: %+v", d)
+				}
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM abi_decodings`, 0)
+			}
 		})
 	}
 }
@@ -577,10 +673,10 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 func assertExpiredVerificationRollback(t *testing.T, db *pgxpool.Pool, lease verify.VerificationLease, complete func() error) {
 	t.Helper()
 	ctx := t.Context()
-	execFixture(t, ctx, db, `CREATE FUNCTION stall_verification() RETURNS trigger LANGUAGE plpgsql AS $$
+	execFixture(t, ctx, db, `CREATE OR REPLACE FUNCTION stall_verification() RETURNS trigger LANGUAGE plpgsql AS $$
 	BEGIN PERFORM pg_sleep_until(OLD.lease_expires_at); RETURN NEW; END $$`)
 	execFixture(t, ctx, db, `CREATE CONSTRAINT TRIGGER stall_verification AFTER UPDATE OF status ON verification_jobs
-	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION stall_verification()`)
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status IN ('succeeded','failed')) EXECUTE FUNCTION stall_verification()`)
 	execFixture(t, ctx, db, `UPDATE verification_jobs SET lease_expires_at=clock_timestamp()+interval '500 milliseconds' WHERE id=$1`, lease.Job.ID)
 	if err := complete(); !errors.Is(err, verify.ErrLeaseLost) {
 		t.Fatalf("expired publisher %v", err)

@@ -3,7 +3,6 @@
 package integration_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -412,9 +411,8 @@ func TestABIStageRoutesAcrossUpgradeWithinTransaction(t *testing.T) {
 	publishABIStage(t, ctx, db, processor, ref)
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM abi_decodings WHERE chain_id=1 AND block_hash=$1 AND transaction_hash=$2
-		AND ((object_kind IN ('trace_calldata','log') AND object_index='0' AND source_address=$3)
-		 OR (object_kind='trace_calldata' AND object_index IN ('3','4') AND status='ambiguous' AND source IS NULL))`,
-		4, ref.Hash[:], tx.Hash().Bytes(), before[:])
+        AND object_kind='log' AND object_index='0' AND source_address=$3`,
+		1, ref.Hash[:], tx.Hash().Bytes(), before[:])
 	check()
 }
 
@@ -716,7 +714,7 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("process ABI stage attempt %d: %v", attempt+1, err)
 		}
-		if result.State != enrich.ResultComplete || result.Details["decoded"] != "6" || result.Details["bindings"] != "4" {
+		if result.State != enrich.ResultComplete || result.Details["decoded"] != "2" || result.Details["bindings"] != "4" {
 			t.Fatalf("ABI stage attempt %d result=%+v", attempt+1, result)
 		}
 	}
@@ -728,11 +726,6 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 	assertABIDecodingSources(t, ctx, db, reference, map[string]string{
 		"transaction_calldata:": "decoded:verified:verified",
 		"log:0":                 "decoded:proxy_implementation:high",
-		"trace_calldata:":       "decoded:verified:verified",
-		"trace_calldata:0":      "decoded:proxy_implementation:high",
-		"trace_calldata:1":      "unknown::",
-		"trace_revert:0":        "decoded:proxy_implementation:high",
-		"trace_revert:1":        "decoded:builtin:high",
 	})
 	unpublished, _, err := transactionReader.Transactions(ctx, "", 10)
 	if err != nil {
@@ -786,6 +779,14 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 
 	assertSignatureGuessCannotBeVerified(t, ctx, db, reference, direct, directCode)
 	publishABIStage(t, ctx, db, processor, reference)
+	trace, err = catalogReader.TransactionTrace(ctx, "1", txHash.String())
+	if err != nil || len(trace.Frames) != 3 {
+		t.Fatalf("trace detail %d %v", len(trace.Frames), err)
+	}
+	root, child, other := trace.Frames[0].Decoding, trace.Frames[1].Decoding, trace.Frames[2].Decoding
+	if root == nil || root.Status != "decoded" || root.Confidence != "verified" || child == nil || child.Status != "decoded" || child.Confidence != "high" || child.ABISource == nil || child.ABISource.Address != implementation.Hex() || child.Revert == nil || child.Revert.Signature != "Unauthorized(address)" || child.Revert.Confidence != "high" || other == nil || other.Status != "unknown" || other.Revert == nil || other.Revert.Signature != "Error(string)" || other.Revert.Confidence != "high" {
+		t.Fatalf("read-time call and revert attribution root=%+v child=%+v other=%+v", root, child, other)
+	}
 	eventRequest := catalog.AddressLogRequest{ChainID: "1", Address: proxy.Hex(), Limit: 25}
 	directory, directoryErr := catalogReader.AddressLogEvents(ctx, eventRequest)
 	if directoryErr != nil || len(directory.Items) != 1 || directory.Items[0].Signature != "Transfer(address,address,uint256)" {
@@ -839,7 +840,7 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 		assertRowCount(t, ctx, db,
 			fmt.Sprintf(`SELECT count(*) FROM %s WHERE chain_id = 1 AND block_hash = $1`, table),
 			map[string]int{
-				"contract_abis": 4, "abi_decodings": 7,
+				"contract_abis": 4, "abi_decodings": 2,
 			}[table], mustBytes(t, reference.Hash),
 		)
 	}
@@ -929,9 +930,9 @@ func TestExactCWIAUsesImplementationCodeHashArtifactAcrossABIReads(t *testing.T)
 	assertABIDecodingSources(t, ctx, db, reference, map[string]string{
 		"transaction_calldata:": "decoded:proxy_implementation:high",
 		"log:0":                 "decoded:proxy_implementation:high",
-		"trace_calldata:":       "decoded:proxy_implementation:high",
 	})
 
+	assertCWIAReadTimeABIProjection(t, ctx, catalogReader, transactionReader, proxy, artifactSource, transactionHash, implementationCode)
 	insertABIVerifiedContract(t, ctx, db, implementation, implementationCode)
 	if _, err := processor.Process(ctx, abiIntegrationJob(t, reference)); err != nil {
 		t.Fatalf("reprocess CWIA ABI with exact implementation artifact: %v", err)
@@ -1081,7 +1082,7 @@ func publishABIStage(
 	assertJobStatus(t, ctx, db, enqueued.Job.ID, "succeeded")
 }
 
-func TestTransactionCalldataPersistsValuesAndReprojectsExactCompoundABI(t *testing.T) {
+func TestTransactionCalldataProjectsExactCompoundABIFromMethodIndex(t *testing.T) {
 	db := newMigratedPostgres(t)
 	repository, err := store.NewPostgresRepository(db)
 	if err != nil {
@@ -1152,9 +1153,8 @@ func TestTransactionCalldataPersistsValuesAndReprojectsExactCompoundABI(t *testi
 	).Scan(&persistedArguments); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(persistedArguments, []byte("components")) ||
-		bytes.Contains(persistedArguments, []byte("internalType")) {
-		t.Fatalf("abi@5 arguments unexpectedly contain projection shape: %s", persistedArguments)
+	if string(persistedArguments) != "[]" {
+		t.Fatalf("method index retained arguments: %s", persistedArguments)
 	}
 
 	catalogReader, err := catalog.NewPostgres(db, catalog.Options{})

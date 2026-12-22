@@ -82,7 +82,7 @@ func (s *Service) selectHead(ctx context.Context, repository store.Repository, c
 			}
 			return err
 		}
-		bundle, err := head.Fetch(ctx)
+		bundle, err := fetchObserved(ctx, head, head.Reference.Number)
 		if err != nil {
 			return err
 		}
@@ -116,32 +116,88 @@ func (s *Service) selectHead(ctx context.Context, repository store.Repository, c
 				return s.applyOverlap(ctx, canonicalizer, overlap, markers...)
 			}
 		}
-		if err := canonicalizer.CheckMarkers(ctx, tip.Number, nil, markers...); err != nil {
+		if err := canonicalizer.CheckMarkers(ctx, tip, nil, markers...); err != nil {
 			return err
 		}
-		end := tip.Number + min(n-tip.Number, s.backfillBatchBlocks())
-		for _, m := range markers {
-			if m != nil && m.Number > tip.Number && m.Number <= end && m.Number < n {
-				at, err := head.At(ctx, m.Number)
-				if err != nil {
-					return err
-				}
-				if at.Reference.Hash != m.Hash {
-					return indexer.ErrFinalizedReorg
-				}
-				// End the batch on the first constrained header. Its parent
-				// chain authenticates every earlier position, including on resume.
-				end = m.Number
-				head = at
-			}
+		target := store.BlockRange{Start: tip.Number + 1, End: tip.Number + min(n-tip.Number, s.backfillBatchBlocks())}
+		path, err := s.constrainedPath(ctx, tip, target, head, markers)
+		if err != nil {
+			return err
 		}
-		return s.extend(ctx, tip, store.BlockRange{Start: tip.Number + 1, End: end}, nil, repository, head)
+		if len(path) > 0 {
+			head = path[len(path)-1]
+			target.End = head.Reference.Number
+		}
+		return s.extend(ctx, tip, target, nil, repository, head, path)
 	}
 	return nil
 }
 
+// constrainedPath proves the whole bounded parent chain through the
+// furthest observed marker before any prepared range or prefix can be
+// selected. A nearer marker must agree with that same chain.
+func (s *Service) constrainedPath(ctx context.Context, edge store.BlockRef, target store.BlockRange, head HeadObservation, markers []*store.BlockRef) ([]HeadObservation, error) {
+	end := edge.Number
+	for _, m := range markers {
+		if m != nil && m.Number <= target.End {
+			end = max(end, m.Number)
+		}
+	}
+	if end == edge.Number {
+		return nil, nil
+	}
+	path := make([]HeadObservation, end-edge.Number)
+	var group sync.WaitGroup
+	failures := make([]error, len(path))
+	for start := 0; start < len(path); start += s.workerCount() {
+		for i := start; i < min(start+s.workerCount(), len(path)); i++ {
+			n := target.Start + uint64(i)
+			if n == head.Reference.Number {
+				path[i] = head
+				continue
+			}
+			group.Go(func() { path[i], failures[i] = head.At(ctx, n) })
+		}
+		group.Wait()
+		for i := start; i < min(start+s.workerCount(), len(path)); i++ {
+			if failures[i] != nil {
+				return nil, failures[i]
+			}
+			ref := path[i].Reference
+			if ref.Number != edge.Number+1 || ref.ParentHash != edge.Hash {
+				return nil, indexer.ErrFinalizedReorg
+			}
+			for _, m := range markers {
+				if m != nil && m.Number == ref.Number && m.Hash != ref.Hash {
+					return nil, indexer.ErrFinalizedReorg
+				}
+			}
+			edge = ref
+		}
+	}
+	return path, nil
+}
+
+func fetchObserved(ctx context.Context, head HeadObservation, height uint64) (chainbundle.Bundle, error) {
+	if height != head.Reference.Number {
+		var err error
+		head, err = head.At(ctx, height)
+		if err != nil {
+			return chainbundle.Bundle{}, err
+		}
+	}
+	bundle, err := head.Fetch(ctx)
+	if err != nil {
+		return chainbundle.Bundle{}, err
+	}
+	if ref, err := store.RefFromBundle(bundle); err != nil || ref != head.Reference {
+		return chainbundle.Bundle{}, indexer.ErrSourceInconsistent
+	}
+	return bundle, nil
+}
+
 func (s *Service) applyOverlap(ctx context.Context, c *indexer.Canonicalizer, observation HeadObservation, markers ...*store.BlockRef) error {
-	bundle, err := observation.Fetch(ctx)
+	bundle, err := fetchObserved(ctx, observation, observation.Reference.Number)
 	if err != nil {
 		return err
 	}
@@ -219,7 +275,7 @@ func (s *syncSession) backfillOnce(ctx context.Context, owner string) (bool, err
 	if err != nil || !claimed {
 		return false, err
 	}
-	err = s.extend(ctx, left, target, &lease, s.writer, HeadObservation{})
+	err = s.extend(ctx, left, target, &lease, s.writer, HeadObservation{}, nil)
 	if err != nil {
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(s.leaseDuration(), 5*time.Second))
 		defer cancel()
@@ -232,7 +288,7 @@ func (s *syncSession) backfillOnce(ctx context.Context, owner string) (bool, err
 // extend consumes parallel downloads in parent order starting at the selected
 // edge. Every commit is in ascending height order, including left expansions.
 // A missing block flushes only the already verified adjacent portion.
-func (s *Service) extend(ctx context.Context, edge store.BlockRef, target store.BlockRange, lease *store.BackfillLease, repo store.Repository, head HeadObservation) error {
+func (s *Service) extend(ctx context.Context, edge store.BlockRef, target store.BlockRange, lease *store.BackfillLease, repo store.Repository, head HeadObservation, path []HeadObservation) error {
 	left := lease != nil
 	var tip *store.Anchor
 	if !left {
@@ -310,13 +366,10 @@ func (s *Service) extend(ctx context.Context, edge store.BlockRef, target store.
 				} else {
 					item.height = target.Start + index
 					observed := head
-					if item.height != head.Reference.Number {
-						observed, item.err = head.At(ctx, item.height)
-						if item.err != nil {
-							return
-						}
+					if len(path) != 0 {
+						observed = path[index]
 					}
-					item.bundle, item.err = observed.Fetch(ctx)
+					item.bundle, item.err = fetchObserved(ctx, observed, item.height)
 				}
 			})
 		}
@@ -325,15 +378,18 @@ func (s *Service) extend(ctx context.Context, edge store.BlockRef, target store.
 			return err
 		}
 		for _, item := range batch {
+			if errors.Is(item.err, indexer.ErrSourceInconsistent) {
+				return item.err
+			}
 			if item.err != nil {
 				return errors.Join(flush(), fmt.Errorf("fetch block %d: %w", item.height, item.err))
 			}
 			ref, err := store.RefFromBundle(item.bundle)
 			if err != nil || ref.Number != item.height {
-				return errors.Join(flush(), indexer.ErrSourceInconsistent)
+				return indexer.ErrSourceInconsistent
 			}
 			if left && ref.Hash != edge.ParentHash || !left && ref.ParentHash != edge.Hash {
-				return errors.Join(flush(), fmt.Errorf("%w: boundary changed at %d", indexer.ErrGap, item.height))
+				return fmt.Errorf("%w: boundary changed at %d", indexer.ErrGap, item.height)
 			}
 			size, err := chainbundle.MeasureWork(item.bundle)
 			if err != nil {

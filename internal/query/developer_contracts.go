@@ -95,8 +95,27 @@ func (r *PostgresReader) ContractCreations(ctx context.Context, addresses []comm
 	if err != nil {
 		return batch, err
 	}
+	genesis, err := q.QueryOriginGenesis(ctx, r.chainNumeric)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return batch, err
+	}
+	batch.GenesisComplete = err == nil
 	for _, address := range addresses {
 		item := gen.DeveloperCreation{Address: address.Hex()}
+		if batch.GenesisComplete {
+			deployed, err := q.QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes(), true)
+			if err != nil {
+				return gen.DeveloperCreations{}, err
+			}
+			if deployed {
+				item.Status = "found"
+				item.Kind = new(gen.DeveloperCreationKind("genesis"))
+				item.BlockNumber, item.BlockHash = new("0"), new(common.BytesToHash(genesis.BlockHash).Hex())
+				item.Timestamp = &genesis.BlockTime
+				batch.Items = append(batch.Items, item)
+				continue
+			}
+		}
 		evidence, err := catalog.ReadCreation(ctx, q, r.chainNumeric, address)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):

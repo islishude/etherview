@@ -447,6 +447,14 @@ async function verify(factory, coin, batch) {
   };
   const sent = await job("verifier/sourcify", upload, "sourcify_outcome_unknown");
   assert.equal(await job("verifier/sourcify", upload, "sourcify_outcome_unknown"), sent);
+  assert.equal(
+    await job(
+      "verifier/sourcify",
+      { ...upload, address: dest.toLowerCase() },
+      "sourcify_outcome_unknown",
+    ),
+    sent,
+  );
   assert.equal(uploads, 1);
   assert.equal((await importContract(dest)).kind, "verification_success");
   await published(dest, "Batch");
@@ -456,7 +464,7 @@ async function verify(factory, coin, batch) {
   assert.equal((await job(handoff, remoteBody)).kind, "sourcify_success");
   assert.equal(keyless, 1);
   assert.ok(lookups >= 2 && polls >= 1);
-  evidence.remote = { uploads, keyless };
+  evidence.remote = { uploads, keyless, tickets: [...remote.keys()] };
   evidence.creations = calls.map((c) => [c.trace_path, c.created_address, c.transaction_hash]);
   evidence.methods = methods.data.methods.map((m) => [m.signature, m.file_name]);
   console.log("local import, lost acknowledgement, reimport and keyless handoff");
@@ -466,7 +474,18 @@ try {
     evidence.charts = await charts({ rpc, api, mine, creation, request, until });
   } else if (process.argv[4] === "routes") {
     const { routes } = await import("./routes.mjs");
-    evidence.routes = await routes({ api, rpc, from, mine, job, until, request, contract, bound });
+    evidence.routes = await routes({
+      inputLines,
+      api,
+      rpc,
+      from,
+      mine,
+      job,
+      until,
+      request,
+      contract,
+      bound,
+    });
   } else {
     const [factory, coin, batch] = await mine(
       ["Factory", "Coin", "Batch"].map((name) => ({ data: creation(name) })),

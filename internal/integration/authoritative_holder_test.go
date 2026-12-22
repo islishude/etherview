@@ -285,6 +285,11 @@ func TestReviewedHolderReleases(t *testing.T) {
 }
 
 func TestReviewedHolderRecovery(t *testing.T) {
+	t.Run("same endpoint", func(t *testing.T) { runHolderRecovery(t, false) })
+	t.Run("replacement endpoint", func(t *testing.T) { runHolderRecovery(t, true) })
+}
+
+func runHolderRecovery(t *testing.T, replace bool) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
@@ -376,7 +381,7 @@ func TestReviewedHolderRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	startExactCollector(t, db, pool, "1")
+	stop := startExactCollector(t, db, pool, "1")
 	waitExactInputs(t, db, 202)
 	step()
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs`, 2)
@@ -400,6 +405,14 @@ func TestReviewedHolderRecovery(t *testing.T) {
 		}
 	}
 	checkReads(200)
+	if replace {
+		stop()
+		replacement, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "holder-new", Client: newIntegrationRPCClient(t, "eth", state), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		startExactCollector(t, db, replacement, "1")
+	}
 	// An archive outage leaves a complete discovery pass and 200 proven
 	// balances. A retry at this exact attachment needs only the last member.
 	execFixture(t, ctx, db, `UPDATE erc20_holder_snapshots SET state='failed',last_error='holder_state_unavailable',
@@ -421,6 +434,18 @@ func TestReviewedHolderRecovery(t *testing.T) {
 	waitExactInputs(t, db, 3)
 	step()
 	checkReads(1)
+	if replace {
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE last_error='holder_endpoint_changed' AND state='failed' AND reused_count=200`, 1)
+		step()
+		step()
+		waitExactInputs(t, db, 202)
+		step()
+		step()
+		waitExactInputs(t, db, 3)
+		step()
+		checkReads(201)
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE endpoint='holder-new' AND state='published' AND reused_count=0 AND holder_count=201`, 1)
+	}
 	t.Logf("201 balances plus code and supply across two pages, local RPC and PostgreSQL: %s", time.Since(started))
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM state_input_groups WHERE consumer LIKE 'holder/%'`, 0)
 	current, err := reader.TokenHolderCount(ctx, "1", token.Hex(), 0)
@@ -429,6 +454,9 @@ func TestReviewedHolderRecovery(t *testing.T) {
 	}
 	cleanup(201)
 	cleanup(0)
+	if replace {
+		return
+	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='failed' AND holder_count=200`, 1)
 	// A correction to the common source block fences the entire release.
 	// Reacquire the two pages at the same block hash under the new revision.
@@ -467,6 +495,18 @@ func TestReviewedHolderRecovery(t *testing.T) {
 	if _, err := reader.TokenHolderCount(ctx, "1", token.Hex(), 0); !errors.Is(err, catalog.ErrUnavailable) {
 		t.Fatalf("revoked %v", err)
 	}
+	execFixture(t, ctx, db, `UPDATE erc20_holder_snapshots SET updated_at=now()-interval '8 days' WHERE state='withdrawn'`)
+	for {
+		n, err := q.HolderCleanupFailed(ctx, chain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_balances b JOIN erc20_holder_snapshots s ON s.id=b.release_id WHERE s.published_at IS NULL`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_balances b JOIN erc20_holder_snapshots s ON s.id=b.release_id WHERE s.published_at IS NOT NULL`, 402)
 }
 
 type holderIntegrationState struct {
@@ -524,6 +564,18 @@ func (state *holderIntegrationState) Call(
 }
 
 func TestReviewedHolderCoverageAndEmptySupply(t *testing.T) {
+	for _, amount := range []int64{0, 9} {
+		t.Run(strconv.FormatInt(amount, 10), func(t *testing.T) { runHolderWithoutTransfers(t, amount) })
+	}
+}
+func runHolderWithoutTransfers(t *testing.T, amount int64) {
+	count := "0"
+	var initial []common.Address
+	if amount > 0 {
+		count = "1"
+		initial = []common.Address{testAddress(755)}
+	}
+	supply := strconv.FormatInt(amount, 10)
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -554,7 +606,7 @@ func TestReviewedHolderCoverageAndEmptySupply(t *testing.T) {
 	}
 	pub := enrich.HolderPublisher{DB: db, ChainID: 1, PollInterval: time.Millisecond, LeaseDuration: time.Minute}
 	for _, a := range []common.Address{invalid, token} {
-		pub.Rules = append(pub.Rules, config.HolderRule{ChainID: 1, Token: a, RuntimeCodeHash: crypto.Keccak256Hash(code), Review: "empty"})
+		pub.Rules = append(pub.Rules, config.HolderRule{ChainID: 1, Token: a, RuntimeCodeHash: crypto.Keccak256Hash(code), Review: "empty", InitialHolders: initial})
 	}
 	if err := pub.Register(ctx); err != nil {
 		t.Fatal(err)
@@ -563,7 +615,7 @@ func TestReviewedHolderCoverageAndEmptySupply(t *testing.T) {
 		t.Fatalf("missing genesis %t %v", worked, err)
 	}
 	prependHistory(t, ctx, repo, []chainbundle.Bundle{genesis})
-	state := &holderIntegrationState{token: token, code: code, supply: big.NewInt(0), byHash: map[common.Hash]map[common.Address]*big.Int{block.Block.Hash(): {}}}
+	state := &holderIntegrationState{token: token, code: code, supply: big.NewInt(amount), byHash: map[common.Hash]map[common.Address]*big.Int{block.Block.Hash(): {testAddress(755): big.NewInt(amount)}}}
 	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "holder-empty", Client: newIntegrationRPCClient(t, "eth", state), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -572,6 +624,33 @@ func TestReviewedHolderCoverageAndEmptySupply(t *testing.T) {
 	reader, err := catalog.NewPostgres(db, catalog.Options{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if amount > 0 {
+		// Hold the transaction after it has written the complete release and
+		// retired its input group. Both changes must roll back together.
+		pub.LeaseDuration = time.Second
+		execFixture(t, ctx, db, `CREATE FUNCTION stall_holder() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN PERFORM pg_sleep_until(OLD.due_at); RETURN NEW; END $$`)
+		execFixture(t, ctx, db, `CREATE TRIGGER stall_holder AFTER UPDATE OF state ON erc20_holder_snapshots
+			FOR EACH ROW WHEN (NEW.state='published') EXECUTE FUNCTION stall_holder()`)
+		for {
+			_, err := pub.Step(ctx)
+			if err != nil {
+				if err.Error() != "holder_claim_lost" {
+					t.Fatal(err)
+				}
+				break
+			}
+			assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='published'`, 0)
+			time.Sleep(time.Millisecond)
+		}
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots s JOIN state_input_groups g
+			ON g.consumer='holder/' || s.id::text WHERE s.state='balances' AND s.due_at<=clock_timestamp() AND s.published_at IS NULL`, 1)
+		if _, err := reader.TokenHolderCount(ctx, "1", token.Hex(), 0); !errors.Is(err, catalog.ErrUnavailable) {
+			t.Fatalf("expired holder publication became visible: %v", err)
+		}
+		execFixture(t, ctx, db, `DROP TRIGGER stall_holder ON erc20_holder_snapshots`)
+		pub.LeaseDuration = time.Minute
 	}
 	for {
 		if _, err := pub.Step(ctx); err != nil {
@@ -582,11 +661,11 @@ func TestReviewedHolderCoverageAndEmptySupply(t *testing.T) {
 			time.Sleep(time.Millisecond)
 			continue
 		}
-		if err != nil || page.Summary.HolderCount != "0" || page.Summary.TotalSupply != "0" || len(page.Items) != 0 || page.NextCursor != "" {
-			t.Fatalf("verified zero %+v %v", page, err)
+		if err != nil || page.Summary.HolderCount != count || page.Summary.TotalSupply != supply || len(page.Items) != len(initial) || page.NextCursor != "" {
+			t.Fatalf("allocation without transfers %+v %v", page, err)
 		}
 		asset, err := reader.TokenContract(ctx, "1", token.Hex())
-		if err != nil || asset.Standard != "erc20" || asset.TotalSupply == nil || *asset.TotalSupply != "0" {
+		if err != nil || asset.Standard != "erc20" || asset.TotalSupply == nil || *asset.TotalSupply != supply {
 			t.Fatalf("reviewed token without transfer logs %+v %v", asset, err)
 		}
 		break
