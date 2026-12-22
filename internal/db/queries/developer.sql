@@ -270,7 +270,7 @@ WITH candidates AS (
      AND block.hash = receipt.block_hash
     WHERE receipt.chain_id = sqlc.arg('chain_id')::numeric
       AND lower(receipt.raw->>'contractAddress') = lower('0x' || encode(sqlc.arg('encode'), 'hex'))
-      AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
+      AND receipt.raw->>'status' = '0x1'
 
     UNION ALL
 
@@ -302,7 +302,6 @@ WITH candidates AS (
     WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
       AND trace.created_address = sqlc.arg('encode')
       AND trace.reverted = FALSE
-      AND trace.depth > 0
       AND trace.call_type IN ('CREATE', 'CREATE2')
       AND trace.from_address IS NOT NULL
       AND trace.input IS NOT NULL

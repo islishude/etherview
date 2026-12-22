@@ -60,6 +60,7 @@ const (
 	ErrorSourcifyNotFound    ErrorCode = "sourcify_not_found"
 	ErrorSourcifyMismatch    ErrorCode = "sourcify_target_mismatch"
 	ErrorSourcifyInvalid     ErrorCode = "sourcify_invalid_source"
+	ErrorSourcifyUnknown     ErrorCode = "sourcify_outcome_unknown"
 	ErrorSourcifyUnavailable ErrorCode = "sourcify_unavailable"
 	ErrorCompileFailed       ErrorCode = "compile_failed"
 	ErrorCompilerOutput      ErrorCode = "compiler_output_invalid"
@@ -82,7 +83,7 @@ const (
 
 func (code ErrorCode) valid() bool {
 	switch code {
-	case ErrorSourcifyNotFound, ErrorSourcifyMismatch, ErrorSourcifyInvalid, ErrorSourcifyUnavailable, ErrorCompileFailed, ErrorCompilerOutput, ErrorCompilerTooLarge, ErrorMatchFailed,
+	case ErrorSourcifyUnknown, ErrorSourcifyNotFound, ErrorSourcifyMismatch, ErrorSourcifyInvalid, ErrorSourcifyUnavailable, ErrorCompileFailed, ErrorCompilerOutput, ErrorCompilerTooLarge, ErrorMatchFailed,
 		ErrorSandboxRequired, ErrorCompilerProvenanceMismatch, ErrorCompilerUnavailable,
 		ErrorCompilerDownloadUnavailable, ErrorCompilerDownloadTimeout, ErrorCompilerDownloadRateLimited,
 		ErrorCompilerDownloadRejected, ErrorCompilerChecksum, ErrorCompilerArtifactTooLarge,

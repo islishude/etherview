@@ -87,7 +87,7 @@ func (b *PostgresBackend) sourceVerificationStatus(ctx context.Context, values u
 	if err != nil || !validVerificationGUID(guid) {
 		return "", invalidParameter("guid must be a UUID")
 	}
-	job, found, err := b.verification.Job(ctx, guid)
+	job, found, err := b.verification.Job(verificationAdmissionContext(ctx), guid)
 	if err != nil {
 		return "", translateVerificationServiceError(err)
 	}

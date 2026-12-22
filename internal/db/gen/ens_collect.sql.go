@@ -114,7 +114,7 @@ SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.b
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= $1 AND ch.genesis_hash= $2 AND c.number= $3
-  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number)
+  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number) FOR SHARE OF c
 `
 
 type GetENSSyncCoreBlockRow struct {
@@ -222,7 +222,7 @@ func (q *Queries) GetENSSyncLatestProjection(ctx context.Context, sourceID int64
 }
 
 const getENSSyncProgress = `-- name: GetENSSyncProgress :one
-SELECT source_id, revision, projection_revision, target_number, target_hash, scanned_number, scanned_hash, healthy_until, state, failure_code FROM ens_sync_progress WHERE source_id = $1
+SELECT source_id, revision, projection_revision, history_revision, target_number, target_hash, scanned_number, scanned_hash, healthy_until, state, failure_code FROM ens_sync_progress WHERE source_id = $1
 `
 
 func (q *Queries) GetENSSyncProgress(ctx context.Context, sourceID int64) (EnsSyncProgress, error) {
@@ -232,6 +232,7 @@ func (q *Queries) GetENSSyncProgress(ctx context.Context, sourceID int64) (EnsSy
 		&i.SourceID,
 		&i.Revision,
 		&i.ProjectionRevision,
+		&i.HistoryRevision,
 		&i.TargetNumber,
 		&i.TargetHash,
 		&i.ScannedNumber,
@@ -408,7 +409,7 @@ WITH activity AS (
 )
 SELECT address, (CASE WHEN EXISTS(SELECT 1 FROM genesis g WHERE g.address=known.address) THEN 'genesis' ELSE 'indexed_address' END)::text AS kind
 FROM (SELECT address FROM activity UNION SELECT address FROM genesis) known
-WHERE address<>decode(repeat('00',20),'hex') ORDER BY address LIMIT $1
+ORDER BY address LIMIT $1
 `
 
 type ListENSSyncKnownAddressesRow struct {

@@ -285,11 +285,7 @@ func newSourcifyClient(
 // RunV2 executes one explicit Sourcify workflow outside any database
 // transaction. A completed upstream rejection is a normal verification
 // outcome; transport and response-integrity failures remain system errors.
-func (c *SourcifyClient) RunV2(
-	ctx context.Context,
-	kind JobKind,
-	raw json.RawMessage,
-) (SourcifyWorkflowResult, error) {
+func (c *SourcifyClient) runV2(ctx context.Context, kind JobKind, raw json.RawMessage, prior string, acknowledge func(string) error) (SourcifyWorkflowResult, error) {
 	if c == nil || !jsonObject(raw) || len(raw) > c.maxRequestBytes {
 		return SourcifyWorkflowResult{}, errors.New("invalid Sourcify workflow request")
 	}
@@ -316,14 +312,27 @@ func (c *SourcifyClient) RunV2(
 	default:
 		return SourcifyWorkflowResult{}, errors.New("invalid Sourcify workflow kind")
 	}
-	if err := c.retry(ctx, submit); err != nil {
-		if errors.Is(err, ErrSourcifyRejected) || errors.Is(err, ErrSourcifyAlreadyVerified) {
-			return SourcifyWorkflowResult{Successful: false}, nil
-		}
-		return SourcifyWorkflowResult{}, err
+	var target struct {
+		Chain   string `json:"chain_id"`
+		Address string `json:"address"`
 	}
-	if !validSourcifyVerificationID(ticket.VerificationID) {
+	if err := json.Unmarshal(raw, &target); err != nil {
 		return SourcifyWorkflowResult{}, ErrSourcifyInvalidResponse
+	}
+	ticket.VerificationID = prior
+	if prior == "" {
+		if err := submit(); err != nil {
+			if errors.Is(err, ErrSourcifyRejected) || errors.Is(err, ErrSourcifyAlreadyVerified) {
+				return SourcifyWorkflowResult{Successful: false}, nil
+			}
+			return SourcifyWorkflowResult{}, errDispatchUnknown
+		}
+		if !validSourcifyVerificationID(ticket.VerificationID) {
+			return SourcifyWorkflowResult{}, errDispatchUnknown
+		}
+		if err := acknowledge(ticket.VerificationID); err != nil {
+			return SourcifyWorkflowResult{}, errDispatchUnknown
+		}
 	}
 	for poll := 0; poll < c.maxPolls; poll++ {
 		var job SourcifyJob
@@ -334,6 +343,9 @@ func (c *SourcifyClient) RunV2(
 		})
 		if err != nil {
 			return SourcifyWorkflowResult{}, err
+		}
+		if job.Contract != nil && (job.Contract.ChainID != target.Chain || !strings.EqualFold(job.Contract.Address, target.Address)) {
+			return SourcifyWorkflowResult{}, ErrSourcifyInvalidResponse
 		}
 		if job.IsJobCompleted {
 			return SourcifyWorkflowResult{

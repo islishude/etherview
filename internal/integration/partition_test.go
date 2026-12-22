@@ -199,8 +199,8 @@ func insertDefaultPartitionFixtures(t *testing.T, ctx context.Context, db *pgxpo
 		INSERT INTO blocks (chain_id, number, hash, parent_hash, timestamp, raw)
 		VALUES (1, $1::numeric, $2, $3, 1, '{}'::jsonb)`, height, blockHash, parentHash)
 	execFixture(t, ctx, db, `
-		INSERT INTO transactions (chain_id, hash, tx_type, raw)
-		VALUES (1, $1, 2, '{}'::jsonb)`, transactionHash)
+		INSERT INTO transactions (chain_id, hash, tx_type)
+		VALUES (1, $1, 2)`, transactionHash)
 	execFixture(t, ctx, db, `
 		INSERT INTO transaction_inclusions (
 			chain_id, block_number, block_hash, tx_index, tx_hash, raw

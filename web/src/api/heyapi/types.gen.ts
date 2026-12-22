@@ -446,6 +446,11 @@ export type NativeBalanceCoverage = {
 export type Status = {
     consensus?: ConsensusOverview;
     chain_id: Quantity;
+    coverage_start?: Quantity;
+    /**
+     * Last successful head observation, which may predate a sync halt.
+     */
+    observed_at?: string;
     /**
      * The published window has caught up to the observed head and live synchronization is healthy. Older history may still be loading.
      */
@@ -764,6 +769,10 @@ export type AddressSummary = {
 };
 
 export type DelegationBinding = {
+    /**
+     * Live canonical attachment and revision for wallet submission.
+     */
+    interaction_id?: string;
     authority: Address;
     status: 'delegated' | 'not_delegated' | 'unavailable';
     delegate?: Address;
@@ -1024,9 +1033,19 @@ export type DeFiPosition = {
     requested_asset?: DeFiAsset;
     receipt_asset?: DeFiAsset;
     receipt_amount?: Quantity;
+    /**
+     * Unique canonical WithdrawalClaimed receipt for this Lido queue, owner and request within the published range.
+     */
+    claim?: {
+        receiver: Address;
+        amount_wei: Quantity;
+        transaction_hash: Hash;
+        block_hash: Hash;
+        log_index: Quantity;
+    };
     range?: DeFiRange;
     collateral?: boolean;
-    state: 'available' | 'pending' | 'claimable' | 'unsupported' | 'unavailable';
+    state: 'available' | 'pending' | 'claimable' | 'claimed' | 'transferred' | 'unsupported' | 'unavailable';
     limitations: Array<string>;
     block_number: Quantity;
     block_hash: Hash;
@@ -1166,6 +1185,7 @@ export type ChartSummary = {
 };
 
 export type ChartMetricSeries = {
+    rule_version?: Quantity;
     metric: ChartMetric;
     interval: ChartInterval;
     from_time: string;
@@ -1600,6 +1620,7 @@ export type NameDetail = {
     registrant: NameField;
     controller: NameField;
     expiration_time: NameField;
+    resolver?: Address;
     resolved_address: NameField;
     profile_observation?: NameObservation;
     resolution_observation?: NameObservation;
@@ -1913,7 +1934,7 @@ export type VerificationJob = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
     outcome?: VerificationOutcome;
     /**
-     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. Local compiler, match and canonicality failures retain their existing verification codes; upstream error details and credentials are never returned.
+     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. For external submissions, sourcify_outcome_unknown means the remote may have accepted the operation. The same principal and input cannot trigger another submission. Local compiler, match and canonicality failures retain their verification codes. Upstream details and credentials are never returned.
      */
     error_code?: string;
     created_at: string;
@@ -2224,6 +2245,11 @@ export type ProxyDetection = {
 };
 
 export type ProxyDetails = {
+    /**
+     * Present only for the current live Core attachment and proxy publication. Compare again before signing.
+     */
+    interaction_id?: string;
+    interaction_code_hash?: Hash;
     address: Address;
     status: ProxyDetailStatus;
     snapshot: CatalogSnapshot;
@@ -2990,7 +3016,7 @@ export type BrowserVerificationJob = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
     outcome?: BrowserVerificationOutcome;
     /**
-     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. Local compiler, match and canonicality failures retain their existing verification codes; upstream error details and credentials are never returned.
+     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. For external submissions, sourcify_outcome_unknown means the remote may have accepted the operation. The same principal and input cannot trigger another submission. Local compiler, match and canonicality failures retain their verification codes. Upstream details and credentials are never returned.
      */
     error_code?: string;
     created_at: string;

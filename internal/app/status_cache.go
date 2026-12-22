@@ -46,7 +46,7 @@ func (reader redisStatusReader) Status(ctx context.Context) (httpapi.StatusSnaps
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&snapshot); err == nil {
 			var trailing any
-			if err := decoder.Decode(&trailing); errors.Is(err, io.EOF) {
+			if err := decoder.Decode(&trailing); errors.Is(err, io.EOF) && !snapshot.CoreReady {
 				if observed := snapshot.Consensus; observed != nil && observed.StaleAt != nil && time.Now().After(*observed.StaleAt) {
 					observed.Stale = true
 				}

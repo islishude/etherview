@@ -47,13 +47,18 @@ func ReadCreation(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, a
 	switch row.SourceKind {
 	case "top_level":
 		receipt, err := chainbundle.DecodeStoredReceipt(row.ReceiptRaw, tx, hash, number, uint64(row.TxIndex))
-		if err != nil || tx.To() != nil || receipt.ContractAddress != address || len(receipt.PostState) == 0 && receipt.Status != types.ReceiptStatusSuccessful {
+		if err != nil || tx.To() != nil || receipt.ContractAddress != address || receipt.Status != types.ReceiptStatusSuccessful {
 			return Creation{}, ErrCorruptData
 		}
 		item.Bytecode = hexutil.Encode(tx.Data())
 	case "trace":
 		if row.TracePath == nil || row.TraceDepth == nil || row.CallType == nil || len(row.FactoryAddress) != common.AddressLength {
 			return Creation{}, ErrCorruptData
+		}
+		if *row.TraceDepth == 0 && *row.TracePath == "" {
+			item.Kind = "top_level"
+			item.Bytecode = hexutil.Encode(tx.Data())
+			return item, nil
 		}
 		path, err := ParseTracePath(*row.TracePath)
 		if err != nil || len(path) != int(*row.TraceDepth) {

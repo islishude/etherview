@@ -29,7 +29,7 @@ func TestTruncateUTF8BytesPreservesPostgresTextBoundary(t *testing.T) {
 }
 
 func TestBuiltinErrorsExcludedFromWorkerCandidates(t *testing.T) {
-	observations := []abiObservation{
+	observations := []*abiObservation{
 		{objectKind: abiObjectTraceRevert, input: append(selectorBytes("Error(string)"), make([]byte, 32)...)},
 		{objectKind: abiObjectTraceRevert, input: append(selectorBytes("Panic(uint256)"), make([]byte, 32)...)},
 		{objectKind: abiObjectTraceRevert, input: append(selectorBytes("Custom(uint256)"), make([]byte, 32)...)},

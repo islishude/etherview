@@ -7,6 +7,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -128,18 +129,55 @@ func watchTestSession(t *testing.T, db *pgxpool.Pool, user string) string {
 	return id
 }
 
+func watchRepository(t *testing.T, db *pgxpool.Pool) (*store.PostgresRepository, error) {
+	t.Helper()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		return nil, err
+	}
+	if err = repo.ConfigureIndex(t.Context(), "1", 0); err != nil {
+		return nil, err
+	}
+	ready := make(chan *store.PostgresRepository)
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.WithChainWriter(t.Context(), "1", time.Minute, func(ctx context.Context, w store.Repository) error {
+			ready <- w.(*store.PostgresRepository)
+			<-ctx.Done()
+			return nil
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("watch writer unavailable: %v", err)
+	case w := <-ready:
+		t.Cleanup(func() {
+			if err := <-done; err != nil && !errors.Is(err, store.ErrWriterLost) {
+				t.Error(err)
+			}
+		})
+		return w, nil
+	}
+	return nil, err
+}
+
 func watchLive(t *testing.T, db *pgxpool.Pool) {
 	t.Helper()
-	execFixture(t, t.Context(), db, `INSERT INTO sync_runtime_status(chain_id,latest_number,indexed_number,highest_covered_number,ready,last_poll_at)
-    SELECT chain_id,range_end,range_end,range_end,true,now() FROM core_coverage_ranges WHERE chain_id=1
+	execFixture(t, t.Context(), db, `INSERT INTO sync_runtime_status(chain_id,writer_term,indexed_hash,latest_number,indexed_number,highest_covered_number,ready,last_poll_at)
+    SELECT r.chain_id,w.term,c.block_hash,range_end,range_end,range_end,true,now()
+    FROM core_coverage_ranges r JOIN chain_writers w USING(chain_id)
+    JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end WHERE r.chain_id=1
     ON CONFLICT(chain_id) DO UPDATE SET latest_number=EXCLUDED.latest_number,indexed_number=EXCLUDED.indexed_number,
+    writer_term=EXCLUDED.writer_term,indexed_hash=EXCLUDED.indexed_hash,
     highest_covered_number=EXCLUDED.highest_covered_number,ready=true,last_poll_at=now()`)
 }
 
-func watchFinalize(t *testing.T, repo *store.PostgresRepository, b chainbundle.Bundle) {
+func watchFinalize(t *testing.T, db *pgxpool.Pool, repo *store.PostgresRepository, b chainbundle.Bundle) {
 	t.Helper()
 	ref := mustBlockRef(t, b)
 	if err := repo.UpdateFinality(t.Context(), "1", store.Finality{Safe: &ref, Finalized: &ref}); err != nil {
 		t.Fatal(err)
 	}
+	watchLive(t, db)
 }

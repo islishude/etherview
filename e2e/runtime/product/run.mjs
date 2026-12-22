@@ -91,10 +91,7 @@ const tls = createServer(
       const data = JSON.parse(body);
       if (path.startsWith("/v2/verify/metadata/1/")) {
         assert.equal(data.sources["Activity.sol"], source);
-        if (++uploads === 1) {
-          res.destroy();
-          return;
-        }
+        uploads++;
       } else {
         assert.ok(path.startsWith("/v2/verify/etherscan/1/"));
         assert.deepEqual(data, {});
@@ -102,6 +99,7 @@ const tls = createServer(
       }
       const ticket = "00000000-0000-4000-8000-00000000000" + (keyless ? 2 : 1);
       remote.set(ticket, id);
+      if (!keyless) return res.destroy();
       return json({ verificationId: ticket }, 202);
     }
     if (path.startsWith("/v2/verify/") && remote.has(id)) {
@@ -156,13 +154,35 @@ async function until(label, check) {
   } while (Date.now() < end);
   throw Error("timed out: " + label);
 }
-async function job(path, body) {
+const operations = new Map();
+const evidence = { suite: process.argv[4], transactions: [], jobs: [], tokens: [], origins: [] };
+async function job(path, body, expectedError) {
   const {
     data: { id },
   } = await request(path, body);
   return until(path, async () => {
     const { data } = await request("verifier/jobs/" + id);
     if (["queued", "running"].includes(data.status)) return;
+    assert.equal(data.id, id);
+    if (!operations.has(id)) operations.set(id, operations.size + 1);
+    evidence.jobs.push({
+      operation: operations.get(id),
+      path,
+      target: body.address,
+      creation: body.creation_transaction_hash,
+      kind: data.kind,
+      status: data.status,
+      error: data.error_code,
+      result: data.outcome?.kind,
+      contract: data.outcome?.contract_name,
+      match: data.outcome?.runtime_match?.match_type,
+      batch: data.outcome?.results?.map((item) => item.kind),
+    });
+    if (expectedError) {
+      assert.equal(data.status, "failed");
+      assert.equal(data.error_code, expectedError);
+      return id;
+    }
     assert.equal(data.status, "succeeded", path + " " + data.error_code);
     return data.outcome;
   });
@@ -174,7 +194,17 @@ async function mine(txs) {
     hashes.push(await rpc("eth_sendTransaction", { from, gas: "0x600000", ...tx }));
   await rpc("evm_mine");
   const receipts = await Promise.all(hashes.map((hash) => rpc("eth_getTransactionReceipt", hash)));
-  for (const receipt of receipts) assert.equal(receipt.status, "0x1");
+  for (const receipt of receipts) {
+    assert.equal(receipt.status, "0x1");
+    evidence.transactions.push([
+      receipt.transactionHash,
+      receipt.transactionIndex,
+      receipt.from,
+      receipt.to,
+      receipt.contractAddress,
+      receipt.status,
+    ]);
+  }
   await until("canonical " + receipts[0].blockHash, async () => {
     const { data } = await request("blocks?limit=1");
     return data[0]?.hash === receipts[0].blockHash;
@@ -229,6 +259,7 @@ async function activity(coin, batch) {
       e.operator,
     ];
     assert.deepEqual(data.map(position).sort(), items.map(position).sort());
+    evidence.tokens.push(items.map(position));
     const { data: rows } = await request(
       account + (receipt === coin ? "/erc20-transfers" : "/nft-transfers"),
     );
@@ -345,6 +376,12 @@ async function verify(factory, coin, batch) {
     const { data } = await request("addresses/" + a);
     assert.equal(data.origin.transaction_hash, r.transactionHash);
     assert.equal(data.origin.source_address, parent);
+    evidence.origins.push([
+      a,
+      data.origin.transaction_hash,
+      data.origin.source_address,
+      data.origin.trace_path,
+    ]);
   }
   const calls = [];
   let path = "addresses/" + parent + "/internal-transactions?limit=1";
@@ -404,12 +441,13 @@ async function verify(factory, coin, batch) {
   const dest = address(batch);
   remote.set(dest.toLowerCase(), "Batch");
   const remoteBody = { address: dest, chain_id: "1" };
-  const sent = await job("verifier/sourcify", {
+  const upload = {
     ...remoteBody,
     files: { "Activity.sol": source, "metadata.json": contracts.Batch.metadata },
-  });
-  assert.equal(sent.kind, "sourcify_success");
-  assert.equal(uploads, 2);
+  };
+  const sent = await job("verifier/sourcify", upload, "sourcify_outcome_unknown");
+  assert.equal(await job("verifier/sourcify", upload, "sourcify_outcome_unknown"), sent);
+  assert.equal(uploads, 1);
   assert.equal((await importContract(dest)).kind, "verification_success");
   await published(dest, "Batch");
   const handoff = "verifier/sourcify/from-etherscan";
@@ -417,15 +455,18 @@ async function verify(factory, coin, batch) {
   assert.equal(keyless, 0);
   assert.equal((await job(handoff, remoteBody)).kind, "sourcify_success");
   assert.equal(keyless, 1);
-  assert.ok(lookups >= 2 && polls >= 2);
+  assert.ok(lookups >= 2 && polls >= 1);
+  evidence.remote = { uploads, keyless };
+  evidence.creations = calls.map((c) => [c.trace_path, c.created_address, c.transaction_hash]);
+  evidence.methods = methods.data.methods.map((m) => [m.signature, m.file_name]);
   console.log("local import, lost acknowledgement, reimport and keyless handoff");
 }
 try {
   if (process.argv[4] === "charts") {
-    await charts({ rpc, api, mine, creation, request, until });
+    evidence.charts = await charts({ rpc, api, mine, creation, request, until });
   } else if (process.argv[4] === "routes") {
     const { routes } = await import("./routes.mjs");
-    await routes({ api, rpc, from, mine, job, until, request, contract, bound });
+    evidence.routes = await routes({ api, rpc, from, mine, job, until, request, contract, bound });
   } else {
     const [factory, coin, batch] = await mine(
       ["Factory", "Coin", "Batch"].map((name) => ({ data: creation(name) })),
@@ -434,6 +475,7 @@ try {
     await media({ api, key, origin, rpc, mine, contracts, creation, until });
     await verify(factory, coin, batch);
   }
+  console.log("evidence " + JSON.stringify(evidence));
 } finally {
   tls.closeAllConnections();
   tls.close();

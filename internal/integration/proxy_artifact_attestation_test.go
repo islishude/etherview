@@ -441,14 +441,10 @@ func insertProxyArtifactAttestationSource(
 		INSERT INTO verified_contracts (
 			chain_id, address, code_hash, valid_from_block,
 			verification_job_id, request_digest, file_name, contract_name,
-			language, compiler_version, match_type, abi, sources, settings,
-			compilation_artifacts, creation_code_artifacts,
-			runtime_code_artifacts, libraries, is_blueprint
+			language, compiler_version, match_type, has_abi, libraries, is_blueprint
 		) VALUES (
 			1, $1, $2, $3::numeric, $4::uuid, $5, 'Artifact.sol', 'Artifact',
-			'solidity', '0.8.30+commit.73712a01', 'full', '[]'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, FALSE
+			'solidity', '0.8.30+commit.73712a01', 'full', TRUE, '{}'::jsonb, FALSE
 		)`, fixture.Address.Bytes(), codeHash, fmt.Sprint(block.Number), job.ID,
 		job.RequestDigest[:],
 	); err != nil {
@@ -493,14 +489,10 @@ func insertProxyArtifactVerifiedContractAt(
 		INSERT INTO verified_contracts (
 			chain_id, address, code_hash, valid_from_block,
 			verification_job_id, request_digest, file_name, contract_name,
-			language, compiler_version, match_type, abi, sources, settings,
-			compilation_artifacts, creation_code_artifacts,
-			runtime_code_artifacts, libraries, is_blueprint
+			language, compiler_version, match_type, has_abi, libraries, is_blueprint
 		) VALUES (
 			1, $1, $2, $3::numeric, $4::uuid, $5, 'Artifact.sol', 'Artifact',
-			'solidity', '0.8.30+commit.73712a01', 'full', '[]'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, FALSE
+			'solidity', '0.8.30+commit.73712a01', 'full', TRUE, '{}'::jsonb, FALSE
 		)`, fixture.Address.Bytes(), identity.CodeHash, fmt.Sprint(validFrom),
 		identity.JobID, identity.RequestDigest,
 	)

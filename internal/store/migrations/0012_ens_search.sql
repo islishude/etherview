@@ -64,6 +64,7 @@ CREATE TABLE ens_sync_progress (
     source_id bigint PRIMARY KEY REFERENCES ens_sync_sources(id),
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     projection_revision bigint NOT NULL DEFAULT 1 CHECK (projection_revision > 0),
+    history_revision bigint NOT NULL DEFAULT 1,
     target_number numeric(78,0),
     target_hash bytea,
     scanned_number numeric(78,0),
@@ -86,7 +87,7 @@ BEGIN
     UPDATE ens_sync_progress p
     SET scanned_number=CASE WHEN OLD.number>s.start_number THEN OLD.number-1 END,
         scanned_hash=CASE WHEN OLD.number>s.start_number THEN b.parent_hash END,
-        healthy_until=NULL, failure_code='core_repair'
+        history_revision=p.history_revision+1, healthy_until=NULL, failure_code='core_repair'
     FROM ens_sync_sources s JOIN blocks b ON b.chain_id=s.source_chain_id
     WHERE p.source_id=s.id AND b.chain_id=OLD.chain_id AND b.hash=OLD.block_hash
       AND OLD.number BETWEEN s.start_number AND p.scanned_number

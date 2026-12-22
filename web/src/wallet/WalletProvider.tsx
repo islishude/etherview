@@ -40,6 +40,7 @@ import {
 import type { BillingSigningBinding, BillingTypedData } from "./billing";
 
 export interface ContractCall {
+  blockHash?: Hex;
   to: Address;
   data: Hex;
   value?: Hex;
@@ -872,7 +873,7 @@ function useWalletOperations({
             chainId: toHex(BigInt(wallet.chainID)),
             ...(call.value === undefined ? {} : { value: call.value }),
           },
-          "latest",
+          call.blockHash ? { blockHash: call.blockHash, requireCanonical: true } : "latest",
         ],
       });
       assertCompletedWalletOperation(activeRef.current, wallet);
@@ -1070,6 +1071,7 @@ function parseAccounts(value: unknown): Address[] | undefined {
 
 function assertContractCall(call: ContractCall): void {
   if (
+    (call.blockHash !== undefined && !/^0x[0-9a-fA-F]{64}$/u.test(call.blockHash)) ||
     !isAddress(call.to) ||
     !isContractCalldata(call.data) ||
     (call.value !== undefined && !isUint256Quantity(call.value))

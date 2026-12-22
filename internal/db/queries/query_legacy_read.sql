@@ -141,7 +141,6 @@ WITH candidates AS (
       AND trace.block_number <= sqlc.arg('max_block_number')::numeric
       AND trace.created_address = sqlc.arg('encode')
       AND trace.reverted = FALSE
-      AND trace.depth > 0
       AND trace.call_type IN ('CREATE', 'CREATE2')
       AND trace.from_address IS NOT NULL
 )
@@ -204,6 +203,7 @@ SELECT EXISTS (
      AND canonical.block_hash = observation.block_hash
     WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
       AND observation.address = sqlc.arg('address')
+      AND (NOT sqlc.arg(require_code)::boolean OR octet_length(observation.code)>0)
       AND imported.state = 'complete'
 );
 

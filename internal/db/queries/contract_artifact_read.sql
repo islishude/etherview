@@ -27,7 +27,7 @@ verified.constructor_arguments,
 verified.libraries,
 verified.is_blueprint,
 verified.created_at
-FROM verified_contracts AS verified
+FROM verified_contract_documents AS verified
 JOIN verification_results AS result
   ON result.job_id = verified.verification_job_id
  AND result.request_digest = verified.request_digest
@@ -36,7 +36,7 @@ WHERE verified.chain_id = sqlc.arg('chain_id')::numeric
   AND verified.code_hash = sqlc.arg('code_hash')
 ORDER BY
     exact DESC,
-    (verified.abi IS NOT NULL) DESC,
+    verified.has_abi DESC,
     (verified.match_type = 'full') DESC,
     verified.request_digest ASC,
     verified.verification_job_id ASC,

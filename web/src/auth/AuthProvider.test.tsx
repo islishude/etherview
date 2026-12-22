@@ -86,7 +86,7 @@ describe("AuthProvider", () => {
   it("retains the site session during a scoped payment transition, but rejects unexpected identity changes", async () => {
     mocks.getAuthSession.mockResolvedValue(authenticatedSession());
     const view = renderAuth();
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
     mocks.wallet.active = {
       ...initialWallet(),
       chainID: "11155111",
@@ -108,7 +108,7 @@ describe("AuthProvider", () => {
     mocks.getAuthSession.mockResolvedValue(authenticatedSession());
 
     renderAuth();
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Update user" }));
     expect(mocks.updateAdminUser).toHaveBeenCalledWith(csrfToken, userRecord().id, {
@@ -128,7 +128,7 @@ describe("AuthProvider", () => {
     expect(await screen.findByTestId("auth-state")).toHaveTextContent("anonymous");
     await userEvent.setup().click(screen.getByRole("button", { name: "Log in" }));
 
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
     expect(mocks.createAuthChallenge).toHaveBeenCalledWith(mocks.wallet.active.account);
     expect(mocks.wallet.signSIWEChallenge).toHaveBeenCalledWith(challenge, initialWallet());
     expect(mocks.verifyAuthChallenge).toHaveBeenCalledWith(challengeID, signature);
@@ -189,7 +189,7 @@ describe("AuthProvider", () => {
       .setup()
       .click(screen.getByRole("button", { name: "Log in with selected wallet" }));
 
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
     expect(mocks.wallet.connect).toHaveBeenCalledWith(initialWallet().uuid);
     expect(mocks.wallet.connect.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.createAuthChallenge.mock.invocationCallOrder[0]!,
@@ -221,7 +221,7 @@ describe("AuthProvider", () => {
     await act(async () => {
       finish(prepared);
     });
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
     expect(mocks.wallet.signSIWEChallenge).toHaveBeenCalledWith(authChallenge(), prepared);
   });
 
@@ -235,7 +235,7 @@ describe("AuthProvider", () => {
     expect(await screen.findByTestId("auth-error")).toHaveTextContent("USER_REJECTED");
     expect(mocks.createAuthChallenge).not.toHaveBeenCalled();
     await userEvent.setup().click(screen.getByRole("button", { name: "Log in" }));
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
   });
 
   it.each(["account", "chain", "disconnect"])(
@@ -306,7 +306,7 @@ describe("AuthProvider", () => {
     mocks.createAuthChallenge.mockResolvedValue(authChallenge());
     mocks.verifyAuthChallenge.mockResolvedValue(authenticatedSession());
     await userEvent.setup().click(selectedLogin);
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
   });
 
   it.each([
@@ -320,7 +320,7 @@ describe("AuthProvider", () => {
     async (_name, update) => {
       mocks.getAuthSession.mockResolvedValue(authenticatedSession());
       const view = renderAuth();
-      expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+      await screen.findByText("authenticated", { selector: "output" });
 
       mocks.wallet.active = update ? { ...initialWallet(), ...update } : (undefined as never);
       view.rerender(authTree());
@@ -336,7 +336,7 @@ describe("AuthProvider", () => {
 
     const view = renderAuth();
 
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
     expect(mocks.logoutAuthSession).not.toHaveBeenCalled();
 
     mocks.wallet.active = initialWallet();
@@ -351,7 +351,7 @@ describe("AuthProvider", () => {
     mocks.getAuthSession.mockResolvedValue(authenticatedSession());
 
     const view = renderAuth();
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
 
     mocks.wallet.active = {
       ...initialWallet(),
@@ -486,7 +486,7 @@ describe("AuthProvider", () => {
     });
 
     renderAuth();
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
     await userEvent.setup().click(screen.getByRole("button", { name: "Update user" }));
 
     expect(await screen.findByTestId("auth-error")).toHaveTextContent("INVALID_AUTH_RESPONSE");
@@ -504,7 +504,7 @@ describe("AuthProvider", () => {
     );
 
     const view = renderAuth();
-    expect(await screen.findByTestId("auth-state")).toHaveTextContent("authenticated");
+    await screen.findByText("authenticated", { selector: "output" });
     await userEvent.setup().click(screen.getByRole("button", { name: "Update user" }));
     await waitFor(() => expect(mocks.updateAdminUser).toHaveBeenCalledOnce());
 

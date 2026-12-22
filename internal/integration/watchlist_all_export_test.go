@@ -17,14 +17,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/chainbundle/testfixture"
-	"github.com/islishude/etherview/internal/store"
+
 	"github.com/islishude/etherview/internal/watchlist"
 )
 
 func TestWatchlistAllExport(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	stamp := uint64(time.Now().Add(-time.Hour).Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	commitCanonical(t, ctx, repo, genesis)
@@ -44,7 +44,7 @@ func TestWatchlistAllExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitCanonical(t, ctx, repo, block)
-	watchFinalize(t, repo, block)
+	watchFinalize(t, db, repo, block)
 	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
 	request := gen.AddressExportRequest{Address: address.Hex(), Kind: "all", Direction: "both", From: time.Unix(int64(stamp), 0), To: time.Unix(int64(stamp+11), 0)}
 	export := func(input gen.AddressExportRequest) (watchlist.Export, error) {
@@ -112,7 +112,7 @@ func TestWatchlistAllExport(t *testing.T) {
 		}
 	}
 	// Each individual kind is below the cap: the combined export must enforce it.
-	execFixture(t, ctx, db, `INSERT INTO transactions(chain_id,hash,raw) SELECT 1,decode(md5(i::text)||md5(i::text),'hex'),'{}'::jsonb FROM generate_series(1,9997) AS i`)
+	execFixture(t, ctx, db, `INSERT INTO transactions(chain_id,hash) SELECT 1,decode(md5(i::text)||md5(i::text),'hex') FROM generate_series(1,9997) AS i`)
 	execFixture(t, ctx, db, `INSERT INTO transaction_inclusions(chain_id,block_number,block_hash,tx_index,tx_hash,raw) SELECT 1,1,$1,i,decode(md5(i::text)||md5(i::text),'hex'),jsonb_build_object('from',$2::text,'to',$2::text,'value','0x1') FROM generate_series(1,9997) AS i`, block.Block.Hash().Bytes(), strings.ToLower(address.Hex()))
 	execFixture(t, ctx, db, `INSERT INTO receipts(chain_id,block_number,block_hash,tx_index,tx_hash,raw) SELECT chain_id,block_number,block_hash,tx_index,tx_hash,'{"status":"0x1"}'::jsonb FROM transaction_inclusions WHERE block_number=1 AND tx_index BETWEEN 1 AND 9996`)
 	if out, err := export(request); err != nil || strings.Count(string(out.Bytes), "\n") != 10001 {

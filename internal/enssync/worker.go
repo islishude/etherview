@@ -108,12 +108,7 @@ func (w *Worker) Schedule(ctx context.Context, limit int) error {
 					return e
 				}
 			}
-			if c.PreviousJobID != nil && c.PreserveBudget {
-				if _, e = q.EnqueueENSSyncSuccessor(ctx, *c.PreviousJobID, c.SourceID, c.ID); e != nil {
-					return e
-				}
-				continue
-			}
+
 			if _, e = q.EnqueueENSSyncJob(ctx, dbgen.EnqueueENSSyncJobParams{SourceID: c.SourceID, CandidateID: c.ID, MaxAttempts: w.options.MaxAttempts, Deadline: stamp(time.Now().Add(time.Duration(w.options.MaxAttempts) * (w.options.FailureDelay + w.options.Timeout)))}); e != nil {
 				return e
 			}

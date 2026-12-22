@@ -21,19 +21,20 @@ import (
 )
 
 type historyCursor struct {
-	Chain      uint64 `json:"c"`
-	Source     int64  `json:"s"`
-	Manifest   string `json:"m"`
-	Node       string `json:"n"`
-	Hash       string `json:"h"`
-	Revision   int64  `json:"r"`
-	Watermark  int64  `json:"w"`
-	Expires    int64  `json:"e"`
-	Before     string `json:"b,omitempty"`
-	Tx         int64  `json:"t,omitempty"`
-	EventBlock string `json:"eb,omitempty"`
-	EventTx    string `json:"et,omitempty"`
-	After      int64  `json:"a,omitempty"`
+	Chain           uint64 `json:"c"`
+	Source          int64  `json:"s"`
+	Manifest        string `json:"m"`
+	Node            string `json:"n"`
+	Hash            string `json:"h"`
+	Revision        int64  `json:"r"`
+	HistoryRevision int64  `json:"hr"`
+	Watermark       int64  `json:"w"`
+	Expires         int64  `json:"e"`
+	Before          string `json:"b,omitempty"`
+	Tx              int64  `json:"t,omitempty"`
+	EventBlock      string `json:"eb,omitempty"`
+	EventTx         string `json:"et,omitempty"`
+	After           int64  `json:"a,omitempty"`
 }
 
 func (h historyCursor) snapshot() historyCursor {
@@ -59,9 +60,9 @@ func historyNumber(s string) (pgtype.Numeric, error) {
 }
 func historyNode(name string) common.Hash { node, _ := goens.NameHash(name); return common.Hash(node) }
 func (r *Reader) historySnapshot(ctx context.Context, q *dbgen.Queries, scope dbgen.ReadENSHistoryScopeRow, node common.Hash, token string) (historyCursor, pgtype.Numeric, error) {
-	h := historyCursor{Chain: r.options.ChainID, Source: scope.ID, Manifest: common.BytesToHash(scope.ManifestDigest).Hex(), Node: node.Hex(), Hash: common.BytesToHash(scope.ScannedHash).Hex(), Revision: scope.Revision, Expires: time.Now().Add(r.options.SnapshotTTL).Unix()}
+	h := historyCursor{Chain: r.options.ChainID, Source: scope.ID, Manifest: common.BytesToHash(scope.ManifestDigest).Hex(), Node: node.Hex(), Hash: common.BytesToHash(scope.ScannedHash).Hex(), Revision: scope.Revision, HistoryRevision: scope.HistoryRevision, Expires: time.Now().Add(r.options.SnapshotTTL).Unix()}
 	if token != "" {
-		if publicquery.DecodeCursor(token, &h) != nil || h.Chain != r.options.ChainID || h.Source != scope.ID || h.Manifest != common.BytesToHash(scope.ManifestDigest).Hex() || h.Node != node.Hex() || h.Revision != scope.Revision || h.Expires <= time.Now().Unix() || h.Expires > time.Now().Add(r.options.SnapshotTTL).Unix()+1 {
+		if publicquery.DecodeCursor(token, &h) != nil || h.Chain != r.options.ChainID || h.Source != scope.ID || h.Manifest != common.BytesToHash(scope.ManifestDigest).Hex() || h.Node != node.Hex() || h.Revision != scope.Revision || h.HistoryRevision != scope.HistoryRevision || h.Expires <= time.Now().Unix() || h.Expires > time.Now().Add(r.options.SnapshotTTL).Unix()+1 {
 			return h, pgtype.Numeric{}, enscontract.ErrSnapshotInvalid
 		}
 	}

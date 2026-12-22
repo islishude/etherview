@@ -412,14 +412,14 @@ func (catalog *Postgres) decodeTransactionCalldata(
 	if registryResult.identity.CodeHash != executionCodeHash {
 		return ErrCorruptData
 	}
+	decoded := registryResult.registry.DecodeCalldata(registryResult.identity, input)
 	if persistedCall != nil && persistedCall.Status == string(abidecode.DecodeDecoded) {
 		if err := validatePersistedTransactionCalldata(
-			registryResult, input, persistedCall,
+			registryResult, input, persistedCall, decoded,
 		); err != nil {
 			return err
 		}
 	}
-	decoded := registryResult.registry.DecodeCalldata(registryResult.identity, input)
 	if decoded.NeedsDelegate() && registryResult.mutableProxy() {
 		decoded, err = decodeTransactionProxy(ctx, tx, transactionHash, registryResult.identity, input)
 		if err != nil {
@@ -525,6 +525,7 @@ func validatePersistedTransactionCalldata(
 	registryResult traceRegistryResult,
 	input []byte,
 	persisted *TraceCallDecoding,
+	decoded abidecode.DecodeResult,
 ) error {
 	if persisted == nil || persisted.ABISource == nil {
 		return ErrCorruptData
@@ -540,11 +541,15 @@ func validatePersistedTransactionCalldata(
 	if len(candidates) == 0 {
 		return ErrCorruptData
 	}
-	registry, err := traceRegistryForCandidates(registryResult.identity, candidates)
-	if err != nil {
-		return ErrCorruptData
+	// Only re-decode when additional sources could change the winning
+	// selector. The common single-source case already used this exact set.
+	if len(candidates) != len(registryResult.candidates) {
+		registry, err := traceRegistryForCandidates(registryResult.identity, candidates)
+		if err != nil {
+			return ErrCorruptData
+		}
+		decoded = registry.DecodeCalldata(registryResult.identity, input)
 	}
-	decoded := registry.DecodeCalldata(registryResult.identity, input)
 	if decoded.Status != abidecode.DecodeDecoded {
 		return ErrCorruptData
 	}

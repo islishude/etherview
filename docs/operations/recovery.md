@@ -71,7 +71,7 @@ etherview repair --config /etc/etherview/config.yaml \
 
 etherview reindex --config /etc/etherview/config.yaml \
   --from 12000000 --to 12000010 --stage token \
-  --reason "rebuild token facts after core repair"
+  --reason "refresh token facts after a rule change"
 
 etherview reindex --config /etc/etherview/config.yaml \
   --from 0 --to 12000010 --stage proxy \
@@ -102,22 +102,24 @@ holding the chain lock. It cannot move canonicality or checkpoints. A range at
 or below finalized height requires `--allow-finalized` plus the recorded
 reason. This permits only a same-identity refresh.
 
-A Core repair changes the bundle revision and invalidates prior execution
-work at that hash. Sync schedules fresh enabled Trace and State Diff inputs
-and checks the header for a BAL commitment. Inspect `block_inputs` for the
-current requests and `execution_input_history` for retired responses. A saved
-response alone does not restore coverage. Check `published_block_stage_results`
-after reindexing. An earlier gap in Trace also prevents a first-funding
-conclusion through a later account observation.
+A Core repair changes the bundle revision and withdraws the affected
+publications, including UserOperation coverage, in one commit. The canonical
+outbox entry gets a new generation for the same hash. Processing it queues
+the enabled stages for that block, including native balances. Sync schedules
+fresh enabled Trace and State Diff inputs and checks the header for a BAL
+commitment. Inspect `block_inputs` for current requests and
+`execution_input_history` for retired responses. Check the new generation
+in `published_block_stage_results` before relying on coverage. An earlier
+gap in Trace also prevents a first-funding conclusion through a later
+account observation.
 
 The maintenance role executes
 `reindex --stage requests|consensus|blob|native_balance|proxy|abi|token|stats|trace|state_diff|userop` and queues work for
 the currently canonical block hash. It does not steal queued work or an active
-lease. Repair deliberately does not infer a downstream rebuild range; schedule
-each required derived stage explicitly and wait for its durable publication
-result. After the
-OpenZeppelin proxy cutover, schedule `proxy` before `abi`; the ABI worker also
-refuses to claim a block until the current `proxy@2` result is published.
+lease. For work beyond the repaired blocks or a rule change, specify the
+affected range and stages explicitly and wait for durable publication.
+After the OpenZeppelin proxy cutover, schedule `proxy` before `abi`. The ABI
+worker waits for the current `proxy@2` publication before claiming the block.
 
 The `trace@4` cutover is an explicit bounded reindex, never a migration-time
 historical enqueue. Each completed Trace generation requests the existing

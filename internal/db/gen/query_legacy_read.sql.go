@@ -266,7 +266,6 @@ WITH candidates AS (
       AND trace.block_number <= $2::numeric
       AND trace.created_address = $3
       AND trace.reverted = FALSE
-      AND trace.depth > 0
       AND trace.call_type IN ('CREATE', 'CREATE2')
       AND trace.from_address IS NOT NULL
 )
@@ -348,12 +347,13 @@ SELECT EXISTS (
      AND canonical.block_hash = observation.block_hash
     WHERE observation.chain_id = $1::numeric
       AND observation.address = $2
+      AND (NOT $3::boolean OR octet_length(observation.code)>0)
       AND imported.state = 'complete'
 )
 `
 
-func (q *Queries) QueryGenesisAddressOrigin(ctx context.Context, chainID pgtype.Numeric, address []byte) (bool, error) {
-	row := q.db.QueryRow(ctx, queryGenesisAddressOrigin, chainID, address)
+func (q *Queries) QueryGenesisAddressOrigin(ctx context.Context, chainID pgtype.Numeric, address []byte, requireCode bool) (bool, error) {
+	row := q.db.QueryRow(ctx, queryGenesisAddressOrigin, chainID, address, requireCode)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

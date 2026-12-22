@@ -24,7 +24,7 @@ import (
 func TestWatchlistExportFinalityAndWithdrawal(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	stamp := uint64(time.Now().Add(-time.Hour).Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
@@ -46,7 +46,7 @@ func TestWatchlistExportFinalityAndWithdrawal(t *testing.T) {
 		return err
 	}
 	_ = reject(service)
-	watchFinalize(t, repo, block)
+	watchFinalize(t, db, repo, block)
 	var interval *watchlist.ExportRangeError
 	if !errors.As(reject(service), &interval) || interval.From.Unix() != int64(stamp+10) {
 		t.Fatal("missing lower cutoff")
@@ -54,6 +54,7 @@ func TestWatchlistExportFinalityAndWithdrawal(t *testing.T) {
 	prependHistory(t, ctx, repo, []chainbundle.Bundle{genesis})
 	tail, _ := testfixture.New(testfixture.Options{Number: 2, ParentHash: block.Block.Hash(), Timestamp: stamp + 11, TransactionTypes: []uint8{types.LegacyTxType}})
 	commitCanonical(t, ctx, repo, tail)
+	watchLive(t, db)
 	request.To = request.To.Add(time.Nanosecond)
 	if !errors.As(reject(service), &interval) || interval.To.Unix() != int64(stamp+11) {
 		t.Fatal("unfinalized tail silently clipped")

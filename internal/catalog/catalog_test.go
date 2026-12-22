@@ -252,7 +252,7 @@ func TestTokenContractDistinguishesMissingStageFromNotFound(t *testing.T) {
 	t.Run("missing stage", func(t *testing.T) {
 		catalog, backend := openCatalog(t,
 			snapshotStep("10", bytesOf(0xaa, 32)),
-			catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13)}, browsingStep("pending"),
+			catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13)}, catalogQueryStep{contains: "CatalogReviewedToken", rows: catalogRows(5)}, browsingStep("pending"),
 		)
 		_, err := catalog.TokenContract(context.Background(), "1", address)
 		var stageError StageUnavailableError
@@ -264,7 +264,7 @@ func TestTokenContractDistinguishesMissingStageFromNotFound(t *testing.T) {
 	t.Run("completed stage", func(t *testing.T) {
 		catalog, backend := openCatalog(t,
 			snapshotStep("10", bytesOf(0xaa, 32)),
-			catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13)}, browsingStep("complete"),
+			catalogQueryStep{contains: "FROM token_contracts", rows: catalogRows(13)}, catalogQueryStep{contains: "CatalogReviewedToken", rows: catalogRows(5)}, browsingStep("complete"),
 		)
 		_, err := catalog.TokenContract(context.Background(), "1", address)
 		if !errors.Is(err, ErrNotFound) {

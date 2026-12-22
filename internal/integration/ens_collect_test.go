@@ -4,12 +4,14 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"math/big"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -113,6 +115,20 @@ func newENSCollectorFixture(t *testing.T) *ensCollectorFixture {
 		t.Fatal(e)
 	}
 	return &ensCollectorFixture{db, core, m, genesis, original, collector, owner}
+}
+func TestENSKnownAddressCursorExcludesZeroBeforeLimit(t *testing.T) {
+	f := newENSCollectorFixture(t)
+	ctx := t.Context()
+	execFixture(t, ctx, f.db, `INSERT INTO genesis_account_observations(chain_id,address,block_hash,balance,nonce,code_hash,code,storage_root)
+ SELECT 1,decode(lpad(to_hex(i),40,'0'),'hex'),$1,0,0,$2,''::bytea,$3 FROM generate_series(0,100) i ON CONFLICT DO NOTHING`, f.genesis.Block.Hash().Bytes(), types.EmptyCodeHash.Bytes(), types.EmptyRootHash.Bytes())
+	if _, err := f.collector.Step(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_candidates WHERE direction='primary'`, 100)
+	if _, err := f.collector.Step(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_candidates WHERE direction='primary' AND lookup_key='0x0000000000000000000000000000000000000064'`, 1)
 }
 func TestENSCollectorAutonomousDiscoveryRestartAndRewind(t *testing.T) {
 	f := newENSCollectorFixture(t)
@@ -233,6 +249,19 @@ func TestENSCollectorMissingHistoryAndDeployment(t *testing.T) {
 }
 func TestENSCollectorConcurrentCursor(t *testing.T) {
 	f := newENSCollectorFixture(t)
+	lock, err := f.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(t.Context()) //nolint:errcheck
+	if _, err = lock.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtext('etherview:chain:1'))`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err = f.collector.Step(ctx, true); err != nil {
+		t.Fatalf("unrelated Core lock blocked ENS collection: %v", err)
+	}
 	var wait sync.WaitGroup
 	failures := make(chan error, 2)
 	for range 2 {

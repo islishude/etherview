@@ -89,6 +89,7 @@ func ParseInterval(value string) (Interval, bool) {
 }
 
 type Snapshot struct {
+	RuleVersion   string
 	completedTo   time.Time
 	availableFrom time.Time
 	ChainID       string

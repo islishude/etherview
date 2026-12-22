@@ -428,7 +428,7 @@ func readSnapshots(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, 
 		if len(r.BlockHash) != 32 || !canonicalPositiveIntegerOrZero(r.BlockNumber) || !r.CompletedTo.Valid || !r.AvailableFrom.Valid {
 			return nil, ErrCorruptData
 		}
-		snapshots[Metric(r.Metric)] = Snapshot{ChainID: chainID, BlockNumber: r.BlockNumber, BlockHash: "0x" + hex.EncodeToString(r.BlockHash), completedTo: r.CompletedTo.Time.UTC(), availableFrom: r.AvailableFrom.Time.UTC()}
+		snapshots[Metric(r.Metric)] = Snapshot{RuleVersion: r.RuleVersion, ChainID: chainID, BlockNumber: r.BlockNumber, BlockHash: "0x" + hex.EncodeToString(r.BlockHash), completedTo: r.CompletedTo.Time.UTC(), availableFrom: r.AvailableFrom.Time.UTC()}
 	}
 	return snapshots, nil
 }

@@ -130,7 +130,7 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if errors.Is(err, pgx.ErrNoRows) {
 		job, err = func() (VerificationJob, error) {
 
-			row, err := queries.VerifyV2FindActiveJobByDigest(ctx, digest[:])
+			row, err := queries.VerifyV2FindActiveJobByDigest(ctx, digest[:], admissionPrincipal(ctx))
 			if err != nil {
 				return VerificationJob{}, err
 			}
@@ -386,22 +386,27 @@ func (repository *PostgresRepository) CompleteV2(
 			}
 		}
 	}
-	if err := func() error {
-		var queryValue0 pgtype.UUID
-		if err := queryValue0.Scan(job.ID); err != nil {
-			return err
-		}
-		return dbgen.New(tx).VerifyInlineCompleteV2Statement2(ctx, dbgen.VerifyInlineCompleteV2Statement2Params{ID: queryValue0, LeaseToken: new(lease.Token), OutcomeKind: new(outcomeKind), Outcome: []byte(string(outcome))})
-	}(); err != nil {
+	var id pgtype.UUID
+	if err := id.Scan(job.ID); err != nil {
 		return err
 	}
-	artifactKind, artifactVersion, artifactImmutable, artifactManifest :=
-		proxyArtifactAttestationValues(authenticatedArtifact)
+	deadline, err := dbgen.New(tx).VerifyLeaseDeadline(ctx, id)
+	if err != nil {
+		return err
+	}
+	affected, err := dbgen.New(tx).VerifyInlineCompleteV2Statement2(ctx, dbgen.VerifyInlineCompleteV2Statement2Params{ID: id, LeaseToken: new(lease.Token), OutcomeKind: new(outcomeKind), Outcome: []byte(string(outcome))})
+	if err != nil {
+		return err
+	}
+	if err := requireVerificationLease(affected); err != nil {
+		return err
+	}
 	if err := func() error {
 		var queryValue0 pgtype.UUID
 		if err := queryValue0.Scan(job.ID); err != nil {
 			return err
 		}
+		artifactKind, artifactVersion, artifactImmutable, artifactManifest := proxyArtifactAttestationValues(authenticatedArtifact)
 		return dbgen.New(tx).VerifyInlineCompleteV2Statement3(ctx, dbgen.VerifyInlineCompleteV2Statement3Params{JobID: queryValue0, RequestDigest: job.RequestDigest[:], OutcomeKind: outcomeKind, Outcome: []byte(string(outcome)), FileName: resultFields.FileName, ContractName: resultFields.ContractName, Language: resultFields.Language, CompilerVersion: resultFields.CompilerVersion, MatchType: resultFields.MatchType, Abi: resultFields.ABI, Sources: resultFields.Sources, Settings: resultFields.Settings, CompilationArtifacts: resultFields.CompilationArtifacts, CreationCodeArtifacts: resultFields.CreationArtifacts, RuntimeCodeArtifacts: resultFields.RuntimeArtifacts, ConstructorArguments: resultFields.ConstructorArguments, Libraries: resultFields.Libraries, IsBlueprint: resultFields.Blueprint, ProxyArtifactKind: artifactKind, ProxyStandardVersion: artifactVersion, ProxyRuntimeImmutableAddress: artifactImmutable, ProxySourceManifestSha256: artifactManifest})
 	}(); err != nil {
 		return err
@@ -453,7 +458,7 @@ func (repository *PostgresRepository) CompleteV2(
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	return commitVerification(ctx, tx, deadline)
 }
 
 func (repository *PostgresRepository) persistAuthenticatedCompilationTx(
@@ -546,7 +551,7 @@ func (repository *PostgresRepository) publishVerifiedContractTx(
 		if err := queryValue2.Scan(job.ID); err != nil {
 			return err
 		}
-		return dbgen.New(tx).VerifyInlineCompleteV2Statement4(ctx, dbgen.VerifyInlineCompleteV2Statement4Params{ChainID: chainID, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: blockNumber, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.RuntimeMatch, Abi: fields.ABI, Sources: fields.Sources, Settings: fields.Settings, CompilationArtifacts: fields.CompilationArtifacts, CreationCodeArtifacts: fields.CreationArtifacts, RuntimeCodeArtifacts: fields.RuntimeArtifacts, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint})
+		return dbgen.New(tx).VerifyInlineCompleteV2Statement4(ctx, dbgen.VerifyInlineCompleteV2Statement4Params{ChainID: chainID, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: blockNumber, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.RuntimeMatch, HasAbi: len(fields.ABI) > 0, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint})
 	}(); err != nil {
 		return err
 	}
@@ -939,7 +944,7 @@ func canonicalV2Target(ctx context.Context, tx pgx.Tx, target *VerificationTarge
 	chain := dbaccess.NumericFromUint64(target.ChainID)
 	if origin := target.Origin; origin != nil {
 		hash := common.FromHex(origin.BlockHash)
-		if origin.TracePath != "" {
+		if origin.TraceJob != 0 {
 			if _, err := q.VerifyLockCreationTrace(ctx, dbgen.VerifyLockCreationTraceParams{
 				ChainID: chain, BlockHash: hash, JobID: origin.TraceJob, Generation: origin.TraceGeneration,
 			}); err != nil {
@@ -967,4 +972,57 @@ func canonicalV2Target(ctx context.Context, tx pgx.Tx, target *VerificationTarge
 		return 0, err
 	}
 	return strconv.ParseUint(blockNumber, 10, 64)
+}
+
+func (repository *PostgresRepository) startDispatch(ctx context.Context, lease VerificationLease, upstream string) (string, error) {
+	var id pgtype.UUID
+	if err := id.Scan(lease.Job.ID); err != nil {
+		return "", err
+	}
+	row, err := dbgen.New(repository.db).VerifyStartDispatch(ctx, id, new(lease.Token), upstream)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrLeaseLost
+	}
+	if err != nil {
+		return "", err
+	}
+	if !row.FirstSend && (row.Ticket == "" || row.Upstream != upstream) {
+		return "", errDispatchUnknown
+	}
+	return row.Ticket, nil
+}
+
+// An acknowledgement belongs to the immutable operation even if its worker
+// has lost the publication lease. Recording it cannot publish a result.
+func (repository *PostgresRepository) acknowledgeDispatch(ctx context.Context, jobID, ticket string) error {
+	var id pgtype.UUID
+	if err := id.Scan(jobID); err != nil {
+		return err
+	}
+	n, err := dbgen.New(repository.db).VerifyAcknowledgeDispatch(ctx, ticket, id)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errDispatchUnknown
+	}
+	return nil
+}
+
+// The job row stays locked from VerifyV2LockRunningJob through COMMIT.
+// Updating terminal status clears its lease. Retain the database deadline
+// until every deferred consistency check and publication lock has finished.
+func commitVerification(ctx context.Context, tx pgx.Tx, deadline pgtype.Timestamptz) error {
+	q := dbgen.New(tx)
+	if err := q.StoreFlushDeferred(ctx); err != nil {
+		return err
+	}
+	ok, err := q.VerifyDeadlineValid(ctx, deadline)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrLeaseLost
+	}
+	return tx.Commit(ctx)
 }

@@ -257,11 +257,19 @@ func observeLido(ctx context.Context, s *State, d Deployment, c Candidate, p *de
 		if finalized.BitLen() > 1 || claimed.BitLen() > 1 {
 			return deficontract.ErrIntegrity
 		}
-		if owner != c.Owner || claimed.Sign() != 0 {
-			p.State = "closed"
+		if owner != c.Owner {
+			p.State = "transferred"
 			return nil
 		}
 		p.ReceiptAmount = amount.String()
+		if finalized.Sign() != 0 || claimed.Sign() != 0 {
+			requested := asset(steth, amount)
+			p.RequestedAsset = &requested
+		}
+		if claimed.Sign() != 0 {
+			p.State = "claimed"
+			return nil
+		}
 		if finalized.Sign() == 0 {
 			p.State = "pending"
 			p.Assets = append(p.Assets, asset(steth, amount))
@@ -288,8 +296,6 @@ func observeLido(ctx context.Context, s *State, d Deployment, c Candidate, p *de
 			return deficontract.ErrIntegrity
 		}
 		claim, _ := word(result, 2)
-		requested := asset(steth, amount)
-		p.RequestedAsset = &requested
 		p.State = "claimable"
 		p.Claimable = append(p.Claimable, asset(common.Address{}, claim))
 		return nil

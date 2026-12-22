@@ -164,6 +164,9 @@ CREATE TABLE erc20_holder_snapshots (
     attachment bigint NOT NULL,
     bundle_revision bigint NOT NULL,
     state text NOT NULL DEFAULT 'scan' CHECK (state IN ('scan','balances','published','withdrawn','failed')),
+    base_release_id bigint REFERENCES erc20_holder_snapshots(id),
+    copy_after bytea NOT NULL DEFAULT ''::bytea,
+    reused_count bigint NOT NULL DEFAULT 0,
     scan_number numeric(78,0) NOT NULL DEFAULT 0,
     scan_tx bigint NOT NULL DEFAULT -1,
     scan_log bigint NOT NULL DEFAULT -1,
@@ -193,6 +196,16 @@ CREATE TABLE erc20_holder_balances (
 CREATE INDEX erc20_holder_pending ON erc20_holder_balances(release_id,holder_address) WHERE balance IS NULL;
 CREATE INDEX erc20_holder_members ON erc20_holder_balances(release_id,holder_address) INCLUDE(balance) WHERE balance>0;
 
+-- A failed attempt never served a cursor. Its amounts are staging data
+-- only after a successor exists and no active discovery can copy from it.
+CREATE INDEX erc20_holder_failed ON erc20_holder_snapshots(chain_id,updated_at,id) WHERE state='failed';
+CREATE INDEX erc20_holder_copying ON erc20_holder_snapshots(base_release_id) WHERE state IN ('scan','balances');
+CREATE VIEW reclaimable_holder_work AS
+SELECT s.id,s.chain_id,s.updated_at FROM erc20_holder_snapshots s
+WHERE s.state='failed' AND s.updated_at<statement_timestamp()-interval '7 days'
+ AND EXISTS(SELECT FROM erc20_holder_snapshots n WHERE n.rule_id=s.rule_id AND n.id>s.id)
+ AND NOT EXISTS(SELECT FROM erc20_holder_snapshots n WHERE n.base_release_id=s.id AND n.state IN ('scan','balances'));
+
 -- Check each touched release once per statement, including bulk discovery.
 -- The page owner already holds the parent row. A concurrent writer must
 -- observe the terminal state after that owner commits.
@@ -202,7 +215,7 @@ BEGIN
         SELECT FROM (SELECT DISTINCT release_id FROM changed_members) a
         WHERE NOT EXISTS (
             SELECT FROM erc20_holder_snapshots s WHERE s.id=a.release_id
-              AND s.state IN ('scan','balances') FOR SHARE OF s
+              AND (s.state IN ('scan','balances') OR (TG_OP='DELETE' AND EXISTS (SELECT FROM reclaimable_holder_work g WHERE g.id=s.id))) FOR SHARE OF s
         )
     ) THEN
         RAISE EXCEPTION 'closed holder membership is immutable' USING ERRCODE='integrity_constraint_violation';

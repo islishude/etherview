@@ -29,7 +29,7 @@ import (
 func TestPushSubscriptionsOwnershipLimitAndExpiry(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0})
 	commitCanonical(t, ctx, repo, genesis)
 	user, other, session, otherSession := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -90,7 +90,7 @@ func TestPushSubscriptionsOwnershipLimitAndExpiry(t *testing.T) {
 func TestPushSingleSenderFailureAndRevocation(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	stamp := uint64(time.Now().Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	commitCanonical(t, ctx, repo, genesis)
@@ -130,7 +130,7 @@ func TestPushSingleSenderFailureAndRevocation(t *testing.T) {
 		}
 		block, _ := testfixture.New(testfixture.Options{Number: 9 + n, ParentHash: parent, Timestamp: stamp + 9 + n, TransactionTypes: []uint8{types.LegacyTxType}})
 		commitCanonical(t, ctx, repo, block)
-		watchFinalize(t, repo, block)
+		watchFinalize(t, db, repo, block)
 		parent = block.Block.Hash()
 		if n < 3 {
 			waitPushCount(t, sender, int(n))
@@ -156,7 +156,7 @@ func TestPushSingleSenderFailureAndRevocation(t *testing.T) {
 func TestPushRestartsFromFinalizedProgressAndExpiresGoneEndpoint(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	stamp := uint64(time.Now().Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	commitCanonical(t, ctx, repo, genesis)
@@ -171,7 +171,7 @@ func TestPushRestartsFromFinalizedProgressAndExpiresGoneEndpoint(t *testing.T) {
 	sender := startPushWorker(t, db, user)
 	first, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash(), Timestamp: stamp + 1, TransactionTypes: []uint8{types.LegacyTxType}})
 	commitCanonical(t, ctx, repo, first)
-	watchFinalize(t, repo, first)
+	watchFinalize(t, db, repo, first)
 	waitPushCount(t, sender, 1)
 	sender.stop()
 	// A copied delivery must not be sent again after the dataset changes.
@@ -185,9 +185,10 @@ func TestPushRestartsFromFinalizedProgressAndExpiresGoneEndpoint(t *testing.T) {
 	if _, err := store.RotateRestoredDataset(ctx, db, identity, mustBlockRef(t, first)); err != nil {
 		t.Fatal(err)
 	}
+	repo, _ = watchRepository(t, db)
 	second, _ := testfixture.New(testfixture.Options{Number: 2, ParentHash: first.Block.Hash(), Timestamp: stamp + 2, TransactionTypes: []uint8{types.LegacyTxType}})
 	commitCanonical(t, ctx, repo, second)
-	watchFinalize(t, repo, second)
+	watchFinalize(t, db, repo, second)
 	runPushWorker(t, db, sender)
 	waitPushCount(t, sender, 2)
 	sender.mu.Lock()
@@ -195,20 +196,20 @@ func TestPushRestartsFromFinalizedProgressAndExpiresGoneEndpoint(t *testing.T) {
 	sender.mu.Unlock()
 	third, _ := testfixture.New(testfixture.Options{Number: 3, ParentHash: second.Block.Hash(), Timestamp: stamp + 3, TransactionTypes: []uint8{types.LegacyTxType}})
 	commitCanonical(t, ctx, repo, third)
-	watchFinalize(t, repo, third)
+	watchFinalize(t, db, repo, third)
 	waitPushCount(t, sender, 3)
 	assertPushQuiet(t, sender, 3)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM push_subscriptions`, 0)
 	fourth, _ := testfixture.New(testfixture.Options{Number: 4, ParentHash: third.Block.Hash(), Timestamp: stamp + 4, TransactionTypes: []uint8{types.LegacyTxType}})
 	commitCanonical(t, ctx, repo, fourth)
-	watchFinalize(t, repo, fourth)
+	watchFinalize(t, db, repo, fourth)
 	assertPushQuiet(t, sender, 3)
 }
 
 func TestPushLosingLeaderCancelsSendWithoutSnapshot(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0})
 	commitCanonical(t, ctx, repo, genesis)
 	user := uuid.NewString()
@@ -241,7 +242,7 @@ func TestPushLosingLeaderCancelsSendWithoutSnapshot(t *testing.T) {
 	runPushWorker(t, workerDB, sender)
 	block, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash(), TransactionTypes: []uint8{types.LegacyTxType}})
 	commitCanonical(t, ctx, repo, block)
-	watchFinalize(t, repo, block)
+	watchFinalize(t, db, repo, block)
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):

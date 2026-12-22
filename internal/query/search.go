@@ -50,6 +50,18 @@ func (r *PostgresReader) Search(ctx context.Context, value string, limit int) ([
 	// A low-valued address or hash can also parse as a hexadecimal height.
 	if hash, parseErr := ethrpc.ParseHash(value); parseErr == nil {
 		results, err = r.searchHash(ctx, q, hash)
+		if err == nil && len(results) == 0 && r.userOperationDigest != nil && tip.SnapshotNumber >= r.userOperationStart {
+			snapshot, readErr := r.currentUserOperationSnapshot(ctx, tx)
+			if readErr != nil {
+				return nil, readErr
+			}
+			if snapshot.SnapshotNumber < tip.SnapshotNumber {
+				return nil, publicquery.ErrNotReady
+			}
+		}
+		if err == nil && len(results) == 0 {
+			err = r.coreMiss(ctx, q)
+		}
 	} else if address, parseErr := ethrpc.ParseAddress(value); parseErr == nil {
 		results, err = r.searchDirectory(ctx, q, dbgen.QuerySearchDirectoryParams{
 			ChainID: r.chainNumeric, Tip: dbaccess.NumericFromUint64(tip.SnapshotNumber),
@@ -65,6 +77,7 @@ func (r *PostgresReader) Search(ctx context.Context, value string, limit int) ([
 		row, readErr := q.QuerySearchBlockNumber(ctx, r.chainNumeric, dbaccess.NumericFromUint64(height))
 		if errors.Is(readErr, pgx.ErrNoRows) {
 			results = []gen.SearchResult{}
+			err = r.coreMiss(ctx, q)
 		} else if readErr != nil {
 			return nil, fmt.Errorf("search block number: %w", readErr)
 		} else {
@@ -77,7 +90,7 @@ func (r *PostgresReader) Search(ctx context.Context, value string, limit int) ([
 			CandidateLimit: apiops.MaxSearchSuggestions, ResultLimit: int32(limit),
 		})
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, publicquery.ErrNotFound) {
 		return nil, err
 	}
 	if err = tx.Commit(ctx); err != nil {

@@ -87,7 +87,7 @@ databases and bounded sources. Sustained history acceptance needs a
 representative archive workload with an agreed provider budget and
 concurrent live traffic. Disaster cutover needs a separate failure domain,
 an independently trusted finality anchor, a complete database and
-archive restore and independent reconciliation records. Keep both remaining acceptance
+archive restore and independent reconciliation records. Keep outstanding acceptance
 items open until the product evidence has been checked in both layouts.
 
 P30 and P70 retain their existing external acceptance and release conditions.
@@ -869,6 +869,98 @@ from the repository root. Measurements below use the P81 working tree
 and PostgreSQL 19. Use the same `IMAGE` for the build and all prebuilt
 gates. The asset regression compares the same fixtures before
 and after each membership change.
+
+#### Acceptance repairs
+
+T08 owns the active cross-module recheck of T01–T07. The following evidence
+uses isolated fixtures on the repair working tree. The earlier samples below
+remain historical. External gates remain open.
+
+- A conflicting advancing F leaves H unchanged. A compatible replacement
+  advances. Same-height replacement, lease expiry, old terms and stale polls
+  remove readiness. Window gaps and unknown NFT owners stay unverified.
+  `TestUserOperationPagesPinConnectedRange` exercises withdrawal and repeated
+  same-hash corrections. PostgreSQL lease tests force waits past the original
+  task deadline while the chain writer stays live.
+- Browser tests stop stale writes before wallet submission and require
+  independent management confirmation. The local HTTPS fixture drops a POST
+  acknowledgement. The worker preserves dispatch identity across restarts.
+  Two authenticated callers retain distinct proxy jobs for one public binding.
+  Current-target lookup, worker revalidation and source attribution share the
+  same code and publication predicates.
+- Integration tests cover zero-address pagination, ENS history revision,
+  out-of-order proxy commits, release-pinned Holder pages and correction,
+  exact creation evidence and the Amsterdam activation boundary. Public reads
+  stay on the writer until replay through the required revision is provable.
+- The `runtimee2e,producte2e` tests for Allocation, ReviewedHolder,
+  NameHistory, Product, Charts, Routes and MixedRepair passed in both layouts.
+  Product comparisons include normalized transactions, operation identities
+  and business results. After two replacements and a same-hash correction
+  the mixed fixture passed the database deadlock check. Publication uses
+  one lock for the directory and history version. In a second run both
+  layouts kept a connected reader frozen on the first branch at height 4.
+  Each replacement served matching blocks, transactions and first funding
+  from the writer. Repair of height 2 changed the Holder release and pool
+  publication despite the reader retaining the same block hash.
+- The legacy creation transaction returns unknown status and no successful
+  contract address for a root-only receipt. `TestStatsPreserveUnknownReceiptOutcome`
+  keeps total transactions but withholds failed and created counts.
+  `TestDiamondProxyHistoryReorgAndHistoricalABI` requires successful
+  creation evidence even with an uninterrupted directory interval.
+- `make check`, `make source-check`, `make docs-check plan-check` and
+  `git diff --check` passed. The web suite passed 1,059 tests. The two
+  SolcJS cancellation fixtures now wait for a complete line from the child
+  and passed 20 repetitions with the race detector. The subsequent
+  `make -o web-build -o compiler-install lint-go test-go test-race` and
+  the affected integration race shard passed. Compiler limits and
+  timeouts are unchanged.
+- Two PostgreSQL 19 shards passed `make test-integration` and four passed
+  `make test-integration-race` with the installed compilers and built web
+  assets. The final ABI reuse and empty-height scan cases also passed a
+  focused race run. `make test-rustfs` and all 286 `make test-e2e` browser
+  cases passed.
+- After `make docker-build`, the prebuilt schema, runtime, Foundry,
+  Hardhat 3, Vyper, Preview metadata and Preview consensus targets passed.
+  `make test-hardhat3-provider-compat` passed. These gates used local builds
+  across the repairs. Product, Routes, Hardhat 3 and Foundry exercised
+  the shared proxy and ABI lookups. Schema and Routes ran again on the
+  build with the final root-only receipt checks. Both Reth layouts exercised
+  the Amsterdam transition and an automatic same-hash rebuild. A locked
+  observation held the new balance generation pending, the cold address
+  returned `503 not_ready`, and releasing it allowed fresh BAL publication.
+- `TestReviewedHolderRecovery` counted 200 balance reads before interruption
+  and one on resume, each with one code and supply read. A same-hash correction
+  required 201 fresh balances. The prior 201 rows used 11,655 tuple bytes,
+  excluding indexes and WAL. `TestReviewedHolderReadPlans` measured median
+  in-process count reads of 333 and 236 µs over 25 samples with 0 and
+  20,000 members. These runs do not establish population-independent latency.
+- `TestWatchlistScanAndExportGrowth` used one watch and device with no
+  delivery attempts. At 50, 500 and 2,000 events, 1, 8 and 32 scan pages
+  took 15.54, 81.74 and 320.84 ms. CSV output of 20,018, 195,443 and
+  781,193 bytes took 56.11, 55.36 and 248.49 ms. In a separate concurrent
+  run, 4, 32 and 256 empty heights took 77, 91 and 765 ms to scan and
+  50, 63 and 61 ms for a header-only 231-byte CSV. The empty scan still
+  advances once per height. Export checks every version twice.
+- `TestHistoricalAnalyticsTenYearHourlyRollupQueryStaysBounded` measured
+  1, 5 and 10 years of hourly inputs. The slowest of five samples at each
+  size took 26.96, 43.28 and 53.09 ms. The local measurements are neither
+  capacity thresholds nor a comparison against the baseline commit.
+
+The repair run of `make test-history-load-prebuilt` used the Prague workload
+below. Both layouts served 1,200 requests at 40 RPS for 30 seconds with no
+errors or final lag. The restored copy advanced to 40 with finalized 38.
+Other checks were running on the same host. These samples do not rank the
+layouts or establish reference capacity.
+
+| Measurement                                     |                     All |                   Split |
+| ----------------------------------------------- | ----------------------: | ----------------------: |
+| P95 / P99 (ms)                                  |         183.78 / 209.17 |          55.30 / 275.25 |
+| Core net recovery (blocks/s)                    |                   48.13 |                   45.41 |
+| All execution inputs / jobs drained (s)         |             3.17 / 8.32 |             3.22 / 7.85 |
+| Database / WAL growth (bytes)                   | 15,810,560 / 21,625,328 | 16,875,520 / 23,509,432 |
+| Switch writes for 1 / 200 detached transfers    |                 60 / 60 |                 60 / 60 |
+| Switch time for 1 / 200 detached transfers (ms) |           22.56 / 47.51 |           62.16 / 82.82 |
+| Dump through verified restore (s)               |                    2.07 |                    7.82 |
 
 #### Continuous history under load
 

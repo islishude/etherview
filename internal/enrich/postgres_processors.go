@@ -768,7 +768,11 @@ func (processor *PostgresStatsProcessor) processStatsTx(ctx context.Context, tx 
 		if err := queryValue14.Scan(priorityFee.String()); err != nil {
 			return err
 		}
-		return dbgen.New(tx).EnrichLegacyInsertBlockStats(ctx, dbgen.EnrichLegacyInsertBlockStatsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionCount: transactionCount, GasUsed: queryValue2, GasLimit: queryValue3, BaseFeePerGas: queryValue4, BlobGasUsed: queryValue5, BurnedWei: queryValue6, BlockTimestamp: queryValue7, BlockIntervalSeconds: queryValue8, TransactionsPerSecond: queryValue9, ExcessBlobGas: queryValue10, BlobBaseFeePerGas: queryValue11, BlobBurnedWei: queryValue12, ExecutionGasFeeWei: queryValue13, PriorityFeeWei: queryValue14, FailedTransactionCount: new(receiptFacts.FailedTransactions), ContractCreationCount: new(receiptFacts.ContractCreations)})
+		var failed, created *int64
+		if !receiptFacts.UnknownStatus {
+			failed, created = &receiptFacts.FailedTransactions, &receiptFacts.ContractCreations
+		}
+		return dbgen.New(tx).EnrichLegacyInsertBlockStats(ctx, dbgen.EnrichLegacyInsertBlockStatsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionCount: transactionCount, GasUsed: queryValue2, GasLimit: queryValue3, BaseFeePerGas: queryValue4, BlobGasUsed: queryValue5, BurnedWei: queryValue6, BlockTimestamp: queryValue7, BlockIntervalSeconds: queryValue8, TransactionsPerSecond: queryValue9, ExcessBlobGas: queryValue10, BlobBaseFeePerGas: queryValue11, BlobBurnedWei: queryValue12, ExecutionGasFeeWei: queryValue13, PriorityFeeWei: queryValue14, FailedTransactionCount: failed, ContractCreationCount: created})
 	}(); err != nil {
 		return StageResult{}, fmt.Errorf("persist block statistics: %w", err)
 	}
@@ -794,6 +798,7 @@ type statsReceiptFacts struct {
 	ExecutionFee       *big.Int
 	BlobGasUsed        *big.Int
 	BlobGasPrice       *big.Int
+	UnknownStatus      bool
 	FailedTransactions int64
 	ContractCreations  int64
 }
@@ -856,7 +861,9 @@ func readStatsReceiptFacts(
 		if facts.ExecutionFee.Cmp(maxStatsUint256) > 0 {
 			return statsReceiptFacts{}, Permanent(errors.New("stats execution fee exceeds uint256"))
 		}
-		if receipt.Status == types.ReceiptStatusFailed {
+		if !jsonValuePresent(fields["status"]) {
+			facts.UnknownStatus = true
+		} else if receipt.Status == types.ReceiptStatusFailed {
 			facts.FailedTransactions++
 		} else if receipt.ContractAddress != (common.Address{}) {
 			facts.ContractCreations++

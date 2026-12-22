@@ -156,19 +156,33 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 		return StageResult{}, Permanent(err)
 	}
 	identities := make(map[abidecode.Identity]abiBlockRange)
+	grouped := make(map[abidecode.Identity][]*abiObservation)
+	// Only the block's address observation is shared. Execution code and
+	// transaction position can differ for every call at this address.
+	codes := make(map[common.Address]abiBlockCode)
 	baseBindings := make(map[abidecode.Identity][]persistedABIBinding)
 	persistedBindings := make(map[string]struct{})
 	bindingsCount, invalidSignatures := 0, 0
 	for index := range observations {
-		identity, codeRange, found, err := resolveABIObservationIdentity(ctx, tx, job, observations[index])
+		observation := &observations[index]
+		code, seen := codes[observation.target]
+		if !seen {
+			code.identity, code.valid, code.found, err = resolveABICodeIdentity(ctx, tx, job, observation.target)
+			if err != nil {
+				return StageResult{}, err
+			}
+			codes[observation.target] = code
+		}
+		identity, codeRange, found, err := code.execution(job, observation)
 		if err != nil {
 			return StageResult{}, err
 		}
 		if !found {
 			continue
 		}
-		observations[index].identity = identity
-		observations[index].identityResolved = true
+		observation.identity = identity
+		observation.identityResolved = true
+		grouped[identity] = append(grouped[identity], observation)
 		if existing, exists := identities[identity]; exists {
 			intersection, ok := intersectABIRanges(existing, codeRange)
 			if !ok {
@@ -180,11 +194,11 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 		}
 	}
 	for identity, codeRange := range identities {
-		bindings, invalid, err := loadABIBindings(ctx, tx, identity, codeRange, observationsForIdentity(observations, identity), processor.limits)
+		bindings, invalid, err := loadABIBindings(ctx, tx, identity, codeRange, grouped[identity], processor.limits)
 		if err != nil {
 			return StageResult{}, err
 		}
-		baseBindings[identity] = append([]persistedABIBinding(nil), bindings...)
+		baseBindings[identity] = bindings
 		invalidSignatures += invalid
 		for _, candidate := range bindings {
 			if err := registry.RegisterJSON(candidate.binding, candidate.abi); err != nil {
@@ -199,7 +213,7 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 	}
 	diamondAuxiliaryWarnings := make(map[abidecode.Identity]string)
 	for identity := range identities {
-		if !hasDiamondAuxiliaryObservation(observations, identity) {
+		if !hasDiamondAuxiliaryObservation(grouped[identity]) {
 			continue
 		}
 		bindings, warning, err := loadDiamondAuxiliaryABIBindings(
@@ -258,10 +272,9 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 	}, nil
 }
 
-func hasDiamondAuxiliaryObservation(observations []abiObservation, identity abidecode.Identity) bool {
+func hasDiamondAuxiliaryObservation(observations []*abiObservation) bool {
 	for _, observation := range observations {
-		if observation.identityResolved && observation.identity == identity &&
-			(observation.objectKind == abiObjectLog || observation.objectKind == abiObjectTraceRevert) {
+		if observation.objectKind == abiObjectLog || observation.objectKind == abiObjectTraceRevert {
 			return true
 		}
 	}
@@ -638,11 +651,8 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 			revert := abiObservation{
 				objectKind: abiObjectTraceRevert, transactionHash: transactionHash,
 				transactionIndex: uint64(transactionIndex),
-				objectIndex:      tracePath, target: target, input: append([]byte(nil), output...),
-			}
-			if observation.executionCodeHash != nil {
-				codeHash := *observation.executionCodeHash
-				revert.executionCodeHash = &codeHash
+				objectIndex:      tracePath, target: target, input: observation.output,
+				executionCodeHash: observation.executionCodeHash,
 			}
 			result = append(result, revert)
 		}
@@ -651,56 +661,31 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 	return result, nil
 }
 
-func observationsForIdentity(observations []abiObservation, identity abidecode.Identity) []abiObservation {
-	result := make([]abiObservation, 0)
-	for _, observation := range observations {
-		if observation.identityResolved && observation.identity == identity {
-			result = append(result, observation)
-		}
-	}
-	return result
+type abiBlockCode struct {
+	identity abidecode.Identity
+	valid    abiBlockRange
+	found    bool
 }
 
-func resolveABIObservationIdentity(
-	ctx context.Context,
-	tx pgx.Tx,
-	job Job,
-	observation abiObservation,
-) (abidecode.Identity, abiBlockRange, bool, error) {
-	if observation.executionCodeHash == nil {
-		identity, codeRange, found, err := resolveABICodeIdentity(ctx, tx, job, observation.target)
-		if found {
-			identity.TransactionHash = observation.transactionHash
-			identity.TransactionIndex = observation.transactionIndex
+func (code abiBlockCode) execution(job Job, observation *abiObservation) (abidecode.Identity, abiBlockRange, bool, error) {
+	identity := code.identity
+	valid := code.valid
+	if hash := observation.executionCodeHash; hash != nil && (!code.found || *hash != identity.CodeHash) {
+		identity = abidecode.Identity{
+			ChainID: job.ChainID, Address: observation.target, CodeHash: *hash,
+			BlockNumber: job.BlockNumber, BlockHash: job.BlockHash,
 		}
-		return identity, codeRange, found, err
+		if err := identity.Validate(); err != nil {
+			return abidecode.Identity{}, abiBlockRange{}, false, Permanent(err)
+		}
+		block := job.BlockNumber
+		valid = abiBlockRange{from: block, to: &block}
+	} else if !code.found {
+		return abidecode.Identity{}, abiBlockRange{}, false, nil
 	}
-	if *observation.executionCodeHash == (common.Hash{}) {
-		return abidecode.Identity{}, abiBlockRange{}, false,
-			Permanent(errors.New("ABI observation code hash is zero"))
-	}
-	identity := abidecode.Identity{
-		ChainID: job.ChainID, Address: observation.target,
-		CodeHash:         *observation.executionCodeHash,
-		BlockNumber:      job.BlockNumber,
-		BlockHash:        job.BlockHash,
-		TransactionHash:  observation.transactionHash,
-		TransactionIndex: observation.transactionIndex,
-	}
-	if err := identity.Validate(); err != nil {
-		return abidecode.Identity{}, abiBlockRange{}, false, Permanent(err)
-	}
-	resolved, codeRange, found, err := resolveABICodeIdentity(ctx, tx, job, observation.target)
-	if err != nil {
-		return abidecode.Identity{}, abiBlockRange{}, false, err
-	}
-	if found && resolved.CodeHash == identity.CodeHash {
-		resolved.TransactionHash = observation.transactionHash
-		resolved.TransactionIndex = observation.transactionIndex
-		return identity, codeRange, true, nil
-	}
-	block := job.BlockNumber
-	return identity, abiBlockRange{from: block, to: &block}, true, nil
+	identity.TransactionHash = observation.transactionHash
+	identity.TransactionIndex = observation.transactionIndex
+	return identity, valid, true, nil
 }
 
 func countEffectiveExecutionSource(
@@ -805,7 +790,7 @@ func loadABIBindings(
 	tx pgx.Tx,
 	identity abidecode.Identity,
 	codeRange abiBlockRange,
-	observations []abiObservation,
+	observations []*abiObservation,
 	limits abidecode.Limits,
 ) ([]persistedABIBinding, int, error) {
 	result := make([]persistedABIBinding, 0, 3)
@@ -1038,7 +1023,7 @@ func loadSignatureABIBinding(
 	tx pgx.Tx,
 	identity abidecode.Identity,
 	codeRange abiBlockRange,
-	observations []abiObservation,
+	observations []*abiObservation,
 	limits abidecode.Limits,
 ) (persistedABIBinding, int, error) {
 	identifiers := observedABIIdentifiers(observations)
@@ -1101,7 +1086,7 @@ func loadSignatureABIBinding(
 	return persistedABIBinding{binding: binding, abi: abi}, invalid, nil
 }
 
-func observedABIIdentifiers(observations []abiObservation) []abiIdentifier {
+func observedABIIdentifiers(observations []*abiObservation) []abiIdentifier {
 	seen := make(map[string]struct{})
 	result := make([]abiIdentifier, 0)
 	for _, observation := range observations {

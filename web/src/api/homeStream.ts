@@ -122,6 +122,11 @@ export function parseHomeSnapshot(raw: string): HomeSnapshotResponse {
   if (typed.data.status.chain_id !== typed.meta.chain_id) {
     throw new Error("Home snapshot chain identity differs");
   }
+  if (
+    typed.data.status.coverage_start !== undefined &&
+    typed.data.status.coverage_start !== typed.meta.coverage_start
+  )
+    throw new Error("Home snapshot coverage differs");
   return typed;
 }
 
@@ -134,6 +139,8 @@ function validateStatus(value: unknown): void {
       "latest_block",
       "indexed_block",
       "highest_covered_block",
+      "observed_at",
+      "coverage_start",
       "consensus",
       "backfill_complete",
       "safe_block",
@@ -158,6 +165,8 @@ function validateStatus(value: unknown): void {
   quantity(record.latest_block, "status.latest_block");
   quantity(record.indexed_block, "status.indexed_block");
   optional(record, "highest_covered_block", quantity);
+  optional(record, "observed_at", timestamp);
+  optional(record, "coverage_start", quantity);
   boolean(record.backfill_complete, "status.backfill_complete");
   optional(record, "safe_block", quantity);
   optional(record, "finalized_block", quantity);

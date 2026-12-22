@@ -75,7 +75,7 @@ CREATE TABLE defi_observations (
  run_id text NOT NULL,
  key text NOT NULL,
  owner bytea NOT NULL CHECK (octet_length(owner)=20),
- state text NOT NULL CHECK (state IN ('available','closed','pending','claimable','unsupported','unavailable')),
+ state text NOT NULL CHECK (state IN ('available','closed','pending','claimable','claimed','transferred','unsupported','unavailable')),
  position jsonb NOT NULL CHECK (jsonb_typeof(position)='object'),
  PRIMARY KEY(run_id,key),
  FOREIGN KEY(run_id,key) REFERENCES defi_candidates(run_id,key)

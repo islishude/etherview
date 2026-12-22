@@ -147,10 +147,10 @@ func nonNilTransactions(items []gen.Transaction) []gen.Transaction {
 
 func statusModel(chainID uint64, snapshot StatusSnapshot) gen.Status {
 	data := gen.Status{
-		NativeBalance:    snapshot.NativeBalance,
-		Consensus:        snapshot.Consensus,
-		ChainId:          quantity(chainID),
-		CoreReady:        snapshot.CoreReady,
+		NativeBalance: snapshot.NativeBalance,
+		Consensus:     snapshot.Consensus,
+		ChainId:       quantity(chainID),
+		CoreReady:     snapshot.CoreReady, ObservedAt: snapshot.ObservedAt,
 		LatestBlock:      quantity(snapshot.LatestBlock),
 		IndexedBlock:     quantity(snapshot.IndexedBlock),
 		BackfillComplete: snapshot.BackfillComplete,
@@ -160,6 +160,8 @@ func statusModel(chainID uint64, snapshot StatusSnapshot) gen.Status {
 	if snapshot.HighestCoveredKnown {
 		value := quantity(snapshot.HighestCoveredBlock)
 		data.HighestCoveredBlock = &value
+		start := quantity(snapshot.CoverageStart)
+		data.CoverageStart = &start
 	}
 	if snapshot.SafeBlock != nil {
 		value := quantity(*snapshot.SafeBlock)

@@ -64,7 +64,7 @@ func TestVerifiedGeasContractExposesEmptyABIAndRuntimeFile(t *testing.T) {
 		return []sqlExpectation{
 			currentArtifactTargetExpectation(codeHash),
 			{
-				contains: "FROM verified_contracts AS verified", columns: fakeColumns(24),
+				contains: "FROM verified_contract_documents AS verified", columns: fakeColumns(24),
 				rows: [][]any{{
 					true, testAddressBytes(testContract), codeHash, "7", nil,
 					"123e4567-e89b-42d3-a456-426614174000", testHashBytes(8),
@@ -132,7 +132,7 @@ func verifiedArtifactSourceExpectation(
 	settings []byte,
 ) sqlExpectation {
 	return sqlExpectation{
-		contains: "FROM verified_contracts AS verified", columns: fakeColumns(24),
+		contains: "FROM verified_contract_documents AS verified", columns: fakeColumns(24),
 		rows: [][]any{{
 			exact, testAddressBytes(testContract), codeHash, "7", nil,
 			"123e4567-e89b-42d3-a456-426614174000", testHashBytes(8),
@@ -146,12 +146,10 @@ func verifiedArtifactSourceExpectation(
 
 func TestProxyVerificationQueriesAvoidHeightDependentCoverageScans(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"VerifiedProxyImplementation", "VerifyProxySubmissionTarget", "VerifyLegacyProxyVerificationCurrentTarget"} {
-		query := testpgx.Statement(name)
-		for _, scan := range []string{"required_interaction_stage", "canonical_blocks AS coverage_block", "generate_series", "dense_rank()"} {
-			if strings.Contains(query, scan) {
-				t.Fatalf("%s retains height-dependent coverage scan %q", name, scan)
-			}
+	query := testpgx.Statement("CurrentVerifiedProxyTarget")
+	for _, scan := range []string{"required_interaction_stage", "canonical_blocks AS coverage_block", "generate_series", "dense_rank()"} {
+		if strings.Contains(query, scan) {
+			t.Fatalf("proxy verification retains height-dependent coverage scan %q", scan)
 		}
 	}
 }
@@ -161,7 +159,7 @@ func TestUnverifiedContractIsNotAnEmptySuccess(t *testing.T) {
 	currentCodeHash := testHashBytes(10)
 	db := fakeDatabase(t,
 		currentArtifactTargetExpectation(currentCodeHash),
-		sqlExpectation{contains: "FROM verified_contracts AS verified", columns: fakeColumns(24)},
+		sqlExpectation{contains: "FROM verified_contract_documents AS verified", columns: fakeColumns(24)},
 	)
 	backend := testPostgresBackend(t, db, PostgresOptions{ChainID: 1})
 	result, err := backend.Execute(context.Background(), Request{Module: "contract", Action: "getabi", Values: url.Values{"address": {testContract}}})

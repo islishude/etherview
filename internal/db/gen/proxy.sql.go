@@ -127,6 +127,31 @@ func (q *Queries) CountCurrentBeaconProxies(ctx context.Context, beaconAddress [
 	return proxy_count, err
 }
 
+const currentInteraction = `-- name: CurrentInteraction :one
+SELECT (c.attachment::text || '/' || c.bundle_revision::text || '/' || encode(c.block_hash,'hex'))::text AS identity,
+       COALESCE((
+         SELECT encode(o.code_hash,'hex') FROM contract_code_observations o
+         JOIN canonical_blocks b ON b.chain_id=o.chain_id AND b.number=o.block_number AND b.block_hash=o.block_hash
+         WHERE o.chain_id=c.chain_id AND o.address=$1
+         ORDER BY o.block_number DESC LIMIT 1
+       ),'')::text AS code_hash
+FROM current_sync_status s
+JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=s.indexed_number
+WHERE s.chain_id=$2::numeric AND s.ready AND c.block_hash=$3
+`
+
+type CurrentInteractionRow struct {
+	Identity string `db:"identity" json:"identity"`
+	CodeHash string `db:"code_hash" json:"code_hash"`
+}
+
+func (q *Queries) CurrentInteraction(ctx context.Context, address []byte, chainID pgtype.Numeric, blockHash []byte) (CurrentInteractionRow, error) {
+	row := q.db.QueryRow(ctx, currentInteraction, address, chainID, blockHash)
+	var i CurrentInteractionRow
+	err := row.Scan(&i.Identity, &i.CodeHash)
+	return i, err
+}
+
 const getCWIAImplementationAnalyses = `-- name: GetCWIAImplementationAnalyses :many
 SELECT (verified.address = $1::bytea
         AND verified.valid_from_block <= $2::numeric
@@ -134,7 +159,7 @@ SELECT (verified.address = $1::bytea
         AND (verified.valid_to_block IS NULL OR
              verified.valid_to_block >= $2::numeric))::boolean AS exact,
        verified.compilation_artifacts->'soladyLegacyCWIAImmutableArgs' AS analysis
-FROM verified_contracts AS verified
+FROM verified_contract_documents AS verified
 JOIN verification_jobs AS job
   ON job.id = verified.verification_job_id
  AND job.request_digest = verified.request_digest
@@ -705,7 +730,7 @@ WITH tip AS (
           AND receipt.block_hash = first_cut.block_hash
           AND lower(receipt.raw->>'contractAddress') =
               lower('0x' || encode($4::bytea, 'hex'))
-          AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
+          AND receipt.raw->>'status' = '0x1'
         UNION ALL
         SELECT 1
         FROM canonical_normalized_traces AS trace
@@ -714,7 +739,7 @@ WITH tip AS (
          AND published.block_number = trace.block_number
          AND published.block_hash = trace.block_hash
          AND published.stage = 'trace'
-         AND published.stage_version = 2
+         AND published.stage_version = 4
          AND published.state = 'complete'
         WHERE trace.chain_id = $1::numeric
           AND trace.block_number = first_cut.block_number
@@ -1199,16 +1224,9 @@ WITH canonical_tip AS (
     LIMIT 1
 ), history_epoch AS (
     SELECT COALESCE((
-        SELECT epoch.epoch_id
-        FROM canonical_tip AS tip
-        JOIN proxy_history_epochs AS epoch
-          ON epoch.chain_id = $1::numeric
-         AND epoch.block_number <= tip.number
-        JOIN canonical_blocks AS canonical
-          ON canonical.chain_id = epoch.chain_id
-         AND canonical.number = epoch.block_number
-         AND canonical.block_hash = epoch.block_hash
-        ORDER BY epoch.epoch_id DESC
+        SELECT v.revision FROM proxy_history_versions v
+        WHERE v.chain_id=$1::numeric AND v.block_number<=(SELECT number FROM canonical_tip)
+        ORDER BY v.revision DESC
         LIMIT 1
     ), 0)::bigint AS epoch_id
 )
@@ -1892,9 +1910,9 @@ WITH published_proxy_observations AS (
               )
               AND EXISTS (
                   SELECT 1
-                  FROM transactions AS transaction
+                  FROM transaction_inclusions AS transaction
                   WHERE transaction.chain_id = event.chain_id
-                    AND transaction.hash = event.transaction_hash
+                    AND transaction.block_number = event.block_number AND transaction.block_hash = event.block_hash AND transaction.tx_hash = event.transaction_hash
                     AND lower(COALESCE(transaction.raw->>'to', '')) =
                         '0x' || encode(event.emitter_address, 'hex')
               )
@@ -2924,9 +2942,9 @@ WITH published_proxy_observations AS (
           )
           AND EXISTS (
               SELECT 1
-              FROM transactions AS transaction
+              FROM transaction_inclusions AS transaction
               WHERE transaction.chain_id = event.chain_id
-                AND transaction.hash = event.transaction_hash
+                AND transaction.block_number = event.block_number AND transaction.block_hash = event.block_hash AND transaction.tx_hash = event.transaction_hash
                 AND lower(COALESCE(transaction.raw->>'to', '')) =
                     '0x' || encode(observation.admin_address, 'hex')
           )
@@ -3087,9 +3105,9 @@ WITH published_proxy_observations AS (
           )
           AND EXISTS (
               SELECT 1
-              FROM transactions AS transaction
+              FROM transaction_inclusions AS transaction
               WHERE transaction.chain_id = event.chain_id
-                AND transaction.hash = event.transaction_hash
+                AND transaction.block_number = event.block_number AND transaction.block_hash = event.block_hash AND transaction.tx_hash = event.transaction_hash
                 AND lower(COALESCE(transaction.raw->>'to', '')) =
                     '0x' || encode(event.emitter_address, 'hex')
           )
@@ -3534,15 +3552,9 @@ SELECT EXISTS (
       AND canonical_blocks.block_hash = $5::bytea
       AND (
           SELECT COALESCE((
-              SELECT epoch.epoch_id
-              FROM proxy_history_epochs AS epoch
-              JOIN canonical_blocks AS epoch_canonical
-                ON epoch_canonical.chain_id = epoch.chain_id
-               AND epoch_canonical.number = epoch.block_number
-               AND epoch_canonical.block_hash = epoch.block_hash
-              WHERE epoch.chain_id = $3::numeric
-                AND epoch.block_number <= $4::numeric
-              ORDER BY epoch.epoch_id DESC
+              SELECT v.revision FROM proxy_history_versions v
+              WHERE v.chain_id=$3::numeric AND v.block_number<=$4::numeric
+              ORDER BY v.revision DESC
               LIMIT 1
           ), 0)::bigint
       ) = $6::bigint

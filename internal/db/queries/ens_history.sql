@@ -55,7 +55,7 @@ AND NOT EXISTS (
 ORDER BY h.key LIMIT @row_limit;
 
 -- name: ReadENSHistoryScope :one
-SELECT s.id,s.manifest_digest,s.start_number,p.revision,p.scanned_number,p.scanned_hash,tip.number AS target_number,tip.block_hash AS target_hash,
+SELECT s.id,s.manifest_digest,s.start_number,p.revision,p.history_revision,p.scanned_number,p.scanned_hash,tip.number AS target_number,tip.block_hash AS target_hash,
  p.state,p.healthy_until,COALESCE(b.canonical,false)::boolean AS canonical,
  (SELECT count(*) FROM ens_history_pending h JOIN ens_sync_blocks hb ON hb.source_id=h.source_id AND hb.hash=h.block_hash AND hb.canonical WHERE h.source_id=s.id)::bigint AS pending
 FROM ens_effective_policies policy JOIN ens_sync_sources s ON s.id=policy.source_id

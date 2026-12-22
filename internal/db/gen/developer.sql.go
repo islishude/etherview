@@ -70,7 +70,7 @@ WITH candidates AS (
      AND block.hash = receipt.block_hash
     WHERE receipt.chain_id = $1::numeric
       AND lower(receipt.raw->>'contractAddress') = lower('0x' || encode($2, 'hex'))
-      AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
+      AND receipt.raw->>'status' = '0x1'
 
     UNION ALL
 
@@ -102,7 +102,6 @@ WITH candidates AS (
     WHERE trace.chain_id = $1::numeric
       AND trace.created_address = $2
       AND trace.reverted = FALSE
-      AND trace.depth > 0
       AND trace.call_type IN ('CREATE', 'CREATE2')
       AND trace.from_address IS NOT NULL
       AND trace.input IS NOT NULL

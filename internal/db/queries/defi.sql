@@ -140,6 +140,16 @@ LEFT JOIN LATERAL (
 ) r ON true
 ORDER BY s.protocol,s.deployment;
 
+-- name: DeFiWithdrawalClaim :many
+-- The queue indexes request, owner and receiver. A duplicate match is
+-- ambiguous even if both receipts happen to report the same amount.
+SELECT l.topic3,COALESCE(l.raw->>'data','')::text AS amount,l.tx_hash,l.block_hash,l.log_index
+FROM logs l JOIN canonical_blocks c
+ ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
+WHERE l.chain_id= @chain_id AND l.address= @queue AND l.topic0= @signature
+ AND l.topic1= @request AND l.topic2= @owner AND l.block_number BETWEEN @start_block AND @end_block
+LIMIT 2;
+
 -- name: ListDeFiPositions :many
 WITH portfolio AS (
  SELECT o.run_id, o.key, s.protocol, s.deployment,

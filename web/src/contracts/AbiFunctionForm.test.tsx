@@ -44,6 +44,7 @@ vi.mock("@/api/publicConfig", () => ({
 
 vi.mock("@/contracts/proxy", () => ({
   getContractProxyResponse: vi.fn(),
+  getVerifiedContractArtifact: vi.fn(async () => directArtifact()),
 }));
 
 vi.mock("@/contracts/delegation", () => ({
@@ -751,6 +752,42 @@ describe("AbiFunctionExplorer", () => {
     expect(sendTransaction).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [OTHER, ACCOUNT, true, 0],
+    [PROXY, OTHER, true, 0],
+    [PROXY, ACCOUNT, false, 0],
+    [PROXY, ACCOUNT, true, 1],
+  ] as const)(
+    "binds ProxyAdmin proxy %s owner %s and separate confirmation %s",
+    async (proxy, owner, confirmed, sends) => {
+      vi.mocked(getContractProxyResponse).mockResolvedValue(
+        proxyResponse(managementDetails("transparent")),
+      );
+      const readContract = vi.fn(async () => `0x${owner.slice(2).padStart(64, "0")}` as Hex);
+      const { sendTransaction } = mockWallet({ readContract });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(confirmed);
+      renderExplorer(proxyAdminABI, "write", managementTargets("transparent"));
+      const user = userEvent.setup();
+      const card = await openFunctionCard(user, "upgradeAndCall(address,address,bytes)");
+      await user.type(card.getByLabelText(/^proxy/u), proxy);
+      await user.type(card.getByLabelText(/^implementation/u), IMPLEMENTATION);
+      await user.type(card.getByLabelText(/^data/u), "0x");
+      await user.click(card.getByRole("button", { name: "Send transaction" }));
+      await waitFor(() =>
+        expect(card.getByRole("button", { name: "Send transaction" })).toBeEnabled(),
+      );
+      expect(sendTransaction).toHaveBeenCalledTimes(sends);
+      if (sends) {
+        expect(readContract).toHaveBeenCalledWith(
+          { to: ADMIN, data: "0x8da5cb5b", blockHash: BLOCK_HASH },
+          "31337",
+        );
+        expect(confirm).toHaveBeenCalledWith(expect.stringContaining(PROXY));
+      }
+      confirm.mockRestore();
+    },
+  );
+
   it("marks ownership management calls as high risk without overstating Transparent scope", async () => {
     mockWallet();
     renderExplorer(proxyAdminABI, "write", managementTargets("transparent"));
@@ -1022,8 +1059,29 @@ async function openFunctionCard(user: ReturnType<typeof userEvent.setup>, signat
   return within(details);
 }
 
+function directArtifact(address = PROXY) {
+  return {
+    resolution: "exact_address" as const,
+    target: {
+      address,
+      chain_id: "31337",
+      block_number: "20",
+      block_hash: BLOCK_HASH,
+      code_hash: PROXY_HASH,
+    },
+    source: {
+      address,
+      valid_from_block: "1",
+      code_hash: PROXY_HASH,
+      created_at: "2026-01-01T00:00:00Z",
+    },
+  };
+}
+
 function directTargets(address = PROXY): readonly ContractInteractionTarget[] {
-  return buildContractInteractionTargets(address).filter((target) => target.kind === "contract");
+  return buildContractInteractionTargets(address, uupsDetails(), directArtifact(address)).filter(
+    (target) => target.kind === "contract",
+  );
 }
 
 function implementationTargets(): readonly ContractInteractionTarget[] {
@@ -1078,6 +1136,8 @@ function uupsDetails(overrides: Partial<ProxyDetails> = {}): ProxyDetails {
   return {
     address: PROXY,
     status: "verified",
+    interaction_id: "preview",
+    interaction_code_hash: PROXY_HASH,
     snapshot: {
       chain_id: "31337",
       block_number: "20",

@@ -34,6 +34,12 @@ func (processor *PostgresABIProcessor) decodeObservations(
 	routeCache := make(map[diamondABIRouteKey]diamondABIRoute)
 	facetBindingCache := make(map[diamondABIRouteKey]*persistedABIBinding)
 	var err error
+	mutable := make(map[abidecode.Identity]bool, len(baseBindings))
+	for identity, bindings := range baseBindings {
+		mutable[identity] = slices.ContainsFunc(bindings, func(b persistedABIBinding) bool {
+			return b.binding.Source == abicontract.SourceProxyImplementation && !b.fixedImplementation
+		})
+	}
 	for _, observation := range observations {
 		if !observation.identityResolved {
 			unbound++
@@ -104,10 +110,7 @@ func (processor *PostgresABIProcessor) decodeObservations(
 				activeRegistry = routeRegistry
 			}
 		}
-		mutableProxy := slices.ContainsFunc(baseBindings[identity], func(b persistedABIBinding) bool {
-			return b.binding.Source == abicontract.SourceProxyImplementation && !b.fixedImplementation
-		})
-		result := decodeABIObservation(activeRegistry, identity, observation, mutableProxy)
+		result := decodeABIObservation(activeRegistry, identity, observation, mutable[identity])
 		appendDecodeWarning(&result, routeWarning)
 		if err := persistABIDecoding(ctx, tx, job, identity, observation, result); err != nil {
 			return abiDecodeSummary{}, err

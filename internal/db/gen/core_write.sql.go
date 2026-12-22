@@ -344,16 +344,15 @@ const storePutTransactionsBatch = `-- name: StorePutTransactionsBatch :exec
 WITH decoded AS (
     SELECT item.ordinality,
            decode(item.value->>'hash', 'hex') AS hash,
-           (item.value->>'tx_type')::numeric AS tx_type,
-           item.value->'raw' AS raw
+           (item.value->>'tx_type')::numeric AS tx_type
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS item(value, ordinality)
 ), input AS (
-    SELECT DISTINCT ON (hash) hash, tx_type, raw
+    SELECT DISTINCT ON (hash) hash, tx_type
     FROM decoded
     ORDER BY hash, ordinality DESC
 )
-INSERT INTO transactions (chain_id, hash, tx_type, raw)
-SELECT $1::numeric, hash, tx_type, raw
+INSERT INTO transactions (chain_id, hash, tx_type)
+SELECT $1::numeric, hash, tx_type
 FROM input
 ON CONFLICT (chain_id, hash) DO NOTHING
 `

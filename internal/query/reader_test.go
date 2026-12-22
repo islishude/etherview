@@ -572,6 +572,7 @@ func TestTransactionReturnsOnlySuccessfulReceiptContractAddress(t *testing.T) {
 	}{
 		{name: "successful creation", status: "0x1", wantContract: true, transactionSeed: 21},
 		{name: "failed creation", status: "0x0", transactionSeed: 22},
+		{name: "pre-Byzantium creation attempt", transactionSeed: 23},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			transaction := testContractCreationTransaction(testCase.transactionSeed)
@@ -580,10 +581,10 @@ func TestTransactionReturnsOnlySuccessfulReceiptContractAddress(t *testing.T) {
 			}, queryExpectation{
 				contains: "FROM transaction_inclusions AS inclusion", columns: columns(11),
 				rows: [][]any{{
-					testContractCreationTransactionRaw(2, 3, testCase.transactionSeed, 0),
+					testTransactionRawFor(transaction, 2, 3, 0),
 					testContractCreationReceiptRaw(2, 3, transaction, 0, testCase.status),
 					"2", testHashBytes(3), int64(0), transaction.Hash().Bytes(), true, "2", "1",
-					"100", "0x3b9aca00",
+					"100", nil,
 				}},
 			})
 			reader := testReader(t, db, Options{ChainID: 1})
@@ -593,6 +594,9 @@ func TestTransactionReturnsOnlySuccessfulReceiptContractAddress(t *testing.T) {
 			}
 			if model.To != nil {
 				t.Fatalf("to = %v, want nil for contract creation", model.To)
+			}
+			if testCase.status == "" && (model.Status == nil || *model.Status != "unknown") {
+				t.Fatalf("receipt without status reported %v", model.Status)
 			}
 			if !testCase.wantContract {
 				if model.ContractAddress != nil {
@@ -764,15 +768,6 @@ func testTransactionRawAt(blockNumber uint64, blockHash, transactionHash byte, t
 	return testTransactionRawFor(transaction, blockNumber, blockHash, transactionIndex)
 }
 
-func testContractCreationTransactionRaw(blockNumber uint64, blockHash, transactionSeed byte, transactionIndex uint64) []byte {
-	return testTransactionRawFor(
-		testContractCreationTransaction(transactionSeed),
-		blockNumber,
-		blockHash,
-		transactionIndex,
-	)
-}
-
 func testTransactionRawFor(transaction *types.Transaction, blockNumber uint64, blockHash byte, transactionIndex uint64) []byte {
 	encoded, err := transaction.MarshalJSON()
 	if err != nil {
@@ -818,6 +813,10 @@ func testReceiptRawAtHash(blockNumber uint64, blockHash byte, transactionHash st
 		"logsBloom":         "0x" + strings.Repeat("00", types.BloomByteLength),
 		"status":            status,
 		"type":              transactionType,
+		"effectiveGasPrice": "0x77359400",
+	}
+	if transactionType == "0x0" {
+		value["effectiveGasPrice"] = "0x3b9aca00"
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -837,13 +836,17 @@ func testContractCreationReceiptRaw(
 		blockNumber,
 		blockHash,
 		transaction.Hash().Hex(),
-		"0x2",
+		"0x0",
 		transactionIndex,
 		status,
 	)
 	var value map[string]any
 	if err := json.Unmarshal(data, &value); err != nil {
 		panic(err)
+	}
+	if status == "" {
+		delete(value, "status")
+		value["root"] = testHash(31)
 	}
 	value["contractAddress"] = crypto.CreateAddress(
 		testTransactionSender(),
@@ -884,14 +887,9 @@ func testContractCreationTransaction(seed byte) *types.Transaction {
 	if err != nil {
 		panic(err)
 	}
-	transaction := types.NewTx(&types.DynamicFeeTx{
-		ChainID:   big.NewInt(1),
-		Nonce:     uint64(seed) + 8,
-		GasTipCap: big.NewInt(1_000_000_000),
-		GasFeeCap: big.NewInt(2_000_000_000),
-		Gas:       21_000,
-		Value:     big.NewInt(0),
-		Data:      []byte{0x60, 0x00},
+	transaction := types.NewTx(&types.LegacyTx{
+		Nonce: uint64(seed) + 8, GasPrice: big.NewInt(1_000_000_000),
+		Gas: 60_000, Data: []byte{0x60, 0x00},
 	})
 	signed, err := types.SignTx(transaction, types.LatestSignerForChainID(big.NewInt(1)), key)
 	if err != nil {

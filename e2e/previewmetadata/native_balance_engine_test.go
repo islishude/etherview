@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +80,16 @@ func (h *harness) balanceChain(ctx context.Context, layout string) (*balanceChai
 		h.t.Fatal(err)
 	}
 	genesis.Config.AmsterdamTime = new(genesis.Timestamp + firstBAL)
+	config, err := os.ReadFile(h.project.Env["ETHERVIEW_CONFIG_FILE"])
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	path := filepath.Join(h.artifacts, "balance.config.yaml")
+	configured := strings.Replace(string(config), "  amsterdam_time: 0\n", fmt.Sprintf("  amsterdam_time: %d\n", *genesis.Config.AmsterdamTime), 1)
+	if err = os.WriteFile(path, []byte(configured), 0644); err != nil {
+		h.t.Fatal(err)
+	}
+	h.project.Env["ETHERVIEW_CONFIG_FILE"] = path
 	// Revert on nonempty calldata. A zero-value call sends this contract's
 	// entire balance to the caller. A subsequent deposit restores the balance.
 	genesis.Alloc[reversal] = types.Account{Nonce: 1, Balance: big.NewInt(17), Code: common.FromHex("0x36156008575f5ffd5b3415600f57005b5f5f5f5f47335af100")}

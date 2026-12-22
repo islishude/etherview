@@ -42,7 +42,7 @@ test("feature styles retain grid transitions on both sides of their breakpoints"
       `Short addresses should fit the recent transactions panel at ${width}px`,
     ).toBe(true);
     const summary = page.locator(".home-indexing-summary");
-    await expect(summary.locator("dd")).toHaveCount(3);
+    await expect(summary.locator("dd")).toHaveCount(5);
     const activityBounds = await page.locator(".activity-grid").boundingBox();
     const summaryBounds = await summary.boundingBox();
     expect(activityBounds).not.toBeNull();

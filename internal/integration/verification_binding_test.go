@@ -656,7 +656,7 @@ func testGeasRuntimePublication(t *testing.T, representation string) {
 		t.Fatalf("complete Geas verification: %v", err)
 	}
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM verified_contracts
+		SELECT count(*) FROM verified_contract_documents
 		WHERE verification_job_id = $1::uuid AND language = 'geas'
 		  AND compiler_version = '0.3.3' AND match_type = 'full'
 		  AND abi = '[]'::jsonb AND libraries = '{}'::jsonb`, 1, job.ID)

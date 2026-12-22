@@ -27,9 +27,11 @@ import (
 const chainWriteIsolation pgx.TxIsoLevel = pgx.ReadCommitted
 
 type PostgresRepository struct {
-	db         dbaccess.Database
-	partitions *partitionRangeCache
-	writer     writerTerm
+	amsterdamTime *uint64
+	scheduleBound bool
+	db            dbaccess.Database
+	partitions    *partitionRangeCache
+	writer        writerTerm
 }
 
 func NewPostgresRepository(db dbaccess.Database) (*PostgresRepository, error) {
@@ -37,6 +39,12 @@ func NewPostgresRepository(db dbaccess.Database) (*PostgresRepository, error) {
 		return nil, errors.New("PostgreSQL repository database is nil")
 	}
 	return &PostgresRepository{db: db, partitions: newPartitionRangeCache()}, nil
+}
+
+// OnSession keeps chain validation rules when maintenance binds to its
+// claim connection. A writer term belongs only to its original connection.
+func (r *PostgresRepository) OnSession(db dbaccess.Database) *PostgresRepository {
+	return &PostgresRepository{db: db, partitions: r.partitions, amsterdamTime: r.amsterdamTime, scheduleBound: r.scheduleBound}
 }
 
 func (r *PostgresRepository) CanonicalTip(ctx context.Context, chainID string) (BlockRef, bool, error) {
@@ -138,7 +146,7 @@ func (r *PostgresRepository) BundleByHash(ctx context.Context, chainID string, h
 		rawReceipts = append(rawReceipts, json.RawMessage(receiptJSON))
 	}
 
-	bundle, err = bundle.WithStoredReceipts(rawReceipts)
+	bundle, err = bundle.WithReceipts(rawReceipts)
 	if err != nil {
 		return chainbundle.Bundle{}, false, fmt.Errorf("decode stored receipts: %w", err)
 	}
@@ -161,6 +169,11 @@ func (r *PostgresRepository) RefreshCanonical(
 	bundle, err = cloneBundle(bundle)
 	if err != nil {
 		return err
+	}
+	if r.scheduleBound {
+		if err := chainbundle.ValidateAmsterdam(bundle.Block.Header(), r.amsterdamTime); err != nil {
+			return err
+		}
 	}
 	reference, err := RefFromBundle(bundle)
 	if err != nil {
@@ -243,7 +256,7 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	}
 	var prepared preparedRange
 	if len(attachedReferences) > 0 {
-		prepared, err = r.seal(ctx, chainID, attachedReferences, reorg.Attached)
+		prepared, err = r.prepareReorg(ctx, chainID, attachedReferences, reorg.Attached)
 		if err != nil {
 			return err
 		}

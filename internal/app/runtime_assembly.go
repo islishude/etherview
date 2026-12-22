@@ -26,7 +26,6 @@ type runtimeAssembly struct {
 	roles                     []components.Role
 	roleSet                   map[components.Role]bool
 	db                        *pgxpool.Pool
-	readDB                    *pgxpool.Pool
 	logger                    *slog.Logger
 	registry                  *observability.Registry
 	businessObserver          *observability.BusinessObserver

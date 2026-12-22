@@ -80,15 +80,14 @@ advisory-locked across failover and must be rerun or checked after the writer
 endpoint is stable.
 
 Reader sessions force read-only transactions and must expose the writer's exact
-migration ledger and configured chain/genesis identity at startup. Once enabled,
-the reader has no automatic writer fallback: its outage withdraws API readiness
-without stopping split sync, worker, verification, or maintenance roles.
-Replica replay must remain bounded and monotonic enough for cursor pagination;
-ordinary read-model results are not promised read-after-write consistency.
-Budget writer capacity for search, the shared home snapshot and position
-pages for blocks, transactions, address withdrawals, internal calls, token
-events and address transfers. Each page checks its revision and reads its
-rows in one writer snapshot even with a separate reader pool.
+migration ledger and configured chain/genesis identity at startup. When configured,
+reader outage still withdraws API readiness without stopping split sync,
+worker, verification or maintenance roles. Budget the writer for all public
+explorer reads, including details, source attribution, lists and cursors.
+They use writer snapshots even when the reader passes its health check.
+A healthy reader at the same height may still lack a replacement block,
+a same-hash correction or a withdrawn publication. Routing reads to it
+requires proof that replay includes the required writer publication.
 
 `runtime.worker_count` controls durable enrichment, trace, metadata, and
 maintenance workers in each process. `verification.worker_count` independently

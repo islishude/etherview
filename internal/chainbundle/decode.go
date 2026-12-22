@@ -112,14 +112,6 @@ func UncleHashes(raw json.RawMessage) ([]common.Hash, error) {
 // caller supplies raw uncle headers fetched from the same endpoint and block view.
 // Receipts are attached separately through WithReceipts.
 func DecodeBlock(raw json.RawMessage, rawUncles []json.RawMessage) (Bundle, error) {
-	return decodeBlock(raw, rawUncles, false)
-}
-
-func decodeBlock(
-	raw json.RawMessage,
-	rawUncles []json.RawMessage,
-	legacyStoredShape bool,
-) (Bundle, error) {
 	fields, err := decodeObject(raw, "block")
 	if err != nil {
 		return Bundle{}, err
@@ -178,7 +170,6 @@ func decodeBlock(
 	withdrawals, withdrawalRaws, err := decodeWithdrawals(
 		fields,
 		header,
-		legacyStoredShape,
 	)
 	if err != nil {
 		return Bundle{}, err
@@ -198,34 +189,17 @@ func decodeBlock(
 		rawUncles = []json.RawMessage{}
 	}
 	return Bundle{
-		Block:                  block,
-		RawBlock:               cloneRaw(raw),
-		RawTransactions:        cloneRawSlice(transactionRaws),
-		RawUncles:              cloneRawSlice(rawUncles),
-		RawWithdrawals:         cloneRawSlice(withdrawalRaws),
-		legacyStoredBlockShape: legacyStoredShape,
+		Block:           block,
+		RawBlock:        cloneRaw(raw),
+		RawTransactions: cloneRawSlice(transactionRaws),
+		RawUncles:       cloneRawSlice(rawUncles),
+		RawWithdrawals:  cloneRawSlice(withdrawalRaws),
 	}, nil
 }
 
 // WithReceipts decodes receipt payloads and returns a new fully validated
 // bundle. The receiver is left unchanged on every error.
 func (b Bundle) WithReceipts(rawReceipts []json.RawMessage) (Bundle, error) {
-	return b.withReceipts(rawReceipts, false)
-}
-
-// WithStoredReceipts decodes receipt rows written by either the current raw
-// codec or the legacy typed codec. The legacy codec could omit
-// contractAddress:null and effectiveGasPrice; both are authenticated and
-// derived from the transaction and this bundle's block context. No such
-// omission is accepted for a fresh RPC response.
-func (b Bundle) WithStoredReceipts(rawReceipts []json.RawMessage) (Bundle, error) {
-	return b.withReceipts(rawReceipts, true)
-}
-
-func (b Bundle) withReceipts(
-	rawReceipts []json.RawMessage,
-	legacyStoredShape bool,
-) (Bundle, error) {
 	if b.Block == nil {
 		return Bundle{}, validation("block", "must not be nil")
 	}
@@ -242,8 +216,6 @@ func (b Bundle) withReceipts(
 	options := receiptDecodeOptions{
 		baseFee:                       b.Block.BaseFee(),
 		effectiveGasPriceContextKnown: true,
-		requireEffectiveGasPrice:      !legacyStoredShape,
-		legacyStoredShape:             legacyStoredShape,
 	}
 	for index := range rawReceipts {
 		receipt, logs, next, err := decodeReceipt(
@@ -278,8 +250,6 @@ func (b Bundle) withReceipts(
 	result.Receipts = receipts
 	result.RawReceipts = cloneRawSlice(rawReceipts)
 	result.RawLogs = cloneNestedRawSlice(rawLogs)
-	result.legacyStoredBlockShape = b.legacyStoredBlockShape
-	result.storedReceiptShape = legacyStoredShape
 	return result, nil
 }
 
@@ -404,14 +374,12 @@ func DecodeReceipt(
 		receiptDecodeOptions{
 			baseFee:                       baseFee,
 			effectiveGasPriceContextKnown: true,
-			requireEffectiveGasPrice:      true,
 		},
 	)
 }
 
 // DecodeStoredReceiptWithBlock authenticates a stored receipt's effective gas
-// price against a validated go-ethereum block context. Legacy omission remains
-// readable and is filled from the transaction and block.
+// price against a validated go-ethereum block context.
 func DecodeStoredReceiptWithBlock(
 	raw json.RawMessage,
 	transaction *types.Transaction,
@@ -440,7 +408,6 @@ func DecodeStoredReceiptWithBlock(
 		receiptDecodeOptions{
 			baseFee:                       block.BaseFee(),
 			effectiveGasPriceContextKnown: true,
-			legacyStoredShape:             true,
 		},
 	)
 }
@@ -471,7 +438,6 @@ func DecodeStoredReceiptWithHeader(
 		receiptDecodeOptions{
 			baseFee:                       newBigOrNil(header.BaseFee),
 			effectiveGasPriceContextKnown: true,
-			legacyStoredShape:             true,
 		},
 	)
 }
@@ -479,8 +445,6 @@ func DecodeStoredReceiptWithHeader(
 type receiptDecodeOptions struct {
 	baseFee                       *big.Int
 	effectiveGasPriceContextKnown bool
-	requireEffectiveGasPrice      bool
-	legacyStoredShape             bool
 }
 
 func newBigOrNil(value *big.Int) *big.Int {
@@ -550,7 +514,7 @@ func decodeReceipt(
 		return nil, nil, nextLogIndex, err
 	}
 	_, contractAddressPresent := fields["contractAddress"]
-	if !contractAddressPresent && !options.legacyStoredShape {
+	if !contractAddressPresent {
 		return nil, nil, nextLogIndex, validation(path+".contractAddress", "must be present, using null when no contract was created")
 	}
 	statusPresent := presentValue(fields, "status")
@@ -641,9 +605,7 @@ func decodeReceipt(
 		path,
 		transaction,
 		&receipt,
-		contractAddressPresent,
 		statusPresent,
-		options.legacyStoredShape,
 	); err != nil {
 		return nil, nil, nextLogIndex, err
 	}
@@ -702,7 +664,7 @@ func validateReceiptEffectiveGasPrice(
 ) error {
 	raw, present := fields["effectiveGasPrice"]
 	present = present && !isNull(raw)
-	if options.requireEffectiveGasPrice && !present {
+	if !present {
 		return validation(path+".effectiveGasPrice", "must not be missing or null")
 	}
 
@@ -720,19 +682,17 @@ func validateReceiptEffectiveGasPrice(
 	if err != nil {
 		return validation(path+".effectiveGasPrice", err.Error())
 	}
-	if present {
-		wire, err := parseQuantityJSON(raw, path+".effectiveGasPrice")
-		if err != nil {
-			return err
-		}
-		if wire.Cmp(expected) != 0 ||
-			receipt.EffectiveGasPrice == nil ||
-			receipt.EffectiveGasPrice.Cmp(expected) != 0 {
-			return validation(
-				path+".effectiveGasPrice",
-				"does not match the transaction and block base fee",
-			)
-		}
+	wire, err := parseQuantityJSON(raw, path+".effectiveGasPrice")
+	if err != nil {
+		return err
+	}
+	if wire.Cmp(expected) != 0 ||
+		receipt.EffectiveGasPrice == nil ||
+		receipt.EffectiveGasPrice.Cmp(expected) != 0 {
+		return validation(
+			path+".effectiveGasPrice",
+			"does not match the transaction and block base fee",
+		)
 	}
 	receipt.EffectiveGasPrice = expected
 	return nil
@@ -774,9 +734,7 @@ func validateReceiptContractAddress(
 	path string,
 	transaction *types.Transaction,
 	receipt *types.Receipt,
-	contractAddressPresent bool,
 	statusPresent bool,
-	legacyStoredShape bool,
 ) error {
 	zero := common.Address{}
 	if transaction.To() != nil {
@@ -820,13 +778,6 @@ func validateReceiptContractAddress(
 		return validation(
 			path+".contractAddress",
 			"does not match the possible pre-Byzantium CREATE address",
-		)
-	}
-	if !contractAddressPresent &&
-		!legacyStoredShape {
-		return validation(
-			path+".contractAddress",
-			"must be present, using null when no contract was created",
 		)
 	}
 	return nil
@@ -949,15 +900,10 @@ func validateLog(
 func decodeWithdrawals(
 	fields map[string]json.RawMessage,
 	header *types.Header,
-	legacyStoredShape bool,
 ) ([]*types.Withdrawal, []json.RawMessage, error) {
 	raw, exists := fields["withdrawals"]
 	if !exists || isNull(raw) {
 		if header.WithdrawalsHash != nil {
-			if legacyStoredShape &&
-				*header.WithdrawalsHash == types.EmptyWithdrawalsHash {
-				return []*types.Withdrawal{}, nil, nil
-			}
 			return nil, nil, validation("block.withdrawals", "is absent while withdrawalsRoot is present")
 		}
 		return nil, nil, nil

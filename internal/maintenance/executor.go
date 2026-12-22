@@ -213,10 +213,11 @@ func (executor *Executor) Bind(lease Lease) (RangeExecutor, error) {
 	if lease.session == nil || lease.session.released || lease.session.conn == nil || lease.session.request != lease.Request {
 		return nil, ErrLeaseLost
 	}
-	repository, err := store.NewPostgresRepository(lease.session.conn)
-	if err != nil {
-		return nil, err
+	base, ok := executor.canonical.(*store.PostgresRepository)
+	if !ok {
+		return nil, ErrInvalidRequest
 	}
+	repository := base.OnSession(lease.session.conn)
 	queue, err := enrich.NewPostgresJobQueue(lease.session.conn)
 	if err != nil {
 		return nil, err

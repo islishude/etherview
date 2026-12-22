@@ -19,7 +19,7 @@ SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.b
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= @chain_id AND ch.genesis_hash= @genesis_hash AND c.number= @number
-  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number);
+  AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number) FOR SHARE OF c;
 
 -- name: ListENSSyncCoreLogs :many
 SELECT log_index,tx_index,tx_hash,address,raw FROM logs
@@ -135,7 +135,7 @@ WITH activity AS (
 )
 SELECT address, (CASE WHEN EXISTS(SELECT 1 FROM genesis g WHERE g.address=known.address) THEN 'genesis' ELSE 'indexed_address' END)::text AS kind
 FROM (SELECT address FROM activity UNION SELECT address FROM genesis) known
-WHERE address<>decode(repeat('00',20),'hex') ORDER BY address LIMIT @row_limit;
+ORDER BY address LIMIT @row_limit;
 
 -- name: PutENSSyncGenesisBaseline :exec
 INSERT INTO ens_sync_genesis_baselines(source_id,deployment,genesis_hash,document_digest)

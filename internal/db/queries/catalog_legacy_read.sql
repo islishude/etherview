@@ -308,7 +308,7 @@ LIMIT sqlc.arg('limit');
 SELECT verified.code_hash, verified.abi, verified.constructor_arguments,
        verified.valid_from_block::text, verified.valid_to_block
 FROM canonical_contract_code_observations AS code
-JOIN verified_contracts AS verified
+JOIN verified_contract_documents AS verified
   ON verified.chain_id = code.chain_id
  AND verified.address = code.address
  AND verified.code_hash = code.code_hash
@@ -607,7 +607,7 @@ WITH target_code AS (
            0::numeric, NULL::numeric,
            CASE WHEN qualification.exact THEN 1 ELSE 3 END,
            verified.created_at, verified.request_digest, verified.verification_job_id
-    FROM verified_contracts AS verified
+    FROM verified_contract_documents AS verified
     CROSS JOIN target_code
     -- Keep one deployment check per artifact for both source labels and ranking.
     CROSS JOIN LATERAL (
@@ -627,7 +627,7 @@ WITH target_code AS (
            0::numeric, NULL::numeric,
            CASE WHEN verified.address = proxy.implementation_address THEN 2 ELSE 3 END,
            verified.created_at, verified.request_digest, verified.verification_job_id
-    FROM verified_contracts AS verified, target_code, historical_proxy AS proxy
+    FROM verified_contract_documents AS verified, target_code, historical_proxy AS proxy
     WHERE verified.chain_id = sqlc.arg('chain_id')::numeric
       AND verified.code_hash = proxy.implementation_code_hash
       AND verified.abi IS NOT NULL

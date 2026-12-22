@@ -352,7 +352,8 @@ func chartOverviewModel(item analytics.Overview) gen.ChartOverview {
 
 func chartSeriesModel(item analytics.Series) gen.ChartMetricSeries {
 	return gen.ChartMetricSeries{
-		Metric: gen.ChartMetric(item.Metric), Interval: gen.ChartInterval(item.Interval),
+		RuleVersion: &item.Snapshot.RuleVersion,
+		Metric:      gen.ChartMetric(item.Metric), Interval: gen.ChartInterval(item.Interval),
 		FromTime: item.FromTime.UTC(), ToTime: item.ToTime.UTC(),
 		Points: chartPointsModel(item.Points),
 		Summary: gen.ChartSummary{

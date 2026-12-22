@@ -147,7 +147,31 @@ func ValidateReorg(reorg Reorg) error {
 	return validateReorg(reorg, true)
 }
 
+// AccountReorgWork bounds owned raw buffers and relational expansion on
+// both paths, including ancestry proofs outside the connected window.
+func AccountReorgWork(total *chainbundle.WorkSize, bundle chainbundle.Bundle) error {
+	size, err := chainbundle.MeasureWork(bundle)
+	if err != nil {
+		return err
+	}
+	if err := total.Add(size); err != nil {
+		return err
+	}
+	if total.RawBytes > MaxReorgRawBytes || total.Rows > MaxReorgRows {
+		return errors.New("reorg exceeds preparation budget")
+	}
+	return nil
+}
+
 func ownReorg(reorg Reorg) (Reorg, error) {
+	var total chainbundle.WorkSize
+	for _, path := range [][]chainbundle.Bundle{reorg.Attached, reorg.BeforeWindow} {
+		for _, b := range path {
+			if err := AccountReorgWork(&total, b); err != nil {
+				return Reorg{}, err
+			}
+		}
+	}
 	owned := reorg
 	owned.Detached = append([]BlockRef(nil), reorg.Detached...)
 	if len(reorg.BeforeWindow) > 0 {

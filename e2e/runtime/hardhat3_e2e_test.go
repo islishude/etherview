@@ -1893,8 +1893,9 @@ func hardhatUpgradeManagementDatabaseDiagnostic(
 		SELECT jsonb_build_object(
 		  'transaction_to', COALESCE((
 		    SELECT transaction.raw->>'to'
-		    FROM transactions AS transaction
-		    WHERE transaction.chain_id = 1 AND transaction.hash = $2
+		    FROM transaction_inclusions AS transaction
+            JOIN canonical_blocks AS c ON c.chain_id=transaction.chain_id AND c.number=transaction.block_number AND c.block_hash=transaction.block_hash
+		    WHERE transaction.chain_id = 1 AND transaction.tx_hash = $2
 		  ), ''),
 		  'observations', COALESCE((
 		    SELECT jsonb_agg(to_jsonb(row) ORDER BY row.block_number DESC)

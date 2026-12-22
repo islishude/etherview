@@ -58,7 +58,7 @@ WITH first_cut AS (
 		          AND receipt.block_hash = first_cut.block_hash
 		          AND lower(receipt.raw->>'contractAddress') =
 		              lower('0x' || encode(sqlc.arg('diamond_address'), 'hex'))
-		          AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
+		          AND receipt.raw->>'status' = '0x1'
 		        UNION ALL
 		        SELECT 1
 		        FROM canonical_normalized_traces AS trace
@@ -67,7 +67,7 @@ WITH first_cut AS (
 		         AND published.block_number = trace.block_number
 		         AND published.block_hash = trace.block_hash
 		         AND published.stage = 'trace'
-		         AND published.stage_version = 2
+		         AND published.stage_version = 4
 		         AND published.state = 'complete'
 		        WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
 		          AND trace.block_number = first_cut.block_number
@@ -103,7 +103,7 @@ SELECT EXISTS (
 -- name: EnrichInlineHasVerifiedDiamondLoupeABIStatement1 :one
 SELECT EXISTS (
 			SELECT 1
-			FROM verified_contracts AS verified
+			FROM verified_contract_documents AS verified
 			WHERE verified.chain_id = sqlc.arg('chain_id')::numeric
 			  AND verified.address = sqlc.arg('address')
 			  AND verified.abi IS NOT NULL
@@ -127,7 +127,7 @@ SELECT DISTINCT ON (trace.transaction_hash, trace.trace_path)
 		 AND code.block_number = trace.block_number
 		 AND code.block_hash = trace.block_hash
 		 AND code.address = trace.created_address
-		JOIN verified_contracts AS verified
+		JOIN verified_contract_documents AS verified
 		  ON verified.chain_id = trace.chain_id
 		 AND verified.address = trace.created_address
 		 AND verified.code_hash = code.code_hash
@@ -539,7 +539,7 @@ SELECT tx_index, tx_hash, raw
 
 -- name: EnrichInlineLoadSameCodeABIBindingStatement1 :one
 SELECT address, abi
-		FROM verified_contracts
+		FROM verified_contract_documents
 		WHERE chain_id = sqlc.arg('chain_id')::numeric
 		  AND code_hash = sqlc.arg('code_hash')
 		  AND abi IS NOT NULL
@@ -605,7 +605,7 @@ SELECT tx_hash, raw
 
 -- name: EnrichInlineLoadVerifiedABIBindingStatement1 :one
 SELECT abi, valid_from_block::text, valid_to_block
-		FROM verified_contracts
+		FROM verified_contract_documents
 		WHERE chain_id = sqlc.arg('chain_id')::numeric AND address = sqlc.arg('address') AND code_hash = sqlc.arg('code_hash')
 		  AND abi IS NOT NULL
 		  AND valid_from_block <= sqlc.arg('max_valid_from_block')::numeric

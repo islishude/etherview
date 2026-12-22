@@ -11,8 +11,26 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
+func TestRepeatedLogABIDecodingIsScopedToExecutionIdentity(t *testing.T) {
+	address := common.Address{1}
+	abi := []byte(`[{"type":"event","name":"Ping","anonymous":false,"inputs":[]}]`)
+	var steps []catalogQueryStep
+	for _, hash := range []common.Hash{{2}, {3}} {
+		steps = append(steps, catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10, []any{hash[:], abi, "verified", "exact_address", address[:], hash[:], make([]byte, 32), "0", nil, false})})
+	}
+	tx := &catalogSQLConn{backend: &catalogSQLBackend{steps: steps}}
+	budget := &logReadBudget{bytes: 2 * len(abi), candidates: 2}
+	for _, hash := range []common.Hash{{2}, {2}, {3}, {2}} {
+		decoded, err := resolveTransactionLogDecodingBudget(t.Context(), tx, "1", 10, bytesOf(1, 32), address, []common.Hash{crypto.Keccak256Hash([]byte("Ping()"))}, nil, dbgen.CatalogTransactionLogsRow{ExecutionCodeHash: hash[:]}, budget)
+		if err != nil || decoded.Status != "decoded" || decoded.ABISource == nil || decoded.ABISource.CodeHash != hash.Hex() {
+			t.Fatalf("execution %s decoded %+v: %v", hash, decoded, err)
+		}
+	}
+}
 func transactionResourceIdentityStep(blockHash []byte) catalogQueryStep {
 	return catalogQueryStep{
 		contains: "FROM transaction_inclusions AS inclusion",

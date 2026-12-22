@@ -410,12 +410,9 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 	if _, e = f.core.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{changed}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = collector.Step(ctx, true); e != nil {
-		t.Fatal(e)
-	}
 	got, e = repo.Lookup(ctx, lookup)
 	if e != nil || got.State != enscontract.Unavailable || got.Name != "" {
-		t.Fatalf("changed dependency retained label: %+v %v", got, e)
+		t.Fatalf("changed dependency retained label before collection: %+v %v", got, e)
 	}
 }
 

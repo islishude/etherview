@@ -110,7 +110,7 @@ func loadUserOperationBundle(ctx context.Context, db dbaccess.Database, job Job)
 		rawReceipts = append(rawReceipts, json.RawMessage(raw))
 	}
 
-	bundle, err = bundle.WithStoredReceipts(rawReceipts)
+	bundle, err = bundle.WithReceipts(rawReceipts)
 	if err != nil {
 		return chainbundle.Bundle{}, Permanent(fmt.Errorf("decode UserOperation source receipts: %w", err))
 	}

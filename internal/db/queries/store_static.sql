@@ -132,10 +132,6 @@ WITH removed_request_items AS (
  DELETE FROM native_balance_publications WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)::bytea
 ), delete_user_operations AS (
     DELETE FROM erc4337_user_operations WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
-), delete_user_operation_coverage AS (
-    SELECT erc4337_remove_covered_block(chain_id, configuration_digest, block_number)
-    FROM erc4337_covered_blocks
-    WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
 ), delete_address_activities AS (
     DELETE FROM address_activities WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea
 )
@@ -161,3 +157,10 @@ WITH delete_abi_decodings AS (
 )
 DELETE FROM transaction_effective_execution_identities
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')::bytea;
+
+-- name: StoreBindForkSchedule :one
+INSERT INTO chain_fork_schedules(chain_id,amsterdam_time)
+VALUES (sqlc.arg(chain_id)::numeric,sqlc.narg(activation)::numeric)
+ON CONFLICT(chain_id) DO UPDATE SET chain_id=EXCLUDED.chain_id
+ WHERE chain_fork_schedules.amsterdam_time IS NOT DISTINCT FROM EXCLUDED.amsterdam_time
+RETURNING chain_id;

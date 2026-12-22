@@ -48,6 +48,7 @@ type CreationOrigin struct {
 
 // TargetResolver pins native requests to the chain's writer.
 type TargetResolver struct {
+	TraceEnabled  bool
 	DB            dbgen.DBTX
 	ChainID       uint64
 	MaxInputBytes int
@@ -73,6 +74,11 @@ func (r TargetResolver) ResolveVerificationTarget(ctx context.Context, address s
 	}
 	row, err := dbgen.New(r.DB).VerifyResolveTarget(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if creationTx != nil && r.TraceEnabled {
+			if err := dbgen.New(r.DB).VerifyRequestCreationTrace(ctx, params.Address, params.ChainID, params.CreationTxHash); err != nil {
+				return VerificationTarget{}, err
+			}
+		}
 		return VerificationTarget{}, ErrTargetUnavailable
 	}
 	if err != nil {

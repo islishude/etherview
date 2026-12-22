@@ -43,6 +43,9 @@ func ReadKnownDetail(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric
 			}
 		} else {
 			result.ResolutionObservation = observation
+			if len(row.Resolver) == common.AddressLength {
+				result.Resolver = common.BytesToAddress(row.Resolver).Hex()
+			}
 			if row.State == "not_found" {
 				result.ResolvedAddress = enscontract.Field{State: "not_set"}
 			} else if len(row.Address) == 20 {

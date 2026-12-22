@@ -31,7 +31,7 @@ import (
 func TestWatchlistOwnershipReorgAndExport(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, e := store.NewPostgresRepository(db)
+	repo, e := watchRepository(t, db)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -78,7 +78,7 @@ func TestWatchlistOwnershipReorgAndExport(t *testing.T) {
 		t.Fatal(e)
 	}
 	session := watchTestSession(t, db, user)
-	watchFinalize(t, repo, block)
+	watchFinalize(t, db, repo, block)
 	inputExport := gen.AddressExportRequest{Address: address, Kind: "transaction", Direction: "both", From: time.Unix(int64(timestamp), 0), To: time.Unix(int64(timestamp+11), 0)}
 	result, e := service.Export(ctx, user, session, inputExport)
 	if e != nil {
@@ -100,7 +100,7 @@ func TestWatchlistOwnershipReorgAndExport(t *testing.T) {
 func TestWatchlistConcurrentLimit(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0})
 	commitCanonical(t, ctx, repo, genesis)
 	user := uuid.NewString()
@@ -147,7 +147,7 @@ func TestWatchlistDelayedTokenPublicationAndReplay(t *testing.T) {
 func testWatchlistTokenReplay(t *testing.T, disabled bool) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	stamp := uint64(time.Now().Add(-time.Hour).Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	commitCanonical(t, ctx, repo, genesis)
@@ -167,7 +167,7 @@ func testWatchlistTokenReplay(t *testing.T, disabled bool) {
 	}
 	sender := startPushWorker(t, db, user)
 	commitCanonical(t, ctx, repo, block)
-	watchFinalize(t, repo, block)
+	watchFinalize(t, db, repo, block)
 	waitPushCount(t, sender, 1)
 	markTokenStageComplete(t, ctx, db, block)
 	waitPushCount(t, sender, 6)
@@ -199,7 +199,7 @@ func testWatchlistTokenReplay(t *testing.T, disabled bool) {
 func TestWatchlistReenableAndCSVBounds(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	stamp := uint64(time.Now().Add(-time.Hour).Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	commitCanonical(t, ctx, repo, genesis)
@@ -224,7 +224,7 @@ func TestWatchlistReenableAndCSVBounds(t *testing.T) {
 	third, _ := testfixture.New(testfixture.Options{Number: 3, ParentHash: second.Block.Hash(), Timestamp: stamp + 30})
 	commitCanonical(t, ctx, repo, third)
 	watchLive(t, db)
-	watchFinalize(t, repo, third)
+	watchFinalize(t, db, repo, third)
 	session := watchTestSession(t, db, user)
 	input.Enabled = true
 	watch, err = service.Save(ctx, user, watch.Id, input)
@@ -233,7 +233,7 @@ func TestWatchlistReenableAndCSVBounds(t *testing.T) {
 	}
 	// Export boundary fixture: normalized transaction/receipt facts deliberately
 	// synthesized to exercise 10,000 vs 10,001 without RPC or float conversion.
-	execFixture(t, ctx, db, `INSERT INTO transactions(chain_id,hash,raw) SELECT 1,decode(md5(i::text)||md5(i::text),'hex'),'{}'::jsonb FROM generate_series(1,9999) AS i`)
+	execFixture(t, ctx, db, `INSERT INTO transactions(chain_id,hash) SELECT 1,decode(md5(i::text)||md5(i::text),'hex') FROM generate_series(1,9999) AS i`)
 	execFixture(t, ctx, db, `INSERT INTO transaction_inclusions(chain_id,block_number,block_hash,tx_index,tx_hash,raw) SELECT 1,1,$1,i,decode(md5(i::text)||md5(i::text),'hex'),jsonb_build_object('from',$2::text,'to',$2::text,'value','0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff') FROM generate_series(1,9999) AS i`, first.Block.Hash().Bytes(), strings.ToLower(address))
 	execFixture(t, ctx, db, `INSERT INTO receipts(chain_id,block_number,block_hash,tx_index,tx_hash,raw) SELECT chain_id,block_number,block_hash,tx_index,tx_hash,'{"status":"0x1"}'::jsonb FROM transaction_inclusions WHERE block_number=1 AND tx_index>0`)
 	request := gen.AddressExportRequest{Address: address, Kind: "transaction", Direction: "both", From: time.Unix(int64(stamp-20), 0), To: time.Unix(int64(stamp+11), 0)}
@@ -271,7 +271,7 @@ func TestWatchlistReenableAndCSVBounds(t *testing.T) {
 func TestWatchlistExportAdmissionAcrossReplicas(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0})
 	commitCanonical(t, ctx, repo, genesis)
 	users := make([]pgtype.UUID, 5)
@@ -351,10 +351,129 @@ func tokenActivityLogs(t *testing.T, watched common.Address) []*types.Log {
 	return logs
 }
 
+// Exercise the SQL scan and the synchronous CSV path without ever claiming
+// a push delivery. Each sample crosses a different number of page boundaries.
+func TestWatchlistScanAndExportGrowth(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repo, _ := watchRepository(t, db)
+	stamp := uint64(time.Now().Add(-time.Hour).Unix())
+	parent, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
+	commitCanonical(t, ctx, repo, parent)
+	watchLive(t, db)
+	user := uuid.NewString()
+	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,created_at,updated_at) VALUES($1,1,decode(repeat('44',20),'hex'),now(),now())`, user)
+	service, _ := watchlist.New(db, 1, watchlist.PushOptions{})
+	address := common.Address{19: 2}
+	if _, err := service.Save(ctx, user, "", gen.WatchInput{Address: address.Hex(), Kinds: []gen.WatchInputKinds{"erc20", "erc721", "erc1155"}, Direction: "both", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	session := watchTestDevice(t, db, user)
+	q := dbgen.New(db)
+	chain := dbaccess.NumericFromUint64(1)
+	total := 0
+	for i, rows := range []int{50, 500, 2000} {
+		height := uint64(i + 1)
+		stamp += 10
+		var logs []*types.Log
+		for range rows / 5 {
+			logs = append(logs, tokenActivityLogs(t, address)...)
+		}
+		block, err := newIntegrationBundle(integrationBundleOptions{Number: height, ParentHash: parent.Block.Hash(), Timestamp: stamp, Transactions: []integrationTransactionOptions{{Type: types.DynamicFeeTxType, To: &address, Data: []byte{byte(height)}, Logs: logs}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitCanonical(t, ctx, repo, block)
+		markTokenStageComplete(t, ctx, db, block)
+		watchFinalize(t, db, repo, block)
+		start := time.Now()
+		pages := rows/64 + 1
+		for range pages {
+			if n, err := q.PushScan(ctx, chain, true); err != nil || n != 1 {
+				t.Fatalf("scan %d: %v", n, err)
+			}
+		}
+		elapsed := time.Since(start)
+		total += rows
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM push_deliveries`, total)
+		start = time.Now()
+		result, err := service.Export(ctx, user, session, gen.AddressExportRequest{Address: address.Hex(), Kind: "all", Direction: "both", From: time.Unix(int64(stamp), 0), To: time.Unix(int64(stamp+1), 0)})
+		duration := time.Since(start)
+		if err != nil || strings.Count(string(result.Bytes), "\n") != rows+2 {
+			t.Fatalf("CSV %d bytes: %v", len(result.Bytes), err)
+		}
+		t.Logf("%d token events, %d scan pages in %s, CSV with transaction %d bytes in %s", rows, pages, elapsed, len(result.Bytes), duration)
+		parent = block
+	}
+}
+
+// Keep the output fixed to measure the per-height work of proving absence.
+// The fixture never claims a delivery or contacts a push service.
+func TestWatchlistEmptyHistoryGrowth(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repo, _ := watchRepository(t, db)
+	stamp := uint64(time.Now().Add(-time.Hour).Unix())
+	parent, err := testfixture.New(testfixture.Options{Timestamp: stamp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repo, parent)
+	watchLive(t, db)
+	user := uuid.NewString()
+	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,created_at,updated_at) VALUES($1,1,decode(repeat('44',20),'hex'),now(),now())`, user)
+	service, err := watchlist.New(db, 1, watchlist.PushOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := common.Address{19: 2}.Hex()
+	if _, err := service.Save(ctx, user, "", gen.WatchInput{Address: address, Kinds: []gen.WatchInputKinds{"transaction"}, Direction: "both", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	session := watchTestDevice(t, db, user)
+	q := dbgen.New(db)
+	chain := dbaccess.NumericFromUint64(1)
+	var height uint64
+	for _, count := range []uint64{4, 32, 256} {
+		from := stamp + height + 1
+		blocks := make([]chainbundle.Bundle, count)
+		for i := range blocks {
+			height++
+			parent, err = testfixture.New(testfixture.Options{Number: height, ParentHash: parent.Block.Hash(), Timestamp: stamp + height})
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocks[i] = parent
+		}
+		if _, err := repo.CommitCanonicalSegment(ctx, "1", blocks); err != nil {
+			t.Fatal(err)
+		}
+		watchFinalize(t, db, repo, parent)
+		started := time.Now()
+		for range count {
+			if n, err := q.PushScan(ctx, chain, false); err != nil || n != 1 {
+				t.Fatalf("advance through empty history %d: %v", n, err)
+			}
+		}
+		scan := time.Since(started)
+		if n, err := q.PushScan(ctx, chain, false); err != nil || n != 0 {
+			t.Fatalf("scan crossed finality %d: %v", n, err)
+		}
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM push_deliveries`, 0)
+		started = time.Now()
+		result, err := service.Export(ctx, user, session, gen.AddressExportRequest{Address: address, Kind: "transaction", Direction: "both", From: time.Unix(int64(from), 0), To: time.Unix(int64(from+count), 0)})
+		elapsed := time.Since(started)
+		if err != nil || strings.Count(string(result.Bytes), "\n") != 1 {
+			t.Fatalf("empty export %d bytes: %v", len(result.Bytes), err)
+		}
+		t.Logf("%d empty heights, scan %s, header-only CSV %d bytes in %s", count, scan, len(result.Bytes), elapsed)
+	}
+}
+
 func TestWatchlistFinalizedGapAndWithdrawal(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	stamp := uint64(time.Now().Add(-time.Hour).Unix())
 	genesis, _ := testfixture.New(testfixture.Options{Number: 0, Timestamp: stamp})
 	commitCanonical(t, ctx, repo, genesis)
@@ -405,7 +524,7 @@ func TestWatchlistFinalizedGapAndWithdrawal(t *testing.T) {
 		}
 	}
 	scan(false, 0)
-	watchFinalize(t, repo, third)
+	watchFinalize(t, db, repo, third)
 	scan(false, 1)
 	scan(false, 1)
 	scan(false, 0)
@@ -446,7 +565,7 @@ func TestWatchlistFinalizedGapAndWithdrawal(t *testing.T) {
 
 func TestWatchlistFanoutExcludesEnrollmentHeightReplacement(t *testing.T) {
 	ctx, db := t.Context(), newMigratedPostgres(t)
-	repo, _ := store.NewPostgresRepository(db)
+	repo, _ := watchRepository(t, db)
 	genesis, _ := testfixture.New(testfixture.Options{})
 	commitCanonical(t, ctx, repo, genesis)
 	first, _ := testfixture.New(testfixture.Options{Number: 1, ParentHash: genesis.Block.Hash()})
@@ -474,14 +593,14 @@ func TestWatchlistFanoutExcludesEnrollmentHeightReplacement(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	watchFinalize(t, repo, replacement)
+	watchFinalize(t, db, repo, replacement)
 	q, chain := dbgen.New(db), dbaccess.NumericFromUint64(1)
 	if n, err := q.PushScan(ctx, chain, false); err != nil || n != 0 {
 		t.Fatalf("replacement scanned %d: %v", n, err)
 	}
 	second, _ := testfixture.New(testfixture.Options{Number: 2, ParentHash: replacement.Block.Hash(), TransactionTypes: []uint8{types.LegacyTxType}})
 	commitCanonical(t, ctx, repo, second)
-	watchFinalize(t, repo, second)
+	watchFinalize(t, db, repo, second)
 	for _, want := range []int64{32, 1, 0} {
 		if n, err := q.PushScan(ctx, chain, false); err != nil || n != want {
 			t.Fatalf("fanout %d, want %d: %v", n, want, err)

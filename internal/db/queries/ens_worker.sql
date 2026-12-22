@@ -1,7 +1,6 @@
 -- name: ListENSSyncSchedulableCandidates :many
 SELECT c.*, j.id AS previous_job_id,
- COALESCE(j.state='complete' AND ens_sync_job_current(j.id),false)::boolean AS refresh_only,
- COALESCE(j.state IN ('queued','leased') AND ens_sync_job_current(j.id),false)::boolean AS preserve_budget
+ COALESCE(j.state='complete' AND ens_sync_job_current(j.id),false)::boolean AS refresh_only
 FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id=c.source_id
 LEFT JOIN ens_sync_jobs j ON j.source_id=c.source_id AND j.candidate_id=c.id AND j.generation=c.requested_generation
 WHERE c.source_id= @source_id AND p.state NOT IN ('halted','unsupported') AND p.target_hash IS NOT NULL
@@ -39,19 +38,6 @@ AND NOT EXISTS(SELECT 1 FROM ens_sync_job_dependencies d JOIN ens_sync_projectio
   SELECT 1 FROM ens_sync_projections newer JOIN ens_sync_blocks nb ON nb.source_id=newer.source_id AND nb.hash=newer.block_hash AND nb.canonical
   WHERE newer.source_id=d.source_id AND newer.kind=d.kind AND newer.key=d.key AND newer.revision>d.revision)))
 ORDER BY o.id DESC LIMIT 1;
-
--- name: EnqueueENSSyncSuccessor :execrows
-INSERT INTO ens_sync_jobs(source_id,candidate_id,generation,source_revision,target_hash,core_attachment,core_bundle_revision,max_attempts,attempts,queued_at,deadline,retry_at,state,failure_code)
-SELECT c.source_id,c.id,c.requested_generation,p.revision,p.target_hash,cb.attachment,cb.bundle_revision,old.max_attempts,old.attempts,old.queued_at,old.deadline,
- GREATEST(old.retry_at,COALESCE(old.lease_until,old.retry_at)),
- CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'failed' ELSE 'queued' END,
- CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'retry_exhausted' ELSE NULL END
-FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id=c.source_id
-JOIN ens_sync_sources s ON s.id=c.source_id
-JOIN ens_sync_jobs old ON old.source_id=c.source_id AND old.candidate_id=c.id AND old.id= @previous_job_id
-LEFT JOIN canonical_blocks cb ON cb.chain_id=s.target_chain_id AND cb.block_hash=p.target_hash
-WHERE c.source_id= @source_id AND c.id= @candidate_id
-ON CONFLICT(source_id,candidate_id,generation) DO NOTHING;
 
 -- name: RefreshENSSyncCandidate :one
 UPDATE ens_sync_candidates SET requested_generation=requested_generation+1,refresh_at=NULL

@@ -30,8 +30,14 @@ func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	}
 	other := WithAdmissionPrincipal(t.Context(), "user:second")
 	duplicate, created, err := service.SubmitV2(other, capacitySubmission(0))
-	if err != nil || created || duplicate.ID != first.ID {
+	if err != nil || !created || duplicate.ID == first.ID {
 		t.Fatalf("dedup %v %v", created, err)
+	}
+	if _, found, err := service.JobWithOutcome(other, first.ID); err != nil || found {
+		t.Fatalf("cross-principal results found=%v err=%v", found, err)
+	}
+	if _, found, err := service.Job(user, first.ID); err != nil || !found {
+		t.Fatalf("owner results found=%v err=%v", found, err)
 	}
 	var owner string
 	if err = db.QueryRow(t.Context(), `SELECT admission_principal FROM verification_jobs WHERE id=$1::uuid`, first.ID).Scan(&owner); err != nil || owner != "user:first" {
@@ -58,8 +64,8 @@ func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	if success != 4 || limited != 8 {
 		t.Fatalf("success=%d limited=%d", success, limited)
 	}
-	if _, _, err = service.SubmitV2(other, capacitySubmission(20)); err != nil {
-		t.Fatal(err)
+	if same, created, err := service.SubmitV2(other, capacitySubmission(0)); err != nil || created || same.ID != duplicate.ID {
+		t.Fatalf("principal retry %v %v", created, err)
 	}
 	_, _, err = service.SubmitV2(other, capacitySubmission(21))
 	var typed ServiceError
@@ -88,7 +94,7 @@ func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	if _, err = dbgen.New(db).VerifyCleanupInputs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	summary, found, err := repo.JobSummary(t.Context(), lease.Job.ID)
+	summary, found, err := repo.JobSummary(user, lease.Job.ID)
 	if err != nil || !found || summary.Status != JobFailed {
 		t.Fatalf("summary=%+v %v", summary, err)
 	}

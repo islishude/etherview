@@ -48,11 +48,12 @@ func (q *Queries) EventsWriteStatusPrune(ctx context.Context, chainID pgtype.Num
 
 const eventsWriteStatusSnapshot = `-- name: EventsWriteStatusSnapshot :exec
 INSERT INTO sync_runtime_status (
-			chain_id, latest_number, indexed_number, highest_covered_number,
+			writer_term, indexed_hash, chain_id, latest_number, indexed_number, highest_covered_number,
 			backfill_complete, ready,
 			last_poll_at, last_error_code, updated_at
-		) VALUES ($1::numeric, $2::numeric, $3::numeric, $4::numeric, $5, $6, $7, $8, clock_timestamp())
+		) VALUES ($1, $2,$3::numeric, $4::numeric, $5::numeric, $6::numeric, $7, $8, $9, $10, clock_timestamp())
 		ON CONFLICT (chain_id) DO UPDATE SET
+			writer_term = EXCLUDED.writer_term, indexed_hash = EXCLUDED.indexed_hash,
 			latest_number = EXCLUDED.latest_number,
 			indexed_number = EXCLUDED.indexed_number,
 			highest_covered_number = EXCLUDED.highest_covered_number,
@@ -64,6 +65,8 @@ INSERT INTO sync_runtime_status (
 `
 
 type EventsWriteStatusSnapshotParams struct {
+	WriterTerm           int64              `db:"writer_term" json:"writer_term"`
+	IndexedHash          []byte             `db:"indexed_hash" json:"indexed_hash"`
 	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
 	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
@@ -76,6 +79,8 @@ type EventsWriteStatusSnapshotParams struct {
 
 func (q *Queries) EventsWriteStatusSnapshot(ctx context.Context, arg EventsWriteStatusSnapshotParams) error {
 	_, err := q.db.Exec(ctx, eventsWriteStatusSnapshot,
+		arg.WriterTerm,
+		arg.IndexedHash,
 		arg.ChainID,
 		arg.LatestNumber,
 		arg.IndexedNumber,

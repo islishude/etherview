@@ -9,6 +9,7 @@ server:
 
 chain:
   id: 48815
+  amsterdam_time: 0
   genesis_file: /config/genesis.json
   genesis_hash: ""
   genesis_url: ""

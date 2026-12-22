@@ -90,6 +90,7 @@ type ServerConfig struct {
 }
 
 type ChainConfig struct {
+	AmsterdamTime       *uint64       `yaml:"amsterdam_time"`
 	ID                  uint64        `yaml:"id"`
 	GenesisHash         string        `yaml:"genesis_hash"`
 	GenesisFile         string        `yaml:"genesis_file"`

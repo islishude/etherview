@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
@@ -27,6 +28,7 @@ var ErrInvalidCursor = publicquery.ErrInvalidCursor
 type LatestBlockFunc func(context.Context) (uint64, error)
 
 type RuntimeStatus struct {
+	ObservedAt          *time.Time
 	Latest              uint64
 	Indexed             uint64
 	HighestCovered      uint64
@@ -118,7 +120,15 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 }
 
 func (r *PostgresReader) Status(ctx context.Context) (publicquery.StatusSnapshot, error) {
-	return r.status(ctx, r.db, r.runtimeStatus, r.latestBlock)
+	if r.runtimeStatus != nil || r.latestBlock != nil {
+		return r.status(ctx, r.db, r.runtimeStatus, r.latestBlock)
+	}
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return publicquery.StatusSnapshot{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	return r.status(ctx, tx, r.transactionRuntimeStatus(tx), nil)
 }
 
 func (r *PostgresReader) status(
@@ -236,6 +246,7 @@ func (r *PostgresReader) status(
 			return publicquery.StatusSnapshot{}, fmt.Errorf("read durable sync runtime status: %w", err)
 		}
 		if exists && runtime.LatestKnown {
+			snapshot.ObservedAt = runtime.ObservedAt
 			snapshot.LatestBlock = runtime.Latest
 			latestKnown = true
 		}
@@ -356,9 +367,29 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 	return items, publicquery.PageInfo{Browsing: status, NextCursor: next}, nil
 }
 
+func (r *PostgresReader) coreMiss(ctx context.Context, q *dbgen.Queries) error {
+	complete, err := q.CoreHistoryComplete(ctx, r.chainNumeric)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		return publicquery.ErrNotReady
+	}
+	return publicquery.ErrNotFound
+}
+
 func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Block, error) {
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return gen.Block{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	return r.readBlock(ctx, tx, identifier)
+}
+
+func (r *PostgresReader) readBlock(ctx context.Context, tx pgx.Tx, identifier string) (gen.Block, error) {
 	chain := r.chainNumeric
-	queries := dbgen.New(r.db)
+	queries := dbgen.New(tx)
 	var stored dbgen.QueryListBlocksFirstRow
 	forceCanonical := true
 	if hash, isHash, err := parseHashIdentifier(identifier); err != nil {
@@ -366,7 +397,7 @@ func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Bloc
 	} else if isHash {
 		row, err := queries.QueryBlockByHash(ctx, chain, hash.Bytes())
 		if errors.Is(err, pgx.ErrNoRows) {
-			return gen.Block{}, publicquery.ErrNotFound
+			return gen.Block{}, r.coreMiss(ctx, queries)
 		}
 		if err != nil {
 			return gen.Block{}, fmt.Errorf("query block by hash: %w", err)
@@ -380,7 +411,7 @@ func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Bloc
 		}
 		row, err := queries.QueryBlockByNumber(ctx, chain, dbaccess.NumericFromUint64(height))
 		if errors.Is(err, pgx.ErrNoRows) {
-			return gen.Block{}, publicquery.ErrNotFound
+			return gen.Block{}, r.coreMiss(ctx, queries)
 		}
 		if err != nil {
 			return gen.Block{}, fmt.Errorf("query block by number: %w", err)
@@ -392,7 +423,7 @@ func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Bloc
 		return gen.Block{}, err
 	}
 	models := []gen.Block{record.Model}
-	if err := r.consensusSlots(ctx, r.db, models); err != nil {
+	if err := r.consensusSlots(ctx, tx, models); err != nil {
 		return gen.Block{}, err
 	}
 	return models[0], nil
@@ -415,7 +446,7 @@ func (r *PostgresReader) Transaction(ctx context.Context, value string) (gen.Tra
 	chain := r.chainNumeric
 	row, err := dbgen.New(r.db).WithTx(tx).QueryTransactionByHash(ctx, chain, hash.Bytes())
 	if errors.Is(err, pgx.ErrNoRows) {
-		return gen.Transaction{}, publicquery.ErrNotFound
+		return gen.Transaction{}, r.coreMiss(ctx, dbgen.New(tx))
 	}
 	if err != nil {
 		return gen.Transaction{}, fmt.Errorf("query transaction: %w", err)

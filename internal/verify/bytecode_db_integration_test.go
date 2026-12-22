@@ -465,7 +465,7 @@ func TestBytecodeDBWaitsForCreationThenFallsBackWithoutSharingEvidence(t *testin
 	}
 	hash := sha256.Sum256([]byte("genesis"))
 	txHash := sha256.Sum256([]byte("creation"))
-	bytecodeDBExec(t, db, `INSERT INTO transactions(chain_id,hash,raw) VALUES(1,$1,'{}')`, txHash[:])
+	bytecodeDBExec(t, db, `INSERT INTO transactions(chain_id,hash) VALUES(1,$1)`, txHash[:])
 	bytecodeDBExec(t, db, `INSERT INTO transaction_inclusions(chain_id,block_number,block_hash,tx_index,tx_hash,raw) VALUES(1,0,$1,0,$2,'{"input":"0x6001"}')`, hash[:], txHash[:])
 	receipt, _ := json.Marshal(map[string]string{"contractAddress": address, "status": "0x1"})
 	bytecodeDBExec(t, db, `INSERT INTO receipts(chain_id,block_number,block_hash,tx_index,tx_hash,raw) VALUES(1,0,$1,0,$2,$3)`, hash[:], txHash[:], receipt)

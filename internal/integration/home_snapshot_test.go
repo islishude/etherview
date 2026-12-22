@@ -50,7 +50,7 @@ func TestHomeSnapshotIsWriterAuthoritativeBoundedAndReorgConsistent(t *testing.T
 		t.Fatal(err)
 	}
 	if _, err := recordSyncStatus(ctx, repository, eventStore, events.SyncStatus{
-		Latest: 7, Indexed: 7, HighestCovered: 7,
+		Latest: 7, Indexed: 7, HighestCovered: 7, IndexedHash: bundles[7].Block.Hash().Bytes(),
 		LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
 		Ready: true, PolledAt: time.Now().UTC(),
 	}); err != nil {
@@ -60,14 +60,15 @@ func TestHomeSnapshotIsWriterAuthoritativeBoundedAndReorgConsistent(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !recent.Status.CoreReady || recent.Status.BackfillComplete ||
+	// The writer lease has ended. H and history remain readable.
+	if recent.Status.CoreReady || recent.Status.ObservedAt == nil || recent.Status.BackfillComplete ||
 		recent.Status.CoverageStart != 6 || recent.Status.CoverageEnd != 7 ||
 		len(recent.Blocks) != 2 || recent.Blocks[1].Number != "6" {
 		t.Fatalf("recent window before backfill = %+v", recent)
 	}
 	prependHistory(t, ctx, repository, bundles[:6])
 	statusEvent, err := recordSyncStatus(ctx, repository, eventStore, events.SyncStatus{
-		Latest: 7, Indexed: 7, HighestCovered: 7,
+		Latest: 7, Indexed: 7, HighestCovered: 7, IndexedHash: bundles[7].Block.Hash().Bytes(),
 		LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
 		BackfillComplete: true, Ready: true, PolledAt: time.Now().UTC(),
 	})
@@ -78,7 +79,7 @@ func TestHomeSnapshotIsWriterAuthoritativeBoundedAndReorgConsistent(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.EventID != statusEvent.ID || !first.Status.CoreReady || !first.Status.BackfillComplete ||
+	if first.EventID != statusEvent.ID || first.Status.CoreReady || !first.Status.BackfillComplete ||
 		first.Status.CoverageStart != 0 || first.Status.CoverageEnd != 7 ||
 		len(first.Blocks) != 6 || len(first.Transactions) != 6 ||
 		first.Blocks[0].Number != "7" || first.Blocks[5].Number != "2" ||
@@ -103,7 +104,7 @@ func TestHomeSnapshotIsWriterAuthoritativeBoundedAndReorgConsistent(t *testing.T
 		t.Fatal(err)
 	}
 	statusEvent, err = recordSyncStatus(ctx, repository, eventStore, events.SyncStatus{
-		Latest: 7, Indexed: 7, HighestCovered: 7,
+		Latest: 7, Indexed: 7, HighestCovered: 7, IndexedHash: alternateSeven.Block.Hash().Bytes(),
 		LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
 		BackfillComplete: true, Ready: true, PolledAt: time.Now().UTC(),
 	})

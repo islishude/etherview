@@ -479,10 +479,13 @@ func waitFoundryDerivedChildVerification(
 	if err := h.db.QueryRow(ctx, `
 		SELECT result.contract_name, encode(result.constructor_arguments, 'hex'),
 		       (SELECT count(*) FROM jsonb_object_keys(
-		          result.runtime_code_artifacts->'immutableReferences'))
+		          artifact.runtime_code_artifacts->'immutableReferences'))
 		FROM verification_results AS result
+		JOIN verification_compilation_contracts AS artifact
+		  ON artifact.compilation_id = result.artifact_compilation_id
+		 AND artifact.file_name = result.file_name AND artifact.contract_name = result.contract_name
 		JOIN verification_jobs AS job ON job.id = result.job_id
-		WHERE job.kind = 'derived' AND job.chain_id = 1 AND job.address = $1`,
+		WHERE result.runtime_code_artifacts IS NULL AND job.kind = 'derived' AND job.chain_id = 1 AND job.address = $1`,
 		childBytes,
 	).Scan(
 		&snapshot.ContractName, &snapshot.ConstructorArguments,
@@ -916,7 +919,7 @@ func captureFoundryVerificationSnapshot(
 		    AND result.constructor_arguments = publication.constructor_arguments
 		FROM verification_jobs AS job
 		JOIN verification_results AS result ON result.job_id = job.id
-		JOIN verified_contracts AS publication ON publication.verification_job_id = job.id
+		JOIN verified_contract_documents AS publication ON publication.verification_job_id = job.id
 		JOIN compiler_catalog_entries AS entry
 		  ON entry.generation_id = job.catalog_generation_id
 		 AND entry.language = job.catalog_language
@@ -1067,7 +1070,7 @@ func captureFoundrySQLDiagnostics(h *harness) {
 		             encode(constructor_arguments, 'hex') AS constructor_arguments,
 		             runtime_code_artifacts->'immutableReferences' AS immutable_references,
 		             created_at
-		      FROM verified_contracts
+		      FROM verified_contract_documents
 		    ) AS row
 		  ), '[]'::jsonb)
 		)::text`).Scan(&summary)

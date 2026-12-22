@@ -129,6 +129,7 @@ func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
 	if err := repo.RefreshCanonical(ctx, "1", block, store.RefreshOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now() WHERE published_at IS NULL`)
 	executor, err := maintenance.NewReindexExecutor("1", repo, queue)
 	if err != nil {
 		t.Fatal(err)

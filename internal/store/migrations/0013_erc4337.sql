@@ -247,7 +247,8 @@ CREATE FUNCTION erc4337_remove_detached_coverage() RETURNS trigger
 DECLARE
     digest_row RECORD;
 BEGIN
-    IF TG_OP = 'DELETE' OR NEW.block_hash IS DISTINCT FROM OLD.block_hash THEN
+    IF TG_OP = 'DELETE' OR NEW.block_hash IS DISTINCT FROM OLD.block_hash
+        OR NEW.bundle_revision IS DISTINCT FROM OLD.bundle_revision THEN
         FOR digest_row IN
             SELECT configuration_digest
             FROM erc4337_covered_blocks

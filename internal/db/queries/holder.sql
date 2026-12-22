@@ -1,3 +1,20 @@
+-- name: HolderLockRules :exec
+SELECT pg_advisory_xact_lock(hashtext('etherview:holder-rules'),hashtext(sqlc.arg(chain_id)::numeric::text));
+
+-- name: HolderCleanupFailed :execrows
+WITH oldest AS MATERIALIZED (
+ SELECT w.id FROM reclaimable_holder_work w
+ WHERE w.chain_id=sqlc.arg(chain_id)::numeric
+   AND EXISTS(SELECT FROM erc20_holder_balances b WHERE b.release_id=w.id)
+ ORDER BY w.updated_at,w.id LIMIT 1
+), batch AS MATERIALIZED (
+ SELECT b.release_id,b.holder_address FROM erc20_holder_balances b
+ WHERE b.release_id=(SELECT id FROM oldest)
+ ORDER BY b.holder_address LIMIT 512 FOR UPDATE OF b SKIP LOCKED
+)
+DELETE FROM erc20_holder_balances b USING batch a
+WHERE (b.release_id,b.holder_address)=(a.release_id,a.holder_address);
+
 -- name: HolderRetireRules :exec
 -- A changed review or allocation set creates a new identity, even if the
 -- asset address and bytecode are unchanged.
@@ -52,11 +69,11 @@ SELECT count(*)>0 AS accepted FROM (
 -- its predecessor has finished. Failed work cannot spin on a missing archive.
 -- Events expedite a release after the coalescing interval. A quiet token
 -- still gets a full periodic audit. A Transfer is never proof of a balance.
-SELECT r.id FROM erc20_holder_rules r
+SELECT r.id,COALESCE(prev.id,0)::bigint AS previous_id FROM erc20_holder_rules r
 JOIN chain_finality f ON f.chain_id=r.chain_id
 JOIN core_coverage_ranges h ON h.chain_id=r.chain_id AND h.range_start=0 AND h.range_end>=f.finalized_number
 LEFT JOIN LATERAL (
- SELECT s.state,s.block_number,s.updated_at,s.last_error FROM erc20_holder_snapshots s
+ SELECT s.id,s.state,s.block_number,s.updated_at,s.last_error FROM erc20_holder_snapshots s
  WHERE s.rule_id=r.id ORDER BY s.id DESC LIMIT 1
 ) prev ON true
 WHERE r.chain_id=sqlc.arg(chain_id)::numeric AND r.active
@@ -78,19 +95,31 @@ WHERE r.chain_id=sqlc.arg(chain_id)::numeric AND r.active
 ORDER BY prev.updated_at NULLS FIRST,r.id LIMIT 1;
 
 -- name: HolderStart :execrows
+-- The chain admission fence only compares the selected rule and predecessor.
+-- The log lookup and candidate iteration run outside that fence.
 WITH task AS (
  SELECT r.id,r.chain_id,r.refresh_request_id FROM erc20_holder_rules r
- WHERE r.id=sqlc.arg(rule_id)::bigint AND r.active FOR UPDATE
-), consumed AS (
- UPDATE erc20_holder_rules r SET refresh_request_id=NULL FROM task t
- WHERE r.id=t.id AND t.refresh_request_id IS NOT NULL
+ WHERE r.id=sqlc.arg(rule_id)::bigint AND r.active
+   AND COALESCE((SELECT max(p.id) FROM erc20_holder_snapshots p WHERE p.rule_id=r.id),0)=sqlc.arg(previous_id)::bigint
+ FOR UPDATE
+), inserted AS (
+ INSERT INTO erc20_holder_snapshots(rule_id,refresh_request_id,chain_id,block_number,block_hash,attachment,bundle_revision,
+                                   base_release_id,scan_number,endpoint,total_supply)
+ SELECT t.id,t.refresh_request_id,c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision,
+        p.id,COALESCE(p.block_number+1,0),
+        CASE WHEN reuse.allowed THEN p.endpoint END,CASE WHEN reuse.allowed THEN p.total_supply END
+ FROM task t JOIN chain_finality f ON f.chain_id=t.chain_id
+ JOIN canonical_blocks c ON c.chain_id=t.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
+ JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
+ LEFT JOIN erc20_holder_snapshots p ON p.id=sqlc.arg(previous_id) AND p.rule_id=t.id
+   AND t.refresh_request_id IS NULL AND p.block_number<=c.number
+   AND (p.state='published' OR (p.state='failed' AND p.last_error='holder_state_unavailable'))
+ CROSS JOIN LATERAL (SELECT p.state='failed' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
+   AND p.bundle_revision=c.bundle_revision AND p.reused_count=0 AND p.total_supply IS NOT NULL AS allowed) reuse
+ ON CONFLICT DO NOTHING RETURNING rule_id,refresh_request_id
 )
-INSERT INTO erc20_holder_snapshots(rule_id,refresh_request_id,chain_id,block_number,block_hash,attachment,bundle_revision)
-SELECT t.id,t.refresh_request_id,c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision
-FROM task t JOIN chain_finality f ON f.chain_id=t.chain_id
-JOIN canonical_blocks c ON c.chain_id=t.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
-JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
-ON CONFLICT DO NOTHING;
+UPDATE erc20_holder_rules r SET refresh_request_id=NULL FROM inserted i
+WHERE r.id=i.rule_id AND i.refresh_request_id IS NOT NULL;
 
 -- name: HolderClaim :one
 WITH next AS (
@@ -112,6 +141,12 @@ WITH task AS MATERIALIZED (
  JOIN erc20_holder_rules r ON r.id=s.rule_id AND r.active
  WHERE s.id=sqlc.arg(release_id)::bigint AND s.claim_token=sqlc.arg(claim_token)::uuid
    AND s.state='scan' AND s.due_at>clock_timestamp() FOR UPDATE OF s
+), prior AS MATERIALIZED (
+ SELECT b.holder_address,CASE WHEN t.endpoint IS NOT NULL THEN b.balance END AS balance
+ FROM task t CROSS JOIN LATERAL (
+    SELECT holder_address,balance FROM erc20_holder_balances
+    WHERE release_id=t.base_release_id AND holder_address>t.copy_after ORDER BY holder_address LIMIT 512
+ ) b WHERE t.scan_log<0
 ), events AS (
  SELECT e.* FROM task t CROSS JOIN LATERAL (
    SELECT l.block_number,l.tx_index,l.log_index,l.topic1,l.topic2,
@@ -120,27 +155,32 @@ WITH task AS MATERIALIZED (
       OR COALESCE(l.raw->>'data','') !~ '^0x[0-9a-fA-F]{64}$') AS malformed
    FROM logs l JOIN canonical_blocks c ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
    WHERE l.chain_id=t.chain_id AND l.address=t.token_address AND l.topic0=sqlc.arg(transfer)::bytea
-    AND l.block_number<=t.block_number AND l.block_number>=t.scan_number
+    AND (SELECT count(*) FROM prior)<512 AND l.block_number<=t.block_number AND l.block_number>=t.scan_number
     AND (l.block_number,l.tx_index,l.log_index)>(t.scan_number,t.scan_tx,t.scan_log)
    ORDER BY l.block_number,l.tx_index,l.log_index LIMIT 512
  ) e
 ), candidates AS (
  SELECT substr(topic1,13) AS address FROM events
  UNION SELECT substr(topic2,13) FROM events
- UNION SELECT unnest(t.initial_holders) FROM task t WHERE t.scan_log<0
+ UNION SELECT unnest(t.initial_holders) FROM task t WHERE t.scan_log<0 AND t.base_release_id IS NULL
+ UNION SELECT holder_address FROM prior
 ), seeded AS (
- INSERT INTO erc20_holder_balances(release_id,holder_address)
- SELECT t.id,c.address FROM task t CROSS JOIN candidates c
+ INSERT INTO erc20_holder_balances(release_id,holder_address,balance)
+ SELECT t.id,c.address,p.balance FROM task t CROSS JOIN candidates c LEFT JOIN prior p ON p.holder_address=c.address
  WHERE c.address<>decode(repeat('00',20),'hex') AND NOT EXISTS(SELECT FROM events WHERE malformed)
- ON CONFLICT DO NOTHING
+ ON CONFLICT DO NOTHING RETURNING balance
 ), batch AS (
  SELECT count(*) n,COALESCE(bool_or(malformed),false) invalid FROM events
 ), last_position AS (
  SELECT * FROM events ORDER BY block_number DESC,tx_index DESC,log_index DESC LIMIT 1
 )
 UPDATE erc20_holder_snapshots s SET
+ copy_after=COALESCE((SELECT holder_address FROM prior ORDER BY holder_address DESC LIMIT 1),s.copy_after),
+ reused_count=s.reused_count+(SELECT count(balance) FROM seeded),
+ holder_count=s.holder_count+(SELECT count(*) FROM seeded WHERE balance>0),
+ balance_sum=s.balance_sum+COALESCE((SELECT sum(balance) FROM seeded),0),
  scan_number=COALESCE(p.block_number,s.scan_number),scan_tx=COALESCE(p.tx_index,s.scan_tx),scan_log=COALESCE(p.log_index,s.scan_log),
- state=CASE WHEN b.invalid THEN 'failed' WHEN b.n<512 THEN 'balances' ELSE 'scan' END,
+ state=CASE WHEN b.invalid THEN 'failed' WHEN b.n<512 AND (SELECT count(*) FROM prior)<512 THEN 'balances' ELSE 'scan' END,
  last_error=CASE WHEN b.invalid THEN 'holder_event_invalid' END,
  claim_token=NULL,due_at=clock_timestamp(),updated_at=clock_timestamp()
 FROM task t CROSS JOIN batch b LEFT JOIN last_position p ON true WHERE s.id=t.id AND s.due_at>clock_timestamp();
@@ -148,8 +188,8 @@ FROM task t CROSS JOIN batch b LEFT JOIN last_position p ON true WHERE s.id=t.id
 -- Keep exactly one pinned endpoint for a release. A stale worker cannot
 -- create inputs after a withdrawal, takeover or successful publication.
 -- name: HolderStateInputGroup :one
-INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer)
-SELECT s.chain_id,s.block_number,s.block_hash,'holder/'||s.id::text
+INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer,endpoint)
+SELECT s.chain_id,s.block_number,s.block_hash,'holder/'||s.id::text,COALESCE(s.endpoint,'')
 FROM erc20_holder_snapshots s WHERE s.id=sqlc.arg(release_id)::bigint
  AND s.claim_token=sqlc.arg(claim_token)::uuid AND s.state='balances' AND s.due_at>clock_timestamp()
 FOR UPDATE OF s
@@ -229,6 +269,14 @@ WHERE s.id=sqlc.arg(release_id)::bigint AND s.state='balances' AND r.id=s.rule_i
   AND NOT EXISTS(SELECT FROM erc20_holder_snapshots newer WHERE newer.rule_id=s.rule_id
     AND newer.state='published' AND newer.block_number>s.block_number)
 RETURNING s.state;
+
+-- name: CatalogReviewedToken :one
+SELECT r.code_hash,s.block_number::text AS number,s.block_hash,
+       s.total_supply::text AS supply,s.updated_at
+FROM erc20_holder_rules r JOIN erc20_holder_snapshots s ON r.id=s.rule_id
+WHERE r.chain_id=$1 AND r.token_address=$2 AND r.active AND s.state='published'
+  AND s.block_number <= $3
+ORDER BY s.block_number DESC,s.id DESC LIMIT 1;
 
 -- name: CatalogHolderReadSnapshot :one
 SELECT s.block_number::text AS number,s.block_hash,s.id AS release_id,

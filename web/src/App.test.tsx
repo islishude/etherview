@@ -361,7 +361,20 @@ describe("embedded explorer shell", () => {
         });
       }
       if (path === `/api/v1/tokens/${address}/holders/count`) {
-        return Response.json({ data: { holder_count: "1" }, meta });
+        return Response.json({
+          data: { holder_count: "1" },
+          meta: {
+            ...meta,
+            holder_count: "1",
+            release_id: "42",
+            snapshot_block_number: "42",
+            snapshot_block_hash: blockHash,
+            total_supply: "1000000000",
+            reconciled_balance_sum: "1000000000",
+            coverage_start: "0",
+            coverage_end: "42",
+          },
+        });
       }
       if (path === `/api/v1/tokens/${address}/holders?limit=50`) {
         return Response.json({

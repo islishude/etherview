@@ -96,10 +96,10 @@ CREATE INDEX push_scans_subscription ON push_scans(subscription_id);
 -- Enrollment uses the last successful live observation, never the backfill tip.
 CREATE VIEW watch_live_tips AS
 SELECT c.chain_id,c.number,c.block_hash
-FROM sync_runtime_status s
+FROM current_sync_status s
 JOIN core_coverage_ranges r ON r.chain_id=s.chain_id AND r.range_end=s.latest_number
 JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end
-WHERE s.ready AND s.last_poll_at >= now()-interval '1 minute';
+WHERE s.ready;
 
 CREATE VIEW watch_finality AS
 SELECT c.chain_id,c.number,c.block_hash,b.timestamp,r.range_start
@@ -107,8 +107,7 @@ FROM chain_finality f
 JOIN canonical_blocks c ON c.chain_id=f.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
 JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN core_coverage_ranges r ON r.chain_id=c.chain_id AND c.number BETWEEN r.range_start AND r.range_end
-WHERE NOT EXISTS (SELECT FROM sync_runtime_status s WHERE s.chain_id=c.chain_id
-    AND s.last_error_code IN ('finalized_reorg','reorg_too_deep','no_common_ancestor','source_inconsistent'));
+JOIN watch_live_tips t ON t.chain_id=c.chain_id;
 
 -- Indexes
 

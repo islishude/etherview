@@ -16,6 +16,16 @@ holding `contract:verify`, then poll `GET /api/v1/verifier/jobs/{id}`. Check
 `outcome.kind` for `sourcify_success`; job completion alone does not mean
 verification succeeded. Sourcify results remain external verification results.
 
+The worker persists dispatch intent before its single outbound POST. After
+acknowledgement it records the upstream identity and verification ID. A
+replacement worker resumes polling that ID on the original service. If the
+response was lost or the intent has no durable acknowledgement, expect
+`sourcify_outcome_unknown`. Preserve the job and dispatch records. Check
+the original service independently. Do not resubmit the source, delete the
+intent or change credentials to bypass deduplication. Polling exhaustion
+also gives no authority to send again. A confirmed publication can be
+imported locally.
+
 For `POST /api/v1/verifier/sourcify/from-etherscan`, send only `chain_id`
 and `address` in the JSON body. The Etherview `X-API-Key` authenticates the
 programmatic caller. The browser uses its session and requires explicit
@@ -297,9 +307,9 @@ Existing native and Etherscan clients continue to use scoped API keys.
 Users can save `/verify?job=<UUID>` to reopen results after login. Switching
 back to the form does not cancel a durable task. Refreshing restores the task
 result, not the uploaded files. Disabling new submissions leaves authenticated
-reads available. Job IDs are not an ownership boundary: any authorized user
-with a known ID can read its redacted status and match evidence. There is no
-personal job list or schema migration. Sourcify publication remains explicit;
+reads available. The caller must own the job. Sessions and keys with the same
+user share a principal. Each unowned key has its own principal. A different
+principal cannot read the job even with its UUID. Sourcify publication remains explicit;
 its external success is separate from local compilation and publication.
 
 ## Admission limits and retention
@@ -318,11 +328,13 @@ The `verification` configuration defaults are:
 Each supports the corresponding `VERIFICATION_` uppercase environment variable.
 Configure the same limits on all replicas. PostgreSQL counters are authoritative;
 worker count does not increase admission capacity. Repeated submission of the
-same active/successful digest reuses its UUID. On 429 or 503 capacity errors, wait
+same active or successful digest under the same principal reuses its UUID.
+External submissions retain this identity across terminal failures too. On 429 or 503 capacity errors, wait
 at least the returned `Retry-After: 30` seconds before another submission.
 
 The verification role removes at most 100 failed/cancelled inputs older than
 seven days each hour, retaining audit metadata/digests and status lookup. It
-preserves successful and referenced inputs. There is no startup purge/backfill.
+preserves successful and referenced inputs and unresolved dispatch evidence.
+Dispatch records survive input cleanup. There is no startup purge or backfill.
 Monitor `verification_budget.jobs` and `verification_budget.bytes` alongside task
 status; do not manually reset these counters to admit extra work.

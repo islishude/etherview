@@ -858,6 +858,11 @@ type ChainFinality struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type ChainForkSchedule struct {
+	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	AmsterdamTime pgtype.Numeric `db:"amsterdam_time" json:"amsterdam_time"`
+}
+
 type ChainWriter struct {
 	ChainID   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	Owner     pgtype.UUID        `db:"owner" json:"owner"`
@@ -1108,6 +1113,17 @@ type CurrentBlockStageResult struct {
 	CompletedAt   pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
 	DurableJobID  *int64             `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration *int64             `db:"job_generation" json:"job_generation"`
+}
+
+type CurrentSyncStatus struct {
+	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
+	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
+	HighestCoveredNumber pgtype.Numeric     `db:"highest_covered_number" json:"highest_covered_number"`
+	BackfillComplete     bool               `db:"backfill_complete" json:"backfill_complete"`
+	LastPollAt           pgtype.Timestamptz `db:"last_poll_at" json:"last_poll_at"`
+	LastErrorCode        string             `db:"last_error_code" json:"last_error_code"`
+	Ready                *bool              `db:"ready" json:"ready"`
 }
 
 type DefiCandidate struct {
@@ -1649,6 +1665,7 @@ type EnsSyncProgress struct {
 	SourceID           int64              `db:"source_id" json:"source_id"`
 	Revision           int64              `db:"revision" json:"revision"`
 	ProjectionRevision int64              `db:"projection_revision" json:"projection_revision"`
+	HistoryRevision    int64              `db:"history_revision" json:"history_revision"`
 	TargetNumber       pgtype.Numeric     `db:"target_number" json:"target_number"`
 	TargetHash         []byte             `db:"target_hash" json:"target_hash"`
 	ScannedNumber      pgtype.Numeric     `db:"scanned_number" json:"scanned_number"`
@@ -1759,6 +1776,9 @@ type Erc20HolderSnapshot struct {
 	Attachment       int64              `db:"attachment" json:"attachment"`
 	BundleRevision   int64              `db:"bundle_revision" json:"bundle_revision"`
 	State            string             `db:"state" json:"state"`
+	BaseReleaseID    *int64             `db:"base_release_id" json:"base_release_id"`
+	CopyAfter        []byte             `db:"copy_after" json:"copy_after"`
+	ReusedCount      int64              `db:"reused_count" json:"reused_count"`
 	ScanNumber       pgtype.Numeric     `db:"scan_number" json:"scan_number"`
 	ScanTx           int64              `db:"scan_tx" json:"scan_tx"`
 	ScanLog          int64              `db:"scan_log" json:"scan_log"`
@@ -2562,6 +2582,12 @@ type ProxyHistoryEpoch struct {
 	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
+type ProxyHistoryVersion struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	Revision    int64          `db:"revision" json:"revision"`
+}
+
 type ProxyInitializationEvent struct {
 	ChainID         pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber     pgtype.Numeric `db:"block_number" json:"block_number"`
@@ -2852,6 +2878,12 @@ type ReceiptsP01000000 struct {
 	Raw         []byte         `db:"raw" json:"raw"`
 }
 
+type ReclaimableHolderWork struct {
+	ID        int64              `db:"id" json:"id"`
+	ChainID   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
 type ReorgEvent struct {
 	ID             int64              `db:"id" json:"id"`
 	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
@@ -2893,6 +2925,14 @@ type RuntimeEvent struct {
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
+type SourcifyDispatch struct {
+	JobID          pgtype.UUID        `db:"job_id" json:"job_id"`
+	Upstream       string             `db:"upstream" json:"upstream"`
+	DispatchedAt   pgtype.Timestamptz `db:"dispatched_at" json:"dispatched_at"`
+	VerificationID *string            `db:"verification_id" json:"verification_id"`
+	AcknowledgedAt pgtype.Timestamptz `db:"acknowledged_at" json:"acknowledged_at"`
+}
+
 type StageStateInput struct {
 	ID                    int64              `db:"id" json:"id"`
 	GroupID               int64              `db:"group_id" json:"group_id"`
@@ -2923,6 +2963,8 @@ type SyncCapability struct {
 }
 
 type SyncRuntimeStatus struct {
+	WriterTerm           int64              `db:"writer_term" json:"writer_term"`
+	IndexedHash          []byte             `db:"indexed_hash" json:"indexed_hash"`
 	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
 	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
@@ -3080,7 +3122,6 @@ type Transaction struct {
 	ChainID    pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	Hash       []byte             `db:"hash" json:"hash"`
 	TxType     pgtype.Numeric     `db:"tx_type" json:"tx_type"`
-	Raw        []byte             `db:"raw" json:"raw"`
 	InsertedAt pgtype.Timestamptz `db:"inserted_at" json:"inserted_at"`
 }
 
@@ -3400,6 +3441,7 @@ type VerificationPrincipalBudget struct {
 }
 
 type VerificationResult struct {
+	ArtifactCompilationID        pgtype.UUID        `db:"artifact_compilation_id" json:"artifact_compilation_id"`
 	JobID                        pgtype.UUID        `db:"job_id" json:"job_id"`
 	RequestDigest                []byte             `db:"request_digest" json:"request_digest"`
 	OutcomeKind                  string             `db:"outcome_kind" json:"outcome_kind"`
@@ -3426,6 +3468,26 @@ type VerificationResult struct {
 }
 
 type VerifiedContract struct {
+	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Address              []byte             `db:"address" json:"address"`
+	CodeHash             []byte             `db:"code_hash" json:"code_hash"`
+	ValidFromBlock       pgtype.Numeric     `db:"valid_from_block" json:"valid_from_block"`
+	ValidToBlock         pgtype.Numeric     `db:"valid_to_block" json:"valid_to_block"`
+	VerificationJobID    pgtype.UUID        `db:"verification_job_id" json:"verification_job_id"`
+	RequestDigest        []byte             `db:"request_digest" json:"request_digest"`
+	FileName             string             `db:"file_name" json:"file_name"`
+	ContractName         string             `db:"contract_name" json:"contract_name"`
+	Language             string             `db:"language" json:"language"`
+	CompilerVersion      string             `db:"compiler_version" json:"compiler_version"`
+	MatchType            string             `db:"match_type" json:"match_type"`
+	HasAbi               bool               `db:"has_abi" json:"has_abi"`
+	ConstructorArguments []byte             `db:"constructor_arguments" json:"constructor_arguments"`
+	Libraries            []byte             `db:"libraries" json:"libraries"`
+	IsBlueprint          bool               `db:"is_blueprint" json:"is_blueprint"`
+	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+type VerifiedContractDocument struct {
 	ChainID               pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	Address               []byte             `db:"address" json:"address"`
 	CodeHash              []byte             `db:"code_hash" json:"code_hash"`
@@ -3438,16 +3500,17 @@ type VerifiedContract struct {
 	Language              string             `db:"language" json:"language"`
 	CompilerVersion       string             `db:"compiler_version" json:"compiler_version"`
 	MatchType             string             `db:"match_type" json:"match_type"`
+	HasAbi                bool               `db:"has_abi" json:"has_abi"`
+	ConstructorArguments  []byte             `db:"constructor_arguments" json:"constructor_arguments"`
+	Libraries             []byte             `db:"libraries" json:"libraries"`
+	IsBlueprint           bool               `db:"is_blueprint" json:"is_blueprint"`
+	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	Abi                   []byte             `db:"abi" json:"abi"`
 	Sources               []byte             `db:"sources" json:"sources"`
 	Settings              []byte             `db:"settings" json:"settings"`
 	CompilationArtifacts  []byte             `db:"compilation_artifacts" json:"compilation_artifacts"`
 	CreationCodeArtifacts []byte             `db:"creation_code_artifacts" json:"creation_code_artifacts"`
 	RuntimeCodeArtifacts  []byte             `db:"runtime_code_artifacts" json:"runtime_code_artifacts"`
-	ConstructorArguments  []byte             `db:"constructor_arguments" json:"constructor_arguments"`
-	Libraries             []byte             `db:"libraries" json:"libraries"`
-	IsBlueprint           bool               `db:"is_blueprint" json:"is_blueprint"`
-	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type VerifiedContractProxyArtifact struct {

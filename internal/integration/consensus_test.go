@@ -131,6 +131,14 @@ func TestConsensusBlobPublicationReorgAndReplay(t *testing.T) {
 	if err != nil || before.SlotNumber == nil || *before.SlotNumber != "1" || *before.SlotNumberSource != gen.Execution {
 		t.Fatalf("fallback=%+v err=%v", before, err)
 	}
+	metadataOnly, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := metadataOnly.BlockBlobs(ctx, "1")
+	if err != nil || refs.State != gen.ConsensusStateDisabled || len(refs.Items) != 3 || refs.Items[0].Commitment != nil {
+		t.Fatalf("references without archive %+v %v", refs, err)
+	}
 	pending, err := reader.BlockBlobs(ctx, "1")
 	if err != nil || len(pending.Items) != 3 || pending.Items[2].TransactionHash != block.Block.Transactions()[1].Hash().Hex() || pending.Items[2].TransactionIndex != "0" {
 		t.Fatalf("pending=%+v err=%v", pending, err)

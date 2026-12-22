@@ -44,13 +44,12 @@ const BLOCK_TABS = [
 ] as const;
 type BlockTab = (typeof BLOCK_TABS)[number];
 
-function blockTabsForBlock(block?: BlockSummary, consensus = false, blobs = false): BlockTab[] {
+function blockTabsForBlock(block?: BlockSummary, consensus = false): BlockTab[] {
   return BLOCK_TABS.filter(
     (tab) =>
       (tab !== "withdrawals" || Boolean(block?.withdrawals)) &&
       (tab !== "consensus" || consensus) &&
-      (tab !== "requests" || consensus) &&
-      (tab !== "blobs" || blobs),
+      (tab !== "requests" || consensus),
   );
 }
 
@@ -240,11 +239,7 @@ export function BlockDetailPage({ identifier, tab }: { identifier: string; tab: 
   const block = useBlock(identifier);
   const pager = useCursorHistory(`block-transactions:${block.data?.hash ?? identifier}`);
   const publicConfig = usePublicConfig();
-  const blockTabs = blockTabsForBlock(
-    block.data,
-    publicConfig.data?.features.consensus,
-    publicConfig.data?.features.blobs,
-  );
+  const blockTabs = blockTabsForBlock(block.data, publicConfig.data?.features.consensus);
   const activeTab: BlockTab = blockTabs.includes(tab as BlockTab) ? (tab as BlockTab) : "overview";
   const transactions = useBlockTransactions(
     block.data?.hash ?? "",

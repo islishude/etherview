@@ -46,7 +46,7 @@ const catalogHolderReadSnapshot = `-- name: CatalogHolderReadSnapshot :one
 SELECT s.block_number::text AS number,s.block_hash,s.id AS release_id,
  s.holder_count::text AS holder_count,COALESCE(s.total_supply::text,'')::text AS total_supply,s.balance_sum::text AS balance_sum
 FROM erc20_holder_rules r JOIN LATERAL (
- SELECT p.id, p.rule_id, p.refresh_request_id, p.chain_id, p.block_number, p.block_hash, p.attachment, p.bundle_revision, p.state, p.scan_number, p.scan_tx, p.scan_log, p.holder_count, p.balance_sum, p.total_supply, p.endpoint, p.last_error, p.claim_token, p.due_at, p.updated_at FROM erc20_holder_snapshots p WHERE p.rule_id=r.id AND p.state='published'
+ SELECT p.id, p.rule_id, p.refresh_request_id, p.chain_id, p.block_number, p.block_hash, p.attachment, p.bundle_revision, p.state, p.base_release_id, p.copy_after, p.reused_count, p.scan_number, p.scan_tx, p.scan_log, p.holder_count, p.balance_sum, p.total_supply, p.endpoint, p.last_error, p.claim_token, p.due_at, p.updated_at FROM erc20_holder_snapshots p WHERE p.rule_id=r.id AND p.state='published'
  ORDER BY p.block_number DESC,p.id DESC LIMIT 1
 ) s ON true
 WHERE r.chain_id=$1 AND r.token_address=$2 AND r.active
@@ -105,6 +105,36 @@ func (q *Queries) CatalogHolderRelease(ctx context.Context, chainID pgtype.Numer
 	return i, err
 }
 
+const catalogReviewedToken = `-- name: CatalogReviewedToken :one
+SELECT r.code_hash,s.block_number::text AS number,s.block_hash,
+       s.total_supply::text AS supply,s.updated_at
+FROM erc20_holder_rules r JOIN erc20_holder_snapshots s ON r.id=s.rule_id
+WHERE r.chain_id=$1 AND r.token_address=$2 AND r.active AND s.state='published'
+  AND s.block_number <= $3
+ORDER BY s.block_number DESC,s.id DESC LIMIT 1
+`
+
+type CatalogReviewedTokenRow struct {
+	CodeHash  []byte             `db:"code_hash" json:"code_hash"`
+	Number    string             `db:"number" json:"number"`
+	BlockHash []byte             `db:"block_hash" json:"block_hash"`
+	Supply    string             `db:"supply" json:"supply"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+func (q *Queries) CatalogReviewedToken(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, blockNumber pgtype.Numeric) (CatalogReviewedTokenRow, error) {
+	row := q.db.QueryRow(ctx, catalogReviewedToken, chainID, tokenAddress, blockNumber)
+	var i CatalogReviewedTokenRow
+	err := row.Scan(
+		&i.CodeHash,
+		&i.Number,
+		&i.BlockHash,
+		&i.Supply,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const holderClaim = `-- name: HolderClaim :one
 WITH next AS (
  SELECT s.id FROM erc20_holder_snapshots s
@@ -145,12 +175,35 @@ func (q *Queries) HolderClaim(ctx context.Context, leaseMs int64, chainID pgtype
 	return i, err
 }
 
+const holderCleanupFailed = `-- name: HolderCleanupFailed :execrows
+WITH oldest AS MATERIALIZED (
+ SELECT w.id FROM reclaimable_holder_work w
+ WHERE w.chain_id=$1::numeric
+   AND EXISTS(SELECT FROM erc20_holder_balances b WHERE b.release_id=w.id)
+ ORDER BY w.updated_at,w.id LIMIT 1
+), batch AS MATERIALIZED (
+ SELECT b.release_id,b.holder_address FROM erc20_holder_balances b
+ WHERE b.release_id=(SELECT id FROM oldest)
+ ORDER BY b.holder_address LIMIT 512 FOR UPDATE OF b SKIP LOCKED
+)
+DELETE FROM erc20_holder_balances b USING batch a
+WHERE (b.release_id,b.holder_address)=(a.release_id,a.holder_address)
+`
+
+func (q *Queries) HolderCleanupFailed(ctx context.Context, chainID pgtype.Numeric) (int64, error) {
+	result, err := q.db.Exec(ctx, holderCleanupFailed, chainID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const holderDueRule = `-- name: HolderDueRule :one
-SELECT r.id FROM erc20_holder_rules r
+SELECT r.id,COALESCE(prev.id,0)::bigint AS previous_id FROM erc20_holder_rules r
 JOIN chain_finality f ON f.chain_id=r.chain_id
 JOIN core_coverage_ranges h ON h.chain_id=r.chain_id AND h.range_start=0 AND h.range_end>=f.finalized_number
 LEFT JOIN LATERAL (
- SELECT s.state,s.block_number,s.updated_at,s.last_error FROM erc20_holder_snapshots s
+ SELECT s.id,s.state,s.block_number,s.updated_at,s.last_error FROM erc20_holder_snapshots s
  WHERE s.rule_id=r.id ORDER BY s.id DESC LIMIT 1
 ) prev ON true
 WHERE r.chain_id=$1::numeric AND r.active
@@ -172,15 +225,20 @@ WHERE r.chain_id=$1::numeric AND r.active
 ORDER BY prev.updated_at NULLS FIRST,r.id LIMIT 1
 `
 
+type HolderDueRuleRow struct {
+	ID         int64 `db:"id" json:"id"`
+	PreviousID int64 `db:"previous_id" json:"previous_id"`
+}
+
 // Coalesce updates at finality. Take the latest eligible target only when
 // its predecessor has finished. Failed work cannot spin on a missing archive.
 // Events expedite a release after the coalescing interval. A quiet token
 // still gets a full periodic audit. A Transfer is never proof of a balance.
-func (q *Queries) HolderDueRule(ctx context.Context, chainID pgtype.Numeric, transfer []byte) (int64, error) {
+func (q *Queries) HolderDueRule(ctx context.Context, chainID pgtype.Numeric, transfer []byte) (HolderDueRuleRow, error) {
 	row := q.db.QueryRow(ctx, holderDueRule, chainID, transfer)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	var i HolderDueRuleRow
+	err := row.Scan(&i.ID, &i.PreviousID)
+	return i, err
 }
 
 const holderForgetPage = `-- name: HolderForgetPage :exec
@@ -192,6 +250,15 @@ DELETE FROM stage_state_inputs WHERE group_id=$1::bigint
 // retained results prevent the collector from unpinning between pages.
 func (q *Queries) HolderForgetPage(ctx context.Context, groupID int64, requests [][]byte) error {
 	_, err := q.db.Exec(ctx, holderForgetPage, groupID, requests)
+	return err
+}
+
+const holderLockRules = `-- name: HolderLockRules :exec
+SELECT pg_advisory_xact_lock(hashtext('etherview:holder-rules'),hashtext($1::numeric::text))
+`
+
+func (q *Queries) HolderLockRules(ctx context.Context, chainID pgtype.Numeric) error {
+	_, err := q.db.Exec(ctx, holderLockRules, chainID)
 	return err
 }
 
@@ -392,10 +459,16 @@ func (q *Queries) HolderRetireRules(ctx context.Context, chainID pgtype.Numeric,
 
 const holderScan = `-- name: HolderScan :execrows
 WITH task AS MATERIALIZED (
- SELECT s.id, s.rule_id, s.refresh_request_id, s.chain_id, s.block_number, s.block_hash, s.attachment, s.bundle_revision, s.state, s.scan_number, s.scan_tx, s.scan_log, s.holder_count, s.balance_sum, s.total_supply, s.endpoint, s.last_error, s.claim_token, s.due_at, s.updated_at,r.token_address,r.initial_holders FROM erc20_holder_snapshots s
+ SELECT s.id, s.rule_id, s.refresh_request_id, s.chain_id, s.block_number, s.block_hash, s.attachment, s.bundle_revision, s.state, s.base_release_id, s.copy_after, s.reused_count, s.scan_number, s.scan_tx, s.scan_log, s.holder_count, s.balance_sum, s.total_supply, s.endpoint, s.last_error, s.claim_token, s.due_at, s.updated_at,r.token_address,r.initial_holders FROM erc20_holder_snapshots s
  JOIN erc20_holder_rules r ON r.id=s.rule_id AND r.active
  WHERE s.id=$1::bigint AND s.claim_token=$2::uuid
    AND s.state='scan' AND s.due_at>clock_timestamp() FOR UPDATE OF s
+), prior AS MATERIALIZED (
+ SELECT b.holder_address,CASE WHEN t.endpoint IS NOT NULL THEN b.balance END AS balance
+ FROM task t CROSS JOIN LATERAL (
+    SELECT holder_address,balance FROM erc20_holder_balances
+    WHERE release_id=t.base_release_id AND holder_address>t.copy_after ORDER BY holder_address LIMIT 512
+ ) b WHERE t.scan_log<0
 ), events AS (
  SELECT e.block_number, e.tx_index, e.log_index, e.topic1, e.topic2, e.malformed FROM task t CROSS JOIN LATERAL (
    SELECT l.block_number,l.tx_index,l.log_index,l.topic1,l.topic2,
@@ -404,27 +477,32 @@ WITH task AS MATERIALIZED (
       OR COALESCE(l.raw->>'data','') !~ '^0x[0-9a-fA-F]{64}$') AS malformed
    FROM logs l JOIN canonical_blocks c ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
    WHERE l.chain_id=t.chain_id AND l.address=t.token_address AND l.topic0=$3::bytea
-    AND l.block_number<=t.block_number AND l.block_number>=t.scan_number
+    AND (SELECT count(*) FROM prior)<512 AND l.block_number<=t.block_number AND l.block_number>=t.scan_number
     AND (l.block_number,l.tx_index,l.log_index)>(t.scan_number,t.scan_tx,t.scan_log)
    ORDER BY l.block_number,l.tx_index,l.log_index LIMIT 512
  ) e
 ), candidates AS (
  SELECT substr(topic1,13) AS address FROM events
  UNION SELECT substr(topic2,13) FROM events
- UNION SELECT unnest(t.initial_holders) FROM task t WHERE t.scan_log<0
+ UNION SELECT unnest(t.initial_holders) FROM task t WHERE t.scan_log<0 AND t.base_release_id IS NULL
+ UNION SELECT holder_address FROM prior
 ), seeded AS (
- INSERT INTO erc20_holder_balances(release_id,holder_address)
- SELECT t.id,c.address FROM task t CROSS JOIN candidates c
+ INSERT INTO erc20_holder_balances(release_id,holder_address,balance)
+ SELECT t.id,c.address,p.balance FROM task t CROSS JOIN candidates c LEFT JOIN prior p ON p.holder_address=c.address
  WHERE c.address<>decode(repeat('00',20),'hex') AND NOT EXISTS(SELECT FROM events WHERE malformed)
- ON CONFLICT DO NOTHING
+ ON CONFLICT DO NOTHING RETURNING balance
 ), batch AS (
  SELECT count(*) n,COALESCE(bool_or(malformed),false) invalid FROM events
 ), last_position AS (
  SELECT block_number, tx_index, log_index, topic1, topic2, malformed FROM events ORDER BY block_number DESC,tx_index DESC,log_index DESC LIMIT 1
 )
 UPDATE erc20_holder_snapshots s SET
+ copy_after=COALESCE((SELECT holder_address FROM prior ORDER BY holder_address DESC LIMIT 1),s.copy_after),
+ reused_count=s.reused_count+(SELECT count(balance) FROM seeded),
+ holder_count=s.holder_count+(SELECT count(*) FROM seeded WHERE balance>0),
+ balance_sum=s.balance_sum+COALESCE((SELECT sum(balance) FROM seeded),0),
  scan_number=COALESCE(p.block_number,s.scan_number),scan_tx=COALESCE(p.tx_index,s.scan_tx),scan_log=COALESCE(p.log_index,s.scan_log),
- state=CASE WHEN b.invalid THEN 'failed' WHEN b.n<512 THEN 'balances' ELSE 'scan' END,
+ state=CASE WHEN b.invalid THEN 'failed' WHEN b.n<512 AND (SELECT count(*) FROM prior)<512 THEN 'balances' ELSE 'scan' END,
  last_error=CASE WHEN b.invalid THEN 'holder_event_invalid' END,
  claim_token=NULL,due_at=clock_timestamp(),updated_at=clock_timestamp()
 FROM task t CROSS JOIN batch b LEFT JOIN last_position p ON true WHERE s.id=t.id AND s.due_at>clock_timestamp()
@@ -443,21 +521,33 @@ func (q *Queries) HolderScan(ctx context.Context, releaseID int64, claimToken pg
 const holderStart = `-- name: HolderStart :execrows
 WITH task AS (
  SELECT r.id,r.chain_id,r.refresh_request_id FROM erc20_holder_rules r
- WHERE r.id=$1::bigint AND r.active FOR UPDATE
-), consumed AS (
- UPDATE erc20_holder_rules r SET refresh_request_id=NULL FROM task t
- WHERE r.id=t.id AND t.refresh_request_id IS NOT NULL
+ WHERE r.id=$1::bigint AND r.active
+   AND COALESCE((SELECT max(p.id) FROM erc20_holder_snapshots p WHERE p.rule_id=r.id),0)=$2::bigint
+ FOR UPDATE
+), inserted AS (
+ INSERT INTO erc20_holder_snapshots(rule_id,refresh_request_id,chain_id,block_number,block_hash,attachment,bundle_revision,
+                                   base_release_id,scan_number,endpoint,total_supply)
+ SELECT t.id,t.refresh_request_id,c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision,
+        p.id,COALESCE(p.block_number+1,0),
+        CASE WHEN reuse.allowed THEN p.endpoint END,CASE WHEN reuse.allowed THEN p.total_supply END
+ FROM task t JOIN chain_finality f ON f.chain_id=t.chain_id
+ JOIN canonical_blocks c ON c.chain_id=t.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
+ JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
+ LEFT JOIN erc20_holder_snapshots p ON p.id=$2 AND p.rule_id=t.id
+   AND t.refresh_request_id IS NULL AND p.block_number<=c.number
+   AND (p.state='published' OR (p.state='failed' AND p.last_error='holder_state_unavailable'))
+ CROSS JOIN LATERAL (SELECT p.state='failed' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
+   AND p.bundle_revision=c.bundle_revision AND p.reused_count=0 AND p.total_supply IS NOT NULL AS allowed) reuse
+ ON CONFLICT DO NOTHING RETURNING rule_id,refresh_request_id
 )
-INSERT INTO erc20_holder_snapshots(rule_id,refresh_request_id,chain_id,block_number,block_hash,attachment,bundle_revision)
-SELECT t.id,t.refresh_request_id,c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision
-FROM task t JOIN chain_finality f ON f.chain_id=t.chain_id
-JOIN canonical_blocks c ON c.chain_id=t.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
-JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
-ON CONFLICT DO NOTHING
+UPDATE erc20_holder_rules r SET refresh_request_id=NULL FROM inserted i
+WHERE r.id=i.rule_id AND i.refresh_request_id IS NOT NULL
 `
 
-func (q *Queries) HolderStart(ctx context.Context, ruleID int64) (int64, error) {
-	result, err := q.db.Exec(ctx, holderStart, ruleID)
+// The chain admission fence only compares the selected rule and predecessor.
+// The log lookup and candidate iteration run outside that fence.
+func (q *Queries) HolderStart(ctx context.Context, ruleID int64, previousID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, holderStart, ruleID, previousID)
 	if err != nil {
 		return 0, err
 	}
@@ -465,8 +555,8 @@ func (q *Queries) HolderStart(ctx context.Context, ruleID int64) (int64, error) 
 }
 
 const holderStateInputGroup = `-- name: HolderStateInputGroup :one
-INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer)
-SELECT s.chain_id,s.block_number,s.block_hash,'holder/'||s.id::text
+INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer,endpoint)
+SELECT s.chain_id,s.block_number,s.block_hash,'holder/'||s.id::text,COALESCE(s.endpoint,'')
 FROM erc20_holder_snapshots s WHERE s.id=$1::bigint
  AND s.claim_token=$2::uuid AND s.state='balances' AND s.due_at>clock_timestamp()
 FOR UPDATE OF s

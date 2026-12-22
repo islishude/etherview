@@ -11,28 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const enqueueENSSyncSuccessor = `-- name: EnqueueENSSyncSuccessor :execrows
-INSERT INTO ens_sync_jobs(source_id,candidate_id,generation,source_revision,target_hash,core_attachment,core_bundle_revision,max_attempts,attempts,queued_at,deadline,retry_at,state,failure_code)
-SELECT c.source_id,c.id,c.requested_generation,p.revision,p.target_hash,cb.attachment,cb.bundle_revision,old.max_attempts,old.attempts,old.queued_at,old.deadline,
- GREATEST(old.retry_at,COALESCE(old.lease_until,old.retry_at)),
- CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'failed' ELSE 'queued' END,
- CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'retry_exhausted' ELSE NULL END
-FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id=c.source_id
-JOIN ens_sync_sources s ON s.id=c.source_id
-JOIN ens_sync_jobs old ON old.source_id=c.source_id AND old.candidate_id=c.id AND old.id= $1
-LEFT JOIN canonical_blocks cb ON cb.chain_id=s.target_chain_id AND cb.block_hash=p.target_hash
-WHERE c.source_id= $2 AND c.id= $3
-ON CONFLICT(source_id,candidate_id,generation) DO NOTHING
-`
-
-func (q *Queries) EnqueueENSSyncSuccessor(ctx context.Context, previousJobID int64, sourceID int64, candidateID int64) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueENSSyncSuccessor, previousJobID, sourceID, candidateID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getENSSyncCandidateByID = `-- name: GetENSSyncCandidateByID :one
 SELECT id, source_id, direction, lookup_key, coin_type, requested_generation, discovery_revision, minimum_generation, discovered_at, refresh_at FROM ens_sync_candidates WHERE source_id= $1 AND id= $2
 `
@@ -230,8 +208,7 @@ func (q *Queries) ListENSSyncLatestContractDependencies(ctx context.Context, sou
 
 const listENSSyncSchedulableCandidates = `-- name: ListENSSyncSchedulableCandidates :many
 SELECT c.id, c.source_id, c.direction, c.lookup_key, c.coin_type, c.requested_generation, c.discovery_revision, c.minimum_generation, c.discovered_at, c.refresh_at, j.id AS previous_job_id,
- COALESCE(j.state='complete' AND ens_sync_job_current(j.id),false)::boolean AS refresh_only,
- COALESCE(j.state IN ('queued','leased') AND ens_sync_job_current(j.id),false)::boolean AS preserve_budget
+ COALESCE(j.state='complete' AND ens_sync_job_current(j.id),false)::boolean AS refresh_only
 FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id=c.source_id
 LEFT JOIN ens_sync_jobs j ON j.source_id=c.source_id AND j.candidate_id=c.id AND j.generation=c.requested_generation
 WHERE c.source_id= $1 AND p.state NOT IN ('halted','unsupported') AND p.target_hash IS NOT NULL
@@ -252,7 +229,6 @@ type ListENSSyncSchedulableCandidatesRow struct {
 	RefreshAt           pgtype.Timestamptz `db:"refresh_at" json:"refresh_at"`
 	PreviousJobID       *int64             `db:"previous_job_id" json:"previous_job_id"`
 	RefreshOnly         bool               `db:"refresh_only" json:"refresh_only"`
-	PreserveBudget      bool               `db:"preserve_budget" json:"preserve_budget"`
 }
 
 func (q *Queries) ListENSSyncSchedulableCandidates(ctx context.Context, sourceID int64, rowLimit int32) ([]ListENSSyncSchedulableCandidatesRow, error) {
@@ -277,7 +253,6 @@ func (q *Queries) ListENSSyncSchedulableCandidates(ctx context.Context, sourceID
 			&i.RefreshAt,
 			&i.PreviousJobID,
 			&i.RefreshOnly,
-			&i.PreserveBudget,
 		); err != nil {
 			return nil, err
 		}

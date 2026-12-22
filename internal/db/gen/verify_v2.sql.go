@@ -11,6 +11,67 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const verifyAcknowledgeDispatch = `-- name: VerifyAcknowledgeDispatch :execrows
+UPDATE sourcify_dispatches SET verification_id=$1::text, acknowledged_at=clock_timestamp()
+WHERE job_id=$2::uuid AND verification_id IS NULL
+`
+
+func (q *Queries) VerifyAcknowledgeDispatch(ctx context.Context, ticket string, jobID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, verifyAcknowledgeDispatch, ticket, jobID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const verifyDeadlineValid = `-- name: VerifyDeadlineValid :one
+SELECT clock_timestamp()<$1::timestamptz AS valid
+`
+
+func (q *Queries) VerifyDeadlineValid(ctx context.Context, deadline pgtype.Timestamptz) (bool, error) {
+	row := q.db.QueryRow(ctx, verifyDeadlineValid, deadline)
+	var valid bool
+	err := row.Scan(&valid)
+	return valid, err
+}
+
+const verifyLeaseDeadline = `-- name: VerifyLeaseDeadline :one
+SELECT lease_expires_at FROM verification_jobs WHERE id=$1::uuid
+`
+
+func (q *Queries) VerifyLeaseDeadline(ctx context.Context, id pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, verifyLeaseDeadline, id)
+	var lease_expires_at pgtype.Timestamptz
+	err := row.Scan(&lease_expires_at)
+	return lease_expires_at, err
+}
+
+const verifyStartDispatch = `-- name: VerifyStartDispatch :one
+WITH owned AS (
+    SELECT id FROM verification_jobs WHERE id=$1::uuid AND status='running'
+      AND lease_token=$2 AND lease_expires_at>clock_timestamp()
+      AND kind IN ('sourcify','sourcify_from_etherscan') FOR UPDATE
+), started AS (
+    INSERT INTO sourcify_dispatches(job_id,upstream) SELECT id,$3::text FROM owned
+    ON CONFLICT DO NOTHING RETURNING job_id
+)
+SELECT EXISTS(SELECT FROM started) AS first_send, COALESCE(d.verification_id,'')::text AS ticket,COALESCE(d.upstream,'')::text AS upstream
+FROM owned LEFT JOIN sourcify_dispatches d ON d.job_id=owned.id
+`
+
+type VerifyStartDispatchRow struct {
+	FirstSend bool   `db:"first_send" json:"first_send"`
+	Ticket    string `db:"ticket" json:"ticket"`
+	Upstream  string `db:"upstream" json:"upstream"`
+}
+
+func (q *Queries) VerifyStartDispatch(ctx context.Context, iD pgtype.UUID, leaseToken *string, upstream string) (VerifyStartDispatchRow, error) {
+	row := q.db.QueryRow(ctx, verifyStartDispatch, iD, leaseToken, upstream)
+	var i VerifyStartDispatchRow
+	err := row.Scan(&i.FirstSend, &i.Ticket, &i.Upstream)
+	return i, err
+}
+
 const verifyV2ClaimRunnable = `-- name: VerifyV2ClaimRunnable :one
 WITH exhausted AS (
     UPDATE verification_jobs
@@ -134,8 +195,8 @@ SELECT id::text, kind, language, compiler_version, compiler_platform,
        status, outcome_kind, outcome, error_code, attempt_count,
        max_attempts, created_at, updated_at
 FROM verification_jobs
-WHERE request_digest = $1::bytea
-  AND status IN ('queued', 'running', 'succeeded')
+WHERE request_digest = $1::bytea AND admission_principal=$2
+  AND (status IN ('queued', 'running', 'succeeded') OR kind IN ('sourcify','sourcify_from_etherscan'))
 ORDER BY created_at, id
 LIMIT 1
 `
@@ -163,8 +224,8 @@ type VerifyV2FindActiveJobByDigestRow struct {
 	UpdatedAt           pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
-func (q *Queries) VerifyV2FindActiveJobByDigest(ctx context.Context, requestDigest []byte) (VerifyV2FindActiveJobByDigestRow, error) {
-	row := q.db.QueryRow(ctx, verifyV2FindActiveJobByDigest, requestDigest)
+func (q *Queries) VerifyV2FindActiveJobByDigest(ctx context.Context, requestDigest []byte, admissionPrincipal string) (VerifyV2FindActiveJobByDigestRow, error) {
+	row := q.db.QueryRow(ctx, verifyV2FindActiveJobByDigest, requestDigest, admissionPrincipal)
 	var i VerifyV2FindActiveJobByDigestRow
 	err := row.Scan(
 		&i.ID,
@@ -195,7 +256,7 @@ const verifyV2GetJob = `-- name: VerifyV2GetJob :one
 SELECT id::text, kind, language, compiler_version, compiler_platform,
        catalog_generation_id, compiler_digest, executor_kind,
        execution_policy, executor_digest, COALESCE((SELECT input.payload FROM verification_import_inputs input WHERE input.job_id = verification_jobs.id), request_payload)::bytea AS request_payload, request_digest,
-       status, outcome_kind, outcome, error_code, attempt_count,
+       status, outcome_kind, verification_full_outcome(id,kind,outcome)::jsonb AS outcome, error_code, attempt_count,
        max_attempts, created_at, updated_at
 FROM verification_jobs
 WHERE id = $1::uuid
@@ -253,11 +314,11 @@ func (q *Queries) VerifyV2GetJob(ctx context.Context, jobID pgtype.UUID) (Verify
 }
 
 const verifyV2GetJobOutcome = `-- name: VerifyV2GetJobOutcome :one
-SELECT outcome FROM verification_jobs WHERE id=$1::uuid
+SELECT verification_full_outcome(id,kind,outcome)::jsonb AS outcome FROM verification_jobs WHERE id=$1::uuid AND admission_principal=$2
 `
 
-func (q *Queries) VerifyV2GetJobOutcome(ctx context.Context, id pgtype.UUID) ([]byte, error) {
-	row := q.db.QueryRow(ctx, verifyV2GetJobOutcome, id)
+func (q *Queries) VerifyV2GetJobOutcome(ctx context.Context, iD pgtype.UUID, principal string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, verifyV2GetJobOutcome, iD, principal)
 	var outcome []byte
 	err := row.Scan(&outcome)
 	return outcome, err
@@ -266,7 +327,7 @@ func (q *Queries) VerifyV2GetJobOutcome(ctx context.Context, id pgtype.UUID) ([]
 const verifyV2GetJobSummary = `-- name: VerifyV2GetJobSummary :one
 SELECT id::text,kind,status,summary_outcome AS outcome,error_code,created_at,updated_at,
        summary_chain_id,summary_address
-FROM verification_jobs WHERE id=$1::uuid
+FROM verification_jobs WHERE id=$1::uuid AND admission_principal=$2
 `
 
 type VerifyV2GetJobSummaryRow struct {
@@ -281,8 +342,8 @@ type VerifyV2GetJobSummaryRow struct {
 	SummaryAddress *string            `db:"summary_address" json:"summary_address"`
 }
 
-func (q *Queries) VerifyV2GetJobSummary(ctx context.Context, id pgtype.UUID) (VerifyV2GetJobSummaryRow, error) {
-	row := q.db.QueryRow(ctx, verifyV2GetJobSummary, id)
+func (q *Queries) VerifyV2GetJobSummary(ctx context.Context, iD pgtype.UUID, principal string) (VerifyV2GetJobSummaryRow, error) {
+	row := q.db.QueryRow(ctx, verifyV2GetJobSummary, iD, principal)
 	var i VerifyV2GetJobSummaryRow
 	err := row.Scan(
 		&i.ID,
@@ -374,7 +435,7 @@ INSERT INTO verification_jobs (
     $1::uuid, $2, $3, $4, $5, $6, $7, $8, NULL, NULL, NULL,
     $9::numeric, $10, $11, $12, $13::jsonb, $14, $15, $16, $17
 )
-ON CONFLICT (request_digest) WHERE status IN ('queued', 'running', 'succeeded')
+ON CONFLICT (admission_principal, request_digest) WHERE status IN ('queued', 'running', 'succeeded') OR kind IN ('sourcify','sourcify_from_etherscan')
 DO NOTHING
 RETURNING id::text, kind, language, compiler_version, compiler_platform,
           catalog_generation_id, compiler_digest, executor_kind,

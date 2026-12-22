@@ -34,8 +34,8 @@ flowchart LR
 
 The diagram shows data flow, not independent databases for each role. API
 admission, worker leases and publication all use the same PostgreSQL authority.
-A configured reader serves only eligible projections; correctness fences stay
-on the writer. Verification workers own compiler execution; API processes admit
+Public reads use the writer. A configured reader participates in startup
+identity validation and readiness. Verification workers own compiler execution; API processes admit
 and read jobs. Compiler catalogs, metadata sources and payment facilitators have
 separate bounded external-service contracts.
 

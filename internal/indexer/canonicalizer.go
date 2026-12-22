@@ -112,11 +112,11 @@ func (c *Canonicalizer) Refresh(
 // path. Unlike historical ingestion it may accept a shorter fork-choice head;
 // this distinction prevents a stale backfill block from truncating canonical
 // state while still handling a node whose latest height moves backwards.
-func (c *Canonicalizer) ApplyHead(ctx context.Context, candidate chainbundle.Bundle) (ApplyResult, error) {
-	return c.apply(ctx, candidate, true)
+func (c *Canonicalizer) ApplyHead(ctx context.Context, candidate chainbundle.Bundle, markers ...*store.BlockRef) (ApplyResult, error) {
+	return c.apply(ctx, candidate, true, markers...)
 }
 
-func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle, authoritativeHead bool) (ApplyResult, error) {
+func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle, authoritativeHead bool, markers ...*store.BlockRef) (ApplyResult, error) {
 	if c == nil || c.Repository == nil {
 		return ApplyResult{}, errors.New("canonicalizer repository is nil")
 	}
@@ -164,6 +164,9 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	}
 	if canonicalExists && canonical.Hash == candidateRef.Hash {
 		if authoritativeHead && candidateRef.Number < tip.Number {
+			if err := c.CheckMarkers(ctx, canonical.Number, nil, markers...); err != nil {
+				return ApplyResult{}, err
+			}
 			return c.truncateHead(ctx, oldTip, canonical, anchor)
 		}
 		return ApplyResult{Disposition: DispositionAlreadyKnown, OldTip: &oldTip, NewTip: tip}, nil
@@ -182,6 +185,9 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 		return ApplyResult{}, fmt.Errorf("read finality before ancestry traversal: %w", err)
 	}
 	var old priorBranch
+	if err := store.AccountReorgWork(&old.work, candidate); err != nil {
+		return ApplyResult{}, err
+	}
 	backward := []chainbundle.Bundle{candidate}
 	cursor := candidate
 	var ancestor store.BlockRef
@@ -239,6 +245,9 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 		if err := chainbundle.ValidateParent(cursor, parent); err != nil {
 			return ApplyResult{}, fmt.Errorf("%w: %v", ErrSourceInconsistent, err)
 		}
+		if err := store.AccountReorgWork(&old.work, parent); err != nil {
+			return ApplyResult{}, err
+		}
 		backward = append(backward, parent)
 		cursor = parent
 	}
@@ -247,6 +256,9 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	attachedRefs := make([]store.BlockRef, len(attachedBundles))
 	for index, bundle := range attachedBundles {
 		attachedRefs[index], _ = store.RefFromBundle(bundle)
+	}
+	if err := c.CheckMarkers(ctx, ancestor.Number, attachedRefs, markers...); err != nil {
+		return ApplyResult{}, err
 	}
 	if ancestor.Hash == tip.Hash {
 		if _, err := c.Repository.AppendAfter(ctx, c.ChainID, anchor, attachedBundles); err != nil {
@@ -297,6 +309,28 @@ func (c *Canonicalizer) apply(ctx context.Context, candidate chainbundle.Bundle,
 	}, nil
 }
 
+// CheckMarkers validates the retained prefix and the actual replacement path
+// before publishing either. Markers beyond the selected segment stay pending.
+func (c *Canonicalizer) CheckMarkers(ctx context.Context, ancestor uint64, branch []store.BlockRef, markers ...*store.BlockRef) error {
+	for _, m := range markers {
+		if m == nil {
+			continue
+		}
+		if m.Number <= ancestor {
+			b, ok, err := c.Repository.CanonicalBlock(ctx, c.ChainID, m.Number)
+			if err != nil {
+				return err
+			}
+			if ok && b.Hash != m.Hash {
+				return ErrFinalizedReorg
+			}
+		} else if offset := m.Number - ancestor - 1; offset < uint64(len(branch)) && branch[offset].Hash != m.Hash {
+			return ErrFinalizedReorg
+		}
+	}
+	return nil
+}
+
 func (c *Canonicalizer) maxReorgDepth() uint64 {
 	if c.MaxReorgDepth == 0 {
 		return 128
@@ -307,6 +341,7 @@ func (c *Canonicalizer) maxReorgDepth() uint64 {
 // priorBranch follows the parents of the old left edge when a fork predates
 // the public window. The store rechecks the proof against L at publication.
 type priorBranch struct {
+	work   chainbundle.WorkSize
 	cursor store.BlockRef
 	proof  []chainbundle.Bundle // L-1 down to the common ancestor
 }
@@ -343,6 +378,9 @@ func (old *priorBranch) follow(ctx context.Context, c *Canonicalizer, candidate 
 		next, err := store.RefFromBundle(parent)
 		if err != nil || next.Hash != old.cursor.ParentHash || next.Number != old.cursor.Number-1 {
 			return store.BlockRef{}, ErrSourceInconsistent
+		}
+		if err := store.AccountReorgWork(&old.work, parent); err != nil {
+			return store.BlockRef{}, err
 		}
 		old.proof = append(old.proof, parent)
 		old.cursor = next

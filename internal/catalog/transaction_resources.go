@@ -171,7 +171,7 @@ func (catalog *Postgres) TransactionLogs(
 	if more {
 		indices = indices[:resolution.limit]
 	}
-	projector := logProjector{remaining: int64(catalog.options.MaxTraceDataBytes)}
+	projector := newLogProjector(catalog.options.MaxTraceDataBytes)
 	items, err := projector.read(ctx, tx, resolution.identity, indices)
 	if err != nil {
 		return TransactionLogPage{}, err
@@ -400,6 +400,10 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 type logProjector struct {
 	remaining int64
 	abiBudget *logReadBudget
+}
+
+func newLogProjector(limit int) logProjector {
+	return logProjector{remaining: int64(limit), abiBudget: &logReadBudget{bytes: limit, candidates: 256}}
 }
 
 func (p *logProjector) read(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, indices []int64) ([]TransactionLog, error) {

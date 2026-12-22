@@ -376,7 +376,7 @@ func TestERC4337BundleUsesOnlyItsOwnPublication(t *testing.T) {
 		t.Fatalf("unrelated progress changed bundle %+v %v", page, err)
 	}
 	replay(block)
-	if hits, err = reader.Search(ctx, hash, 1); err != nil || len(hits) != 0 {
+	if hits, err = reader.Search(ctx, hash, 1); !errors.Is(err, publicquery.ErrNotReady) || len(hits) != 0 {
 		t.Fatalf("withdrawn operation %+v %v", hits, err)
 	}
 	page, err = reader.TransactionUserOperations(ctx, txHash, "", 25)
@@ -448,6 +448,31 @@ func TestUserOperationPagesPinConnectedRange(t *testing.T) {
 	for name, read := range pages {
 		if _, err = read(cursors[name]); !errors.Is(err, publicquery.ErrInvalidCursor) {
 			t.Errorf("%s after repair: %v", name, err)
+		}
+	}
+
+	for i := range 2 {
+		id := testHash(78222).Hex()
+		if _, err := reader.UserOperation(ctx, id); !errors.Is(err, publicquery.ErrNotReady) {
+			t.Errorf("withdrawn operation: %v", err)
+		}
+		if _, err := reader.Search(ctx, id, 10); !errors.Is(err, publicquery.ErrNotReady) {
+			t.Errorf("withdrawn search: %v", err)
+		}
+		for name, read := range pages {
+			page, err := read("")
+			if err == nil && page.Browsing.State == "complete" {
+				t.Errorf("%s falsely complete", name)
+			}
+		}
+		processUserOperationOutbox(t, ctx, db, registry)
+		if _, err := reader.UserOperation(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err = repo.RefreshCanonical(ctx, "1", blocks[2], store.RefreshOptions{}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

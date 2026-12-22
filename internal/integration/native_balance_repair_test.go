@@ -243,6 +243,9 @@ func TestNativeBalanceAuditedCorrection(t *testing.T) {
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts`, 0)
+	// A repaired revision must be dispatched before it can publish.
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM transactional_outbox WHERE published_at IS NULL`, 1)
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now() WHERE published_at IS NULL`)
 	reindex(22)
 	rebuilt := ready(append(member(a, 42), member(b, 10)...))
 	publish(rebuilt)

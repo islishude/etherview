@@ -271,9 +271,6 @@ func erc721OwnerCallData(tokenID *big.Int) []byte {
 
 func decodeERC721Owner(result []byte, err error) (catalog.NFTOwnerObservation, error) {
 	if err != nil {
-		if ethrpc.IsExecutionReverted(err) {
-			return catalog.NFTOwnerObservation{Confidence: catalog.NFTStateConfidenceRPCExact}, nil
-		}
 		return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
 	}
 	if len(result) != 32 {

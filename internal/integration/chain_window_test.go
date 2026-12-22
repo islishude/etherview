@@ -14,6 +14,7 @@ import (
 	"github.com/islishude/etherview/internal/indexer"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
+	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/syncer"
 )
@@ -52,7 +53,7 @@ func TestPreparedRangeInvisibleUntilAuthorizedRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	bh, th := h.Block.Hash().Hex(), h.Block.Transactions()[0].Hash().Hex()
-	if _, err := reader.Block(ctx, bh); !errors.Is(err, publicquery.ErrNotFound) {
+	if _, err := reader.Block(ctx, bh); !errors.Is(err, publicquery.ErrNotReady) {
 		t.Fatalf("unattached block returned %v", err)
 	}
 	// New process. The trusted header is still available, but fetching a
@@ -208,6 +209,14 @@ func TestChainWriterRejectsExpiredTermAcrossBothEdgesAndFinality(t *testing.T) {
 			t.Fatalf("old finality %v", err)
 		}
 		assertRowCount(t, run, db, `SELECT count(*) FROM chain_changes`, 1)
+		execFixture(t, run, db, `CREATE FUNCTION expire_history() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN UPDATE core_backfill_leases SET expires_at=clock_timestamp(); RETURN NEW; END $$`)
+		execFixture(t, run, db, `CREATE CONSTRAINT TRIGGER expire_history AFTER INSERT ON chain_changes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION expire_history()`)
+		if _, err = w.CommitBackfillSegment(run, lease, []chainbundle.Bundle{a}); !errors.Is(err, store.ErrLeaseLost) {
+			t.Fatalf("history expiry %v", err)
+		}
+		assertRowCount(t, run, db, `SELECT count(*) FROM chain_changes`, 1)
+		execFixture(t, run, db, `DROP TRIGGER expire_history ON chain_changes`)
 		if _, err = w.CommitBackfillSegment(run, lease, []chainbundle.Bundle{a}); err != nil {
 			return err
 		}
@@ -292,6 +301,20 @@ func TestBeneficiaryLookupRequiresGenesisForCompleteHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitCanonical(t, ctx, repo, testBundle(7, testHash(917), testHash(916), testHash(927), "configured start"))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM browsing_blocks WHERE stage<>'core'`, 0)
+	core, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, blockErr := core.Block(ctx, "6")
+	_, txErr := core.Transaction(ctx, testHash(650).Hex())
+	_, searchErr := core.Search(ctx, "6", 10)
+	_, balanceErr := (state.BalanceHistory{DB: db, ChainID: 1}).HistoricalBalance(ctx, publicquery.HistoricalBalanceRequest{BlockNumber: 6})
+	for name, err := range map[string]error{"block": blockErr, "transaction": txErr, "search": searchErr, "balance": balanceErr} {
+		if !errors.Is(err, publicquery.ErrNotReady) {
+			t.Errorf("%s below window: %v", name, err)
+		}
+	}
 	reader := catalog.BlockReader{DB: db, ChainID: 1}
 	page, err := reader.BeneficiaryBlocks(ctx, testAddress(1).Hex(), "desc", "", 1)
 	if err != nil || len(page.Blocks) != 1 || page.Snapshot.Browsing.State != "partial" || page.Snapshot.Browsing.FromBlock != "7" {
@@ -531,4 +554,29 @@ func TestRestoredDatasetFencesCopiedWork(t *testing.T) {
 	if err := q.Renew(ctx, next, time.Hour); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestReorgPreparesBoundedBatchesBeforeOneSwitch(t *testing.T) {
+	db, ctx := newMigratedPostgres(t), t.Context()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testBundle(0, testHash(5600), testHash(0), testHash(7600), "root")
+	commitCanonical(t, ctx, repo, g)
+	old := testBundle(1, testHash(5700), g.Block.Hash(), testHash(7700), "detached")
+	commitCanonical(t, ctx, repo, old)
+	parent := g
+	change := store.Reorg{Ancestor: mustBlockRef(t, g), Detached: []store.BlockRef{mustBlockRef(t, old)}, Reason: "bounded preparation"}
+	for i := uint64(1); i <= 65; i++ {
+		parent = testBundle(i, testHash(5800+i), parent.Block.Hash(), testHash(7800+i), "new branch")
+		change.Attached = append(change.Attached, parent)
+	}
+	change.Checkpoint = store.NewCoreCheckpoint(mustBlockRef(t, parent))
+	if err := repo.ApplyReorg(ctx, "1", change); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM core_prepared_ranges WHERE last_height-first_height>=64`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM chain_changes`, 3)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_blocks`, 66)
 }

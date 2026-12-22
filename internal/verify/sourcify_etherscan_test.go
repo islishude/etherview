@@ -23,10 +23,10 @@ func TestSourcifyKeylessRequestRejectsCredentialsAndRedactsFailures(t *testing.T
 		t.Fatal(err)
 	}
 	raw := json.RawMessage(strings.TrimSuffix(sourcifyEtherscanTestRequest, "}") + `,"credential":{"ciphertext":"retired"}}`)
-	if _, err = client.RunV2(t.Context(), JobSourcifyFromEtherscan, raw); err == nil || requests != 0 {
+	if _, err = client.runV2(t.Context(), JobSourcifyFromEtherscan, raw, "", func(string) error { return nil }); err == nil || requests != 0 {
 		t.Fatal("credential-bearing request reached upstream")
 	}
-	if _, err = client.RunV2(t.Context(), JobSourcifyFromEtherscan, json.RawMessage(sourcifyEtherscanTestRequest)); err == nil || strings.Contains(err.Error(), upstreamError) || requests != 1 {
+	if _, err = client.runV2(t.Context(), JobSourcifyFromEtherscan, json.RawMessage(sourcifyEtherscanTestRequest), "", func(string) error { return nil }); err == nil || strings.Contains(err.Error(), upstreamError) || requests != 1 {
 		t.Fatal("upstream error was not redacted")
 	}
 }

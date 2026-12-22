@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"time"
 
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/browsing"
@@ -46,6 +47,7 @@ func (err *CapabilityUnavailableError) Valid() bool {
 }
 
 type StatusSnapshot struct {
+	ObservedAt          *time.Time
 	NativeBalance       gen.NativeBalanceCoverage
 	Consensus           *gen.ConsensusOverview
 	LatestBlock         uint64

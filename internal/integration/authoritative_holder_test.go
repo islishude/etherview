@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -247,7 +248,7 @@ func TestReviewedHolderReleases(t *testing.T) {
 	}
 	execFixture(t, ctx, db, `UPDATE erc20_holder_snapshots SET updated_at=now()-interval '6 minutes' WHERE id=$1`, current.ReleaseID)
 	drain(3, "failed")
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE last_error='holder_supply_mismatch'`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE last_error='holder_supply_mismatch' AND base_release_id IS NOT NULL`, 1)
 	if latest() != current {
 		t.Fatal("failed supply displaced a valid release")
 	}
@@ -390,15 +391,45 @@ func TestReviewedHolderRecovery(t *testing.T) {
 	if err := pub.Register(ctx); err != nil {
 		t.Fatal(err)
 	}
+	checkReads := func(balances uint64) {
+		t.Helper()
+		got := state.balanceReads.Swap(0)
+		t.Logf("archive RPC reads: code=%d supply=%d balance=%d", state.codeReads.Swap(0), state.supplyReads.Swap(0), got)
+		if got != balances {
+			t.Fatalf("balanceOf calls = %d, want %d", got, balances)
+		}
+	}
+	checkReads(200)
+	// An archive outage leaves a complete discovery pass and 200 proven
+	// balances. A retry at this exact attachment needs only the last member.
+	execFixture(t, ctx, db, `UPDATE erc20_holder_snapshots SET state='failed',last_error='holder_state_unavailable',
+	updated_at=now()-interval '6 minutes' WHERE state='balances'`)
+	execFixture(t, ctx, db, `UPDATE erc20_holder_snapshots SET updated_at=now()-interval '8 days' WHERE state='failed'`)
+	cleanup := func(want int64) {
+		t.Helper()
+		n, err := q.HolderCleanupFailed(ctx, chain)
+		if err != nil || n != want {
+			t.Fatalf("removed %d failed members, want %d: %v", n, want, err)
+		}
+	}
+	cleanup(0)
+	step()
+	cleanup(0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots s JOIN erc20_holder_snapshots p ON p.id=s.base_release_id
+	 WHERE s.state='balances' AND s.reused_count=200 AND s.endpoint=p.endpoint AND s.scan_number=s.block_number+1`, 1)
 	step()
 	waitExactInputs(t, db, 3)
 	step()
+	checkReads(1)
 	t.Logf("201 balances plus code and supply across two pages, local RPC and PostgreSQL: %s", time.Since(started))
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM state_input_groups WHERE consumer LIKE 'holder/%'`, 0)
 	current, err := reader.TokenHolderCount(ctx, "1", token.Hex(), 0)
 	if err != nil || current.HolderCount != "201" || current.TotalSupply != "201" {
 		t.Fatalf("resume %+v %v", current, err)
 	}
+	cleanup(201)
+	cleanup(0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='failed' AND holder_count=200`, 1)
 	// A correction to the common source block fences the entire release.
 	// Reacquire the two pages at the same block hash under the new revision.
 	started = time.Now()
@@ -410,6 +441,7 @@ func TestReviewedHolderRecovery(t *testing.T) {
 	}
 	invalidated := time.Since(started)
 	step()
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='scan' AND base_release_id IS NULL AND reused_count=0`, 1)
 	step()
 	step()
 	waitExactInputs(t, db, 202)
@@ -426,6 +458,7 @@ func TestReviewedHolderRecovery(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT count(*),sum(pg_column_size(b)) FROM erc20_holder_balances b WHERE release_id=$1`, current.ReleaseID).Scan(&retained, &bytes); err != nil {
 		t.Fatal(err)
 	}
+	checkReads(201)
 	t.Logf("same-hash correction invalidated in %s, rebuilt in %s total, retained %d rows (%d tuple bytes)", invalidated, time.Since(started), retained, bytes)
 	pub.Rules = nil
 	if err := pub.Register(ctx); err != nil {
@@ -437,16 +470,18 @@ func TestReviewedHolderRecovery(t *testing.T) {
 }
 
 type holderIntegrationState struct {
-	token  common.Address
-	code   hexutil.Bytes
-	supply *big.Int
-	byHash map[common.Hash]map[common.Address]*big.Int
+	codeReads, balanceReads, supplyReads atomic.Uint64
+	token                                common.Address
+	code                                 hexutil.Bytes
+	supply                               *big.Int
+	byHash                               map[common.Hash]map[common.Address]*big.Int
 }
 
 func (state *holderIntegrationState) GetCode(_ context.Context, token common.Address, selector rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
 	if token != state.token || !selector.RequireCanonical || selector.BlockHash == nil || state.byHash[*selector.BlockHash] == nil {
 		return nil, errors.New("unbound runtime code")
 	}
+	state.codeReads.Add(1)
 	return state.code, nil
 }
 
@@ -473,9 +508,12 @@ func (state *holderIntegrationState) Call(
 	}
 	value := state.supply
 	if len(data) == 36 && fmt.Sprintf("%x", data[:4]) == "70a08231" {
+		state.balanceReads.Add(1)
 		value = state.byHash[*selector.BlockHash][common.BytesToAddress(data[16:])]
 	} else if len(data) != 4 || fmt.Sprintf("%x", data) != "18160ddd" {
 		return nil, errors.New("holder fixture selector is unsupported")
+	} else {
+		state.supplyReads.Add(1)
 	}
 	if value == nil {
 		return nil, errors.New("holder fixture balance is missing")
@@ -547,6 +585,10 @@ func TestReviewedHolderCoverageAndEmptySupply(t *testing.T) {
 		if err != nil || page.Summary.HolderCount != "0" || page.Summary.TotalSupply != "0" || len(page.Items) != 0 || page.NextCursor != "" {
 			t.Fatalf("verified zero %+v %v", page, err)
 		}
+		asset, err := reader.TokenContract(ctx, "1", token.Hex())
+		if err != nil || asset.Standard != "erc20" || asset.TotalSupply == nil || *asset.TotalSupply != "0" {
+			t.Fatalf("reviewed token without transfer logs %+v %v", asset, err)
+		}
 		break
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='failed' AND last_error='holder_event_invalid'`, 1)
@@ -570,7 +612,7 @@ func TestReviewedHolderCoverageAndEmptySupply(t *testing.T) {
 	if worked, err := pub.Step(ctx); err != nil || !worked {
 		t.Fatalf("missed periodic audit %t %v", worked, err)
 	}
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='balances' AND block_number=2`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='balances' AND block_number=2 AND scan_number=2`, 1)
 }
 
 func TestReviewedHolderReadPlans(t *testing.T) {

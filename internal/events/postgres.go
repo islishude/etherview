@@ -32,6 +32,7 @@ type PostgresStore struct {
 }
 
 type SyncStatus struct {
+	IndexedHash         []byte
 	Latest              uint64
 	Indexed             uint64
 	HighestCovered      uint64
@@ -121,7 +122,7 @@ func (s *PostgresStore) RecordStatus(ctx context.Context, status SyncStatus) (Ev
 	}
 	latest := nullableNumber(status.Latest, status.LatestKnown)
 	if err := queries.EventsWriteStatusSnapshot(ctx, dbgen.EventsWriteStatusSnapshotParams{
-		ChainID: s.chainNumeric, LatestNumber: latest,
+		ChainID: s.chainNumeric, LatestNumber: latest, WriterTerm: status.WriterTerm, IndexedHash: status.IndexedHash,
 		IndexedNumber:        nullableNumber(status.Indexed, status.IndexedKnown),
 		HighestCoveredNumber: nullableNumber(status.HighestCovered, status.HighestCoveredKnown),
 		BackfillComplete:     status.BackfillComplete, Ready: status.Ready,

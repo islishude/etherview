@@ -86,7 +86,9 @@ func (r *PostgresRepository) checkTerm(ctx context.Context, tx pgx.Tx, chainID s
 type viewChange struct {
 	dbgen.StoreNewViewRow
 	writerTerm
-	standalone bool
+	standalone     bool
+	backfill       *BackfillLease
+	releaseHistory bool
 }
 
 // Call only under lockChain. A synchronous standalone mutation can acquire
@@ -128,6 +130,18 @@ func (v viewChange) commit(ctx context.Context, tx pgx.Tx, chainID, kind string,
 	}
 	if err := v.fence(ctx, q, chainID, v.standalone); err != nil {
 		return err
+	}
+	// Both owners are locked. Check the history deadline after deferred
+	// projections and the writer row lock, including the final chunk.
+	if v.backfill != nil {
+		if v.releaseHistory {
+			err = releaseBackfill(ctx, q, *v.backfill)
+		} else {
+			err = lockBackfillOwner(ctx, tx, *v.backfill)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

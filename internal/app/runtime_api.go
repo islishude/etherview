@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -32,13 +31,13 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 	cfg := assembly.cfg
 	roleSet := assembly.roleSet
 	db := assembly.db
-	readDB := assembly.readDB
+	// A replica cannot attest to the current publication revision, even at the same hash.
 	logger := assembly.logger
 	registry := assembly.registry
 	telemetry := assembly.telemetry
 
 	pendingRepository := assembly.pendingRepository
-	runtimeEvents := assembly.runtimeEvents
+
 	redisAccelerator := assembly.redisAccelerator
 	broker := assembly.broker
 	compilerCatalog := assembly.compilerCatalog
@@ -56,7 +55,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			namePolicy     common.Hash
 			addressNames   httpapi.AddressNameReader
 		)
-		defiReader, err := newDeFiReader(readDB, cfg)
+		defiReader, err := newDeFiReader(db, cfg)
 		if err != nil {
 			return err
 		}
@@ -76,7 +75,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 		if err != nil {
 			return err
 		}
-		catalogReader, err := catalog.NewPostgres(readDB, catalog.Options{
+		catalogReader, err := catalog.NewPostgres(db, catalog.Options{
 			PositionDB: db,
 			NFTState:   nftState, ERC20State: erc20State,
 			TraceCache: traceCache, Logger: logger,
@@ -84,7 +83,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 		if err != nil {
 			return err
 		}
-		analyticsReader, err := analytics.NewReader(readDB)
+		analyticsReader, err := analytics.NewReader(db)
 		if err != nil {
 			return err
 		}
@@ -107,35 +106,18 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 		queryOptions := query.Options{SyncCapabilities: capabilities.apply,
 			Consensus: cfg.Consensus, BlobArchive: archive,
 			ChainID: cfg.Chain.ID, StartBlock: cfg.Chain.StartBlock,
-			RuntimeStatus: func(callbackCtx context.Context) (query.RuntimeStatus, bool, error) {
-				status, exists, err := runtimeEvents.Status(callbackCtx)
-				return query.RuntimeStatus{
-					Latest: status.Latest, Indexed: status.Indexed, HighestCovered: status.HighestCovered,
-					LatestKnown: status.LatestKnown, IndexedKnown: status.IndexedKnown,
-					HighestCoveredKnown: status.HighestCoveredKnown,
-					BackfillComplete:    status.BackfillComplete, Ready: status.Ready,
-				}, exists, err
-			},
 			OptionalStages: completeness, NamePolicy: namePolicy,
 			UserOperationRegistry: userOperationRegistry,
 		}
-		reader, err := query.NewPostgresReader(readDB, queryOptions)
+		reader, err := query.NewPostgresReader(db, queryOptions)
 		if err != nil {
 			return err
-		}
-		writerReader, err := query.NewPostgresReader(db, queryOptions)
-		if err != nil {
-			return err
-		}
-		var baseReader httpapi.Reader = reader
-		if readDB != db {
-			baseReader = snapshotRoutingReader{Reader: reader, writer: writerReader}
 		}
 		stateReader := &state.Reader{SyncCapabilities: capabilities.apply,
-			Base: baseReader, Completeness: completeness,
+			Base: reader, Completeness: completeness,
 			BalanceDemand: accountDemand,
 			Balances:      state.PostgresNativeBalances{DB: db, ChainID: chainID},
-			Canonical:     canonicalState, Origin: reader, DelegationHistory: writerReader,
+			Canonical:     canonicalState, Origin: reader, DelegationHistory: reader,
 		}
 		var publicReader httpapi.Reader = stateReader
 		readinessStatus := publicReader.Status
@@ -144,9 +126,6 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			publicReader = cachedReader
 			readinessStatus = cachedReader.ReadinessStatus
 		}
-		// Included identity must win over a node-local replacement observation,
-		// so the unified detail lookup cannot inherit replica lag when enabled.
-		transactionReader := selectTransactionDetailReader(cfg.Features.Mempool, publicReader, writerReader)
 		// Preflight decisions and admissions must agree on the current deployment.
 		compatibilityBackend, err := etherscan.NewPostgresBackend(db, etherscan.PostgresOptions{
 			ChainID:                   cfg.Chain.ID,
@@ -162,7 +141,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			mediaProxy     *metadata.MediaProxy
 		)
 		if cfg.Features.NFTMetadata {
-			metadataReader, err = metadata.NewPostgresMetadataReader(readDB, chainID, cfg.Metadata.IPFSGateway, cfg.Metadata.ImageNavigationAllowedOrigins)
+			metadataReader, err = metadata.NewPostgresMetadataReader(db, chainID, cfg.Metadata.IPFSGateway, cfg.Metadata.ImageNavigationAllowedOrigins)
 			if err != nil {
 				return err
 			}
@@ -246,7 +225,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			PublicOrigin: cfg.Server.PublicURL, Usage: usageDispatcher, APIBilling: cfg.Features.APIBilling,
 		}
 		proxyReader := newProxyReaderAdapter(
-			writerReader, cfg.Chain.ID,
+			reader, cfg.Chain.ID,
 		)
 		webHandler := webui.NewHandler(webui.Options{TurnstileEnabled: cfg.Turnstile.Enabled})
 		handler, err := httpapi.New(httpapi.Options{
@@ -254,20 +233,20 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			CursorPrefix:          assembly.identity.DatasetID + ".",
 			BalanceHistory:        state.BalanceHistory{DB: db, ChainID: cfg.Chain.ID},
 			ObserveBalanceHistory: registry.ObserveNativeBalanceHistory,
-			ConsensusReader:       writerReader,
-			RequestsReader:        writerReader,
-			Config:                cfg, Reader: publicReader, TransactionReader: transactionReader, AddressActivities: writerReader,
+			ConsensusReader:       reader,
+			RequestsReader:        reader,
+			Config:                cfg, Reader: publicReader, TransactionReader: reader, AddressActivities: reader,
 			AddressEnrichment: catalogReader, AddressNames: addressNames,
 			DelegationBindings: stateReader, DelegationHistory: catalogReader,
-			Genesis: reader, Catalog: catalogReader, DeFi: defiReader, UserOperations: writerReader, Web: webHandler,
+			Genesis: reader, Catalog: catalogReader, DeFi: defiReader, UserOperations: reader, Web: webHandler,
 			WebRoutePattern: webHandler.RoutePattern,
 			Analytics:       analyticsReader,
 			ProxyReader:     proxyReader,
-			Etherscan:       compatibility, Events: broker, HomeSnapshots: writerReader,
+			Etherscan:       compatibility, Events: broker, HomeSnapshots: reader,
 			Mempool:            pendingRepository,
 			VerificationReader: verificationReader, VerificationSubmitter: verificationSubmitter,
 			CompilerCatalog:     verify.PublicCompilerCatalog{Catalog: compilerCatalog},
-			VerificationTargets: verify.TargetResolver{DB: db, ChainID: cfg.Chain.ID, MaxInputBytes: cfg.Verification.MaxInputBytes},
+			VerificationTargets: verify.TargetResolver{DB: db, TraceEnabled: cfg.Features.Trace, ChainID: cfg.Chain.ID, MaxInputBytes: cfg.Verification.MaxInputBytes},
 			NFTMetadataReader:   metadataReader,
 			NFTMediaSource:      mediaSource, NFTMediaProxy: mediaProxy,
 			UserAuth: userAuthenticator, UserAdministration: userAdministration,
@@ -277,7 +256,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			PrepaidBilling:      prepaidLedger,
 			Usage:               usageDispatcher,
 			CurrentState:        stateReader,
-			DeveloperReader:     writerReader,
+			DeveloperReader:     reader,
 			BlockReader:         &catalog.BlockReader{DB: db, ChainID: cfg.Chain.ID},
 			TopupBilling:        topupDispatcher,
 			MaxVerificationBody: int64(cfg.Verification.MaxRequestBytes),

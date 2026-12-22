@@ -65,7 +65,7 @@ func (h *Handler) submitProxyVerification(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	target, err := h.verificationTargets.ResolveProxyVerificationTarget(r.Context(), address, expected)
+	target, err := h.verificationTargets.ResolveProxyVerificationTarget(verificationPrincipal(r), address, expected)
 	switch {
 	case errors.Is(err, verify.ErrProxyExpectedImplementationMismatch):
 		writeError(w, r, http.StatusConflict, "proxy_implementation_mismatch", "expected implementation does not match the current proxy", nil)
@@ -292,15 +292,7 @@ func multipartSubmission(language verify.Language, submission verifierSubmission
 }
 
 func (h *Handler) submitV2(w http.ResponseWriter, r *http.Request, request verify.SubmissionV2) {
-	ctx := r.Context()
-	if ctx.Value(browserVerificationResponseKey{}) != true {
-		identity := auth.IdentityFrom(ctx)
-		principal := "key:" + identity.Prefix
-		if identity.OwnerUserID != nil {
-			principal = "user:" + *identity.OwnerUserID
-		}
-		ctx = verify.WithAdmissionPrincipal(ctx, principal)
-	}
+	ctx := verificationPrincipal(r)
 	job, _, err := h.verificationSubmitter.SubmitV2(ctx, request)
 	if err != nil {
 		h.handleVerificationError(w, r, err)
@@ -404,7 +396,7 @@ func (h *Handler) readVerificationJob(w http.ResponseWriter, r *http.Request, id
 			readJob = reader.JobWithOutcome
 		}
 	}
-	job, found, err := readJob(r.Context(), id)
+	job, found, err := readJob(verificationPrincipal(r), id)
 	if err != nil {
 		h.handleVerificationError(w, r, err)
 		return
@@ -835,4 +827,17 @@ func matchDetailsModel(details *verify.VerificationMatchDetails) *gen.Verificati
 		model.Transformations = make([]gen.VerificationTransformation, 0)
 	}
 	return &model
+}
+
+func verificationPrincipal(r *http.Request) context.Context {
+	ctx := r.Context()
+	if ctx.Value(browserVerificationResponseKey{}) != true {
+		identity := auth.IdentityFrom(ctx)
+		principal := "key:" + identity.Prefix
+		if identity.OwnerUserID != nil {
+			principal = "user:" + *identity.OwnerUserID
+		}
+		ctx = verify.WithAdmissionPrincipal(ctx, principal)
+	}
+	return ctx
 }

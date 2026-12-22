@@ -117,7 +117,8 @@ func TestCanonicalTransitionsAndRuntimeStatusShareDurableEventLedger(t *testing.
 		t.Fatalf("apply event-producing reorg: %v", err)
 	}
 	statusEvent, err := recordSyncStatus(ctx, repository, eventStore, events.SyncStatus{
-		Latest: 1, Indexed: 1, HighestCovered: 1,
+		IndexedHash: newOne.Block.Hash().Bytes(),
+		Latest:      1, Indexed: 1, HighestCovered: 1,
 		LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
 		BackfillComplete: true, Ready: true, PolledAt: time.Now().UTC(),
 	})
@@ -125,7 +126,7 @@ func TestCanonicalTransitionsAndRuntimeStatusShareDurableEventLedger(t *testing.
 		t.Fatalf("record durable sync status: %v", err)
 	}
 	status, exists, err := eventStore.Status(ctx)
-	if err != nil || !exists || !status.LatestKnown || !status.IndexedKnown || status.Latest != 1 || status.Indexed != 1 || !status.Ready {
+	if err != nil || !exists || !status.LatestKnown || !status.IndexedKnown || status.Latest != 1 || status.Indexed != 1 || status.Ready {
 		t.Fatalf("durable status = %+v, exists=%t, err=%v", status, exists, err)
 	}
 	replayed, err := eventStore.Replay(ctx, nil, 16)
@@ -369,7 +370,7 @@ func TestSyncStatusRequiresActiveChainWriter(t *testing.T) {
 		}
 	}
 	status, ok, err := ledger.Status(ctx)
-	if !ok || err != nil || status.Latest != 9 || !status.Ready {
+	if !ok || err != nil || status.Latest != 9 || status.Ready {
 		t.Fatalf("status %+v %v", status, err)
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events`, 2)
@@ -389,4 +390,51 @@ func assertRuntimeEvent(t *testing.T, stream <-chan events.Event, wantID uint64)
 
 func uintString(value uint64) string {
 	return strconv.FormatUint(value, 10)
+}
+
+func TestStatusRequiresSameHeadTermAndFreshObservation(t *testing.T) {
+	db, ctx := newMigratedPostgres(t), t.Context()
+	repo, _ := store.NewPostgresRepository(db)
+	ledger, err := events.NewPostgresStore(db, "1", events.PostgresOptions{ReplayLimit: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := testBundle(0, testHash(900), testHash(0), testHash(9000), "current")
+	commitCanonical(t, ctx, repo, block)
+	check := func(want bool) error {
+		got, _, err := ledger.Status(ctx)
+		if err != nil || got.Ready != want {
+			t.Errorf("ready=%v want=%v err=%v", got.Ready, want, err)
+		}
+		return err
+	}
+	_, err = repo.WithChainWriter(ctx, "1", time.Minute, func(run context.Context, w store.Repository) error {
+		status := events.SyncStatus{LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true, Ready: true, IndexedHash: block.Block.Hash().Bytes(), PolledAt: time.Now().Add(-2 * time.Minute)}
+		status.WriterOwner, status.WriterTerm = w.WriterIdentity()
+		if _, err := ledger.RecordStatus(run, status); err != nil {
+			return err
+		}
+		if err := check(false); err != nil {
+			return err
+		}
+		status.PolledAt = time.Now()
+		status.IndexedHash = testHash(901).Bytes()
+		if _, err := ledger.RecordStatus(run, status); err != nil {
+			return err
+		}
+		if err := check(false); err != nil {
+			return err
+		}
+		status.IndexedHash = block.Block.Hash().Bytes()
+		if _, err := ledger.RecordStatus(run, status); err != nil {
+			return err
+		}
+		return check(true)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.WithChainWriter(ctx, "1", time.Minute, func(context.Context, store.Repository) error { return check(false) }); err != nil {
+		t.Fatal(err)
+	}
 }

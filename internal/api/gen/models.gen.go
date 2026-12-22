@@ -1459,7 +1459,9 @@ func (e DeFiPositionKind) Valid() bool {
 const (
 	DeFiPositionStateAvailable   DeFiPositionState = "available"
 	DeFiPositionStateClaimable   DeFiPositionState = "claimable"
+	DeFiPositionStateClaimed     DeFiPositionState = "claimed"
 	DeFiPositionStatePending     DeFiPositionState = "pending"
+	DeFiPositionStateTransferred DeFiPositionState = "transferred"
 	DeFiPositionStateUnavailable DeFiPositionState = "unavailable"
 	DeFiPositionStateUnsupported DeFiPositionState = "unsupported"
 )
@@ -1471,7 +1473,11 @@ func (e DeFiPositionState) Valid() bool {
 		return true
 	case DeFiPositionStateClaimable:
 		return true
+	case DeFiPositionStateClaimed:
+		return true
 	case DeFiPositionStatePending:
+		return true
+	case DeFiPositionStateTransferred:
 		return true
 	case DeFiPositionStateUnavailable:
 		return true
@@ -6047,7 +6053,7 @@ type BrowserVerificationJob struct {
 	ChainId   *string   `json:"chain_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 
-	// ErrorCode Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. Local compiler, match and canonicality failures retain their existing verification codes; upstream error details and credentials are never returned.
+	// ErrorCode Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. For external submissions, sourcify_outcome_unknown means the remote may have accepted the operation. The same principal and input cannot trigger another submission. Local compiler, match and canonicality failures retain their verification codes. Upstream details and credentials are never returned.
 	ErrorCode *string                    `json:"error_code,omitempty"`
 	Id        openapi_types.UUID         `json:"id"`
 	Kind      BrowserVerificationJobKind `json:"kind"`
@@ -6254,14 +6260,17 @@ type ChartMetricResponse struct {
 
 // ChartMetricSeries defines model for ChartMetricSeries.
 type ChartMetricSeries struct {
-	Coverage ChartCoverage   `json:"coverage"`
-	FromTime time.Time       `json:"from_time"`
-	Interval ChartInterval   `json:"interval"`
-	Metric   ChartMetric     `json:"metric"`
-	Points   []ChartPoint    `json:"points"`
-	Snapshot CatalogSnapshot `json:"snapshot"`
-	Summary  ChartSummary    `json:"summary"`
-	ToTime   time.Time       `json:"to_time"`
+	Coverage ChartCoverage `json:"coverage"`
+	FromTime time.Time     `json:"from_time"`
+	Interval ChartInterval `json:"interval"`
+	Metric   ChartMetric   `json:"metric"`
+	Points   []ChartPoint  `json:"points"`
+
+	// RuleVersion A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	RuleVersion *Quantity       `json:"rule_version,omitempty"`
+	Snapshot    CatalogSnapshot `json:"snapshot"`
+	Summary     ChartSummary    `json:"summary"`
+	ToTime      time.Time       `json:"to_time"`
 }
 
 // ChartOverview defines model for ChartOverview.
@@ -6580,9 +6589,27 @@ type DeFiPosition struct {
 	BlockHash Hash `json:"block_hash"`
 
 	// BlockNumber A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
-	BlockNumber Quantity    `json:"block_number"`
-	Claimable   []DeFiAsset `json:"claimable"`
-	Collateral  *bool       `json:"collateral,omitempty"`
+	BlockNumber Quantity `json:"block_number"`
+
+	// Claim Unique canonical WithdrawalClaimed receipt for this Lido queue, owner and request within the published range.
+	Claim *struct {
+		// AmountWei A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+		AmountWei Quantity `json:"amount_wei"`
+
+		// BlockHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+		BlockHash Hash `json:"block_hash"`
+
+		// LogIndex A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+		LogIndex Quantity `json:"log_index"`
+
+		// Receiver A 20-byte address; responses use the EIP-55 checksum form.
+		Receiver Address `json:"receiver"`
+
+		// TransactionHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+		TransactionHash Hash `json:"transaction_hash"`
+	} `json:"claim,omitempty"`
+	Claimable  []DeFiAsset `json:"claimable"`
+	Collateral *bool       `json:"collateral,omitempty"`
 
 	// Contract A 20-byte address; responses use the EIP-55 checksum form.
 	Contract   Address     `json:"contract"`
@@ -6708,9 +6735,12 @@ type DelegationBinding struct {
 	Delegate *Address `json:"delegate,omitempty"`
 
 	// DelegateCodeHash A 32-byte hash; responses use normalized lowercase hexadecimal.
-	DelegateCodeHash *Hash                    `json:"delegate_code_hash,omitempty"`
-	Reason           *DelegationBindingReason `json:"reason,omitempty"`
-	Status           DelegationBindingStatus  `json:"status"`
+	DelegateCodeHash *Hash `json:"delegate_code_hash,omitempty"`
+
+	// InteractionId Live canonical attachment and revision for wallet submission.
+	InteractionId *string                  `json:"interaction_id,omitempty"`
+	Reason        *DelegationBindingReason `json:"reason,omitempty"`
+	Status        DelegationBindingStatus  `json:"status"`
 }
 
 // DelegationBindingReason defines model for DelegationBinding.Reason.
@@ -7571,7 +7601,10 @@ type NameDetail struct {
 	RegistrationState     NameDetailRegistrationState `json:"registration_state"`
 	ResolutionObservation *NameObservation            `json:"resolution_observation,omitempty"`
 	ResolvedAddress       NameField                   `json:"resolved_address"`
-	State                 NameDetailState             `json:"state"`
+
+	// Resolver A 20-byte address; responses use the EIP-55 checksum form.
+	Resolver *Address        `json:"resolver,omitempty"`
+	State    NameDetailState `json:"state"`
 }
 
 // NameDetailRegistrationState defines model for NameDetail.RegistrationState.
@@ -7909,14 +7942,20 @@ type ProxyDetails struct {
 	// ImplementationAddresses Unordered distinct external Diamond facet addresses. This compatibility field excludes immutable functions implemented by the Diamond itself and is absent for singular proxies.
 	ImplementationAddresses   *[]Address                      `json:"implementation_addresses,omitempty"`
 	ImplementationInteraction *ProxyImplementationInteraction `json:"implementation_interaction,omitempty"`
-	Management                *ProxyManagement                `json:"management,omitempty"`
-	Mechanism                 *ProxyMechanism                 `json:"mechanism,omitempty"`
-	Pattern                   *ProxyPattern                   `json:"pattern,omitempty"`
-	Proxy                     *ProxyContractIdentity          `json:"proxy,omitempty"`
-	ProxyDetection            *ProxyDetection                 `json:"proxy_detection,omitempty"`
-	Snapshot                  CatalogSnapshot                 `json:"snapshot"`
-	StandardVersion           *ProxyDetailsStandardVersion    `json:"standard_version,omitempty"`
-	Status                    ProxyDetailStatus               `json:"status"`
+
+	// InteractionCodeHash A 32-byte hash; responses use normalized lowercase hexadecimal.
+	InteractionCodeHash *Hash `json:"interaction_code_hash,omitempty"`
+
+	// InteractionId Present only for the current live Core attachment and proxy publication. Compare again before signing.
+	InteractionId   *string                      `json:"interaction_id,omitempty"`
+	Management      *ProxyManagement             `json:"management,omitempty"`
+	Mechanism       *ProxyMechanism              `json:"mechanism,omitempty"`
+	Pattern         *ProxyPattern                `json:"pattern,omitempty"`
+	Proxy           *ProxyContractIdentity       `json:"proxy,omitempty"`
+	ProxyDetection  *ProxyDetection              `json:"proxy_detection,omitempty"`
+	Snapshot        CatalogSnapshot              `json:"snapshot"`
+	StandardVersion *ProxyDetailsStandardVersion `json:"standard_version,omitempty"`
+	Status          ProxyDetailStatus            `json:"status"`
 }
 
 // ProxyDetailsStandardVersion defines model for ProxyDetails.StandardVersion.
@@ -8400,6 +8439,9 @@ type Status struct {
 	// CoreReady The published window has caught up to the observed head and live synchronization is healthy. Older history may still be loading.
 	CoreReady bool `json:"core_ready"`
 
+	// CoverageStart A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
+	CoverageStart *Quantity `json:"coverage_start,omitempty"`
+
 	// FinalizedBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	FinalizedBlock *Quantity `json:"finalized_block,omitempty"`
 
@@ -8416,6 +8458,9 @@ type Status struct {
 	LatestBlock   Quantity              `json:"latest_block"`
 	Names         *[]NameSourceStatus   `json:"names,omitempty"`
 	NativeBalance NativeBalanceCoverage `json:"native_balance"`
+
+	// ObservedAt Last successful head observation, which may predate a sync halt.
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
 
 	// SafeBlock A uint256 in the inclusive range 0 through 2^256-1, serialized as a canonical decimal string.
 	SafeBlock *Quantity `json:"safe_block,omitempty"`
@@ -9593,7 +9638,7 @@ type VerificationFailureOutcomeKind string
 type VerificationJob struct {
 	CreatedAt time.Time `json:"created_at"`
 
-	// ErrorCode Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. Local compiler, match and canonicality failures retain their existing verification codes; upstream error details and credentials are never returned.
+	// ErrorCode Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. For external submissions, sourcify_outcome_unknown means the remote may have accepted the operation. The same principal and input cannot trigger another submission. Local compiler, match and canonicality failures retain their verification codes. Upstream details and credentials are never returned.
 	ErrorCode *string               `json:"error_code,omitempty"`
 	Id        openapi_types.UUID    `json:"id"`
 	Kind      VerificationJobKind   `json:"kind"`

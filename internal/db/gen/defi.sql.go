@@ -127,6 +127,69 @@ func (q *Queries) DeFiCanonicalBlock(ctx context.Context, chainID pgtype.Numeric
 	return attachment, err
 }
 
+const deFiWithdrawalClaim = `-- name: DeFiWithdrawalClaim :many
+SELECT l.topic3,COALESCE(l.raw->>'data','')::text AS amount,l.tx_hash,l.block_hash,l.log_index
+FROM logs l JOIN canonical_blocks c
+ ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
+WHERE l.chain_id= $1 AND l.address= $2 AND l.topic0= $3
+ AND l.topic1= $4 AND l.topic2= $5 AND l.block_number BETWEEN $6 AND $7
+LIMIT 2
+`
+
+type DeFiWithdrawalClaimParams struct {
+	ChainID    pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Queue      []byte         `db:"queue" json:"queue"`
+	Signature  []byte         `db:"signature" json:"signature"`
+	Request    []byte         `db:"request" json:"request"`
+	Owner      []byte         `db:"owner" json:"owner"`
+	StartBlock pgtype.Numeric `db:"start_block" json:"start_block"`
+	EndBlock   pgtype.Numeric `db:"end_block" json:"end_block"`
+}
+
+type DeFiWithdrawalClaimRow struct {
+	Topic3    []byte `db:"topic3" json:"topic3"`
+	Amount    string `db:"amount" json:"amount"`
+	TxHash    []byte `db:"tx_hash" json:"tx_hash"`
+	BlockHash []byte `db:"block_hash" json:"block_hash"`
+	LogIndex  int64  `db:"log_index" json:"log_index"`
+}
+
+// The queue indexes request, owner and receiver. A duplicate match is
+// ambiguous even if both receipts happen to report the same amount.
+func (q *Queries) DeFiWithdrawalClaim(ctx context.Context, arg DeFiWithdrawalClaimParams) ([]DeFiWithdrawalClaimRow, error) {
+	rows, err := q.db.Query(ctx, deFiWithdrawalClaim,
+		arg.ChainID,
+		arg.Queue,
+		arg.Signature,
+		arg.Request,
+		arg.Owner,
+		arg.StartBlock,
+		arg.EndBlock,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeFiWithdrawalClaimRow{}
+	for rows.Next() {
+		var i DeFiWithdrawalClaimRow
+		if err := rows.Scan(
+			&i.Topic3,
+			&i.Amount,
+			&i.TxHash,
+			&i.BlockHash,
+			&i.LogIndex,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deferDeFiCandidates = `-- name: DeferDeFiCandidates :exec
 UPDATE defi_candidates SET attempted_at=clock_timestamp()
 WHERE run_id= $1 AND key=ANY($2::text[]) AND observed_at IS NULL

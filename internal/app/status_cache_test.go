@@ -47,13 +47,13 @@ func TestRedisStatusReaderCachesOnlyBoundedSnapshotAtObservedGeneration(t *testi
 	if err != nil || first.LatestBlock != 12 || fallback.calls != 1 || cache.storedAt != 7 || cache.key != "status:11155111" {
 		t.Fatalf("first=%+v calls=%d cache=%+v err=%v", first, fallback.calls, cache, err)
 	}
+	fallback.snapshot.CoreReady = false
 	second, err := reader.Status(context.Background())
-	if err != nil || second != first || fallback.calls != 1 {
+	if err != nil || second.CoreReady || fallback.calls != 2 {
 		t.Fatalf("second=%+v calls=%d err=%v", second, fallback.calls, err)
 	}
-	fallback.snapshot.CoreReady = false
 	readiness, err := reader.ReadinessStatus(context.Background())
-	if err != nil || readiness.CoreReady || fallback.calls != 2 {
+	if err != nil || readiness.CoreReady || fallback.calls != 3 {
 		t.Fatalf("readiness=%+v calls=%d err=%v", readiness, fallback.calls, err)
 	}
 }
@@ -71,7 +71,7 @@ func TestRedisStatusReaderCorruptCacheFallsBackToPostgreSQL(t *testing.T) {
 
 func TestCachedConsensusFreshnessExpiresWithoutCoreReadinessChange(t *testing.T) {
 	deadline := time.Now().Add(-time.Second)
-	snapshot := httpapi.StatusSnapshot{CoreReady: true, Consensus: &gen.ConsensusOverview{State: gen.ConsensusStateComplete, BlobState: gen.ConsensusStateDisabled, StaleAt: &deadline}}
+	snapshot := httpapi.StatusSnapshot{CoreReady: false, Consensus: &gen.ConsensusOverview{State: gen.ConsensusStateComplete, BlobState: gen.ConsensusStateDisabled, StaleAt: &deadline}}
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestCachedConsensusFreshnessExpiresWithoutCoreReadinessChange(t *testing.T)
 	fallback := &appStatusReader{}
 	reader := redisStatusReader{Reader: fallback, cache: &appStatusCache{value: raw}, chainID: 1}
 	got, err := reader.Status(t.Context())
-	if err != nil || !got.CoreReady || got.Consensus == nil || !got.Consensus.Stale || fallback.calls != 0 || snapshot.Consensus.Stale {
+	if err != nil || got.CoreReady || got.Consensus == nil || !got.Consensus.Stale || fallback.calls != 0 || snapshot.Consensus.Stale {
 		t.Fatalf("snapshot=%+v err=%v", got, err)
 	}
 }

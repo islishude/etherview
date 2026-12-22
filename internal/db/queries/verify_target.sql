@@ -32,7 +32,7 @@ CROSS JOIN LATERAL (
     FROM (
         (SELECT inclusion.raw->>'input' AS creation_bytecode,
                 receipt.block_number, receipt.block_hash, receipt.tx_index, receipt.tx_hash,
-                ''::text AS trace_path, canonical.attachment, canonical.bundle_revision
+                ''::text AS trace_path, false AS needs_trace, canonical.attachment, canonical.bundle_revision
          FROM receipts AS receipt
          JOIN canonical_blocks AS canonical
            ON canonical.chain_id = receipt.chain_id
@@ -45,12 +45,12 @@ CROSS JOIN LATERAL (
           AND inclusion.tx_index = receipt.tx_index
          WHERE receipt.chain_id = sqlc.arg('chain_id')::numeric
            AND lower(receipt.raw->>'contractAddress') = sqlc.arg('contract_address_hex')::text
-           AND receipt.raw->>'status' IS DISTINCT FROM '0x0'
+           AND receipt.raw->>'status' = '0x1'
          ORDER BY receipt.block_number DESC, receipt.tx_index DESC LIMIT 1)
         UNION ALL
         (SELECT '0x' || encode(trace.input, 'hex') AS creation_bytecode,
                 trace.block_number, trace.block_hash, trace.transaction_index, trace.transaction_hash,
-                trace.trace_path, canonical.attachment, canonical.bundle_revision
+                trace.trace_path, true AS needs_trace, canonical.attachment, canonical.bundle_revision
          FROM normalized_traces AS trace
          JOIN canonical_blocks AS canonical
            ON canonical.chain_id = trace.chain_id
@@ -59,11 +59,11 @@ CROSS JOIN LATERAL (
          WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
            AND trace.created_address = sqlc.arg('address')
            AND NOT trace.reverted
-           AND trace.call_type IN ('CREATE','CREATE2') AND trace.depth > 0
+           AND trace.call_type IN ('CREATE','CREATE2')
          ORDER BY trace.block_number DESC, trace.transaction_index DESC,
                   string_to_array(trace.trace_path,'.')::bigint[] DESC LIMIT 1)
         UNION ALL
-        SELECT NULL::text, 0::numeric, imported.block_hash, -1::bigint, NULL::bytea, ''::text,
+        SELECT NULL::text, 0::numeric, imported.block_hash, -1::bigint, NULL::bytea, ''::text, false,
                genesis_canonical.attachment, genesis_canonical.bundle_revision
         FROM genesis_state_imports AS imported
         JOIN canonical_blocks AS genesis_canonical
@@ -80,19 +80,19 @@ CROSS JOIN LATERAL (
           AND account.code_hash = current_code.code_hash
           AND account.code = current_code.code
     ) AS candidate
-    ORDER BY candidate.block_number DESC, candidate.tx_index DESC,
+    ORDER BY candidate.block_number DESC, candidate.tx_index DESC, candidate.needs_trace,
              string_to_array(candidate.trace_path,'.')::bigint[] DESC
     LIMIT 1
 ) AS creation
 LEFT JOIN current_block_stage_results AS publication
-  ON creation.trace_path <> ''
+  ON creation.needs_trace
  AND publication.chain_id = sqlc.arg('chain_id')::numeric
  AND publication.block_number = creation.block_number
  AND publication.block_hash = creation.block_hash
  AND publication.stage = 'trace' AND publication.stage_version = 4
  AND publication.state = 'complete'
 WHERE creation.block_number <= current_code.block_number
-  AND (creation.trace_path = '' OR publication.durable_job_id IS NOT NULL)
+  AND (NOT creation.needs_trace OR publication.durable_job_id IS NOT NULL)
   -- A hint may constrain the selected deployment, never select an older one.
   AND (sqlc.narg('creation_tx_hash')::bytea IS NULL OR EXISTS (
       SELECT FROM transaction_inclusions i
@@ -121,3 +121,24 @@ WHERE job.id=sqlc.arg('job_id') AND job.requested_generation=sqlc.arg('generatio
   AND publication.chain_id=sqlc.arg('chain_id')::numeric AND publication.block_hash=sqlc.arg('block_hash')
   AND publication.stage='trace' AND publication.stage_version=4 AND publication.state='complete'
 FOR SHARE OF job;
+
+-- name: VerifyRequestCreationTrace :exec
+-- An authenticated submission may accelerate one exact canonical input.
+-- Missing, ambiguous or superseded hints must not start a history scan.
+WITH matches AS MATERIALIZED (
+ SELECT i.chain_id,i.block_number,i.block_hash
+ FROM transaction_inclusions i JOIN canonical_blocks c
+   ON (c.chain_id,c.number,c.block_hash)=(i.chain_id,i.block_number,i.block_hash)
+ WHERE i.chain_id= @chain_id AND i.tx_hash= @tx_hash
+ LIMIT 2
+)
+INSERT INTO block_inputs(chain_id,block_number,block_hash,kind,version,generation)
+SELECT m.chain_id,m.block_number,m.block_hash,'trace@4',1,1 FROM matches m
+WHERE (SELECT count(*) FROM matches)=1
+  AND EXISTS (SELECT FROM contract_code_observations o JOIN canonical_blocks c
+    ON (c.chain_id,c.number,c.block_hash)=(o.chain_id,o.block_number,o.block_hash)
+    WHERE o.chain_id=m.chain_id AND o.address= @address AND o.block_number>=m.block_number)
+  AND NOT EXISTS (SELECT FROM current_block_stage_results p
+    WHERE p.chain_id=m.chain_id AND p.block_hash=m.block_hash AND p.stage='trace'
+      AND p.stage_version=4 AND p.state='complete')
+ON CONFLICT DO NOTHING;

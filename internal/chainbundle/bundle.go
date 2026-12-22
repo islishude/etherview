@@ -53,13 +53,6 @@ type Bundle struct {
 	RawUncles       []json.RawMessage
 	RawWithdrawals  []json.RawMessage
 
-	// legacyStoredBlockShape is set only while decoding block rows written by the
-	// pre-chainbundle persistence codec. It must never be enabled for fresh RPC
-	// responses because those remain subject to the complete wire contract.
-	legacyStoredBlockShape bool
-	// storedReceiptShape permits the legacy receipt omissions documented by
-	// WithStoredReceipts without weakening fresh RPC validation.
-	storedReceiptShape bool
 	// owned is set only after Clone reconstructs and aligns every view from the
 	// authoritative roots. Persistence-only helpers require this marker so they
 	// do not repeat the same decode.
@@ -89,21 +82,11 @@ func (b Bundle) BlockHash() (common.Hash, error) {
 // the caller's typed and derived Raw views against that reconstruction.
 // Mutated or malformed input fails closed without a second decode.
 func (b Bundle) Clone() (Bundle, error) {
-	var clone Bundle
-	var err error
-	if b.legacyStoredBlockShape {
-		clone, err = decodeBlock(b.RawBlock, b.RawUncles, true)
-	} else {
-		clone, err = DecodeBlock(b.RawBlock, b.RawUncles)
-	}
+	clone, err := DecodeBlock(b.RawBlock, b.RawUncles)
 	if err != nil {
 		return Bundle{}, err
 	}
-	if b.storedReceiptShape {
-		clone, err = clone.withReceipts(b.RawReceipts, true)
-	} else {
-		clone, err = clone.WithReceipts(b.RawReceipts)
-	}
+	clone, err = clone.WithReceipts(b.RawReceipts)
 	if err != nil {
 		return Bundle{}, err
 	}

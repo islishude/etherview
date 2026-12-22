@@ -27,13 +27,13 @@ SELECT pg_advisory_xact_lock(hashtextextended(
 		    0
 		));
 
--- name: VerifyInlineCompleteProxyV2Statement2 :exec
+-- name: VerifyInlineCompleteProxyV2Statement2 :execrows
 UPDATE verification_jobs
 		SET status = 'succeeded', outcome_kind = 'proxy_verification_success',
 		    outcome = sqlc.arg('outcome')::jsonb, error_code = NULL, leased_by = NULL,
 		    lease_token = NULL, lease_expires_at = NULL,
 		    updated_at = clock_timestamp()
-		WHERE id = sqlc.arg('id')::uuid AND lease_token = sqlc.arg('lease_token');
+		WHERE id = sqlc.arg('id')::uuid AND lease_token = sqlc.arg('lease_token') AND status='running' AND lease_expires_at>clock_timestamp();
 
 -- name: VerifyInlineCompleteProxyV2Statement3 :exec
 INSERT INTO verification_results (
@@ -66,23 +66,23 @@ SELECT code
 			  AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash')
 			  AND code_hash = sqlc.arg('code_hash');
 
--- name: VerifyInlineCompleteV2Statement2 :exec
+-- name: VerifyInlineCompleteV2Statement2 :execrows
 UPDATE verification_jobs
 		SET status = 'succeeded', outcome_kind = sqlc.arg('outcome_kind'), outcome = sqlc.arg('outcome')::jsonb,
 		    error_code = NULL, leased_by = NULL, lease_token = NULL,
 		    lease_expires_at = NULL, updated_at = clock_timestamp()
-		WHERE id = sqlc.arg('id')::uuid AND lease_token = sqlc.arg('lease_token');
+		WHERE id = sqlc.arg('id')::uuid AND lease_token = sqlc.arg('lease_token') AND status='running' AND lease_expires_at>clock_timestamp();
 
 -- name: VerifyInlineCompleteV2Statement3 :exec
 INSERT INTO verification_results (
-			job_id, request_digest, outcome_kind, outcome, file_name, contract_name,
+			artifact_compilation_id,job_id, request_digest, outcome_kind, outcome, file_name, contract_name,
 			language, compiler_version, match_type, abi, sources, settings,
 			compilation_artifacts, creation_code_artifacts, runtime_code_artifacts,
 			constructor_arguments, libraries, is_blueprint,
 			proxy_artifact_kind, proxy_standard_version,
 			proxy_runtime_immutable_address, proxy_source_manifest_sha256
 		) VALUES (
-			sqlc.arg('job_id')::uuid, sqlc.arg('request_digest'), sqlc.arg('outcome_kind'), sqlc.arg('outcome')::jsonb, sqlc.narg('file_name'), sqlc.narg('contract_name'), sqlc.narg('language'), sqlc.narg('compiler_version'), sqlc.narg('match_type'), sqlc.arg('abi')::jsonb,
+			sqlc.narg('artifact_compilation_id')::uuid,sqlc.arg('job_id')::uuid, sqlc.arg('request_digest'), sqlc.arg('outcome_kind'), sqlc.arg('outcome')::jsonb, sqlc.narg('file_name'), sqlc.narg('contract_name'), sqlc.narg('language'), sqlc.narg('compiler_version'), sqlc.narg('match_type'), sqlc.arg('abi')::jsonb,
 			sqlc.arg('sources')::jsonb, sqlc.arg('settings')::jsonb, sqlc.arg('compilation_artifacts')::jsonb, sqlc.arg('creation_code_artifacts')::jsonb, sqlc.arg('runtime_code_artifacts')::jsonb,
 			sqlc.arg('constructor_arguments'), sqlc.arg('libraries')::jsonb, sqlc.narg('is_blueprint'), sqlc.narg('proxy_artifact_kind'), sqlc.narg('proxy_standard_version'), sqlc.arg('proxy_runtime_immutable_address'), sqlc.arg('proxy_source_manifest_sha256')
 		);
@@ -91,13 +91,11 @@ INSERT INTO verification_results (
 INSERT INTO verified_contracts (
 				chain_id, address, code_hash, valid_from_block, verification_job_id,
 				request_digest, file_name, contract_name, language, compiler_version,
-				match_type, abi, sources, settings, compilation_artifacts,
-				creation_code_artifacts, runtime_code_artifacts, constructor_arguments,
+				match_type,has_abi,constructor_arguments,
 				libraries, is_blueprint
 			) VALUES (
 				sqlc.arg('chain_id')::numeric, sqlc.arg('address'), sqlc.arg('code_hash'), sqlc.arg('valid_from_block')::numeric, sqlc.arg('verification_job_id')::uuid, sqlc.arg('request_digest'), sqlc.narg('file_name'), sqlc.narg('contract_name'), sqlc.narg('language'), sqlc.narg('compiler_version'),
-				sqlc.arg('match_type'), sqlc.arg('abi')::jsonb, sqlc.arg('sources')::jsonb, sqlc.arg('settings')::jsonb, sqlc.arg('compilation_artifacts')::jsonb, sqlc.arg('creation_code_artifacts')::jsonb,
-				sqlc.arg('runtime_code_artifacts')::jsonb, sqlc.arg('constructor_arguments'), sqlc.arg('libraries')::jsonb, sqlc.narg('is_blueprint')
+				sqlc.arg('match_type'), sqlc.arg('has_abi')::boolean, sqlc.arg('constructor_arguments'), sqlc.arg('libraries')::jsonb, sqlc.narg('is_blueprint')
 			);
 
 -- name: VerifyInlineCompleteV2Statement5 :exec

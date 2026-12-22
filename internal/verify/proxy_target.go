@@ -32,13 +32,47 @@ type ProxySubmission struct {
 // The expected implementation is a precondition. Only the observed address
 // can become the target, including when reusing an existing job.
 func (r TargetResolver) ResolveProxyVerificationTarget(ctx context.Context, address common.Address, expected *common.Address) (ProxySubmission, error) {
-	row, err := dbgen.New(r.DB).VerifyProxySubmissionTarget(ctx, dbaccess.NumericFromUint64(r.ChainID), address.Bytes())
+	row, err := dbgen.New(r.DB).CurrentVerifiedProxyTarget(ctx, dbgen.CurrentVerifiedProxyTargetParams{
+		ChainID: dbaccess.NumericFromUint64(r.ChainID), ProxyAddress: address.Bytes(), Principal: new(admissionPrincipal(ctx)),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProxySubmission{}, ErrProxyVerificationTargetUnavailable
 	}
 	if err != nil {
 		return ProxySubmission{}, fmt.Errorf("query proxy verification target: %w", err)
 	}
+	target := proxyTarget(row)
+	request := SubmissionV2{
+		Kind: JobProxy,
+		Target: &VerificationTarget{
+			ChainID: r.ChainID, Address: address.Hex(),
+			CodeHash: hexutil.Encode(row.ProxyCodeHash), AtBlockHash: hexutil.Encode(row.BlockHash),
+		},
+		ProxyTarget: target,
+	}
+	if row.StandardVersionPresent != (row.StandardVersion != "") || validateProxyVerificationSubmission(&request) != nil {
+		return ProxySubmission{}, ErrProxyVerificationTargetUnavailable
+	}
+	switch {
+	case !row.ProxyVerified:
+		return ProxySubmission{}, ErrProxySourceUnverified
+	case !row.ImplementationVerified:
+		return ProxySubmission{}, ErrProxyImplementationUnverified
+	case !row.ManagementVerified:
+		return ProxySubmission{}, ErrProxyVerificationTargetUnavailable
+	case expected != nil && *expected != common.BytesToAddress(row.ImplementationAddress):
+		return ProxySubmission{}, ErrProxyExpectedImplementationMismatch
+	case row.BindingPresent:
+		if !validUUID(row.BindingJobID) {
+			return ProxySubmission{}, errors.New("stored proxy binding has an invalid verification job ID")
+		}
+		return ProxySubmission{BindingJobID: row.BindingJobID}, nil
+	default:
+		return ProxySubmission{Request: request}, nil
+	}
+}
+
+func proxyTarget(row dbgen.CurrentVerifiedProxyTargetRow) *ProxyVerificationTarget {
 	target := &ProxyVerificationTarget{
 		Kind:                         row.ProxyKind,
 		Pattern:                      row.ProxyPattern,
@@ -61,34 +95,8 @@ func (r TargetResolver) ResolveProxyVerificationTarget(ctx context.Context, addr
 	if row.ArtifactResolutionPresent {
 		target.ArtifactResolutionID = strconv.FormatInt(row.ArtifactResolutionID, 10)
 	}
-	request := SubmissionV2{
-		Kind: JobProxy,
-		Target: &VerificationTarget{
-			ChainID: r.ChainID, Address: address.Hex(),
-			CodeHash: hexutil.Encode(row.ProxyCodeHash), AtBlockHash: hexutil.Encode(row.BlockHash),
-		},
-		ProxyTarget: target,
-	}
-	if row.StandardVersionPresent != (row.StandardVersion != "") || validateProxyVerificationSubmission(&request) != nil {
-		return ProxySubmission{}, ErrProxyVerificationTargetUnavailable
-	}
-	switch {
-	case !row.ProxyVerified:
-		return ProxySubmission{}, ErrProxySourceUnverified
-	case !row.ImplementationVerified:
-		return ProxySubmission{}, ErrProxyImplementationUnverified
-	case !row.ManagementVerified:
-		return ProxySubmission{}, ErrProxyVerificationTargetUnavailable
-	case expected != nil && *expected != common.BytesToAddress(row.ImplementationAddress):
-		return ProxySubmission{}, ErrProxyExpectedImplementationMismatch
-	case row.BindingJobPresent:
-		if !validUUID(row.BindingJobID) {
-			return ProxySubmission{}, errors.New("stored proxy binding has an invalid verification job ID")
-		}
-		return ProxySubmission{BindingJobID: row.BindingJobID}, nil
-	default:
-		return ProxySubmission{Request: request}, nil
-	}
+	target.ExpectedImplementation = target.ImplementationAddress
+	return target
 }
 
 func optionalProxyHex(value []byte) string {

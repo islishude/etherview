@@ -217,7 +217,12 @@ func TestLidoWithdrawalPendingAndClaimableAreDistinct(t *testing.T) {
 	}
 	copy(status[7*32:], words(1))
 	p, e = Observe(t.Context(), &State{RPC: f, Hash: hash}, d, c, "1")
-	if e != nil || p.State != "closed" {
+	if e != nil || p.State != "claimed" || len(p.Claimable) != 0 || len(p.Assets) != 0 || p.RequestedAsset == nil || p.RequestedAsset.Amount != "10" {
+		t.Fatal(p, e)
+	}
+	copy(status[4*32:], addrWord(steth))
+	p, e = Observe(t.Context(), &State{RPC: f, Hash: hash}, d, c, "1")
+	if e != nil || p.State != "transferred" {
 		t.Fatal(p, e)
 	}
 }

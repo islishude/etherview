@@ -14,10 +14,13 @@ WITH origin AS (
            sqlc.arg(to_block)::numeric AS last_block, requested
     FROM origin
 ), coverage AS (
-    SELECT COALESCE((SELECT covered FROM browsing_coverage
+    SELECT COALESCE(CASE WHEN sqlc.arg(stage)::text='core' THEN
+        (SELECT nummultirange(numrange(range_start,range_end+1,'[)')) FROM core_coverage_ranges
+         WHERE chain_id=sqlc.arg(chain_id)::numeric)
+      ELSE (SELECT covered FROM browsing_coverage
         WHERE chain_id=sqlc.arg(chain_id)::numeric AND stage=sqlc.arg(stage)::text
           AND stage_version=sqlc.arg(stage_version)::integer
-          AND configuration_digest=sqlc.arg(configuration_digest)::text), '{}'::nummultirange) AS covered
+          AND configuration_digest=sqlc.arg(configuration_digest)::text) END, '{}'::nummultirange) AS covered
 )
 SELECT first_block::text AS from_block,
        -- Both sources use browsing_revision_seq in the same serialized drain.

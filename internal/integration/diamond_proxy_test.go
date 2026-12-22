@@ -22,6 +22,7 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
@@ -352,6 +353,28 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 	assertDiamondHistoricalDecoding(
 		t, ctx, db, newTwo, diamond, facetA, facetC, setValueSelector,
 	)
+
+	// Hold the directory interval fixed while varying only the creation
+	// evidence. An attempted creation address cannot certify a
+	// creation boundary until a successful receipt or trace is available.
+	execFixture(t, ctx, db, `INSERT INTO proxy_interaction_covered_blocks(chain_id,block_number,block_hash)
+		SELECT chain_id,number,block_hash FROM canonical_blocks WHERE number IN (1,2)`)
+	execFixture(t, ctx, db, `INSERT INTO proxy_interaction_coverage_ranges(chain_id,start_block,start_block_hash,end_block,end_block_hash)
+		VALUES(1,1,$1,2,$2)`, blockOne.Block.Hash().Bytes(), newTwo.Block.Hash().Bytes())
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{query.ProxyCoverageComplete, query.ProxyCoveragePartial} {
+		if want == query.ProxyCoveragePartial {
+			execFixture(t, ctx, db, `UPDATE receipts SET raw=(raw-'status')||jsonb_build_object('root',$1::text)
+				WHERE block_hash=$2`, testHash(9).Hex(), blockOne.Block.Hash().Bytes())
+		}
+		cuts, err := reader.DiamondCuts(ctx, diamond.Hex(), "", 10)
+		if err != nil || cuts.Coverage.State != want {
+			t.Fatalf("Diamond history coverage=%+v want %s: %v", cuts.Coverage, want, err)
+		}
+	}
 
 	service.mu.Lock()
 	defer service.mu.Unlock()

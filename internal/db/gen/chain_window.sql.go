@@ -39,7 +39,8 @@ WITH old AS (
     WHERE s.chain_id=$1::text::numeric AND s.block_hash=$2
     RETURNING chain_id,block_hash
 ), reschedule AS (
-    UPDATE transactional_outbox o SET inputs_pending=true
+    UPDATE transactional_outbox o SET inputs_pending=true,generation=generation+1,
+        available_at=clock_timestamp(),published_at=NULL,attempts=0,last_error=NULL
     FROM old WHERE o.chain_id=old.chain_id AND o.topic='core.block.canonical'
         AND o.message_key='0x'||encode(old.block_hash,'hex')
 ), changed AS (

@@ -45,14 +45,27 @@ func (p *HolderPublisher) Run(ctx context.Context) error {
 	if err := p.Register(ctx); err != nil {
 		return err
 	}
+	// Bound cleanup independently of the number of configured assets.
+	q := dbgen.New(p.DB)
+	nextCleanup := time.Time{}
+	interval := p.PollInterval
 	if len(p.Rules) == 0 {
-		<-ctx.Done()
-		return nil
+		interval = time.Minute
 	}
-	tick := time.NewTicker(p.PollInterval)
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		worked, err := p.Step(ctx)
+		if !time.Now().Before(nextCleanup) {
+			if _, err := q.HolderCleanupFailed(ctx, dbaccess.NumericFromUint64(p.ChainID)); err != nil && p.Logger != nil && ctx.Err() == nil {
+				p.Logger.WarnContext(ctx, "holder cleanup deferred", "error_code", "holder_cleanup_unavailable")
+			}
+			nextCleanup = time.Now().Add(time.Minute)
+		}
+		var worked bool
+		var err error
+		if len(p.Rules) > 0 {
+			worked, err = p.Step(ctx)
+		}
 		if err == nil && worked {
 			continue
 		}
@@ -91,7 +104,7 @@ func (p *HolderPublisher) Register(ctx context.Context) error {
 	}
 	chain := dbaccess.NumericFromUint64(p.ChainID)
 	return dbaccess.WithTransaction(ctx, p.DB, func(q *dbgen.Queries) error {
-		if err := q.StoreLegacyLockChainStatement1(ctx, new(strconv.FormatUint(p.ChainID, 10))); err != nil {
+		if err := q.HolderLockRules(ctx, chain); err != nil {
 			return err
 		}
 		if err := q.HolderRetireRules(ctx, chain, encoded); err != nil {
@@ -104,21 +117,17 @@ func (p *HolderPublisher) Register(ctx context.Context) error {
 func (p *HolderPublisher) Step(ctx context.Context) (bool, error) {
 	q := dbgen.New(p.DB)
 	chain := dbaccess.NumericFromUint64(p.ChainID)
-	if _, err := q.HolderDueRule(ctx, chain, topicTransfer[:]); err == nil {
+	if rule, err := q.HolderDueRule(ctx, chain, topicTransfer[:]); err == nil {
 		// Admit under the same short fence as a Core correction. No scanning
 		// or external work is part of this transaction.
 		err = dbaccess.WithTransaction(ctx, p.DB, func(tx *dbgen.Queries) error {
+			if err := tx.HolderLockRules(ctx, chain); err != nil {
+				return err
+			}
 			if err := tx.StoreLegacyLockChainStatement1(ctx, new(strconv.FormatUint(p.ChainID, 10))); err != nil {
 				return err
 			}
-			rule, err := tx.HolderDueRule(ctx, chain, topicTransfer[:])
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			_, err = tx.HolderStart(ctx, rule)
+			_, err := tx.HolderStart(ctx, rule.ID, rule.PreviousID)
 			return err
 		})
 		if err != nil {

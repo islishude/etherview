@@ -154,6 +154,11 @@ function Position({ position: p, locale }: PositionProps) {
                   {t("addressAssets.rawAmount")}
                 </span>
               )}
+              {p.claim && (
+                <span>
+                  {t("defi.paid")} {formatTokenAmount(p.claim.amount_wei, 18, locale)} ETH
+                </span>
+              )}
               {p.claimable.length > 0 && <UIIcon icon={ArrowRight} />}
               {amounts(p.claimable, t("defi.claimable"))}
               <Badge variant="status" className={p.state === "claimable" ? "defi-positive" : ""}>
@@ -221,6 +226,29 @@ function Position({ position: p, locale }: PositionProps) {
               <dt>Pool ID</dt>
               <dd>
                 <code>{p.pool_id}</code>
+              </dd>
+            </>
+          )}
+          {p.claim && (
+            <>
+              <dt>{t("defi.receiver")}</dt>
+              <dd>
+                <Link to="/address/$address" params={{ address: p.claim.receiver }}>
+                  {p.claim.receiver}
+                </Link>
+              </dd>
+              <dt>{t("defi.paid")} (wei)</dt>
+              <dd>{formatInteger(p.claim.amount_wei, locale)}</dd>
+              <dt>{t("defi.claimReceipt")}</dt>
+              <dd>
+                <Link
+                  to="/tx/$hash"
+                  params={{ hash: p.claim.transaction_hash }}
+                  search={{ tab: "logs" }}
+                >
+                  {p.claim.transaction_hash}
+                </Link>{" "}
+                #{p.claim.log_index}
               </dd>
             </>
           )}

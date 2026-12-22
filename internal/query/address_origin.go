@@ -61,7 +61,7 @@ func (r *PostgresReader) AddressOrigin(
 		return gen.AddressOrigin{}, fmt.Errorf("%w: address state reference is no longer canonical", publicquery.ErrNotReady)
 	}
 
-	genesis, err := queries.QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes())
+	genesis, err := queries.QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes(), kind == gen.ContractCreation)
 	if err != nil {
 		return gen.AddressOrigin{}, fmt.Errorf("check genesis address origin: %w", err)
 	}

@@ -55,7 +55,7 @@ func TestERC721OwnerObservationUsesExactBlockHashAndABI(t *testing.T) {
 	}
 }
 
-func TestERC721OwnerRevertIsExactNotFound(t *testing.T) {
+func TestERC721OwnerRevertIsUnknown(t *testing.T) {
 	t.Parallel()
 	contract, _ := ethrpc.ParseAddress("0x1111111111111111111111111111111111111111")
 	for _, rpcErr := range []*testRPCError{
@@ -64,7 +64,7 @@ func TestERC721OwnerRevertIsExactNotFound(t *testing.T) {
 	} {
 		service := &testStateRPC{err: rpcErr}
 		observation, err := callERC721Owner(t.Context(), newTestStateEndpoint(t, service), CanonicalRef{Number: 1, Hash: testStateHash(1)}, contract, big.NewInt(1))
-		if err != nil || observation.Exists || observation.Owner != "" || observation.Confidence != catalog.NFTStateConfidenceRPCExact {
+		if err == nil || observation.Confidence == catalog.NFTStateConfidenceRPCExact {
 			t.Fatalf("RPC error %v: observation=%+v error=%v", rpcErr, observation, err)
 		}
 	}
@@ -159,7 +159,7 @@ func TestNFTBalanceBatchUsesOneExactMixedBatch(t *testing.T) {
 	}
 }
 
-func TestNFTBalanceBatchTreatsERC721RevertAsZero(t *testing.T) {
+func TestNFTBalanceBatchKeepsERC721RevertUnknown(t *testing.T) {
 	t.Parallel()
 	reference := CanonicalRef{Number: 7, Hash: testStateHash(7)}
 	owner, _ := ethrpc.ParseAddress("0x2222222222222222222222222222222222222222")
@@ -188,8 +188,8 @@ func TestNFTBalanceBatchTreatsERC721RevertAsZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 2 || results[0].balance.Balance != "0" || results[0].ownerObservation == nil ||
-		results[0].ownerObservation.Exists || results[1].balance.Balance != "7" {
+	if len(results) != 2 || results[0].balance.Balance != "" || results[0].ownerObservation != nil ||
+		results[0].balance.Confidence != catalog.BalanceUnverified || results[1].balance.Balance != "7" {
 		t.Fatalf("batch results=%+v", results)
 	}
 }

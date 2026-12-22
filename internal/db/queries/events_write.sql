@@ -1,10 +1,11 @@
 -- name: EventsWriteStatusSnapshot :exec
 INSERT INTO sync_runtime_status (
-			chain_id, latest_number, indexed_number, highest_covered_number,
+			writer_term, indexed_hash, chain_id, latest_number, indexed_number, highest_covered_number,
 			backfill_complete, ready,
 			last_poll_at, last_error_code, updated_at
-		) VALUES (sqlc.arg('chain_id')::numeric, sqlc.narg('latest_number')::numeric, sqlc.narg('indexed_number')::numeric, sqlc.narg('highest_covered_number')::numeric, sqlc.arg('backfill_complete'), sqlc.arg('ready'), sqlc.arg('last_poll_at'), sqlc.arg('last_error_code'), clock_timestamp())
+		) VALUES (sqlc.arg(writer_term), sqlc.narg(indexed_hash),sqlc.arg('chain_id')::numeric, sqlc.narg('latest_number')::numeric, sqlc.narg('indexed_number')::numeric, sqlc.narg('highest_covered_number')::numeric, sqlc.arg('backfill_complete'), sqlc.arg('ready'), sqlc.arg('last_poll_at'), sqlc.arg('last_error_code'), clock_timestamp())
 		ON CONFLICT (chain_id) DO UPDATE SET
+			writer_term = EXCLUDED.writer_term, indexed_hash = EXCLUDED.indexed_hash,
 			latest_number = EXCLUDED.latest_number,
 			indexed_number = EXCLUDED.indexed_number,
 			highest_covered_number = EXCLUDED.highest_covered_number,

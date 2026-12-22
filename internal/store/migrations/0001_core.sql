@@ -307,3 +307,8 @@ CREATE INDEX genesis_account_observations_page_idx ON genesis_account_observatio
 CREATE TRIGGER genesis_account_observation_immutable BEFORE UPDATE ON genesis_account_observations FOR EACH ROW EXECUTE FUNCTION etherview_guard_genesis_account_observation();
 
 CREATE TRIGGER genesis_state_import_complete_immutable BEFORE UPDATE ON genesis_state_imports FOR EACH ROW EXECUTE FUNCTION etherview_guard_completed_genesis_import();
+
+CREATE TABLE chain_fork_schedules (
+    chain_id numeric(78,0) PRIMARY KEY REFERENCES chains(chain_id),
+    amsterdam_time numeric(20,0)
+);

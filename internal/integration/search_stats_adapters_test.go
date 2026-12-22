@@ -107,6 +107,31 @@ func TestSearchSuggestionsBoundLiteralPrefixesAndReflectLabelChanges(t *testing.
 	}
 }
 
+func TestStatsPreserveUnknownReceiptOutcome(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repository, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := newIntegrationBundle(integrationBundleOptions{Transactions: []integrationTransactionOptions{{ContractCreation: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repository, block)
+	execFixture(t, ctx, db, `UPDATE receipts SET raw=(raw-'status')||jsonb_build_object('root',$1::text)
+		WHERE block_hash=$2`, testHash(13).Hex(), block.Block.Hash().Bytes())
+	processor, err := enrich.NewPostgresStatsProcessor(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := processor.Process(ctx, derivedJob(t, block, enrich.StatsStage)); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_statistics WHERE block_hash=$1 AND transaction_count=1
+		AND failed_transaction_count IS NULL AND contract_creation_count IS NULL`, 1, block.Block.Hash().Bytes())
+}
+
 func TestStatsV2ConfiguredStartRemainsParentlessWithRetainedBlockFacts(t *testing.T) {
 	db := newMigratedPostgres(t)
 	assertSearchConstraintSet(t, t.Context(), db)

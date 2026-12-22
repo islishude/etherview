@@ -337,6 +337,7 @@ func TestVerificationPublicationRechecksEvidenceAfterWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	outcome := verifierV2SuccessOutcome(t, "full")
+	assertExpiredVerificationRollback(t, db, lease, func() error { return repository.CompleteV2(ctx, lease, "verification_success", outcome) })
 	queue, err := enrich.NewPostgresJobQueue(db)
 	if err != nil {
 		t.Fatal(err)
@@ -415,11 +416,19 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 			runtime := []byte{0x60, 0x02}
 			codeHash := keccak256(runtime)
 			raw := nestedImmutableCloneCreationTrace(t, creation.Block.Transactions()[0], []immutableCloneTraceCreation{{kind: "CREATE2", address: address, runtime: runtime}})
-			publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{})
 			execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code)
 				VALUES(1,$1,1,$2,$3,$4)`, address.Bytes(), codeBlock.Block.Hash().Bytes(), codeHash, runtime)
-			targets := verify.TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 1 << 20}
+			targets := verify.TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 1 << 20, TraceEnabled: true}
 			creationTx := creation.Block.Transactions()[0].Hash()
+			if change == "trace" {
+				for range 2 {
+					if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx); !errors.Is(err, verify.ErrTargetUnavailable) {
+						t.Fatalf("missing trace %v", err)
+					}
+				}
+				assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE kind='trace@4' AND block_number=0`, 1)
+			}
+			publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{})
 			resolve := func() verify.SubmissionV2 {
 				t.Helper()
 				target, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx)
@@ -563,4 +572,21 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 			assertRowCount(t, ctx, db, `SELECT count(*) FROM verified_contracts`, 1)
 		})
 	}
+}
+
+func assertExpiredVerificationRollback(t *testing.T, db *pgxpool.Pool, lease verify.VerificationLease, complete func() error) {
+	t.Helper()
+	ctx := t.Context()
+	execFixture(t, ctx, db, `CREATE FUNCTION stall_verification() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN PERFORM pg_sleep_until(OLD.lease_expires_at); RETURN NEW; END $$`)
+	execFixture(t, ctx, db, `CREATE CONSTRAINT TRIGGER stall_verification AFTER UPDATE OF status ON verification_jobs
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION stall_verification()`)
+	execFixture(t, ctx, db, `UPDATE verification_jobs SET lease_expires_at=clock_timestamp()+interval '500 milliseconds' WHERE id=$1`, lease.Job.ID)
+	if err := complete(); !errors.Is(err, verify.ErrLeaseLost) {
+		t.Fatalf("expired publisher %v", err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM verification_results WHERE job_id=$1`, 0, lease.Job.ID)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM verification_jobs WHERE id=$1 AND status='running'`, 1, lease.Job.ID)
+	execFixture(t, ctx, db, `DROP TRIGGER stall_verification ON verification_jobs`)
+	execFixture(t, ctx, db, `UPDATE verification_jobs SET lease_expires_at=clock_timestamp()+interval '1 minute' WHERE id=$1`, lease.Job.ID)
 }

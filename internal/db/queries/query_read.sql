@@ -172,7 +172,10 @@ WHERE chain_id = sqlc.arg('chain_id')::numeric;
 SELECT latest_number,
        indexed_number,
        highest_covered_number,
-       backfill_complete,
-       ready
-FROM sync_runtime_status
+       backfill_complete, last_poll_at,
+       ready::boolean AS ready
+FROM current_sync_status
 WHERE chain_id = sqlc.arg('chain_id')::numeric;
+
+-- name: CoreHistoryComplete :one
+SELECT EXISTS (SELECT FROM core_coverage_ranges WHERE chain_id=sqlc.arg(chain_id)::numeric AND range_start=0) AS complete;

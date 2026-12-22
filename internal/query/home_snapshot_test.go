@@ -27,8 +27,8 @@ func TestHomeSnapshotUsesOneTransactionAndReturnsBoundedCanonicalActivity(t *tes
 			}},
 		},
 		queryExpectation{
-			contains: "FROM sync_runtime_status",
-			columns:  columns(5), rows: [][]any{{"2", "2", "2", true, true}},
+			contains: "FROM current_sync_status",
+			columns:  columns(6), rows: [][]any{{"2", "2", "2", true, nil, true}},
 		},
 		queryExpectation{
 			contains: "ORDER BY canonical.number DESC",
@@ -85,8 +85,8 @@ func TestHomeSnapshotSupportsEmptyChainWithoutRuntimeEvents(t *testing.T) {
 			}},
 		},
 		queryExpectation{
-			contains: "FROM sync_runtime_status",
-			columns:  columns(5),
+			contains: "FROM current_sync_status",
+			columns:  columns(6),
 		},
 		queryExpectation{
 			contains: "ORDER BY canonical.number DESC",

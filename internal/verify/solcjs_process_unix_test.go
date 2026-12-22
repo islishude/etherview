@@ -6,10 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -19,11 +17,12 @@ func TestSolcJSCancellationTerminatesWholeProcessGroup(t *testing.T) {
 	root := t.TempDir()
 	childPIDPath := filepath.Join(root, "child-pid")
 	fakeExecutor := writeFakeExecutor(t, fmt.Sprintf(
-		"#!/bin/sh\n/bin/sleep 30 &\nchild=$!\nprintf '%%s' \"$child\" > %s\nwait \"$child\"\n",
+		"#!/bin/sh\n/bin/sleep 30 &\nchild=$!\nprintf '%%s\\n' \"$child\" > %s\nwait \"$child\"\n",
 		shellQuote(childPIDPath),
 	))
 	compiler := fakeSolcJSCompiler(fakeExecutor)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	result := make(chan error, 1)
 	go func() {
 		_, err := compiler.run(
@@ -31,12 +30,8 @@ func TestSolcJSCancellationTerminatesWholeProcessGroup(t *testing.T) {
 		)
 		result <- err
 	}()
-	waitForTestFile(t, childPIDPath)
-	raw, err := os.ReadFile(childPIDPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	childPID, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	raw := waitForTestLine(t, childPIDPath)
+	childPID, err := strconv.Atoi(raw)
 	if err != nil || childPID <= 0 {
 		t.Fatalf("child PID=%q error=%v", raw, err)
 	}

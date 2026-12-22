@@ -4883,6 +4883,12 @@ components:
           $ref: "#/components/schemas/ConsensusOverview"
         chain_id:
           $ref: "#/components/schemas/Quantity"
+        coverage_start:
+          $ref: "#/components/schemas/Quantity"
+        observed_at:
+          type: string
+          format: date-time
+          description: Last successful head observation, which may predate a sync halt.
         core_ready:
           type: boolean
           description: The published window has caught up to the observed head and live synchronization is healthy. Older history may still be loading.
@@ -5635,6 +5641,10 @@ components:
       additionalProperties: false
       required: [authority, status, chain_id, block_number, block_hash]
       properties:
+        interaction_id:
+          type: string
+          maxLength: 256
+          description: Live canonical attachment and revision for wallet submission.
         authority:
           $ref: "#/components/schemas/Address"
         status:
@@ -6232,13 +6242,29 @@ components:
           $ref: "#/components/schemas/DeFiAsset"
         receipt_amount:
           $ref: "#/components/schemas/Quantity"
+        claim:
+          description: Unique canonical WithdrawalClaimed receipt for this Lido queue, owner and request within the published range.
+          type: object
+          additionalProperties: false
+          required: [receiver, amount_wei, transaction_hash, block_hash, log_index]
+          properties:
+            receiver:
+              $ref: "#/components/schemas/Address"
+            amount_wei:
+              $ref: "#/components/schemas/Quantity"
+            transaction_hash:
+              $ref: "#/components/schemas/Hash"
+            block_hash:
+              $ref: "#/components/schemas/Hash"
+            log_index:
+              $ref: "#/components/schemas/Quantity"
         range:
           $ref: "#/components/schemas/DeFiRange"
         collateral:
           type: boolean
         state:
           type: string
-          enum: [available, pending, claimable, unsupported, unavailable]
+          enum: [available, pending, claimable, claimed, transferred, unsupported, unavailable]
         limitations:
           type: array
           maxItems: 16
@@ -6576,6 +6602,8 @@ components:
       additionalProperties: false
       required: [metric, interval, from_time, to_time, points, summary, snapshot, coverage]
       properties:
+        rule_version:
+          $ref: "#/components/schemas/Quantity"
         metric:
           $ref: "#/components/schemas/ChartMetric"
         interval:
@@ -7641,6 +7669,8 @@ components:
           $ref: "#/components/schemas/NameField"
         expiration_time:
           $ref: "#/components/schemas/NameField"
+        resolver:
+          $ref: "#/components/schemas/Address"
         resolved_address:
           $ref: "#/components/schemas/NameField"
         profile_observation:
@@ -8236,8 +8266,10 @@ components:
           description: >-
             Stable terminal failure code. Source import can report sourcify_not_found,
             sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable
-            after bounded retries. Local compiler, match and canonicality failures
-            retain their existing verification codes; upstream error details and
+            after bounded retries. For external submissions, sourcify_outcome_unknown
+            means the remote may have accepted the operation. The same principal
+            and input cannot trigger another submission. Local compiler, match
+            and canonicality failures retain their verification codes. Upstream details and
             credentials are never returned.
         created_at:
           type: string
@@ -9017,6 +9049,12 @@ components:
       additionalProperties: false
       required: [address, status, snapshot, evidence]
       properties:
+        interaction_id:
+          type: string
+          maxLength: 256
+          description: Present only for the current live Core attachment and proxy publication. Compare again before signing.
+        interaction_code_hash:
+          $ref: "#/components/schemas/Hash"
         address:
           $ref: "#/components/schemas/Address"
         status:
@@ -10461,8 +10499,10 @@ components:
           description: >-
             Stable terminal failure code. Source import can report sourcify_not_found,
             sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable
-            after bounded retries. Local compiler, match and canonicality failures
-            retain their existing verification codes; upstream error details and
+            after bounded retries. For external submissions, sourcify_outcome_unknown
+            means the remote may have accepted the operation. The same principal
+            and input cannot trigger another submission. Local compiler, match
+            and canonicality failures retain their verification codes. Upstream details and
             credentials are never returned.
         created_at:
           type: string

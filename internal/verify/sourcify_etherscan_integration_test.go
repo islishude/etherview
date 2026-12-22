@@ -38,7 +38,7 @@ func TestSourcifyKeylessPostgresWorkerRestart(t *testing.T) {
 		}
 	}
 	const verificationID = "123e4567-e89b-42d3-a456-426614174000"
-	var imports atomic.Int32
+	var imports, polls atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPost {
@@ -53,6 +53,10 @@ func TestSourcifyKeylessPostgresWorkerRestart(t *testing.T) {
 			_, _ = w.Write([]byte(`{"verificationId":"` + verificationID + `"}`))
 			return
 		}
+		if polls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		_, _ = w.Write([]byte(`{"isJobCompleted":true,"verificationId":"` + verificationID + `","contract":{"match":"exact_match","creationMatch":"exact_match","runtimeMatch":"exact_match","chainId":"1","address":"0x1111111111111111111111111111111111111111"}}`))
 	}))
 	defer server.Close()
@@ -61,7 +65,7 @@ func TestSourcifyKeylessPostgresWorkerRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := newSourcifyClient(SourcifyOptions{BaseURL: server.URL}, server.Client(), nil, true, true)
+	client, err := newSourcifyClient(SourcifyOptions{BaseURL: server.URL, Attempts: 1}, server.Client(), nil, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +77,16 @@ func TestSourcifyKeylessPostgresWorkerRestart(t *testing.T) {
 	found, err := worker.ProcessOne(t.Context())
 	if err != nil || !found {
 		t.Fatalf("process: found=%t err=%v", found, err)
+	}
+	if _, err := db.Exec(t.Context(), `UPDATE verification_jobs SET lease_expires_at=now() WHERE status='running'`); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := NewWorker(repository, compiler, WorkerOptions{WorkerID: "resume-ticket", Sourcify: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := resumed.ProcessOne(t.Context()); err != nil || !found {
+		t.Fatalf("resume ticket: %v %v", found, err)
 	}
 	completed, found, err := restarted.Job(t.Context(), job.ID)
 	if err != nil || !found || completed.Status != JobSucceeded || !bytes.Contains(completed.Outcome, []byte("sourcify_success")) || imports.Load() != 1 || compiler.compileCalls != 0 {
@@ -86,4 +100,40 @@ func TestSourcifyKeylessPostgresWorkerRestart(t *testing.T) {
 		t.Fatal("Sourcify result was published as a local verification")
 	}
 
+}
+
+func TestSourcifyAcceptedWithoutResponseIsNeverPostedTwice(t *testing.T) {
+	db := bytecodeDBPostgres(t)
+	repo, err := NewPostgresRepository(db, RepositoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := SubmissionV2{Kind: JobSourcifyFromEtherscan, SourcifyRequest: json.RawMessage(sourcifyEtherscanTestRequest)}
+	job, created, err := repo.SubmitV2(t.Context(), request)
+	if err != nil || !created {
+		t.Fatalf("submit: %v %v", created, err)
+	}
+	var posts atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	remote, err := newSourcifyClient(SourcifyOptions{BaseURL: server.URL, Attempts: 3}, server.Client(), nil, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := NewWorker(repo, &verifyTestCompiler{provenance: testSolcJSProvenance()}, WorkerOptions{WorkerID: "lost-reply", Sourcify: remote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := worker.ProcessOne(t.Context()); !found || err != nil {
+		t.Fatalf("process %v %v", found, err)
+	}
+	again, created, err := repo.SubmitV2(t.Context(), request)
+	if err != nil || created || again.ID != job.ID || again.ErrorCode != ErrorSourcifyUnknown || posts.Load() != 1 {
+		t.Fatalf("identity=%v created=%v result=%v posts=%d err=%v", again.ID == job.ID, created, again.ErrorCode, posts.Load(), err)
+	}
 }

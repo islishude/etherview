@@ -254,6 +254,18 @@ func (r *Reader) AddressDelegation(ctx context.Context, value string) (gen.Deleg
 	if !canonical {
 		return gen.DelegationBinding{}, fmt.Errorf("%w: canonical block changed during delegation query", publicquery.ErrNotReady)
 	}
+	if source, ok := r.Canonical.(PostgresCanonicalSource); ok {
+		var chain pgtype.Numeric
+		if err := chain.Scan(source.ChainID); err != nil {
+			return gen.DelegationBinding{}, err
+		}
+		live, err := dbgen.New(source.DB).CurrentInteraction(ctx, authority.Bytes(), chain, reference.Hash.Bytes())
+		if err == nil {
+			binding.InteractionId = &live.Identity
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return gen.DelegationBinding{}, err
+		}
+	}
 	return binding, nil
 }
 

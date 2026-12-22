@@ -246,3 +246,16 @@ func resolveArtifactSource(
 	}
 	return result, true, nil
 }
+
+// VerifiedProxyImplementation returns only the public implementation of a
+// verified binding. A public lookup never selects another caller's job ID.
+func VerifiedProxyImplementation(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, address, codeHash []byte) ([]byte, error) {
+	row, err := q.CurrentVerifiedProxyTarget(ctx, dbgen.CurrentVerifiedProxyTargetParams{ChainID: chain, ProxyAddress: address})
+	if err != nil {
+		return nil, err
+	}
+	if !row.BindingPresent || !row.ProxyVerified || !row.ImplementationVerified || !row.ManagementVerified || !bytes.Equal(codeHash, row.ProxyCodeHash) {
+		return nil, pgx.ErrNoRows
+	}
+	return row.ImplementationAddress, nil
+}

@@ -274,28 +274,31 @@ func TestHistoricalAnalyticsTenYearHourlyRollupQueryStaysBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	durations := make([]time.Duration, 5)
-	for index := range durations {
-		started := time.Now()
-		series, readErr := reader.Detail(ctx, analytics.DetailRequest{
-			ChainID: "1", Metric: analytics.MetricExecutionFees,
-			From: from, To: to, Interval: analytics.IntervalAuto,
-			Now: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-		})
-		durations[index] = time.Since(started)
-		if readErr != nil {
-			t.Fatalf("read ten-year analytics: %v", readErr)
+	for _, years := range []int{1, 5, 10} {
+		to := from.AddDate(years, 0, 0)
+		durations := make([]time.Duration, 5)
+		for index := range durations {
+			started := time.Now()
+			series, readErr := reader.Detail(ctx, analytics.DetailRequest{
+				ChainID: "1", Metric: analytics.MetricExecutionFees,
+				From: from, To: to, Interval: analytics.IntervalAuto,
+				Now: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
+			})
+			durations[index] = time.Since(started)
+			if readErr != nil {
+				t.Fatalf("read ten-year analytics: %v", readErr)
+			}
+			if len(series.Points) == 0 || len(series.Points) > 500 ||
+				(years == 10 && series.Interval != analytics.IntervalMonth) {
+				t.Fatalf("ten-year series interval=%s points=%d", series.Interval, len(series.Points))
+			}
 		}
-		if len(series.Points) == 0 || len(series.Points) > 500 ||
-			series.Interval != analytics.IntervalMonth {
-			t.Fatalf("ten-year series interval=%s points=%d", series.Interval, len(series.Points))
+		slices.Sort(durations)
+		p95 := durations[len(durations)-1]
+		t.Logf("%d-year hourly rollup query p95=%s samples=%v", years, p95, durations)
+		if p95 >= 500*time.Millisecond {
+			t.Fatalf("%d-year hourly rollup query p95=%s, want <500ms; samples=%v", years, p95, durations)
 		}
-	}
-	slices.Sort(durations)
-	p95 := durations[len(durations)-1]
-	t.Logf("ten-year hourly rollup query p95=%s samples=%v", p95, durations)
-	if p95 >= 500*time.Millisecond {
-		t.Fatalf("ten-year hourly rollup query p95=%s, want <500ms; samples=%v", p95, durations)
 	}
 }
 

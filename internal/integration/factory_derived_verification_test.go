@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -155,6 +156,13 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 		return err
 	})
 	var processed bool
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM verification_jobs j JOIN verification_results r ON r.job_id=j.id
+		WHERE j.kind='derived' AND NOT (j.outcome ? 'sources' OR j.outcome ? 'abi')
+		AND r.sources IS NULL AND r.abi IS NULL`, 1)
+	child, ok, err := repository.VerifiedContract(ctx, 1, hexutil.Encode(childAddress))
+	if err != nil || !ok || !strings.Contains(string(child.Sources), "contract Child") {
+		t.Fatalf("shared derived source available=%v err=%v", ok, err)
+	}
 	assertRowCount(t, ctx, db, `
 		SELECT count(*)
 		FROM verified_contracts AS verified

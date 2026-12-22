@@ -110,4 +110,9 @@ export async function charts({ rpc, api, mine, creation, request, until }) {
   console.log(
     "daily token counts and CSV agree across zoom, latest TPS and utilization extend past cutoff",
   );
+  return Array.from(series, ([metric, data]) => ({
+    metric,
+    version: data.rule_version,
+    points: data.points.map((p) => [p.value, p.partial, p.from_block, p.to_block]),
+  }));
 }

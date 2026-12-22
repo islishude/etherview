@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -21,6 +23,42 @@ import (
 )
 
 func defiNumeric(s string) pgtype.Numeric { var n pgtype.Numeric; _ = n.Scan(s); return n }
+func TestLidoClaimReceiptRequiresExactOwnerQueueAndCanonicalRun(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, queue, receiver := testAddress(45), testAddress(46), testAddress(47)
+	topic := crypto.Keccak256Hash([]byte("WithdrawalClaimed(uint256,address,address,uint256)"))
+	request := common.Hash{31: 8}
+	genesis := testBundle(0, testHash(419), common.Hash{}, testHash(420), "claims")
+	commitCanonical(t, ctx, repo, genesis)
+	block, err := newIntegrationBundle(integrationBundleOptions{Number: 1, ParentHash: genesis.Block.Hash(), Transactions: []integrationTransactionOptions{{To: &queue, Logs: []*types.Log{{Address: queue, Topics: []common.Hash{topic, request, common.BytesToHash(owner[:]), common.BytesToHash(receiver[:])}, Data: common.Hash{31: 7}.Bytes()}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repo, block)
+	params := dbgen.DeFiWithdrawalClaimParams{ChainID: defiNumeric("1"), StartBlock: defiNumeric("0"), EndBlock: defiNumeric("1"), Queue: queue.Bytes(), Signature: topic.Bytes(), Request: request.Bytes(), Owner: common.BytesToHash(owner[:]).Bytes()}
+	q := dbgen.New(db)
+	rows, err := q.DeFiWithdrawalClaim(ctx, params)
+	if err != nil || len(rows) != 1 || common.BytesToAddress(rows[0].Topic3) != receiver || rows[0].Amount != (common.Hash{31: 7}).Hex() {
+		t.Fatalf("withdrawal %+v %v", rows, err)
+	}
+	for _, change := range []func(*dbgen.DeFiWithdrawalClaimParams){
+		func(p *dbgen.DeFiWithdrawalClaimParams) { p.Owner = common.BytesToHash(receiver[:]).Bytes() },
+		func(p *dbgen.DeFiWithdrawalClaimParams) { p.Queue = owner.Bytes() },
+		func(p *dbgen.DeFiWithdrawalClaimParams) { p.EndBlock = defiNumeric("0") },
+		func(p *dbgen.DeFiWithdrawalClaimParams) { p.Request = common.Hash{}.Bytes() },
+	} {
+		other := params
+		change(&other)
+		if got, e := q.DeFiWithdrawalClaim(ctx, other); e != nil || len(got) != 0 {
+			t.Fatalf("different claim %+v %v", got, e)
+		}
+	}
+}
+
 func TestDeFiPublicationCursorAndCanonicalFences(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()

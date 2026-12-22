@@ -65,7 +65,7 @@ func (r *PostgresReader) ContractArtifact(ctx context.Context, address common.Ad
 		result.ContractName, result.FileName, result.CompilerVersion = artifact.ContractName, artifact.FileName, artifact.CompilerVersion
 		result.Language = gen.VerifierLanguage(artifact.Language)
 		result.Sources, result.Settings = string(artifact.Sources), string(artifact.Settings)
-		implementation, err := q.VerifiedProxyImplementation(ctx, r.chainNumeric, address.Bytes(), target.CodeHash)
+		implementation, err := contractartifact.VerifiedProxyImplementation(ctx, q, r.chainNumeric, address.Bytes(), target.CodeHash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

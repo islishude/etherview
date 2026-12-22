@@ -102,11 +102,15 @@ BEGIN
         SELECT * INTO previous FROM browsing_blocks
         WHERE chain_id = target_chain AND stage = target.name
           AND stage_version = target.version AND block_number = target_number;
+        -- Missing results are implicit. Keep a revision on withdrawal so
+        -- that a continuation cannot skip a change below its upper bound.
+        IF NOT FOUND AND NOT is_complete THEN CONTINUE; END IF;
         IF FOUND AND previous.identity = new_identity THEN CONTINUE; END IF;
         IF target.name = 'abi' AND is_complete THEN
             PERFORM refresh_address_event_block(target_chain, target_number, canonical_hash);
         END IF;
-        IF previous.complete THEN
+        IF target.name <> 'core' AND previous.complete AND
+            (NOT is_complete OR previous.configuration_digest <> new_digest) THEN
             UPDATE browsing_coverage SET covered = covered - singleton
             WHERE chain_id = target_chain AND stage = target.name
               AND stage_version = target.version AND configuration_digest = previous.configuration_digest;
@@ -116,7 +120,8 @@ BEGIN
         ON CONFLICT (chain_id, stage, stage_version, block_number) DO UPDATE
         SET identity = EXCLUDED.identity, configuration_digest = EXCLUDED.configuration_digest,
             complete = EXCLUDED.complete, revision = EXCLUDED.revision;
-        IF is_complete THEN
+        IF target.name <> 'core' AND is_complete AND
+            (NOT COALESCE(previous.complete,false) OR previous.configuration_digest <> new_digest) THEN
             INSERT INTO browsing_coverage(chain_id, stage, stage_version, configuration_digest, covered)
             VALUES (target_chain, target.name, target.version, new_digest, singleton)
             ON CONFLICT (chain_id, stage, stage_version, configuration_digest) DO UPDATE
@@ -150,7 +155,10 @@ BEGIN
     FOR target IN SELECT DISTINCT chain_id FROM browsing_refresh_work
         WHERE transaction_id = pg_current_xact_id() ORDER BY chain_id LOOP
         PERFORM pg_advisory_xact_lock(hashtextextended('etherview:proxy-interaction-coverage:'||target.chain_id::text,0));
-        PERFORM pg_advisory_xact_lock(hashtextextended('chart-source:'||target.chain_id::text,0));
+        IF EXISTS(SELECT FROM chart_source_refresh_work w WHERE w.transaction_id=pg_current_xact_id()
+                  AND w.chain_id=target.chain_id) THEN
+            PERFORM pg_advisory_xact_lock(hashtextextended('chart-source:'||target.chain_id::text,0));
+        END IF;
     END LOOP;
     FOR target IN
         SELECT chain_id, block_number, stage FROM browsing_refresh_work
@@ -173,6 +181,11 @@ DECLARE
     target_number numeric;
     target_hash text;
 BEGIN
+    -- A queued or leased job cannot contribute a stage publication.
+    IF TG_TABLE_NAME='durable_jobs' THEN
+        IF (TG_OP='INSERT' OR OLD.status NOT IN ('succeeded','failed'))
+           AND (TG_OP='DELETE' OR NEW.status NOT IN ('succeeded','failed')) THEN RETURN NULL; END IF;
+    END IF;
     IF TG_OP = 'UPDATE' THEN
         IF TG_TABLE_NAME = 'durable_jobs' THEN
             -- Publication depends on a cleared lease, never the renewed expiry.
@@ -210,11 +223,17 @@ BEGIN
         INSERT INTO browsing_refresh_work(chain_id, block_number, stage)
         SELECT (source->>'chain_id')::numeric, target_number, name
         FROM (VALUES ('core',1),('abi',5),('native_balance',2),('state_diff',3),('token',2),('trace',4),('userop',1)) AS stages(name,version)
-        WHERE TG_TABLE_NAME = 'canonical_blocks'
+        WHERE ((TG_TABLE_NAME = 'canonical_blocks' OR TG_TABLE_NAME='transactional_outbox')
+             AND (name='core' OR EXISTS (
+               SELECT FROM browsing_blocks b WHERE b.chain_id=(source->>'chain_id')::numeric
+                 AND b.block_number=target_number AND b.stage=name AND b.stage_version=version
+             ) OR EXISTS (
+               SELECT FROM block_stage_results p WHERE p.chain_id=(source->>'chain_id')::numeric
+                 AND p.block_number=target_number AND p.stage=name AND p.stage_version=version
+             )))
            OR (name='native_balance' AND (
                 TG_TABLE_NAME LIKE 'native_balance_publications%' OR TG_TABLE_NAME='native_balance_conflicts'
                 OR source->>'stage' IN ('state_diff','state_diff@3')))
-           OR TG_TABLE_NAME = 'transactional_outbox'
            OR (TG_TABLE_NAME = 'block_journals'
                AND source->>'stage' = name || '@' || version::text)
            OR (source->>'stage' = name AND (source->>'stage_version')::integer = version)

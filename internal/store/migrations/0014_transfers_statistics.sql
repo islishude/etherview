@@ -61,7 +61,9 @@ DECLARE
     source_number NUMERIC(78, 0);
     source_hash BYTEA;
 BEGIN
-    IF NEW.kind <> 'enrichment'
+    IF (NEW.status NOT IN ('succeeded','failed') AND
+            (TG_OP='INSERT' OR OLD.status NOT IN ('succeeded','failed')))
+       OR NEW.kind <> 'enrichment'
        OR NOT (
            (NEW.stage = 'stats' AND NEW.stage_version = 4)
            OR (NEW.stage = 'token' AND NEW.stage_version = 2)
@@ -344,6 +346,11 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flush_chart_sources(
 CREATE FUNCTION queue_chart_source() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE source jsonb; number numeric;
 BEGIN
+    -- A queued or leased job cannot contribute a stage publication.
+    IF TG_TABLE_NAME='durable_jobs' THEN
+        IF (TG_OP='INSERT' OR OLD.status NOT IN ('succeeded','failed'))
+           AND (TG_OP='DELETE' OR NEW.status NOT IN ('succeeded','failed')) THEN RETURN NULL; END IF;
+    END IF;
     IF TG_TABLE_NAME='durable_jobs' AND TG_OP='UPDATE' THEN
         IF ROW(NEW.kind,NEW.chain_id,NEW.stage,NEW.stage_version,NEW.payload,NEW.status,
             NEW.requested_generation,NEW.claimed_generation,NEW.completed_generation,NEW.leased_generation,

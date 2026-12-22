@@ -22,8 +22,9 @@ type Observation struct {
 	ValidUntil  string `json:"valid_until"`
 }
 type NameDetail struct {
-	Name  string `json:"name"`
-	State string `json:"state"`
+	Resolver string `json:"resolver,omitempty"`
+	Name     string `json:"name"`
+	State    string `json:"state"`
 	RegistrationProfile
 	ResolvedAddress       Field        `json:"resolved_address"`
 	ProfileObservation    *Observation `json:"profile_observation,omitempty"`

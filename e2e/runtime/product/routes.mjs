@@ -204,4 +204,11 @@ export async function routes({ api, rpc, from, mine, job, until, request, contra
   await mine([record(b)]);
   await directory([["Recorded(uint256)", 1]]);
   console.log("ambiguous output preserves bytes and event counts follow the canonical branch");
+  return {
+    proxy: p,
+    diamond: d,
+    cuts: cuts.items.map((item) => item.cuts.map((c) => [c.action, c.facet_address, c.selectors])),
+    previous: old.transactionHash,
+    replacement: replaced.transactionHash,
+  };
 }

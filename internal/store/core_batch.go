@@ -113,9 +113,8 @@ type coreBlockWriteRow struct {
 }
 
 type coreTransactionWriteRow struct {
-	Hash string          `json:"hash"`
-	Type string          `json:"tx_type"`
-	Raw  json.RawMessage `json:"raw"`
+	Hash string `json:"hash"`
+	Type string `json:"tx_type"`
 }
 
 type coreTransactionFactWriteRow struct {
@@ -225,13 +224,11 @@ func putTransactionRowsTx(
 		ctx, chainID, dbgen.New(tx).StorePutTransactionsBatch, "upsert transactions",
 	)
 	for _, bundle := range bundles {
-		for index, transaction := range bundle.Block.Transactions() {
-			raw := bundle.RawTransactions[index]
+		for _, transaction := range bundle.Block.Transactions() {
 			if err := writer.add(coreTransactionWriteRow{
 				Hash: encodeCoreBytes(transaction.Hash().Bytes()),
 				Type: strconv.FormatUint(uint64(transaction.Type()), 10),
-				Raw:  raw,
-			}, len(raw)+coreWriteRowOverhead); err != nil {
+			}, coreWriteRowOverhead); err != nil {
 				return err
 			}
 		}

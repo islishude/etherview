@@ -7,9 +7,12 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/chaininput"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -320,6 +323,11 @@ func (w *Worker) publishBatch(ctx context.Context, d Deployment, source, lease s
 			}
 		}
 		for _, p := range positions {
+			if p.State == "claimed" && p.Protocol == deficontract.Lido {
+				if err := recordWithdrawalClaim(ctx, tx, chain, run, &p); err != nil {
+					return err
+				}
+			}
 			raw, err := json.Marshal(p)
 			if err != nil {
 				return err
@@ -365,6 +373,30 @@ func releaseSource(ctx context.Context, tx *dbgen.Queries, source, lease string,
 	if changed != 1 {
 		return deficontract.ErrUnavailable
 	}
+	return nil
+}
+
+var claimTopic = crypto.Keccak256Hash([]byte("WithdrawalClaimed(uint256,address,address,uint256)"))
+
+func recordWithdrawalClaim(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, run dbgen.DefiRun, p *deficontract.Position) error {
+	id, err := tokenID(p.TokenID)
+	if err != nil {
+		return err
+	}
+	rows, err := q.DeFiWithdrawalClaim(ctx, dbgen.DeFiWithdrawalClaimParams{ChainID: chain, StartBlock: run.CoverageStart, EndBlock: run.BlockNumber, Queue: common.HexToAddress(p.Contract).Bytes(), Signature: claimTopic[:], Request: uintWord(id), Owner: addrWord(common.HexToAddress(p.Owner))})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 1 {
+		r := rows[0]
+		receiver, err := addressWord(r.Topic3, 0)
+		amount, decodeErr := hexutil.Decode(r.Amount)
+		if err == nil && receiver != (common.Address{}) && decodeErr == nil && len(amount) == 32 {
+			p.Claim = &deficontract.WithdrawalClaim{Receiver: receiver.Hex(), AmountWei: common.BytesToHash(amount).Big().String(), TransactionHash: common.BytesToHash(r.TxHash).Hex(), BlockHash: common.BytesToHash(r.BlockHash).Hex(), LogIndex: strconv.FormatInt(r.LogIndex, 10)}
+			return nil
+		}
+	}
+	p.Limitations = append(p.Limitations, "withdrawal_receipt_unavailable")
 	return nil
 }
 

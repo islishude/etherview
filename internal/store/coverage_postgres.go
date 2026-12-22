@@ -243,14 +243,11 @@ func (r *PostgresRepository) attach(ctx context.Context, chainID string, segment
 		}
 	}
 	if lease != nil {
-		if next.Start == lease.Range.Start {
-			err = releaseBackfill(ctx, dbgen.New(tx), *lease)
-		} else {
-			err = lockBackfillOwner(ctx, tx, *lease)
-		}
-		if err != nil {
+		if err := lockBackfillOwner(ctx, tx, *lease); err != nil {
 			return CoreCoverage{}, err
 		}
+		change.backfill = lease
+		change.releaseHistory = next.Start == lease.Range.Start
 	}
 	kind := "append"
 	if window == nil {

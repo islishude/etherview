@@ -373,6 +373,10 @@ repeated or unknown values return HTTP 400 with `invalid_filter`. Aave supply
 and borrow are lending. Only finalized withdrawal requests count as
 claimable. Recorded pool amounts can include principal. The original Lido
 request is exposed separately as `requested_asset` when available.
+A transferred withdrawal claim and a completed withdrawal have separate
+states. Only a unique canonical `WithdrawalClaimed` event matching the queue,
+request and owner identifies the receiver, paid wei and transaction. Missing
+or ambiguous events leave settlement details unavailable.
 
 The cursor binds the filter, protocol, address, manifest digest and runs.
 Pre-filter cursors return `invalid_cursor` and require restarting at page one.

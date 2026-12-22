@@ -35,7 +35,7 @@ import {
   type AbiInputNode,
   type FormattedAbiOutput,
 } from "@/contracts/abi";
-import { getContractProxyResponse } from "@/contracts/proxy";
+import { getContractProxyResponse, getVerifiedContractArtifact } from "@/contracts/proxy";
 import { getAddressDelegation } from "@/contracts/delegation";
 import {
   assertInteractionFunctionAllowed,
@@ -45,6 +45,8 @@ import {
   refreshInteractionTarget,
   submitFencedTransaction,
   type ContractInteractionTarget,
+  type TransparentProxyAdminTarget,
+  type BeaconManagementTarget,
 } from "@/contracts/targets";
 import { chainsMatch, WalletBoundaryError, walletErrorTranslationKey } from "@/wallet/eip6963";
 import { useWallet } from "@/wallet/WalletProvider";
@@ -284,14 +286,7 @@ function AbiFunctionCard({
           requireExactDelegationSnapshot: write,
         });
         assertInteractionFunctionAllowed(freshTarget, entry.signature, write);
-        const output = await wallet.readContract(
-          {
-            to: freshTarget.transactionTarget,
-            data: encoded.calldata,
-            ...(encoded.callValue === undefined ? {} : { value: encoded.callValue }),
-          },
-          expectedChainID,
-        );
+        const output = await wallet.readContract(walletCall(freshTarget, encoded), expectedChainID);
         const decoded = decodeFunctionResult({
           abi: entry.abi,
           functionName: entry.fn.name,
@@ -316,19 +311,23 @@ function AbiFunctionCard({
         }
       } else {
         const outcome = await submitFencedTransaction({
+          loadArtifact: getVerifiedContractArtifact,
+          authorizeManagement: (management) =>
+            confirmManagement(
+              management,
+              entry,
+              encoded,
+              wallet,
+              active.account,
+              expectedChainID,
+              t,
+            ),
           fence,
           getCurrentWallet: wallet.getActiveWallet,
           loadFreshProxy: getContractProxyResponse,
           loadFreshDelegation: getAddressDelegation,
           send: (freshTarget, chainID) =>
-            wallet.sendTransaction(
-              {
-                to: freshTarget.transactionTarget,
-                data: encoded.calldata,
-                ...(encoded.callValue === undefined ? {} : { value: encoded.callValue }),
-              },
-              chainID,
-            ),
+            wallet.sendTransaction(walletCall(freshTarget, encoded), chainID),
         });
         if (outcome.status === "submitted") {
           setResult({ kind: "write", hash: outcome.transactionHash, context });
@@ -592,8 +591,57 @@ function ambiguousFunctionSelectors(functions: {
 }
 
 interface EncodedFunctionCall {
+  readonly args: readonly unknown[];
   readonly callValue?: Hex;
   readonly calldata: Hex;
+}
+
+function walletCall(target: ContractInteractionTarget, encoded: EncodedFunctionCall) {
+  return {
+    to: target.transactionTarget,
+    data: encoded.calldata,
+    ...(encoded.callValue === undefined ? {} : { value: encoded.callValue }),
+  };
+}
+
+async function confirmManagement(
+  management: TransparentProxyAdminTarget | BeaconManagementTarget,
+  entry: AbiFunctionEntry,
+  encoded: EncodedFunctionCall,
+  wallet: ReturnType<typeof useWallet>,
+  account: string,
+  expectedChainID: string,
+  t: Translate,
+): Promise<boolean> {
+  if (
+    management.kind === "transparent_proxy_admin" &&
+    entry.signature === "upgradeAndCall(address,address,bytes)" &&
+    String(encoded.args[0]).toLowerCase() !== management.proxyAddress.toLowerCase()
+  )
+    return false;
+  const owner = await wallet.readContract(
+    {
+      to: management.transactionTarget,
+      data: toFunctionSelector("owner()"),
+      blockHash: management.blockHash,
+    },
+    expectedChainID,
+  );
+  if (owner.toLowerCase() !== "0x" + account.slice(2).toLowerCase().padStart(64, "0")) return false;
+  return window.confirm(
+    t("contracts.functions.confirmManagement", {
+      signature: entry.signature,
+      manager: management.transactionTarget,
+      proxy: management.proxyAddress,
+      owner: account,
+      args: encoded.args.map(String).join(", "),
+      value: encoded.callValue ?? "0x0",
+      count:
+        management.kind === "transparent_proxy_admin" && entry.fn.name === "upgradeAndCall"
+          ? "1"
+          : (management.affectedProxyCount ?? "—"),
+    }),
+  );
 }
 
 function encodeFunctionCall(
@@ -608,7 +656,7 @@ function encodeFunctionCall(
     functionName: entry.fn.name,
     args,
   });
-  return { callValue, calldata };
+  return { args, callValue, calldata };
 }
 
 function parseNativeValue(value: string): Hex | undefined {
@@ -641,7 +689,8 @@ function interactionContext(
 }
 
 function interactionBindingContext(target: ContractInteractionTarget): readonly string[] | string {
-  if (!target.requiresFreshBinding) return "";
+  if (!target.requiresFreshBinding)
+    return [target.abiCodeHash ?? "", target.deployment ?? "", target.interactionId ?? ""];
   if (target.kind === "delegated_eoa") {
     return [
       target.delegationChainID,

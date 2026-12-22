@@ -11,6 +11,7 @@ import (
 	"github.com/islishude/etherview/internal/accelerator"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/consensus"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/jackc/pgx/v5"
@@ -77,9 +78,9 @@ func (r *PostgresReader) consensusOverview(ctx context.Context, q dbgen.DBTX) *g
 	}
 	return &result
 }
-func (r *PostgresReader) consensusState(ctx context.Context, hash, stage string) (gen.ConsensusState, *string, error) {
+func (r *PostgresReader) consensusState(ctx context.Context, tx pgx.Tx, hash, stage string) (gen.ConsensusState, *string, error) {
 	chain := r.chainNumeric
-	row, err := dbgen.New(r.db).ConsensusStageState(ctx, chain, common.FromHex(hash), stage)
+	row, err := dbgen.New(tx).ConsensusStageState(ctx, chain, common.FromHex(hash), stage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gen.ConsensusStatePending, nil, nil
 	}
@@ -93,7 +94,12 @@ func (r *PostgresReader) consensusState(ctx context.Context, hash, stage string)
 	return state, &row.Code, nil
 }
 func (r *PostgresReader) BlockConsensus(ctx context.Context, id string) (gen.ConsensusSummary, error) {
-	block, err := r.Block(ctx, id)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return gen.ConsensusSummary{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	block, err := r.readBlock(ctx, tx, id)
 	if err != nil {
 		return gen.ConsensusSummary{}, err
 	}
@@ -102,9 +108,9 @@ func (r *PostgresReader) BlockConsensus(ctx context.Context, id string) (gen.Con
 		return result, nil
 	}
 	chain := r.chainNumeric
-	row, err := dbgen.New(r.db).ConsensusReadObservation(ctx, chain, common.FromHex(block.Hash))
+	row, err := dbgen.New(tx).ConsensusReadObservation(ctx, chain, common.FromHex(block.Hash))
 	if errors.Is(err, pgx.ErrNoRows) {
-		result.State, result.Code, err = r.consensusState(ctx, block.Hash, "consensus")
+		result.State, result.Code, err = r.consensusState(ctx, tx, block.Hash, "consensus")
 		return result, err
 	}
 	if err != nil {
@@ -129,22 +135,29 @@ func (r *PostgresReader) BlockConsensus(ctx context.Context, id string) (gen.Con
 	return result, nil
 }
 func (r *PostgresReader) BlockBlobs(ctx context.Context, id string) (gen.BlockBlobs, error) {
-	block, err := r.Block(ctx, id)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return gen.BlockBlobs{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	block, err := r.readBlock(ctx, tx, id)
 	if err != nil {
 		return gen.BlockBlobs{}, err
 	}
 	result := gen.BlockBlobs{BlockHash: block.Hash, State: gen.ConsensusStateDisabled, Items: []gen.BlobInfo{}}
-	if !r.consensus.Blobs.Enabled {
-		return result, nil
-	}
 	chain := r.chainNumeric
-	row, err := dbgen.New(r.db).ConsensusReadManifest(ctx, chain, common.FromHex(block.Hash))
-	if errors.Is(err, pgx.ErrNoRows) {
-		result.State, result.Code, err = r.consensusState(ctx, block.Hash, "blob")
+	var row dbgen.ConsensusReadManifestRow
+	if r.consensus.Blobs.Enabled {
+		row, err = dbgen.New(tx).ConsensusReadManifest(ctx, chain, common.FromHex(block.Hash))
+		if errors.Is(err, pgx.ErrNoRows) {
+			result.State, result.Code, err = r.consensusState(ctx, tx, block.Hash, "blob")
+		}
 		if err != nil {
 			return result, err
 		}
-		pending, err := dbgen.New(r.db).ConsensusBlobReferences(ctx, chain, common.FromHex(block.Hash))
+	}
+	if row.Manifest == nil {
+		pending, err := dbgen.New(tx).ConsensusBlobReferences(ctx, chain, common.FromHex(block.Hash))
 		if err != nil {
 			return result, err
 		}

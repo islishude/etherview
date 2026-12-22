@@ -22,8 +22,7 @@ func (s *Service) liveOnceOwned(ctx context.Context, repository store.Repository
 		return fmt.Errorf("read authoritative head: %w", err)
 	}
 	n := head.Reference.Number
-	s.latest.Store(n)
-	s.latestKnown.Store(true)
+	s.latest.Store(&headSample{BlockRef: head.Reference, at: s.now().UTC()})
 	tip, present, err := repository.CanonicalTip(ctx, s.ChainID)
 	if err != nil {
 		return fmt.Errorf("read canonical tip: %w", err)
@@ -41,6 +40,14 @@ func (s *Service) liveOnceOwned(ctx context.Context, repository store.Repository
 	}
 
 	safe, finalized, markerErr := head.Finality(ctx)
+	if safe != nil && finalized != nil && (safe.Number < finalized.Number || safe.Number == finalized.Number && safe.Hash != finalized.Hash) {
+		return indexer.ErrSourceInconsistent
+	}
+	for _, m := range []*store.BlockRef{safe, finalized} {
+		if m != nil && m.Number == n && m.Hash != head.Reference.Hash {
+			return indexer.ErrFinalizedReorg
+		}
+	}
 	if finalized != nil {
 		current, _, err := repository.Finality(ctx, s.ChainID)
 		if err != nil {
@@ -49,13 +56,13 @@ func (s *Service) liveOnceOwned(ctx context.Context, repository store.Repository
 		// A contradiction at or below an accepted finality anchor stops
 		// publication before even a valid-looking append can become visible.
 		if current.Finalized != nil && finalized.Number <= current.Finalized.Number {
-			if _, err := s.selectedMarker(ctx, repository, finalized, current.Finalized); err != nil {
+			if _, err := s.selectedMarker(ctx, repository, finalized); err != nil {
 				return err
 			}
 			finalized = nil
 		}
 	}
-	if err := s.selectHead(ctx, repository, canonicalizer, head, tip, present); err != nil {
+	if err := s.selectHead(ctx, repository, canonicalizer, head, tip, present, safe, finalized); err != nil {
 		return err
 	}
 	if markerErr != nil {
@@ -64,7 +71,7 @@ func (s *Service) liveOnceOwned(ctx context.Context, repository store.Repository
 	return s.updateAvailableFinality(ctx, repository, canonicalizer, safe, finalized)
 }
 
-func (s *Service) selectHead(ctx context.Context, repository store.Repository, canonicalizer *indexer.Canonicalizer, head HeadObservation, tip store.BlockRef, present bool) error {
+func (s *Service) selectHead(ctx context.Context, repository store.Repository, canonicalizer *indexer.Canonicalizer, head HeadObservation, tip store.BlockRef, present bool, markers ...*store.BlockRef) error {
 	n := head.Reference.Number
 	switch {
 	case !present:
@@ -85,7 +92,7 @@ func (s *Service) selectHead(ctx context.Context, repository store.Repository, c
 		s.signalEvents()
 	case n <= tip.Number:
 		if head.Reference.Hash != tip.Hash {
-			if err := s.applyOverlap(ctx, canonicalizer, head); err != nil {
+			if err := s.applyOverlap(ctx, canonicalizer, head, markers...); err != nil {
 				return err
 			}
 		}
@@ -106,21 +113,39 @@ func (s *Service) selectHead(ctx context.Context, repository store.Repository, c
 						return err
 					}
 				}
-				return s.applyOverlap(ctx, canonicalizer, overlap)
+				return s.applyOverlap(ctx, canonicalizer, overlap, markers...)
 			}
 		}
+		if err := canonicalizer.CheckMarkers(ctx, tip.Number, nil, markers...); err != nil {
+			return err
+		}
 		end := tip.Number + min(n-tip.Number, s.backfillBatchBlocks())
+		for _, m := range markers {
+			if m != nil && m.Number > tip.Number && m.Number <= end && m.Number < n {
+				at, err := head.At(ctx, m.Number)
+				if err != nil {
+					return err
+				}
+				if at.Reference.Hash != m.Hash {
+					return indexer.ErrFinalizedReorg
+				}
+				// End the batch on the first constrained header. Its parent
+				// chain authenticates every earlier position, including on resume.
+				end = m.Number
+				head = at
+			}
+		}
 		return s.extend(ctx, tip, store.BlockRange{Start: tip.Number + 1, End: end}, nil, repository, head)
 	}
 	return nil
 }
 
-func (s *Service) applyOverlap(ctx context.Context, c *indexer.Canonicalizer, observation HeadObservation) error {
+func (s *Service) applyOverlap(ctx context.Context, c *indexer.Canonicalizer, observation HeadObservation, markers ...*store.BlockRef) error {
 	bundle, err := observation.Fetch(ctx)
 	if err != nil {
 		return err
 	}
-	result, err := c.ApplyHead(ctx, bundle)
+	result, err := c.ApplyHead(ctx, bundle, markers...)
 	if err != nil {
 		return err
 	}
@@ -136,11 +161,11 @@ func (s *Service) updateAvailableFinality(ctx context.Context, repo store.Reposi
 	if err != nil {
 		return err
 	}
-	finalized, err = s.selectedMarker(ctx, repo, finalized, current.Finalized)
+	finalized, err = s.selectedMarker(ctx, repo, finalized)
 	if err != nil {
 		return err
 	}
-	safe, err = s.selectedMarker(ctx, repo, safe, nil)
+	safe, err = s.selectedMarker(ctx, repo, safe)
 	if err != nil {
 		return err
 	}
@@ -159,7 +184,7 @@ func (s *Service) updateAvailableFinality(ctx context.Context, repo store.Reposi
 	return c.UpdateFinality(ctx, safe, finalized)
 }
 
-func (s *Service) selectedMarker(ctx context.Context, repo store.Repository, ref, floor *store.BlockRef) (*store.BlockRef, error) {
+func (s *Service) selectedMarker(ctx context.Context, repo store.Repository, ref *store.BlockRef) (*store.BlockRef, error) {
 	if ref == nil {
 		return nil, nil
 	}
@@ -169,10 +194,7 @@ func (s *Service) selectedMarker(ctx context.Context, repo store.Repository, ref
 		return nil, err
 	}
 	if block.Hash != ref.Hash {
-		if floor != nil && ref.Number <= floor.Number {
-			return nil, indexer.ErrFinalizedReorg
-		}
-		return nil, fmt.Errorf("%w: marker conflicts with selected block", store.ErrConflict)
+		return nil, indexer.ErrFinalizedReorg
 	}
 	return &block, nil
 }

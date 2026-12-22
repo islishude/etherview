@@ -23,7 +23,7 @@ func runProduct(t *testing.T, suite string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	defer cancel()
 	root := repositoryRoot(t)
-	runVerificationTopologies(t, ctx, func(t *testing.T, mode string) string {
+	runVerificationTopologies(t, ctx, func(t *testing.T, mode string) map[string]any {
 		cert, key, _ := writeRuntimeTLSKeyPair(t)
 		cmd := exec.CommandContext(ctx, "node", "product/run.mjs", cert, key, suite)
 		stdin, err := cmd.StdinPipe()
@@ -132,9 +132,15 @@ func runProduct(t *testing.T, suite string) {
 				t.Fatal(err)
 			}
 		}
-		var summary string
+		var evidence map[string]any
 		for lines.Scan() {
-			summary = lines.Text()
+			summary := lines.Text()
+			if data, ok := strings.CutPrefix(summary, "evidence "); ok {
+				if evidence != nil || json.Unmarshal([]byte(data), &evidence) != nil {
+					t.Fatal("invalid product evidence")
+				}
+				continue
+			}
 			if number, ok := strings.CutPrefix(summary, "repair "); ok {
 				h.repairProductABI(ctx, mode, number)
 				if _, err := stdin.Write([]byte("published\n")); err != nil {
@@ -152,10 +158,12 @@ func runProduct(t *testing.T, suite string) {
 		if err := cmd.Wait(); err != nil {
 			t.Fatal(err)
 		}
-		if summary == "" {
-			t.Fatal("missing fixture result")
+		transactions, _ := evidence["transactions"].([]any)
+		jobs, _ := evidence["jobs"].([]any)
+		if evidence["suite"] != suite || len(transactions) == 0 || suite != "charts" && len(jobs) == 0 {
+			t.Fatal("missing product transactions or verification operations")
 		}
-		return summary
+		return evidence
 	})
 }
 

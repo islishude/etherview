@@ -13,6 +13,7 @@ WITH candidates AS (
  AND updated_at<clock_timestamp()-INTERVAL '7 days'
  AND NOT EXISTS(SELECT 1 FROM verification_results result WHERE result.job_id=job.id)
  AND NOT EXISTS(SELECT 1 FROM verification_compilation_units unit WHERE unit.source_job_id=job.id)
+ AND NOT EXISTS(SELECT 1 FROM sourcify_dispatches dispatch WHERE dispatch.job_id=job.id AND dispatch.verification_id IS NULL)
  ORDER BY updated_at,id FOR UPDATE SKIP LOCKED LIMIT 100
 ), removed AS (
  UPDATE verification_import_inputs SET payload=NULL WHERE job_id IN(SELECT id FROM candidates)

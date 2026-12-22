@@ -41,7 +41,7 @@ func uintNumber(n pgtype.Numeric) (uint64, error) {
 	return i.Uint64(), nil
 }
 func storedHeader(raw []byte) (*types.Header, error) {
-	h, err := chainbundle.DecodeStoredHeader(raw)
+	h, err := chainbundle.DecodeHeader(raw)
 	if err != nil || !h.Number.IsUint64() {
 		return nil, ErrStorage
 	}

@@ -12,14 +12,13 @@ import (
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/chainbundle/testfixture"
 
-	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/watchlist"
 )
 
 func TestPushFailedCreateDoesNotDropActivityPage(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, err := store.NewPostgresRepository(db)
+	repo, err := watchRepository(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +60,7 @@ func TestPushFailedCreateDoesNotDropActivityPage(t *testing.T) {
 	}
 	sender := startPushWorker(t, db, user)
 	commitCanonical(t, ctx, repo, block)
-	watchFinalize(t, repo, block)
+	watchFinalize(t, db, repo, block)
 	waitPushCount(t, sender, 3)
 	assertPushQuiet(t, sender, 3)
 	sender.mu.Lock()

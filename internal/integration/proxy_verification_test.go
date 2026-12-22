@@ -141,21 +141,8 @@ func TestProxyVerificationIsDurableIdempotentAndCodeChangeSafe(t *testing.T) {
 	if got := proxyVerificationJobCount(t, ctx, db); got != before {
 		t.Fatalf("wrong expected implementation created a job: before=%d after=%d", before, got)
 	}
-	// The former proxy extension returned the persisted verifier ID unchanged.
-	// Admit the historical request directly, then use only native submission and polling.
-	target, err := (verify.TargetResolver{DB: db, ChainID: 1}).ResolveProxyVerificationTarget(ctx, proxy, &implementationOne)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := verify.NewService(repository, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prior, created, err := service.SubmitV2(ctx, target.Request)
-	if err != nil || !created {
-		t.Fatalf("seed proxy job: created=%t err=%v", created, err)
-	}
-	guid := prior.ID
+	// The same principal retains its operation identity across both submissions.
+	guid := native(client.token, path, "{}", http.StatusAccepted).Data.ID
 	if job := native(client.token, path, "{}", http.StatusAccepted).Data; job.ID != guid || job.Kind != "proxy" || job.Status != "queued" {
 		t.Fatalf("native duplicate of V2 job %s = %+v", guid, job)
 	}
@@ -168,6 +155,22 @@ func TestProxyVerificationIsDurableIdempotentAndCodeChangeSafe(t *testing.T) {
 	if job := native(client.token, path, expected(implementationOne), http.StatusOK).Data; job.ID != guid || job.Status != "succeeded" {
 		t.Fatalf("current binding should reuse job %s, got %+v", guid, job)
 	}
+	other, err := client.keys.CreateScoped(ctx, "other", 100, 100, []auth.Scope{auth.ScopeVerification})
+	if err != nil {
+		t.Fatal(err)
+	}
+	native(other.Token, "verifier/jobs/"+guid, "", http.StatusNotFound)
+	otherID := native(other.Token, path, "{}", http.StatusAccepted).Data.ID
+	if otherID == guid {
+		t.Fatal("a public binding disclosed the original principal's job")
+	}
+	completeProxyVerification(t, ctx, repository, otherID)
+	for token, want := range map[string]string{client.token: guid, other.Token: otherID} {
+		if job := native(token, path, "{}", http.StatusOK).Data; job.ID != want {
+			t.Fatalf("reused %q, want this principal's job %q", job.ID, want)
+		}
+	}
+	assertProxyVerificationSource(t, ctx, client.tools, proxy, implementationOne, true)
 	if _, err := db.Exec(ctx, `
 		UPDATE verified_proxy_bindings SET proxy_kind = 'beacon'
 		WHERE verification_job_id = $1::uuid`, guid); err == nil {
@@ -246,8 +249,8 @@ func TestProxyVerificationIsDurableIdempotentAndCodeChangeSafe(t *testing.T) {
 
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM verification_results
-		WHERE outcome_kind = 'proxy_verification_success'`, 2)
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM verified_proxy_bindings`, 2)
+		WHERE outcome_kind = 'proxy_verification_success'`, 3)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM verified_proxy_bindings`, 3)
 }
 
 func TestSoladyLegacyCWIAVerificationBindingAndRawArguments(t *testing.T) {

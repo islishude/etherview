@@ -69,7 +69,7 @@ func (r *PostgresReader) transactionRuntimeStatus(tx pgx.Tx) RuntimeStatusFunc {
 		if err != nil {
 			return RuntimeStatus{}, false, fmt.Errorf("query home runtime status: %w", err)
 		}
-		status := RuntimeStatus{BackfillComplete: row.BackfillComplete, Ready: row.Ready}
+		status := RuntimeStatus{BackfillComplete: row.BackfillComplete, Ready: row.Ready, ObservedAt: &row.LastPollAt.Time}
 		status.Latest, status.LatestKnown, err = nullableRuntimeQuantity(row.LatestNumber)
 		if err != nil {
 			return RuntimeStatus{}, false, fmt.Errorf("decode home latest block: %w", err)

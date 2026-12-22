@@ -67,7 +67,6 @@ CREATE TABLE transactions (
     chain_id numeric(78,0) NOT NULL,
     hash bytea NOT NULL,
     tx_type numeric(78,0),
-    raw jsonb NOT NULL,
     inserted_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT transactions_hash_check CHECK ((octet_length(hash) = 32)),
     CONSTRAINT transactions_pkey PRIMARY KEY (chain_id, hash),

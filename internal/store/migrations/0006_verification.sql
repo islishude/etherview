@@ -238,12 +238,7 @@ BEGIN
           AND result.language = NEW.language
           AND result.compiler_version = NEW.compiler_version
           AND result.match_type = NEW.match_type
-          AND result.abi IS NOT DISTINCT FROM NEW.abi
-          AND result.sources = NEW.sources
-          AND result.settings = NEW.settings
-          AND result.compilation_artifacts = NEW.compilation_artifacts
-          AND result.creation_code_artifacts = NEW.creation_code_artifacts
-          AND result.runtime_code_artifacts = NEW.runtime_code_artifacts
+          AND NEW.has_abi = (result.abi IS NOT NULL OR result.artifact_compilation_id IS NOT NULL)
           AND result.constructor_arguments IS NOT DISTINCT FROM NEW.constructor_arguments
           AND result.libraries = NEW.libraries
           AND result.is_blueprint = NEW.is_blueprint
@@ -276,6 +271,8 @@ BEGIN
             job.request_digest IS DISTINCT FROM result.request_digest OR
             job.outcome_kind IS DISTINCT FROM result.outcome_kind OR
             job.outcome IS DISTINCT FROM result.outcome OR
+            (job.kind='derived') IS DISTINCT FROM (result.artifact_compilation_id IS NOT NULL) OR
+            (job.kind='derived' AND result.artifact_compilation_id::text IS DISTINCT FROM job.request->>'compilation_id') OR
             job.error_code IS NOT NULL OR
             (
                 result.outcome_kind = 'verification_success' AND
@@ -483,6 +480,17 @@ CREATE TABLE verification_jobs (
     CONSTRAINT verification_jobs_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
 
+-- The job owns the immutable request, principal and digest. A committed
+-- dispatch without an acknowledgement is never permission to POST again.
+CREATE TABLE sourcify_dispatches (
+    job_id uuid PRIMARY KEY REFERENCES verification_jobs(id),
+    upstream text NOT NULL,
+    dispatched_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    verification_id text UNIQUE,
+    acknowledged_at timestamptz,
+    CHECK ((verification_id IS NULL) = (acknowledged_at IS NULL))
+);
+
 CREATE TABLE verification_import_inputs (
     job_id uuid PRIMARY KEY REFERENCES verification_jobs(id) ON DELETE RESTRICT,
     request jsonb NOT NULL,
@@ -509,6 +517,7 @@ CREATE TRIGGER verification_import_inputs_immutable BEFORE DELETE OR UPDATE ON v
 FOR EACH ROW EXECUTE FUNCTION protect_verification_import_input();
 
 CREATE TABLE verification_results (
+    artifact_compilation_id uuid,
     job_id uuid NOT NULL,
     request_digest bytea NOT NULL,
     outcome_kind text NOT NULL,
@@ -537,7 +546,7 @@ CREATE TABLE verification_results (
     CONSTRAINT verification_results_proxy_attestation_shape CHECK ((((proxy_artifact_kind IS NULL) AND (proxy_standard_version IS NULL) AND (proxy_runtime_immutable_address IS NULL) AND (proxy_source_manifest_sha256 IS NULL)) OR ((outcome_kind = 'verification_success'::text) AND (proxy_artifact_kind IS NOT NULL) AND (proxy_artifact_kind = ANY (ARRAY['erc1967_proxy'::text, 'transparent_proxy'::text, 'beacon_proxy'::text, 'uups_implementation'::text, 'proxy_admin'::text, 'upgradeable_beacon'::text])) AND (proxy_standard_version = '5.6.1'::text) AND (proxy_source_manifest_sha256 IS NOT NULL) AND (octet_length(proxy_source_manifest_sha256) = 32) AND (proxy_source_manifest_sha256 <> decode(repeat('00'::text, 32), 'hex'::text)) AND (((proxy_artifact_kind = ANY (ARRAY['transparent_proxy'::text, 'beacon_proxy'::text, 'uups_implementation'::text])) AND (proxy_runtime_immutable_address IS NOT NULL) AND (octet_length(proxy_runtime_immutable_address) = 20) AND (proxy_runtime_immutable_address <> decode(repeat('00'::text, 20), 'hex'::text))) OR ((proxy_artifact_kind <> ALL (ARRAY['transparent_proxy'::text, 'beacon_proxy'::text, 'uups_implementation'::text])) AND (proxy_runtime_immutable_address IS NULL)))))),
     -- A runtime-only worker omits creation_match; JSON null also claims no match.
     -- Keep the Geas evidence predicate IS TRUE so missing required fields fail closed.
-    CONSTRAINT verification_results_success_shape_check CHECK ((((outcome_kind <> 'verification_success'::text) AND (file_name IS NULL) AND (contract_name IS NULL) AND (language IS NULL) AND (compiler_version IS NULL) AND (match_type IS NULL) AND (abi IS NULL) AND (sources IS NULL) AND (settings IS NULL) AND (compilation_artifacts IS NULL) AND (creation_code_artifacts IS NULL) AND (runtime_code_artifacts IS NULL) AND (constructor_arguments IS NULL) AND (libraries IS NULL) AND (is_blueprint IS NULL)) OR ((outcome_kind = 'verification_success'::text) AND (length(file_name) BETWEEN 1 AND 512) AND ((length(contract_name) >= 1) AND (length(contract_name) <= 256)) AND (language = ANY (ARRAY['solidity'::text, 'yul'::text, 'geas'::text, 'vyper'::text])) AND ((length(compiler_version) >= 1) AND (length(compiler_version) <= 128)) AND (match_type = ANY (ARRAY['full'::text, 'partial'::text])) AND ((abi IS NULL) OR (jsonb_typeof(abi) = 'array'::text)) AND (jsonb_typeof(sources) = 'object'::text) AND (jsonb_typeof(settings) = 'object'::text) AND (jsonb_typeof(compilation_artifacts) = 'object'::text) AND (jsonb_typeof(creation_code_artifacts) = 'object'::text) AND (jsonb_typeof(runtime_code_artifacts) = 'object'::text) AND (jsonb_typeof(libraries) = 'object'::text) AND (is_blueprint IS NOT NULL) AND ((language <> 'geas'::text) OR (((compiler_version = '0.3.3'::text) AND (match_type = 'full'::text) AND (abi = '[]'::jsonb) AND (compilation_artifacts = '{}'::jsonb) AND (creation_code_artifacts = '{}'::jsonb) AND (runtime_code_artifacts = '{}'::jsonb) AND (libraries = '{}'::jsonb) AND (constructor_arguments IS NULL) AND (is_blueprint = false) AND (jsonb_typeof((settings -> 'runtime_entrypoint'::text)) = 'string'::text) AND ((settings -> 'stack_check'::text) = 'true'::jsonb) AND ((settings - ARRAY['runtime_entrypoint'::text, 'creation_entrypoint'::text, 'stack_check'::text]) = '{}'::jsonb) AND valid_geas_verification_sources(sources) AND ((outcome #>> '{runtime_match,match_type}'::text[]) = 'full'::text) AND ((outcome #> '{runtime_match,transformations}'::text[]) = '[]'::jsonb) AND ((outcome #> '{runtime_match,values}'::text[]) = '{}'::jsonb) AND (((jsonb_typeof((settings -> 'creation_entrypoint'::text)) = 'string'::text) AND ((outcome #>> '{creation_match,match_type}'::text[]) = 'full'::text) AND ((outcome #> '{creation_match,transformations}'::text[]) = '[]'::jsonb) AND ((outcome #> '{creation_match,values}'::text[]) = '{}'::jsonb)) OR ((NOT (settings ? 'creation_entrypoint'::text)) AND ((NOT (outcome ? 'creation_match'::text)) OR ((outcome -> 'creation_match'::text) = 'null'::jsonb))))) IS TRUE))))),
+    CONSTRAINT verification_results_success_shape_check CHECK ((((outcome_kind <> 'verification_success'::text) AND (file_name IS NULL) AND (contract_name IS NULL) AND (language IS NULL) AND (compiler_version IS NULL) AND (match_type IS NULL) AND (abi IS NULL) AND (sources IS NULL) AND (settings IS NULL) AND (compilation_artifacts IS NULL) AND (creation_code_artifacts IS NULL) AND (runtime_code_artifacts IS NULL) AND (constructor_arguments IS NULL) AND (libraries IS NULL) AND (is_blueprint IS NULL)) OR ((outcome_kind = 'verification_success'::text) AND (length(file_name) BETWEEN 1 AND 512) AND ((length(contract_name) >= 1) AND (length(contract_name) <= 256)) AND (language = ANY (ARRAY['solidity'::text, 'yul'::text, 'geas'::text, 'vyper'::text])) AND ((length(compiler_version) >= 1) AND (length(compiler_version) <= 128)) AND (match_type = ANY (ARRAY['full'::text, 'partial'::text])) AND ((abi IS NULL) OR (jsonb_typeof(abi) = 'array'::text)) AND ((artifact_compilation_id IS NULL AND sources IS NOT NULL AND settings IS NOT NULL AND compilation_artifacts IS NOT NULL AND creation_code_artifacts IS NOT NULL AND runtime_code_artifacts IS NOT NULL AND (jsonb_typeof(sources) = 'object'::text) AND (jsonb_typeof(settings) = 'object'::text) AND (jsonb_typeof(compilation_artifacts) = 'object'::text) AND (jsonb_typeof(creation_code_artifacts) = 'object'::text) AND (jsonb_typeof(runtime_code_artifacts) = 'object'::text)) OR (artifact_compilation_id IS NOT NULL AND language='solidity' AND abi IS NULL AND sources IS NULL AND settings IS NULL AND compilation_artifacts IS NULL AND creation_code_artifacts IS NULL AND runtime_code_artifacts IS NULL)) AND (jsonb_typeof(libraries) = 'object'::text) AND (is_blueprint IS NOT NULL) AND ((language <> 'geas'::text) OR (((compiler_version = '0.3.3'::text) AND (match_type = 'full'::text) AND (abi = '[]'::jsonb) AND (compilation_artifacts = '{}'::jsonb) AND (creation_code_artifacts = '{}'::jsonb) AND (runtime_code_artifacts = '{}'::jsonb) AND (libraries = '{}'::jsonb) AND (constructor_arguments IS NULL) AND (is_blueprint = false) AND (jsonb_typeof((settings -> 'runtime_entrypoint'::text)) = 'string'::text) AND ((settings -> 'stack_check'::text) = 'true'::jsonb) AND ((settings - ARRAY['runtime_entrypoint'::text, 'creation_entrypoint'::text, 'stack_check'::text]) = '{}'::jsonb) AND valid_geas_verification_sources(sources) AND ((outcome #>> '{runtime_match,match_type}'::text[]) = 'full'::text) AND ((outcome #> '{runtime_match,transformations}'::text[]) = '[]'::jsonb) AND ((outcome #> '{runtime_match,values}'::text[]) = '{}'::jsonb) AND (((jsonb_typeof((settings -> 'creation_entrypoint'::text)) = 'string'::text) AND ((outcome #>> '{creation_match,match_type}'::text[]) = 'full'::text) AND ((outcome #> '{creation_match,transformations}'::text[]) = '[]'::jsonb) AND ((outcome #> '{creation_match,values}'::text[]) = '{}'::jsonb)) OR ((NOT (settings ? 'creation_entrypoint'::text)) AND ((NOT (outcome ? 'creation_match'::text)) OR ((outcome -> 'creation_match'::text) = 'null'::jsonb))))) IS TRUE))))),
     CONSTRAINT verification_results_job_digest_key UNIQUE (job_id, request_digest),
     CONSTRAINT verification_results_pkey PRIMARY KEY (job_id),
     CONSTRAINT verification_results_job_id_fkey FOREIGN KEY (job_id) REFERENCES verification_jobs(id) ON DELETE RESTRICT
@@ -578,17 +587,11 @@ CREATE TABLE verified_contracts (
     language text NOT NULL,
     compiler_version text NOT NULL,
     match_type text NOT NULL,
-    abi jsonb,
-    sources jsonb NOT NULL,
-    settings jsonb NOT NULL,
-    compilation_artifacts jsonb NOT NULL,
-    creation_code_artifacts jsonb NOT NULL,
-    runtime_code_artifacts jsonb NOT NULL,
+    has_abi boolean NOT NULL,
     constructor_arguments bytea,
     libraries jsonb NOT NULL,
     is_blueprint boolean NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT verified_contracts_artifact_check CHECK (((length(file_name) BETWEEN 1 AND 512) AND ((length(contract_name) >= 1) AND (length(contract_name) <= 256)) AND (language = ANY (ARRAY['solidity'::text, 'yul'::text, 'geas'::text, 'vyper'::text])) AND ((length(compiler_version) >= 1) AND (length(compiler_version) <= 128)) AND (match_type = ANY (ARRAY['full'::text, 'partial'::text])) AND ((abi IS NULL) OR (jsonb_typeof(abi) = 'array'::text)) AND (jsonb_typeof(sources) = 'object'::text) AND (jsonb_typeof(settings) = 'object'::text) AND (jsonb_typeof(compilation_artifacts) = 'object'::text) AND (jsonb_typeof(creation_code_artifacts) = 'object'::text) AND (jsonb_typeof(runtime_code_artifacts) = 'object'::text) AND (jsonb_typeof(libraries) = 'object'::text) AND ((language <> 'geas'::text) OR (((compiler_version = '0.3.3'::text) AND (match_type = 'full'::text) AND (abi = '[]'::jsonb) AND (compilation_artifacts = '{}'::jsonb) AND (creation_code_artifacts = '{}'::jsonb) AND (runtime_code_artifacts = '{}'::jsonb) AND (libraries = '{}'::jsonb) AND (constructor_arguments IS NULL) AND (is_blueprint = false)) IS TRUE)))),
     CONSTRAINT verified_contracts_identity_check CHECK (((octet_length(address) = 20) AND (octet_length(code_hash) = 32) AND (valid_from_block >= (0)::numeric) AND ((valid_to_block IS NULL) OR (valid_to_block >= valid_from_block)) AND (octet_length(request_digest) = 32))),
     CONSTRAINT verified_contracts_pkey PRIMARY KEY (chain_id, address, code_hash, valid_from_block, verification_job_id),
     CONSTRAINT verified_contracts_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id),
@@ -637,6 +640,34 @@ CREATE TABLE verification_compilation_contracts (
     CONSTRAINT verification_compilation_contracts_compilation_id_fkey FOREIGN KEY (compilation_id) REFERENCES verification_compilation_units(id) ON DELETE RESTRICT
 );
 
+ALTER TABLE verification_results ADD CONSTRAINT derived_artifact_fk
+ FOREIGN KEY(artifact_compilation_id,file_name,contract_name)
+ REFERENCES verification_compilation_contracts(compilation_id,file_name,contract_name);
+
+-- Address and deployment indexes hold identities. Resolve documents only for
+-- consumers that need them. A factory child references the exact compiler unit.
+CREATE VIEW verified_contract_documents AS
+SELECT v.*,COALESCE(r.abi,d.abi) AS abi,
+ COALESCE(r.sources,u.standard_json->'sources') AS sources,
+ COALESCE(r.settings,u.standard_json->'settings') AS settings,
+ COALESCE(r.compilation_artifacts,d.compilation_artifacts) AS compilation_artifacts,
+ COALESCE(r.creation_code_artifacts,d.creation_code_artifacts) AS creation_code_artifacts,
+ COALESCE(r.runtime_code_artifacts,d.runtime_code_artifacts) AS runtime_code_artifacts
+FROM verified_contracts v JOIN verification_results r ON r.job_id=v.verification_job_id
+LEFT JOIN verification_compilation_units u ON u.id=r.artifact_compilation_id
+LEFT JOIN verification_compilation_contracts d ON d.compilation_id=u.id
+ AND d.file_name=r.file_name AND d.contract_name=r.contract_name;
+
+CREATE FUNCTION verification_full_outcome(target uuid, kind text, compact jsonb)
+ RETURNS jsonb LANGUAGE sql STABLE AS $$
+ SELECT CASE WHEN kind='derived' THEN (
+   SELECT compact || jsonb_build_object('abi',d.abi,'settings',d.settings,'sources',d.sources,
+    'compilation_artifacts',d.compilation_artifacts,'creation_code_artifacts',d.creation_code_artifacts,
+    'runtime_code_artifacts',d.runtime_code_artifacts)
+   FROM verified_contract_documents d WHERE d.verification_job_id=target
+ ) ELSE compact END
+$$;
+
 CREATE TABLE verified_function_selector_sets (
     verification_job_id uuid NOT NULL,
     request_digest bytea NOT NULL,
@@ -680,7 +711,7 @@ ALTER TABLE ONLY verified_contracts
 
 -- Indexes
 
-CREATE UNIQUE INDEX verification_jobs_active_request_key ON verification_jobs USING btree (request_digest) WHERE (status = ANY (ARRAY['queued'::text, 'running'::text, 'succeeded'::text]));
+CREATE UNIQUE INDEX verification_jobs_active_request_key ON verification_jobs (admission_principal, request_digest) WHERE status IN ('queued','running','succeeded') OR kind IN ('sourcify','sourcify_from_etherscan');
 
 CREATE INDEX verification_jobs_claim_idx ON verification_jobs USING btree (status, created_at, id) WHERE (status = ANY (ARRAY['queued'::text, 'running'::text]));
 
@@ -688,7 +719,7 @@ CREATE INDEX verification_jobs_target_idx ON verification_jobs USING btree (chai
 
 CREATE INDEX verified_contract_proxy_artifacts_current_idx ON verified_contract_proxy_artifacts USING btree (chain_id, address, valid_from_block DESC, code_hash);
 
-CREATE INDEX verified_contracts_code_hash_artifact_idx ON verified_contracts USING btree (chain_id, code_hash, ((abi IS NOT NULL)) DESC, ((match_type = 'full'::text)) DESC, request_digest, verification_job_id, address, valid_from_block DESC);
+CREATE INDEX verified_contracts_code_hash_artifact_idx ON verified_contracts USING btree (chain_id, code_hash, has_abi DESC, ((match_type = 'full'::text)) DESC, request_digest, verification_job_id, address, valid_from_block DESC);
 
 CREATE INDEX verified_function_selector_sets_identity_idx ON verified_function_selector_sets USING btree (chain_id, code_hash, address, valid_from_block, verification_job_id);
 

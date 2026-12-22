@@ -173,6 +173,9 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	if err != nil {
 		return err
 	}
+	if err := repository.BindForkSchedule(ctx, cfg.Chain.ID, cfg.Chain.AmsterdamTime); err != nil {
+		return err
+	}
 	pendingRepository, err := mempool.NewPostgres(db, mempool.PostgresOptions{
 		ChainID: cfg.Chain.ID, Enabled: cfg.Features.Mempool,
 	})
@@ -262,7 +265,7 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	}
 	assembly := runtimeAssembly{
 		backend: b, ctx: ctx, cfg: cfg, roles: roles, roleSet: roleSet,
-		db: db, readDB: readDB, logger: logger, registry: registry,
+		db: db, logger: logger, registry: registry,
 		businessObserver: businessObserver, tracker: tracker,
 		metricCollector: metricCollector, telemetry: telemetry,
 		repository: repository, pendingRepository: pendingRepository,

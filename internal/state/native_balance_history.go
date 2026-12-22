@@ -43,6 +43,13 @@ func (h BalanceHistory) HistoricalBalance(ctx context.Context, request publicque
 		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
+		complete, readErr := q.CoreHistoryComplete(ctx, chain)
+		if readErr != nil {
+			return gen.HistoricalBalance{}, readErr
+		}
+		if !complete {
+			return gen.HistoricalBalance{}, publicquery.ErrNotReady
+		}
 		return gen.HistoricalBalance{}, publicquery.ErrNotFound
 	}
 	if err != nil {

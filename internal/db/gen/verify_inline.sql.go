@@ -83,18 +83,21 @@ func (q *Queries) VerifyInlineCompleteProxyV2Statement1(ctx context.Context, cha
 	return err
 }
 
-const verifyInlineCompleteProxyV2Statement2 = `-- name: VerifyInlineCompleteProxyV2Statement2 :exec
+const verifyInlineCompleteProxyV2Statement2 = `-- name: VerifyInlineCompleteProxyV2Statement2 :execrows
 UPDATE verification_jobs
 		SET status = 'succeeded', outcome_kind = 'proxy_verification_success',
 		    outcome = $1::jsonb, error_code = NULL, leased_by = NULL,
 		    lease_token = NULL, lease_expires_at = NULL,
 		    updated_at = clock_timestamp()
-		WHERE id = $2::uuid AND lease_token = $3
+		WHERE id = $2::uuid AND lease_token = $3 AND status='running' AND lease_expires_at>clock_timestamp()
 `
 
-func (q *Queries) VerifyInlineCompleteProxyV2Statement2(ctx context.Context, outcome []byte, iD pgtype.UUID, leaseToken *string) error {
-	_, err := q.db.Exec(ctx, verifyInlineCompleteProxyV2Statement2, outcome, iD, leaseToken)
-	return err
+func (q *Queries) VerifyInlineCompleteProxyV2Statement2(ctx context.Context, outcome []byte, iD pgtype.UUID, leaseToken *string) (int64, error) {
+	result, err := q.db.Exec(ctx, verifyInlineCompleteProxyV2Statement2, outcome, iD, leaseToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const verifyInlineCompleteProxyV2Statement3 = `-- name: VerifyInlineCompleteProxyV2Statement3 :exec
@@ -216,12 +219,12 @@ func (q *Queries) VerifyInlineCompleteV2Statement1(ctx context.Context, arg Veri
 	return code, err
 }
 
-const verifyInlineCompleteV2Statement2 = `-- name: VerifyInlineCompleteV2Statement2 :exec
+const verifyInlineCompleteV2Statement2 = `-- name: VerifyInlineCompleteV2Statement2 :execrows
 UPDATE verification_jobs
 		SET status = 'succeeded', outcome_kind = $1, outcome = $2::jsonb,
 		    error_code = NULL, leased_by = NULL, lease_token = NULL,
 		    lease_expires_at = NULL, updated_at = clock_timestamp()
-		WHERE id = $3::uuid AND lease_token = $4
+		WHERE id = $3::uuid AND lease_token = $4 AND status='running' AND lease_expires_at>clock_timestamp()
 `
 
 type VerifyInlineCompleteV2Statement2Params struct {
@@ -231,32 +234,36 @@ type VerifyInlineCompleteV2Statement2Params struct {
 	LeaseToken  *string     `db:"lease_token" json:"lease_token"`
 }
 
-func (q *Queries) VerifyInlineCompleteV2Statement2(ctx context.Context, arg VerifyInlineCompleteV2Statement2Params) error {
-	_, err := q.db.Exec(ctx, verifyInlineCompleteV2Statement2,
+func (q *Queries) VerifyInlineCompleteV2Statement2(ctx context.Context, arg VerifyInlineCompleteV2Statement2Params) (int64, error) {
+	result, err := q.db.Exec(ctx, verifyInlineCompleteV2Statement2,
 		arg.OutcomeKind,
 		arg.Outcome,
 		arg.ID,
 		arg.LeaseToken,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const verifyInlineCompleteV2Statement3 = `-- name: VerifyInlineCompleteV2Statement3 :exec
 INSERT INTO verification_results (
-			job_id, request_digest, outcome_kind, outcome, file_name, contract_name,
+			artifact_compilation_id,job_id, request_digest, outcome_kind, outcome, file_name, contract_name,
 			language, compiler_version, match_type, abi, sources, settings,
 			compilation_artifacts, creation_code_artifacts, runtime_code_artifacts,
 			constructor_arguments, libraries, is_blueprint,
 			proxy_artifact_kind, proxy_standard_version,
 			proxy_runtime_immutable_address, proxy_source_manifest_sha256
 		) VALUES (
-			$1::uuid, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10::jsonb,
-			$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb,
-			$16, $17::jsonb, $18, $19, $20, $21, $22
+			$1::uuid,$2::uuid, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb,
+			$12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
+			$17, $18::jsonb, $19, $20, $21, $22, $23
 		)
 `
 
 type VerifyInlineCompleteV2Statement3Params struct {
+	ArtifactCompilationID        pgtype.UUID `db:"artifact_compilation_id" json:"artifact_compilation_id"`
 	JobID                        pgtype.UUID `db:"job_id" json:"job_id"`
 	RequestDigest                []byte      `db:"request_digest" json:"request_digest"`
 	OutcomeKind                  string      `db:"outcome_kind" json:"outcome_kind"`
@@ -283,6 +290,7 @@ type VerifyInlineCompleteV2Statement3Params struct {
 
 func (q *Queries) VerifyInlineCompleteV2Statement3(ctx context.Context, arg VerifyInlineCompleteV2Statement3Params) error {
 	_, err := q.db.Exec(ctx, verifyInlineCompleteV2Statement3,
+		arg.ArtifactCompilationID,
 		arg.JobID,
 		arg.RequestDigest,
 		arg.OutcomeKind,
@@ -313,37 +321,30 @@ const verifyInlineCompleteV2Statement4 = `-- name: VerifyInlineCompleteV2Stateme
 INSERT INTO verified_contracts (
 				chain_id, address, code_hash, valid_from_block, verification_job_id,
 				request_digest, file_name, contract_name, language, compiler_version,
-				match_type, abi, sources, settings, compilation_artifacts,
-				creation_code_artifacts, runtime_code_artifacts, constructor_arguments,
+				match_type,has_abi,constructor_arguments,
 				libraries, is_blueprint
 			) VALUES (
 				$1::numeric, $2, $3, $4::numeric, $5::uuid, $6, $7, $8, $9, $10,
-				$11, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
-				$17::jsonb, $18, $19::jsonb, $20
+				$11, $12::boolean, $13, $14::jsonb, $15
 			)
 `
 
 type VerifyInlineCompleteV2Statement4Params struct {
-	ChainID               pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Address               []byte         `db:"address" json:"address"`
-	CodeHash              []byte         `db:"code_hash" json:"code_hash"`
-	ValidFromBlock        pgtype.Numeric `db:"valid_from_block" json:"valid_from_block"`
-	VerificationJobID     pgtype.UUID    `db:"verification_job_id" json:"verification_job_id"`
-	RequestDigest         []byte         `db:"request_digest" json:"request_digest"`
-	FileName              *string        `db:"file_name" json:"file_name"`
-	ContractName          *string        `db:"contract_name" json:"contract_name"`
-	Language              *string        `db:"language" json:"language"`
-	CompilerVersion       *string        `db:"compiler_version" json:"compiler_version"`
-	MatchType             string         `db:"match_type" json:"match_type"`
-	Abi                   []byte         `db:"abi" json:"abi"`
-	Sources               []byte         `db:"sources" json:"sources"`
-	Settings              []byte         `db:"settings" json:"settings"`
-	CompilationArtifacts  []byte         `db:"compilation_artifacts" json:"compilation_artifacts"`
-	CreationCodeArtifacts []byte         `db:"creation_code_artifacts" json:"creation_code_artifacts"`
-	RuntimeCodeArtifacts  []byte         `db:"runtime_code_artifacts" json:"runtime_code_artifacts"`
-	ConstructorArguments  []byte         `db:"constructor_arguments" json:"constructor_arguments"`
-	Libraries             []byte         `db:"libraries" json:"libraries"`
-	IsBlueprint           *bool          `db:"is_blueprint" json:"is_blueprint"`
+	ChainID              pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Address              []byte         `db:"address" json:"address"`
+	CodeHash             []byte         `db:"code_hash" json:"code_hash"`
+	ValidFromBlock       pgtype.Numeric `db:"valid_from_block" json:"valid_from_block"`
+	VerificationJobID    pgtype.UUID    `db:"verification_job_id" json:"verification_job_id"`
+	RequestDigest        []byte         `db:"request_digest" json:"request_digest"`
+	FileName             *string        `db:"file_name" json:"file_name"`
+	ContractName         *string        `db:"contract_name" json:"contract_name"`
+	Language             *string        `db:"language" json:"language"`
+	CompilerVersion      *string        `db:"compiler_version" json:"compiler_version"`
+	MatchType            string         `db:"match_type" json:"match_type"`
+	HasAbi               bool           `db:"has_abi" json:"has_abi"`
+	ConstructorArguments []byte         `db:"constructor_arguments" json:"constructor_arguments"`
+	Libraries            []byte         `db:"libraries" json:"libraries"`
+	IsBlueprint          *bool          `db:"is_blueprint" json:"is_blueprint"`
 }
 
 func (q *Queries) VerifyInlineCompleteV2Statement4(ctx context.Context, arg VerifyInlineCompleteV2Statement4Params) error {
@@ -359,12 +360,7 @@ func (q *Queries) VerifyInlineCompleteV2Statement4(ctx context.Context, arg Veri
 		arg.Language,
 		arg.CompilerVersion,
 		arg.MatchType,
-		arg.Abi,
-		arg.Sources,
-		arg.Settings,
-		arg.CompilationArtifacts,
-		arg.CreationCodeArtifacts,
-		arg.RuntimeCodeArtifacts,
+		arg.HasAbi,
 		arg.ConstructorArguments,
 		arg.Libraries,
 		arg.IsBlueprint,

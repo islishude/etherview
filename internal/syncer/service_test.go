@@ -290,6 +290,40 @@ func TestCyclePersistsAuthoritativeStatusAndSignalsRelay(t *testing.T) {
 	}
 }
 
+func TestSameHeightReplacementNeedsAnotherHeadObservation(t *testing.T) {
+	ctx := t.Context()
+	repository := store.NewMemoryRepository()
+	chain := testChain(2)
+	service := &Service{
+		ChainID: "1", Source: &fakeSource{head: 1, bundles: chain}, Repository: repository,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repository},
+		Tracker:       &Tracker{},
+	}
+	if err := service.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !service.Tracker.Snapshot().Ready {
+		t.Fatal("first head never became ready")
+	}
+	// A new writer publishes an alternate head before the old lane reports.
+	chain[1] = testBundle(1, mustSyncTestRef(chain[0]).Hash, 123)
+	next := &Service{
+		ChainID: "1", Source: service.Source, Repository: repository,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repository, MaxReorgDepth: 8},
+		Tracker:       &Tracker{},
+	}
+	if err := next.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	session := &syncSession{service, repository}
+	if err := session.recordRuntimeStatus(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := service.Tracker.Snapshot(); snapshot.Ready || snapshot.BackfillComplete {
+		t.Fatalf("ready for an unobserved replacement: %+v", snapshot)
+	}
+}
+
 func TestBackfillWorkersDoNotFloodRuntimeStatusLedger(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -310,8 +344,7 @@ func TestBackfillWorkersDoNotFloodRuntimeStatusLedger(t *testing.T) {
 		},
 		Tracker: &Tracker{}, Status: recorder,
 	}
-	service.latest.Store(1)
-	service.latestKnown.Store(true)
+	service.latest.Store(&headSample{BlockRef: mustSyncTestRef(chain[1]), at: service.now()})
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
@@ -498,8 +531,7 @@ func TestSyncProgressLogRequiresActiveStatusReporter(t *testing.T) {
 		Status: zeroStatusRecorder{}, Logger: slog.New(logs),
 		Now: func() time.Time { return now },
 	}
-	service.latest.Store(10)
-	service.latestKnown.Store(true)
+	service.latest.Store(&headSample{Number: 10, at: now})
 	if err := (&syncSession{service, repository}).recordRuntimeStatus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -939,15 +971,27 @@ func TestLiveFinalityWaitsForHistoryAndRejectsConflictingAdvance(t *testing.T) {
 			t.Fatalf("cycle %d markers=%+v err=%v", i, f, err)
 		}
 	}
+	fork2 := testBundle(2, chain[1].Block.Hash(), 42)
+	fork3 := testBundle(3, fork2.Block.Hash(), 43)
 	source.head = 4
-	conflicting := finalized
-	conflicting.Hash = safe.Hash
+	conflicting := safe
+	conflicting.Hash = fork2.Block.Hash()
+	source.safe = nil
 	source.finalized = &conflicting
 	if err := service.Cycle(ctx); !errors.Is(err, indexer.ErrFinalizedReorg) {
 		t.Fatalf("conflicting finalized marker error=%v", err)
 	}
 	if tip, _, err := repo.CanonicalTip(ctx, "1"); err != nil || tip.Number != 3 || service.Tracker.Snapshot().Ready {
 		t.Fatalf("published past contradictory finality: tip=%+v err=%v", tip, err)
+	}
+	source.head = 3
+	chain[2], chain[3] = fork2, fork3
+	service.Canonicalizer.Source = newBundleHashSource(fork2, fork3, chain[1])
+	if err := service.liveOnceOwned(ctx, repo, service.Canonicalizer); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := repo.Finality(ctx, "1"); err != nil || got.Finalized.Hash != conflicting.Hash {
+		t.Fatalf("replacement finality %+v %v", got, err)
 	}
 }
 

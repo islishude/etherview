@@ -324,6 +324,8 @@ function snapshot(latest: string, blockNumbers: string[]): HomeSnapshotResponse 
       status: {
         chain_id: "1",
         core_ready: true,
+        coverage_start: "0",
+        observed_at: "2026-01-02T04:05:06Z",
         latest_block: latest,
         indexed_block: latest,
         backfill_complete: true,

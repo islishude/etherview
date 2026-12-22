@@ -86,6 +86,11 @@ func (t *Tracker) record(status events.SyncStatus) {
 	})
 }
 
+type headSample struct {
+	store.BlockRef
+	at time.Time
+}
+
 type Service struct {
 	ChainID                 string
 	StartBlock              uint64
@@ -108,8 +113,7 @@ type Service struct {
 	Now                     func() time.Time
 	SyncProgressLogInterval time.Duration
 
-	latest          atomic.Uint64
-	latestKnown     atomic.Bool
+	latest          atomic.Pointer[headSample]
 	statusMu        sync.Mutex
 	liveErrorCode   string
 	backfillErrCode string
@@ -245,7 +249,7 @@ func (s *syncSession) runLive(ctx context.Context, backfillWake chan<- struct{})
 			}
 			logger.WarnContext(ctx, "core sync cycle failed; polling will retry",
 				"event", "core_sync_cycle_failed", "component", s.Name(), "lane", "live",
-				"latest_block", strconv.FormatUint(s.latest.Load(), 10),
+				"latest_block", strconv.FormatUint(s.Tracker.Snapshot().Latest, 10),
 				"error_code", cycleErrorCode(err), "error_type", fmt.Sprintf("%T", err))
 		}
 		// Do not add a poll interval between successful catch-up batches.
@@ -276,7 +280,7 @@ func (s *syncSession) runBackfill(ctx context.Context, wake <-chan struct{}, own
 			}
 			logger.WarnContext(ctx, "core backfill range failed; retrying from durable coverage",
 				"event", "core_sync_cycle_failed", "component", s.Name(), "lane", "backfill",
-				"latest_block", strconv.FormatUint(s.latest.Load(), 10),
+				"latest_block", strconv.FormatUint(s.Tracker.Snapshot().Latest, 10),
 				"error_code", events.CodeBackfillCycleFailed, "error_type", fmt.Sprintf("%T", err))
 		}
 		if didWork && err == nil {
@@ -313,11 +317,11 @@ func (s *Service) noteRuntimeLane(lane string, laneErr error) {
 }
 
 func (s *syncSession) recordRuntimeStatus(ctx context.Context) error {
+	// Serialize both lanes through publication so an older successful poll
+	// cannot overwrite a safety halt already published by the other lane.
 	s.statusMu.Lock()
-	liveErrorCode := s.liveErrorCode
-	backfillErrorCode := s.backfillErrCode
-	safetyHaltCode := s.safetyHaltCode
-	s.statusMu.Unlock()
+	defer s.statusMu.Unlock()
+	head := s.latest.Load()
 	coverage, exists, err := s.Repository.Coverage(ctx, s.ChainID)
 	if err != nil {
 		return fmt.Errorf("read coverage for runtime status: %w", err)
@@ -325,26 +329,27 @@ func (s *syncSession) recordRuntimeStatus(ctx context.Context) error {
 	if !exists {
 		return errors.New("core index coverage disappeared")
 	}
-	status := events.SyncStatus{
-		Latest: s.latest.Load(), LatestKnown: s.latestKnown.Load(),
-		PolledAt: s.now(),
+	var status events.SyncStatus
+	if head != nil {
+		status.Latest, status.LatestKnown, status.PolledAt = head.Number, true, head.at
 	}
 	switch {
-	case safetyHaltCode != "":
-		status.ErrorCode = safetyHaltCode
-	case liveErrorCode != "":
-		status.ErrorCode = liveErrorCode
+	case s.safetyHaltCode != "":
+		status.ErrorCode = s.safetyHaltCode
+	case s.liveErrorCode != "":
+		status.ErrorCode = s.liveErrorCode
 	default:
-		status.ErrorCode = backfillErrorCode
+		status.ErrorCode = s.backfillErrCode
 	}
 	status.SafetyHalt = events.IsSafetyHaltCode(status.ErrorCode)
 	if coverage.Highest != nil {
+		status.IndexedHash = coverage.Highest.Hash.Bytes()
 		status.Indexed, status.IndexedKnown = coverage.Highest.Number, true
 		status.HighestCovered, status.HighestCoveredKnown = coverage.Highest.Number, true
 	}
-	caughtUp := status.LatestKnown && status.IndexedKnown && status.Indexed == status.Latest
+	caughtUp := head != nil && coverage.Highest != nil && head.BlockRef == *coverage.Highest
 	status.BackfillComplete = caughtUp && coverage.FromStart()
-	status.Ready = caughtUp && liveErrorCode == "" && !status.SafetyHalt
+	status.Ready = caughtUp && s.liveErrorCode == "" && !status.SafetyHalt
 	s.Tracker.record(status)
 	if s.Observer != nil {
 		lag := status.Latest

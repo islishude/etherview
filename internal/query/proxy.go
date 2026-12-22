@@ -66,24 +66,25 @@ type ProxyManagement struct {
 }
 
 type ProxyDetail struct {
-	Address               string
-	Status                string
-	Snapshot              ProxySnapshot
-	Mechanism             string
-	Pattern               string
-	StandardVersion       string
-	Confidence            string
-	EvidenceState         string
-	ImmutableArgs         string
-	ImmutableArgsDecoding *CWIAImmutableArgsDecoding
-	BindingID             string
-	Proxy                 *ProxyIdentity
-	Implementation        *ProxyIdentity
-	Admin                 *ProxyIdentity
-	Beacon                *ProxyIdentity
-	Management            *ProxyManagement
-	Evidence              []ProxyEvidence
-	Detection             json.RawMessage
+	InteractionID, InteractionCodeHash string
+	Address                            string
+	Status                             string
+	Snapshot                           ProxySnapshot
+	Mechanism                          string
+	Pattern                            string
+	StandardVersion                    string
+	Confidence                         string
+	EvidenceState                      string
+	ImmutableArgs                      string
+	ImmutableArgsDecoding              *CWIAImmutableArgsDecoding
+	BindingID                          string
+	Proxy                              *ProxyIdentity
+	Implementation                     *ProxyIdentity
+	Admin                              *ProxyIdentity
+	Beacon                             *ProxyIdentity
+	Management                         *ProxyManagement
+	Evidence                           []ProxyEvidence
+	Detection                          json.RawMessage
 }
 
 type ProxyHistoryCoverage struct {
@@ -211,6 +212,15 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 		case "complete":
 		default:
 			return fmt.Errorf("stored proxy stage state %q is invalid", snapshot.StageState)
+		}
+		live, liveErr := queries.CurrentInteraction(ctx, address.Bytes(), chainID, snapshot.SnapshotHash)
+		if liveErr == nil {
+			result.InteractionID = fmt.Sprintf("%s/%d/%d", live.Identity, snapshot.DurableJobID, snapshot.JobGeneration)
+			if live.CodeHash != "" {
+				result.InteractionCodeHash = "0x" + live.CodeHash
+			}
+		} else if !errors.Is(liveErr, pgx.ErrNoRows) {
+			return liveErr
 		}
 		summary, summaryErr := queries.GetLatestPublishedProxyDetectionSummary(
 			ctx, chainID, snapshot.SnapshotHash, address.Bytes(),

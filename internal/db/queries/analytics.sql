@@ -1,5 +1,5 @@
 -- name: ListAnalyticsSnapshots :many
-SELECT rule.metric, canonical.number::text AS block_number, canonical.block_hash,
+SELECT rule.metric,rule.rule_version::text AS rule_version, canonical.number::text AS block_number, canonical.block_hash,
        rollup.successor_hour AS completed_to,
        (SELECT min(first.bucket_start)::timestamptz FROM chart_hourly_rollups first
          WHERE first.chain_id=rollup.chain_id AND first.metric=rule.metric

@@ -12,6 +12,8 @@ export const chainResources = {
       indexed: "Indexed block",
       highestCovered: "Highest covered block",
       networkHead: "Network head",
+      availableFrom: "First available block",
+      observed: "Last observed",
       finality: "Finalized block",
       backfill: "Historical backfill",
       backfillComplete: "Complete",
@@ -110,7 +112,7 @@ export const chainResources = {
       last24Hours: "Last 24 hours",
       cutoff: "Finalized to",
       transferRule:
-        "Token v2 counts recognized transfers, including mints and burns. Each ERC-1155 batch item counts separately.",
+        "Counting rule v{{version}} uses Token v2 and counts recognized transfers, including mints and burns. Each ERC-1155 batch item counts separately.",
       backfillPending: "Historical analytics are being rebuilt",
       backfillPendingDetail:
         "{{dirty}} UTC hours await finality or recalculation. Each metric shows its latest confirmed cutoff.",
@@ -199,6 +201,8 @@ export const chainResources = {
       indexed: "已索引区块",
       highestCovered: "最高已覆盖区块",
       networkHead: "网络最新区块",
+      availableFrom: "最早可用区块",
+      observed: "最近观测",
       finality: "已最终确认区块",
       backfill: "历史回填",
       backfillComplete: "已完成",
@@ -297,7 +301,7 @@ export const chainResources = {
       last24Hours: "最近 24 小时",
       cutoff: "已最终确认至",
       transferRule:
-        "Token v2 统计已识别的转账事件，包含铸造和销毁。ERC-1155 批量转账按批内元素逐项计数。",
+        "计数规则 v{{version}} 使用 Token v2 统计已识别的转账事件，包含铸造和销毁。ERC-1155 批量转账按批内元素逐项计数。",
       backfillPending: "历史分析正在重建",
       backfillPendingDetail:
         "还有 {{dirty}} 个 UTC 小时等待最终确认或重新计算。各项指标分别标出已确认的截止时间。",

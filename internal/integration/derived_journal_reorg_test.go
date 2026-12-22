@@ -305,13 +305,13 @@ func (service *derivedTraceService) TraceBlockByHash(
 	_ map[string]any,
 ) (json.RawMessage, error) {
 	return marshalDatabaseBlockTraceResults(ctx, service.db, blockHash, func(hash common.Hash) (json.RawMessage, error) {
-		return service.traceResult(ctx, hash)
+		return service.traceResult(ctx, blockHash, hash)
 	})
 }
 
 func (service *derivedTraceService) traceResult(
 	ctx context.Context,
-	hash common.Hash,
+	blockHash, hash common.Hash,
 ) (json.RawMessage, error) {
 	if service.db == nil {
 		return nil, errors.New("derived trace caller is not configured")
@@ -319,8 +319,8 @@ func (service *derivedTraceService) traceResult(
 	var from, to, value, gas, input string
 	if err := service.db.QueryRow(ctx, `
 		SELECT raw->>'from', raw->>'to', raw->>'value', raw->>'gas', raw->>'input'
-		FROM transactions
-		WHERE chain_id = 1 AND hash = $1`, hash.Bytes()).Scan(&from, &to, &value, &gas, &input); err != nil {
+		FROM transaction_inclusions
+		WHERE chain_id = 1 AND tx_hash = $1 AND block_hash=$2`, hash.Bytes(), blockHash.Bytes()).Scan(&from, &to, &value, &gas, &input); err != nil {
 		return nil, fmt.Errorf("read derived trace transaction input: %w", err)
 	}
 	encoded, err := json.Marshal(map[string]any{

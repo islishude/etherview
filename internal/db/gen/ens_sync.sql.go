@@ -365,6 +365,20 @@ func (q *Queries) InvalidateENSSyncSource(ctx context.Context, sourceID int64, e
 	return revision, err
 }
 
+const lockENSJobTarget = `-- name: LockENSJobTarget :one
+SELECT c.attachment FROM ens_sync_jobs j JOIN ens_sync_sources s ON s.id=j.source_id
+JOIN canonical_blocks c ON c.chain_id=s.source_chain_id AND c.block_hash=j.target_hash
+WHERE j.id= $1 AND j.source_id= $2 AND c.attachment=j.core_attachment
+ AND c.bundle_revision=j.core_bundle_revision FOR SHARE OF c
+`
+
+func (q *Queries) LockENSJobTarget(ctx context.Context, jobID int64, sourceID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockENSJobTarget, jobID, sourceID)
+	var attachment int64
+	err := row.Scan(&attachment)
+	return attachment, err
+}
+
 const lockENSSyncCandidate = `-- name: LockENSSyncCandidate :one
 SELECT id, source_id, direction, lookup_key, coin_type, requested_generation, discovery_revision, minimum_generation, discovered_at, refresh_at FROM ens_sync_candidates WHERE source_id = $1 AND id = $2 FOR UPDATE
 `
@@ -388,7 +402,7 @@ func (q *Queries) LockENSSyncCandidate(ctx context.Context, sourceID int64, cand
 }
 
 const lockENSSyncSource = `-- name: LockENSSyncSource :one
-SELECT source_id, revision, projection_revision, target_number, target_hash, scanned_number, scanned_hash, healthy_until, state, failure_code FROM ens_sync_progress WHERE source_id = $1 FOR UPDATE
+SELECT source_id, revision, projection_revision, history_revision, target_number, target_hash, scanned_number, scanned_hash, healthy_until, state, failure_code FROM ens_sync_progress WHERE source_id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyncProgress, error) {
@@ -398,6 +412,7 @@ func (q *Queries) LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyn
 		&i.SourceID,
 		&i.Revision,
 		&i.ProjectionRevision,
+		&i.HistoryRevision,
 		&i.TargetNumber,
 		&i.TargetHash,
 		&i.ScannedNumber,

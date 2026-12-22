@@ -112,8 +112,8 @@ WHERE o.chain_id=sqlc.arg(chain_id)::numeric AND o.block_hash=ANY(sqlc.arg(block
 SELECT (row_number() OVER (ORDER BY i.tx_index, h.ordinality)-1)::text AS blob_index,
  ('0x'||encode(i.tx_hash,'hex'))::text AS transaction_hash,
  (h.ordinality-1)::text AS transaction_index,h.value::text AS versioned_hash
-FROM transaction_inclusions i JOIN transactions t ON t.chain_id=i.chain_id AND t.hash=i.tx_hash
-CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(t.raw->'blobVersionedHashes','[]'::jsonb)) WITH ORDINALITY h(value,ordinality)
+FROM transaction_inclusions i
+CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.raw->'blobVersionedHashes','[]'::jsonb)) WITH ORDINALITY h(value,ordinality)
 WHERE i.chain_id=sqlc.arg(chain_id)::numeric AND i.block_hash=sqlc.arg(block_hash)
 ORDER BY i.tx_index,h.ordinality LIMIT 4096;
 

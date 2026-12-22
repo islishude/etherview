@@ -12,10 +12,30 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Bump when the validation or normalized block representation changes.
-const bundleRuleVersion = 1
+const bundleRuleVersion = 2
+
+// BindForkSchedule runs before any role starts. Existing prepared ranges
+// can only be resumed by a process with the same activation policy.
+func (r *PostgresRepository) BindForkSchedule(ctx context.Context, chainID uint64, activation *uint64) error {
+	var at pgtype.Numeric
+	if activation != nil {
+		at = dbaccess.NumericFromUint64(*activation)
+	}
+	_, err := dbgen.New(r.db).StoreBindForkSchedule(ctx, dbaccess.NumericFromUint64(chainID), at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: inconsistent chain fork schedule", ErrConflict)
+	}
+	if err != nil {
+		return err
+	}
+	r.scheduleBound = true
+	r.amsterdamTime = activation
+	return nil
+}
 
 type preparedRange struct {
 	refs      []BlockRef
@@ -41,6 +61,41 @@ func (r *PostgresRepository) prepare(ctx context.Context, chainID string, bundle
 	return r.seal(ctx, chainID, refs, owned)
 }
 
+// Bound the two retained branches before ownership cloning. Each preparation
+// transaction is smaller. A single large block may occupy a batch by itself.
+const (
+	MaxReorgRawBytes = 128 << 20
+	MaxReorgRows     = 100_000
+)
+
+func (r *PostgresRepository) prepareReorg(ctx context.Context, chainID string, refs []BlockRef, owned []chainbundle.Bundle) (preparedRange, error) {
+	result := preparedRange{refs: refs, revisions: make([]int64, 0, len(refs))}
+	for start := 0; start < len(refs); {
+		var size chainbundle.WorkSize
+		end := start
+		for end < len(refs) && end-start < 64 {
+			next, err := chainbundle.MeasureWork(owned[end])
+			if err != nil {
+				return preparedRange{}, err
+			}
+			if err := size.Add(next); err != nil {
+				return preparedRange{}, err
+			}
+			if end > start && (size.RawBytes > 16<<20 || size.Rows > 16_384) {
+				break
+			}
+			end++
+		}
+		part, err := r.seal(ctx, chainID, refs[start:end], owned[start:end])
+		if err != nil {
+			return preparedRange{}, err
+		}
+		result.revisions = append(result.revisions, part.revisions...)
+		start = end
+	}
+	return result, nil
+}
+
 // The unique seal reservation serializes only concurrent preparations of
 // the same hash. It has a deferred FK and is invisible until all facts commit.
 func (r *PostgresRepository) seal(ctx context.Context, chainID string, refs []BlockRef, owned []chainbundle.Bundle) (preparedRange, error) {
@@ -51,6 +106,11 @@ func (r *PostgresRepository) seal(ctx context.Context, chainID string, refs []Bl
 	}
 	rows := make([]input, len(refs))
 	for i, ref := range refs {
+		if r.scheduleBound {
+			if err := chainbundle.ValidateAmsterdam(owned[i].Block.Header(), r.amsterdamTime); err != nil {
+				return preparedRange{}, err
+			}
+		}
 		rows[i] = input{decimal(ref.Number), encodeCoreBytes(ref.Hash[:]), len(owned[i].RawReceipts)}
 	}
 	payload, err := json.Marshal(rows)

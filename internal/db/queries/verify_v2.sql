@@ -9,7 +9,7 @@ INSERT INTO verification_jobs (
     sqlc.arg('id')::uuid, sqlc.arg('kind'), sqlc.narg('language'), sqlc.narg('catalog_language'), sqlc.narg('compiler_version'), sqlc.narg('compiler_platform'), sqlc.narg('catalog_generation_id'), sqlc.arg('compiler_digest'), NULL, NULL, NULL,
     sqlc.narg('chain_id')::numeric, sqlc.arg('address'), sqlc.arg('code_hash'), sqlc.arg('block_hash'), sqlc.arg('request')::jsonb, sqlc.arg('request_payload'), sqlc.arg('request_digest'), sqlc.arg('max_attempts'), sqlc.arg('admission_principal')
 )
-ON CONFLICT (request_digest) WHERE status IN ('queued', 'running', 'succeeded')
+ON CONFLICT (admission_principal, request_digest) WHERE status IN ('queued', 'running', 'succeeded') OR kind IN ('sourcify','sourcify_from_etherscan')
 DO NOTHING
 RETURNING id::text, kind, language, compiler_version, compiler_platform,
           catalog_generation_id, compiler_digest, executor_kind,
@@ -24,8 +24,8 @@ SELECT id::text, kind, language, compiler_version, compiler_platform,
        status, outcome_kind, outcome, error_code, attempt_count,
        max_attempts, created_at, updated_at
 FROM verification_jobs
-WHERE request_digest = sqlc.arg('request_digest')::bytea
-  AND status IN ('queued', 'running', 'succeeded')
+WHERE request_digest = sqlc.arg('request_digest')::bytea AND admission_principal=sqlc.arg(admission_principal)
+  AND (status IN ('queued', 'running', 'succeeded') OR kind IN ('sourcify','sourcify_from_etherscan'))
 ORDER BY created_at, id
 LIMIT 1;
 
@@ -92,7 +92,7 @@ FOR UPDATE;
 SELECT id::text, kind, language, compiler_version, compiler_platform,
        catalog_generation_id, compiler_digest, executor_kind,
        execution_policy, executor_digest, COALESCE((SELECT input.payload FROM verification_import_inputs input WHERE input.job_id = verification_jobs.id), request_payload)::bytea AS request_payload, request_digest,
-       status, outcome_kind, outcome, error_code, attempt_count,
+       status, outcome_kind, verification_full_outcome(id,kind,outcome)::jsonb AS outcome, error_code, attempt_count,
        max_attempts, created_at, updated_at
 FROM verification_jobs
 WHERE id = sqlc.arg('job_id')::uuid;
@@ -100,7 +100,29 @@ WHERE id = sqlc.arg('job_id')::uuid;
 -- name: VerifyV2GetJobSummary :one
 SELECT id::text,kind,status,summary_outcome AS outcome,error_code,created_at,updated_at,
        summary_chain_id,summary_address
-FROM verification_jobs WHERE id=sqlc.arg('id')::uuid;
+FROM verification_jobs WHERE id=sqlc.arg('id')::uuid AND admission_principal=sqlc.arg(principal);
 
 -- name: VerifyV2GetJobOutcome :one
-SELECT outcome FROM verification_jobs WHERE id=sqlc.arg('id')::uuid;
+SELECT verification_full_outcome(id,kind,outcome)::jsonb AS outcome FROM verification_jobs WHERE id=sqlc.arg('id')::uuid AND admission_principal=sqlc.arg(principal);
+
+-- name: VerifyStartDispatch :one
+WITH owned AS (
+    SELECT id FROM verification_jobs WHERE id=sqlc.arg(id)::uuid AND status='running'
+      AND lease_token=sqlc.arg(lease_token) AND lease_expires_at>clock_timestamp()
+      AND kind IN ('sourcify','sourcify_from_etherscan') FOR UPDATE
+), started AS (
+    INSERT INTO sourcify_dispatches(job_id,upstream) SELECT id,sqlc.arg(upstream)::text FROM owned
+    ON CONFLICT DO NOTHING RETURNING job_id
+)
+SELECT EXISTS(SELECT FROM started) AS first_send, COALESCE(d.verification_id,'')::text AS ticket,COALESCE(d.upstream,'')::text AS upstream
+FROM owned LEFT JOIN sourcify_dispatches d ON d.job_id=owned.id;
+
+-- name: VerifyAcknowledgeDispatch :execrows
+UPDATE sourcify_dispatches SET verification_id=sqlc.arg(ticket)::text, acknowledged_at=clock_timestamp()
+WHERE job_id=sqlc.arg(job_id)::uuid AND verification_id IS NULL;
+
+-- name: VerifyLeaseDeadline :one
+SELECT lease_expires_at FROM verification_jobs WHERE id=sqlc.arg(id)::uuid;
+
+-- name: VerifyDeadlineValid :one
+SELECT clock_timestamp()<sqlc.arg(deadline)::timestamptz AS valid;

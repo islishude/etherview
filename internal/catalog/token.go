@@ -110,8 +110,21 @@ func (catalog *Postgres) tokenContractAtSnapshot(ctx context.Context, tx pgx.Tx,
 		return TokenContract{}, err
 	}
 	row, err := dbgen.New(catalog.options.PositionDB).WithTx(tx).CatalogTokenContract(ctx, chain, address, number)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return TokenContract{}, ErrNotFound
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Standard == "unknown" {
+		// A reviewed allocation can precede the first Transfer event.
+		release, lookupErr := dbgen.New(tx).CatalogReviewedToken(ctx, chain, address, number)
+		if lookupErr == nil {
+			return TokenContract{ChainID: snapshot.ChainID, Address: "0x" + hex.EncodeToString(address),
+				CodeHash: "0x" + hex.EncodeToString(release.CodeHash), Standard: "erc20", Confidence: "high",
+				TotalSupply: &release.Supply, MetadataState: "unavailable", ObservedBlockNumber: release.Number,
+				ObservedBlockHash: "0x" + hex.EncodeToString(release.BlockHash), UpdatedAt: release.UpdatedAt.Time}, nil
+		}
+		if !errors.Is(lookupErr, pgx.ErrNoRows) {
+			return TokenContract{}, lookupErr
+		}
+		if err != nil {
+			return TokenContract{}, ErrNotFound
+		}
 	}
 	if err != nil {
 		return TokenContract{}, fmt.Errorf("query token contract: %w", err)

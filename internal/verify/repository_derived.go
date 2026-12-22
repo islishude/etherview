@@ -179,7 +179,7 @@ type DerivedTraceIdentity struct {
 // exact block evidence before trusting the immutable compilation result.
 type PreparedDerivedMatch struct {
 	match            CandidateMatch
-	outcome          json.RawMessage
+	outcome, compact json.RawMessage
 	creationHash     [sha256.Size]byte
 	runtimeHash      [sha256.Size]byte
 	standardJSONHash [sha256.Size]byte
@@ -223,12 +223,12 @@ func PrepareDerivedMatch(
 	case len(confirmed) > 1:
 		return PreparedDerivedMatch{}, "ambiguous", nil
 	}
-	outcome, err := derivedVerificationOutcome(confirmed[0], standardJSON)
+	outcome, compact, err := derivedVerificationOutcome(confirmed[0], standardJSON)
 	if err != nil {
 		return PreparedDerivedMatch{}, "", err
 	}
 	return PreparedDerivedMatch{
-		match: confirmed[0], outcome: outcome,
+		match: confirmed[0], outcome: outcome, compact: compact,
 		creationHash: sha256.Sum256(creation), runtimeHash: sha256.Sum256(runtime),
 		standardJSONHash: sha256.Sum256(standardJSON),
 	}, "matched", nil
@@ -425,6 +425,7 @@ func (repository *PostgresRepository) CompleteDerived(
 		}
 		authenticatedArtifact = &artifact
 	}
+	outcome = prepared.compact
 	artifactKind, artifactVersion, artifactImmutable, artifactManifest :=
 		proxyArtifactAttestationValues(authenticatedArtifact)
 	if err := func() error {
@@ -436,7 +437,7 @@ func (repository *PostgresRepository) CompleteDerived(
 		if err := queryValue1.Scan(evidence.ChainID); err != nil {
 			return err
 		}
-		return dbgen.New(tx).DerivedVerifyInsertJob(ctx, dbgen.DerivedVerifyInsertJobParams{ID: queryValue0, CompilerVersion: new(evidence.CompilerVersion), CompilerPlatform: new(evidence.CompilerPlatform), CatalogGenerationID: evidence.CatalogGenerationID, CompilerDigest: evidence.CompilerDigest, ExecutorKind: new(evidence.ExecutorKind), ExecutionPolicy: new(evidence.ExecutionPolicy), ExecutorDigest: evidence.ExecutorDigest, ChainID: queryValue1, Address: evidence.CreatedAddress, CodeHash: evidence.RuntimeCodeHash, BlockHash: evidence.BlockHash, Request: []byte(string(requestPayload)), RequestPayload: requestPayload, RequestDigest: requestDigest[:], Outcome: []byte(string(outcome))})
+		return dbgen.New(tx).DerivedVerifyInsertJob(ctx, dbgen.DerivedVerifyInsertJobParams{ID: queryValue0, CompilerVersion: new(evidence.CompilerVersion), CompilerPlatform: new(evidence.CompilerPlatform), CatalogGenerationID: evidence.CatalogGenerationID, CompilerDigest: evidence.CompilerDigest, ExecutorKind: new(evidence.ExecutorKind), ExecutionPolicy: new(evidence.ExecutionPolicy), ExecutorDigest: evidence.ExecutorDigest, ChainID: queryValue1, Address: evidence.CreatedAddress, CodeHash: evidence.RuntimeCodeHash, BlockHash: evidence.BlockHash, Request: []byte(string(requestPayload)), RequestPayload: requestPayload, RequestDigest: requestDigest[:], Outcome: outcome})
 	}(); err != nil {
 		return "", fmt.Errorf("insert derived verification job: %w", err)
 	}
@@ -445,7 +446,7 @@ func (repository *PostgresRepository) CompleteDerived(
 		if err := queryValue0.Scan(jobID); err != nil {
 			return err
 		}
-		return dbgen.New(tx).VerifyInlineCompleteV2Statement3(ctx, dbgen.VerifyInlineCompleteV2Statement3Params{JobID: queryValue0, RequestDigest: requestDigest[:], OutcomeKind: "verification_success", Outcome: []byte(string(outcome)), FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.MatchType, Abi: fields.ABI, Sources: fields.Sources, Settings: fields.Settings, CompilationArtifacts: fields.CompilationArtifacts, CreationCodeArtifacts: fields.CreationArtifacts, RuntimeCodeArtifacts: fields.RuntimeArtifacts, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint, ProxyArtifactKind: artifactKind, ProxyStandardVersion: artifactVersion, ProxyRuntimeImmutableAddress: artifactImmutable, ProxySourceManifestSha256: artifactManifest})
+		return dbgen.New(tx).VerifyInlineCompleteV2Statement3(ctx, dbgen.VerifyInlineCompleteV2Statement3Params{JobID: queryValue0, RequestDigest: requestDigest[:], OutcomeKind: "verification_success", Outcome: outcome, FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.MatchType, ArtifactCompilationID: compilationID, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint, ProxyArtifactKind: artifactKind, ProxyStandardVersion: artifactVersion, ProxyRuntimeImmutableAddress: artifactImmutable, ProxySourceManifestSha256: artifactManifest})
 	}(); err != nil {
 		return "", fmt.Errorf("insert derived verification result: %w", err)
 	}
@@ -616,10 +617,10 @@ func loadDerivedPublicationEvidence(
 func derivedVerificationOutcome(
 	match CandidateMatch,
 	standardJSON json.RawMessage,
-) (json.RawMessage, error) {
+) (json.RawMessage, json.RawMessage, error) {
 	input, err := decodeRawJSONObject(standardJSON)
 	if err != nil || !jsonObject(input["sources"]) || !jsonObject(input["settings"]) {
-		return nil, errors.New("derived verification Standard JSON is invalid")
+		return nil, nil, errors.New("derived verification Standard JSON is invalid")
 	}
 	libraries := make(map[string]string)
 	if match.Creation != nil {
@@ -643,7 +644,16 @@ func derivedVerificationOutcome(
 	if match.Creation != nil && match.Creation.Values.ConstructorArguments != "" {
 		outcome["constructor_arguments"] = match.Creation.Values.ConstructorArguments
 	}
-	return json.Marshal(outcome)
+	full, err := json.Marshal(outcome)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Only the match and deployment-specific arguments vary by child.
+	for _, field := range []string{"sources", "settings", "abi", "compilation_artifacts", "creation_code_artifacts", "runtime_code_artifacts"} {
+		delete(outcome, field)
+	}
+	compact, err := json.Marshal(outcome)
+	return full, compact, err
 }
 
 func parseDerivedChainID(value string) uint64 {

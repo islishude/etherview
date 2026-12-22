@@ -189,16 +189,12 @@ func insertVerifiedContractFixtureWithCompilationArtifacts(
 		INSERT INTO verified_contracts (
 			chain_id, address, code_hash, valid_from_block, valid_to_block,
 			verification_job_id, request_digest, file_name, contract_name,
-			language, compiler_version, match_type, abi, sources, settings,
-			compilation_artifacts, creation_code_artifacts,
-			runtime_code_artifacts, libraries, is_blueprint
+			language, compiler_version, match_type, has_abi, libraries, is_blueprint
 		) VALUES (
 			1, $1, $2, $3, $4, $5::uuid, $6, $7, $8, 'solidity', $9,
-			'full', $10::jsonb, $11::jsonb, $12::jsonb,
-			$13::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE
+			'full', TRUE, '{}'::jsonb, FALSE
 		)`, address, codeHash, int64(validFrom), validToValue, jobID,
-		requestDigest[:], fileName, contractName, compilerVersion, abi, sources, settings,
-		compilationArtifacts,
+		requestDigest[:], fileName, contractName, compilerVersion,
 	); err != nil {
 		t.Fatalf("insert sourced verified-contract fixture: %v", err)
 	}

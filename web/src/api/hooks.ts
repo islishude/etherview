@@ -710,10 +710,11 @@ export function useTokenHolders(
   page: CursorRequest = firstPage,
   enabled = true,
   limit = 50,
+  release?: string,
 ) {
   const { cursor, refreshGeneration } = page;
   return useQuery({
-    queryKey: ["token", address, "holders", limit, cursor ?? null, refreshGeneration],
+    queryKey: ["token", address, "holders", limit, release, cursor ?? null, refreshGeneration],
     meta: { ...chainQueryMeta, pagination: page.identity },
     queryFn: async ({ signal }): Promise<TokenHolderPage> => {
       const response = requireEnvelope(
@@ -721,7 +722,7 @@ export function useTokenHolders(
           client: apiClient,
           signal,
           path: { address },
-          query: { limit, cursor },
+          query: { limit, cursor, release_id: release },
         }),
       );
       return {

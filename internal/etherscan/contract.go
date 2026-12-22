@@ -68,7 +68,7 @@ func (b *PostgresBackend) verifiedContract(ctx context.Context, values url.Value
 		if !includeBinding {
 			return nil
 		}
-		implementation, err := queries.VerifiedProxyImplementation(ctx, dbaccess.NumericFromUint64(b.chainID), address, resolved.Target.CodeHash)
+		implementation, err := contractartifact.VerifiedProxyImplementation(ctx, queries, dbaccess.NumericFromUint64(b.chainID), address, resolved.Target.CodeHash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

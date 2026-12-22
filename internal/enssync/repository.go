@@ -82,16 +82,7 @@ func (r *Repository) Claim(ctx context.Context, sourceID int64, lease time.Durat
 func (r *Repository) Publish(ctx context.Context, input dbgen.PublishENSSyncObservationParams) (int64, error) {
 	var id int64
 	err := dbaccess.WithTransaction(ctx, r.db, func(q *dbgen.Queries) error {
-		source, err := q.GetENSSyncSource(ctx, input.SourceID)
-		if err != nil {
-			return err
-		}
-		chainValue, err := uint256Value(source.SourceChainID)
-		if err != nil {
-			return err
-		}
-		chain := chainValue.String()
-		if err := q.StoreLegacyLockChainStatement1(ctx, &chain); err != nil {
+		if _, err := q.LockENSJobTarget(ctx, input.JobID, input.SourceID); err != nil {
 			return err
 		}
 		if _, err := q.LockENSSyncSource(ctx, input.SourceID); err != nil {

@@ -601,6 +601,32 @@ CREATE TABLE proxy_history_epochs (
     CONSTRAINT proxy_history_epochs_durable_job_id_fkey FOREIGN KEY (durable_job_id) REFERENCES durable_jobs(id)
 );
 
+-- Reserve the cursor version only at publication, under a lock held to
+-- commit. A later publication below a frozen tip must advance its version
+-- even when its job or audit record was allocated first.
+CREATE SEQUENCE proxy_publication_seq;
+CREATE TABLE proxy_history_versions (
+    chain_id numeric(78,0) NOT NULL,
+    block_number numeric(78,0) NOT NULL,
+    revision bigint NOT NULL,
+    PRIMARY KEY(chain_id,block_number)
+);
+CREATE INDEX proxy_history_version_idx ON proxy_history_versions(chain_id,revision DESC) INCLUDE (block_number);
+
+CREATE FUNCTION publish_proxy_history_version() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- The same transaction may also publish coverage and runtime events.
+    -- An independent history lock would invert their deferred trigger order.
+    PERFORM pg_advisory_xact_lock(hashtextextended('etherview:proxy-interaction-coverage:'||NEW.chain_id::text,0));
+    INSERT INTO proxy_history_versions(chain_id,block_number,revision)
+    VALUES (NEW.chain_id,NEW.block_number,nextval('proxy_publication_seq'))
+    ON CONFLICT(chain_id,block_number) DO UPDATE SET revision=EXCLUDED.revision;
+    RETURN NULL;
+END
+$$;
+CREATE CONSTRAINT TRIGGER proxy_history_version AFTER INSERT ON proxy_history_epochs
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION publish_proxy_history_version();
+
 CREATE TABLE proxy_interaction_coverage_ranges (
     chain_id numeric(78,0) NOT NULL,
     start_block numeric(78,0) NOT NULL,
@@ -651,9 +677,7 @@ CREATE TABLE proxy_replay_targets (
 
 -- Indexes
 
-CREATE INDEX proxy_history_epochs_latest_idx ON proxy_history_epochs USING btree (chain_id, epoch_id DESC) INCLUDE (block_number, block_hash);
 
-CREATE INDEX proxy_history_epochs_snapshot_idx ON proxy_history_epochs USING btree (chain_id, block_number, epoch_id DESC);
 
 CREATE INDEX proxy_interaction_coverage_ranges_end_idx ON proxy_interaction_coverage_ranges USING btree (chain_id, end_block, start_block);
 

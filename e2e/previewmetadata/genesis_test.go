@@ -7,11 +7,21 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/islishude/etherview/internal/config"
+	"gopkg.in/yaml.v3"
 )
 
 // The custom Preview genesis must include the system contracts installed by
 // the pinned Geth developer genesis; enabling forks alone cannot deploy them.
 func TestPreviewGenesisSystemContracts(t *testing.T) {
+	data, err := os.ReadFile("../../preview/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg config.Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
 	for _, file := range []string{"../../preview/genesis.json", "../../preview/reth/genesis.json"} {
 		t.Run(file, func(t *testing.T) {
 			data, err := os.ReadFile(file)
@@ -24,6 +34,9 @@ func TestPreviewGenesisSystemContracts(t *testing.T) {
 			}
 			if genesis.Config.AmsterdamTime == nil || *genesis.Config.AmsterdamTime != 0 {
 				t.Fatal("Preview must activate Amsterdam at genesis")
+			}
+			if cfg.Chain.AmsterdamTime == nil || *cfg.Chain.AmsterdamTime != *genesis.Config.AmsterdamTime {
+				t.Fatal("explorer and Preview execution node disagree on Amsterdam activation")
 			}
 			for address, want := range core.SystemContractAllocs() {
 				got, ok := genesis.Alloc[address]

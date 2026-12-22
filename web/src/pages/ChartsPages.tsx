@@ -310,7 +310,7 @@ export function ChartMetricPage({
                 </div>
               </div>
               {(metric === "erc20-transfers" || metric === "nft-transfers") && (
-                <p>{t("charts.transferRule")}</p>
+                <p>{t("charts.transferRule", { version: series.data.rule_version ?? "—" })}</p>
               )}
               <section className="chart-summary-grid" aria-label={t("charts.summary")}>
                 {(

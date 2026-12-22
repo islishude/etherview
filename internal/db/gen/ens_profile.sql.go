@@ -24,7 +24,7 @@ func (q *Queries) ReadENSKnownName(ctx context.Context, name string, chainID pgt
 }
 
 const readENSProfilePublications = `-- name: ReadENSProfilePublications :many
-SELECT e.id,e.direction,e.state,e.address,e.valid_until,o.profile_data,o.block_hash,b.number
+SELECT e.id,e.direction,e.state,e.address,o.resolver,e.valid_until,o.profile_data,o.block_hash,b.number
 FROM (VALUES ('forward'),('profile')) AS requested(direction)
 JOIN LATERAL (
     SELECT publication.id, publication.target_chain_id, publication.policy_digest, publication.direction, publication.lookup_key, publication.selected_publication_id, publication.state, publication.code, publication.name, publication.address, publication.valid_until, publication.retain_until, publication.created_at FROM ens_effective_publications publication
@@ -43,6 +43,7 @@ type ReadENSProfilePublicationsRow struct {
 	Direction   string             `db:"direction" json:"direction"`
 	State       string             `db:"state" json:"state"`
 	Address     []byte             `db:"address" json:"address"`
+	Resolver    []byte             `db:"resolver" json:"resolver"`
 	ValidUntil  pgtype.Timestamptz `db:"valid_until" json:"valid_until"`
 	ProfileData []byte             `db:"profile_data" json:"profile_data"`
 	BlockHash   []byte             `db:"block_hash" json:"block_hash"`
@@ -63,6 +64,7 @@ func (q *Queries) ReadENSProfilePublications(ctx context.Context, chainID pgtype
 			&i.Direction,
 			&i.State,
 			&i.Address,
+			&i.Resolver,
 			&i.ValidUntil,
 			&i.ProfileData,
 			&i.BlockHash,

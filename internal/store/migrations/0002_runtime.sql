@@ -365,6 +365,8 @@ CREATE TRIGGER runtime_event_id BEFORE INSERT ON runtime_events
     FOR EACH ROW EXECUTE FUNCTION assign_runtime_event_id();
 
 CREATE TABLE sync_runtime_status (
+    writer_term bigint NOT NULL,
+    indexed_hash bytea,
     chain_id numeric(78,0) NOT NULL,
     latest_number numeric(78,0),
     indexed_number numeric(78,0),
@@ -388,6 +390,18 @@ CREATE TABLE sync_runtime_status (
     CONSTRAINT sync_runtime_status_pkey PRIMARY KEY (chain_id),
     CONSTRAINT sync_runtime_status_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
+
+CREATE VIEW current_sync_status AS
+SELECT s.chain_id,s.latest_number,s.indexed_number,s.highest_covered_number,
+       s.backfill_complete,s.last_poll_at,s.last_error_code,
+       (s.ready AND s.last_poll_at >= clock_timestamp()-interval '1 minute'
+        AND EXISTS (SELECT FROM chain_writers w
+                     JOIN core_coverage_ranges r USING(chain_id)
+                     JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end
+                     WHERE w.chain_id=s.chain_id AND w.term=s.writer_term
+                       AND w.expires_at>clock_timestamp()
+                       AND c.number=s.indexed_number AND c.block_hash=s.indexed_hash)) AS ready
+FROM sync_runtime_status s;
 
 CREATE TABLE transactional_outbox (
     inputs_pending boolean NOT NULL DEFAULT false,

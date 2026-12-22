@@ -29,14 +29,6 @@ func collectionError(err error) error {
 	}
 	return ErrStorage
 }
-func (c *Collector) lock(ctx context.Context, q *dbgen.Queries, source int64) (dbgen.EnsSyncProgress, error) {
-	{
-		if err := q.StoreLegacyLockChainStatement1(ctx, &c.manifest.SourceChainID); err != nil {
-			return dbgen.EnsSyncProgress{}, err
-		}
-	}
-	return q.LockENSSyncSource(ctx, source)
-}
 func (c *Collector) discoverAddresses(ctx context.Context, source int64) error {
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
 		if _, e := q.LockENSSyncSource(ctx, source); e != nil {
@@ -47,7 +39,9 @@ func (c *Collector) discoverAddresses(ctx context.Context, source int64) error {
 			return e
 		}
 		chain, _ := unsignedNumeric(c.manifest.TargetChainID)
-		rows, e := q.ListENSSyncKnownAddresses(ctx, int32(c.options.MaxAddresses), chain, cursor.AfterAddress)
+		// Every source applies the exclusive boundary before LIMIT.
+		boundary := common.BytesToAddress(cursor.AfterAddress)
+		rows, e := q.ListENSSyncKnownAddresses(ctx, int32(c.options.MaxAddresses), chain, boundary.Bytes())
 		if e != nil {
 			return e
 		}
@@ -88,7 +82,7 @@ func candidateOrigin(ctx context.Context, q *dbgen.Queries, source int64, coin s
 func (c *Collector) rewind(ctx context.Context, source int64, expected dbgen.EnsSyncProgress) (bool, error) {
 	changed := false
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
-		current, e := c.lock(ctx, q, source)
+		current, e := q.LockENSSyncSource(ctx, source)
 		if e != nil {
 			return e
 		}
@@ -143,13 +137,6 @@ func putHeader(ctx context.Context, q *dbgen.Queries, source int64, h *types.Hea
 }
 func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.EnsSyncProgress, target *types.Header, deployments []verifiedDeployment, blocks []collectedBlock) error {
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
-		progress, e := c.lock(ctx, q, source)
-		if e != nil {
-			return e
-		}
-		if progress.Revision != expected.Revision || !bytes.Equal(progress.ScannedHash, expected.ScannedHash) || progress.State == "halted" || progress.State == "unsupported" {
-			return ErrFenceLost
-		}
 		chain, _ := unsignedNumeric(c.manifest.SourceChainID)
 		{
 			tip, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(target.Number.Uint64()))
@@ -177,6 +164,13 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 					return ErrFenceLost
 				}
 			}
+		}
+		progress, e := q.LockENSSyncSource(ctx, source)
+		if e != nil {
+			return e
+		}
+		if progress.Revision != expected.Revision || !bytes.Equal(progress.ScannedHash, expected.ScannedHash) || progress.State == "halted" || progress.State == "unsupported" {
+			return ErrFenceLost
 		}
 		if e = putHeader(ctx, q, source, target); e != nil {
 			return e

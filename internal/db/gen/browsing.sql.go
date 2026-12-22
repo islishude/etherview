@@ -27,10 +27,13 @@ WITH origin AS (
            $7::numeric AS last_block, requested
     FROM origin
 ), coverage AS (
-    SELECT COALESCE((SELECT covered FROM browsing_coverage
+    SELECT COALESCE(CASE WHEN $2::text='core' THEN
+        (SELECT nummultirange(numrange(range_start,range_end+1,'[)')) FROM core_coverage_ranges
+         WHERE chain_id=$1::numeric)
+      ELSE (SELECT covered FROM browsing_coverage
         WHERE chain_id=$1::numeric AND stage=$2::text
           AND stage_version=$3::integer
-          AND configuration_digest=$8::text), '{}'::nummultirange) AS covered
+          AND configuration_digest=$8::text) END, '{}'::nummultirange) AS covered
 )
 SELECT first_block::text AS from_block,
        -- Both sources use browsing_revision_seq in the same serialized drain.

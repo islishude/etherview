@@ -151,6 +151,7 @@ func TestPublishedNegativeDetectionShadowsCurrentProxyBindings(t *testing.T) {
 			)
 			newTwoRef := mustBlockRef(t, newTwo)
 			publishEmptyProxyVerificationCoverage(t, ctx, db, newTwoRef)
+			assertExpiredVerificationRollback(t, db, lease, func() error { return repository.CompleteProxyV2(ctx, lease) })
 			if err := repository.CompleteProxyV2(ctx, lease); err != nil {
 				t.Fatalf("complete %s binding after negative reorg: %v", test.pattern, err)
 			}

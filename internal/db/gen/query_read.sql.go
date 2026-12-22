@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const coreHistoryComplete = `-- name: CoreHistoryComplete :one
+SELECT EXISTS (SELECT FROM core_coverage_ranges WHERE chain_id=$1::numeric AND range_start=0) AS complete
+`
+
+func (q *Queries) CoreHistoryComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error) {
+	row := q.db.QueryRow(ctx, coreHistoryComplete, chainID)
+	var complete bool
+	err := row.Scan(&complete)
+	return complete, err
+}
+
 const getAddressDelegationHistory = `-- name: GetAddressDelegationHistory :one
 SELECT EXISTS (
            SELECT 1
@@ -157,18 +168,19 @@ const getHomeRuntimeStatus = `-- name: GetHomeRuntimeStatus :one
 SELECT latest_number,
        indexed_number,
        highest_covered_number,
-       backfill_complete,
-       ready
-FROM sync_runtime_status
+       backfill_complete, last_poll_at,
+       ready::boolean AS ready
+FROM current_sync_status
 WHERE chain_id = $1::numeric
 `
 
 type GetHomeRuntimeStatusRow struct {
-	LatestNumber         pgtype.Numeric `db:"latest_number" json:"latest_number"`
-	IndexedNumber        pgtype.Numeric `db:"indexed_number" json:"indexed_number"`
-	HighestCoveredNumber pgtype.Numeric `db:"highest_covered_number" json:"highest_covered_number"`
-	BackfillComplete     bool           `db:"backfill_complete" json:"backfill_complete"`
-	Ready                bool           `db:"ready" json:"ready"`
+	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
+	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
+	HighestCoveredNumber pgtype.Numeric     `db:"highest_covered_number" json:"highest_covered_number"`
+	BackfillComplete     bool               `db:"backfill_complete" json:"backfill_complete"`
+	LastPollAt           pgtype.Timestamptz `db:"last_poll_at" json:"last_poll_at"`
+	Ready                bool               `db:"ready" json:"ready"`
 }
 
 func (q *Queries) GetHomeRuntimeStatus(ctx context.Context, chainID pgtype.Numeric) (GetHomeRuntimeStatusRow, error) {
@@ -179,6 +191,7 @@ func (q *Queries) GetHomeRuntimeStatus(ctx context.Context, chainID pgtype.Numer
 		&i.IndexedNumber,
 		&i.HighestCoveredNumber,
 		&i.BackfillComplete,
+		&i.LastPollAt,
 		&i.Ready,
 	)
 	return i, err

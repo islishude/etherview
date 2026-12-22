@@ -259,3 +259,9 @@ UPDATE ens_sync_jobs SET state='queued', attempts=attempts-1, retry_at=clock_tim
     queued_at=CASE WHEN attempts=1 THEN clock_timestamp() ELSE queued_at END,
     failure_code=NULL, lease_token=NULL, lease_until=NULL
 WHERE id=$1 AND lease_token=$2 AND state='leased' AND lease_until>clock_timestamp();
+
+-- name: LockENSJobTarget :one
+SELECT c.attachment FROM ens_sync_jobs j JOIN ens_sync_sources s ON s.id=j.source_id
+JOIN canonical_blocks c ON c.chain_id=s.source_chain_id AND c.block_hash=j.target_hash
+WHERE j.id= @job_id AND j.source_id= @source_id AND c.attachment=j.core_attachment
+ AND c.bundle_revision=j.core_bundle_revision FOR SHARE OF c;

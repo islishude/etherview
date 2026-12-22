@@ -149,6 +149,7 @@ type Querier interface {
 	CatalogHolderReadSnapshot(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte) (CatalogHolderReadSnapshotRow, error)
 	CatalogHolderRelease(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, iD int64) (CatalogHolderReleaseRow, error)
 	CatalogNftBalanceCandidates(ctx context.Context, arg CatalogNftBalanceCandidatesParams) ([]CatalogNftBalanceCandidatesRow, error)
+	CatalogReviewedToken(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, blockNumber pgtype.Numeric) (CatalogReviewedTokenRow, error)
 	CatalogStatsReadSnapshot(ctx context.Context, fromBlock pgtype.Numeric, chainID pgtype.Numeric, toBlock pgtype.Numeric) (CatalogStatsReadSnapshotRow, error)
 	CatalogTokenContract(ctx context.Context, chainID pgtype.Numeric, address []byte, maxObservedBlockNumber pgtype.Numeric) (CatalogTokenContractRow, error)
 	CatalogTokenContracts(ctx context.Context, arg CatalogTokenContractsParams) ([]CatalogTokenContractsRow, error)
@@ -211,6 +212,7 @@ type Querier interface {
 	ContractArtifactCurrentTarget(ctx context.Context, chainID pgtype.Numeric, address []byte) (ContractArtifactCurrentTargetRow, error)
 	ContractArtifactTargetAtBlock(ctx context.Context, arg ContractArtifactTargetAtBlockParams) (ContractArtifactTargetAtBlockRow, error)
 	ContractCreationEvidence(ctx context.Context, chainID pgtype.Numeric, encode []byte) (ContractCreationEvidenceRow, error)
+	CoreHistoryComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	CountActiveUserAPIKeys(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountAdminUsers(ctx context.Context, chainID pgtype.Numeric) (int64, error)
 	CountCurrentBeaconProxies(ctx context.Context, beaconAddress []byte, chainID pgtype.Numeric, snapshotHash []byte) (string, error)
@@ -226,7 +228,16 @@ type Querier interface {
 	CreditBillingTopupResult(ctx context.Context, arg CreditBillingTopupResultParams) (CreditBillingTopupResultRow, error)
 	// A lost commit response can be resolved only for the original attempt.
 	CreditedBillingTopupResult(ctx context.Context, chainID pgtype.Numeric, paymentID pgtype.UUID, attemptOwner pgtype.UUID) (BillingPayment, error)
+	CurrentInteraction(ctx context.Context, address []byte, chainID pgtype.Numeric, blockHash []byte) (CurrentInteractionRow, error)
+	// One canonical identity and verification decision for submission, worker
+	// publication and public source attribution. Only a supplied principal can
+	// receive a job ID. The worker pins the original submission and also rejects
+	// intervening code changes, including a return to identical bytecode.
+	CurrentVerifiedProxyTarget(ctx context.Context, arg CurrentVerifiedProxyTargetParams) (CurrentVerifiedProxyTargetRow, error)
 	DeFiCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (int64, error)
+	// The queue indexes request, owner and receiver. A duplicate match is
+	// ambiguous even if both receipts happen to report the same amount.
+	DeFiWithdrawalClaim(ctx context.Context, arg DeFiWithdrawalClaimParams) ([]DeFiWithdrawalClaimRow, error)
 	DeferDeFiCandidates(ctx context.Context, runID string, keys []string) error
 	DeleteExpiredAdapterObservations(ctx context.Context, chainID pgtype.Numeric, expiredBefore pgtype.Timestamptz, deleteLimit int32) (int64, error)
 	DeleteExpiredAuthChallenges(ctx context.Context, chainID pgtype.Numeric, expiredBefore pgtype.Timestamptz, deleteLimit int32) (int64, error)
@@ -292,7 +303,6 @@ type Querier interface {
 	EmitENSInvalidation(ctx context.Context, sourceID string) error
 	EmitENSNamesEvent(ctx context.Context, targetChainID pgtype.Numeric, publication string) error
 	EnqueueENSSyncJob(ctx context.Context, arg EnqueueENSSyncJobParams) (int64, error)
-	EnqueueENSSyncSuccessor(ctx context.Context, previousJobID int64, sourceID int64, candidateID int64) (int64, error)
 	EnrichAtomicPublishResult(ctx context.Context, arg EnrichAtomicPublishResultParams) (int64, error)
 	EnrichClaimCandidate(ctx context.Context, arg EnrichClaimCandidateParams) (EnrichClaimCandidateRow, error)
 	EnrichClearABIReplayOutputs(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
@@ -547,14 +557,16 @@ type Querier interface {
 	GetX402TestnetWriterFence(ctx context.Context) (GetX402TestnetWriterFenceRow, error)
 	HasCompleteCoreHistory(ctx context.Context, chainID pgtype.Numeric) (bool, error)
 	HolderClaim(ctx context.Context, leaseMs int64, chainID pgtype.Numeric) (HolderClaimRow, error)
+	HolderCleanupFailed(ctx context.Context, chainID pgtype.Numeric) (int64, error)
 	// Coalesce updates at finality. Take the latest eligible target only when
 	// its predecessor has finished. Failed work cannot spin on a missing archive.
 	// Events expedite a release after the coalescing interval. A quiet token
 	// still gets a full periodic audit. A Transfer is never proof of a balance.
-	HolderDueRule(ctx context.Context, chainID pgtype.Numeric, transfer []byte) (int64, error)
+	HolderDueRule(ctx context.Context, chainID pgtype.Numeric, transfer []byte) (HolderDueRuleRow, error)
 	// Keep the runtime code and supply until the release is terminal. Their
 	// retained results prevent the collector from unpinning between pages.
 	HolderForgetPage(ctx context.Context, groupID int64, requests [][]byte) error
+	HolderLockRules(ctx context.Context, chainID pgtype.Numeric) error
 	// Missing requests submitted in this statement appear pending in its
 	// snapshot. Sync processes them after commit, outside our page transaction.
 	HolderPageInputs(ctx context.Context, groupID int64, requests [][]byte) ([]HolderPageInputsRow, error)
@@ -574,7 +586,9 @@ type Querier interface {
 	// Use the raw address/topic index in execution order. Registration, not
 	// token metadata confidence, certifies the discovery rule.
 	HolderScan(ctx context.Context, releaseID int64, claimToken pgtype.UUID, transfer []byte) (int64, error)
-	HolderStart(ctx context.Context, ruleID int64) (int64, error)
+	// The chain admission fence only compares the selected rule and predecessor.
+	// The log lookup and candidate iteration run outside that fence.
+	HolderStart(ctx context.Context, ruleID int64, previousID int64) (int64, error)
 	// Keep exactly one pinned endpoint for a release. A stale worker cannot
 	// create inputs after a withdrawal, takeover or successful publication.
 	HolderStateInputGroup(ctx context.Context, releaseID int64, claimToken pgtype.UUID) (int64, error)
@@ -645,6 +659,7 @@ type Querier interface {
 	ListUserBillingUsage(ctx context.Context, arg ListUserBillingUsageParams) ([]BillingUsageCharge, error)
 	ListUsersPage(ctx context.Context, arg ListUsersPageParams) ([]User, error)
 	LockActiveUserForAPIKey(ctx context.Context, userID pgtype.UUID) (pgtype.UUID, error)
+	LockENSJobTarget(ctx context.Context, jobID int64, sourceID int64) (int64, error)
 	LockENSSyncCandidate(ctx context.Context, sourceID int64, candidateID int64) (EnsSyncCandidate, error)
 	LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyncProgress, error)
 	LockRestoredDataset(ctx context.Context) (bool, error)
@@ -791,7 +806,7 @@ type Querier interface {
 	// Trace roots have been matched to their inclusion (from, to, value, input).
 	// Pre-Byzantium receipts carry a state root instead of a success bit.
 	QueryFirstFunding(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric, address []byte) (QueryFirstFundingRow, error)
-	QueryGenesisAddressOrigin(ctx context.Context, chainID pgtype.Numeric, address []byte) (bool, error)
+	QueryGenesisAddressOrigin(ctx context.Context, chainID pgtype.Numeric, address []byte, requireCode bool) (bool, error)
 	QueryListAddressTransactions(ctx context.Context, arg QueryListAddressTransactionsParams) ([]QueryListAddressTransactionsRow, error)
 	QueryListAddressTransactionsFirst(ctx context.Context, arg QueryListAddressTransactionsFirstParams) ([]QueryListAddressTransactionsFirstRow, error)
 	QueryListBlocks(ctx context.Context, arg QueryListBlocksParams) ([]QueryListBlocksRow, error)
@@ -898,6 +913,7 @@ type Querier interface {
 	StoreAcquireWriter(ctx context.Context, chainID string, owner string, ttlUs int64) (int64, error)
 	StoreArchiveBundle(ctx context.Context, chainID string, blockHash []byte, receipts int64) (int64, error)
 	StoreBackfillAnchor(ctx context.Context, chainID string, token string, writerTerm int64) (int64, error)
+	StoreBindForkSchedule(ctx context.Context, chainID pgtype.Numeric, activation pgtype.Numeric) (pgtype.Numeric, error)
 	StoreCancelDetachedBackfill(ctx context.Context, chainID string) error
 	StoreCanonicalAnchor(ctx context.Context, chainID string, height string) (StoreCanonicalAnchorRow, error)
 	StoreCanonicalBlock(ctx context.Context, chainID string, number string) (StoreCanonicalBlockRow, error)
@@ -975,22 +991,23 @@ type Querier interface {
 	ValidateBlockCursor(ctx context.Context, arg ValidateBlockCursorParams) (*bool, error)
 	ValidateENSEffectiveSnapshotVersion(ctx context.Context, targetChainID pgtype.Numeric, policyDigest []byte, version int64) (bool, error)
 	ValidateProxyAPISnapshot(ctx context.Context, arg ValidateProxyAPISnapshotParams) (bool, error)
-	VerifiedProxyImplementation(ctx context.Context, chainID pgtype.Numeric, proxyAddress []byte, proxyCodeHash []byte) ([]byte, error)
 	VerifiedSelectorWritePersistStatement1(ctx context.Context, arg VerifiedSelectorWritePersistStatement1Params) (int64, error)
 	VerifiedSelectorWritePersistStatement2(ctx context.Context, arg VerifiedSelectorWritePersistStatement2Params) error
+	VerifyAcknowledgeDispatch(ctx context.Context, ticket string, jobID pgtype.UUID) (int64, error)
 	VerifyCleanupInputs(ctx context.Context) (int64, error)
 	VerifyConfigureBudget(ctx context.Context, arg VerifyConfigureBudgetParams) error
+	VerifyDeadlineValid(ctx context.Context, deadline pgtype.Timestamptz) (bool, error)
 	VerifyImportAwaitCompiler(ctx context.Context, iD pgtype.UUID, token *string) (int64, error)
 	VerifyImportBindInput(ctx context.Context, iD pgtype.UUID, token *string) (int64, error)
 	VerifyImportSaveInput(ctx context.Context, arg VerifyImportSaveInputParams) (int64, error)
 	VerifyInlineBindCompilerStatement1(ctx context.Context, arg VerifyInlineBindCompilerStatement1Params) (int64, error)
 	VerifyInlineBindCompilerStatement2(ctx context.Context, iD pgtype.UUID, leaseToken *string) (bool, error)
 	VerifyInlineCompleteProxyV2Statement1(ctx context.Context, chainID pgtype.Numeric) error
-	VerifyInlineCompleteProxyV2Statement2(ctx context.Context, outcome []byte, iD pgtype.UUID, leaseToken *string) error
+	VerifyInlineCompleteProxyV2Statement2(ctx context.Context, outcome []byte, iD pgtype.UUID, leaseToken *string) (int64, error)
 	VerifyInlineCompleteProxyV2Statement3(ctx context.Context, jobID pgtype.UUID, requestDigest []byte, outcome []byte) error
 	VerifyInlineCompleteProxyV2Statement4(ctx context.Context, arg VerifyInlineCompleteProxyV2Statement4Params) error
 	VerifyInlineCompleteV2Statement1(ctx context.Context, arg VerifyInlineCompleteV2Statement1Params) ([]byte, error)
-	VerifyInlineCompleteV2Statement2(ctx context.Context, arg VerifyInlineCompleteV2Statement2Params) error
+	VerifyInlineCompleteV2Statement2(ctx context.Context, arg VerifyInlineCompleteV2Statement2Params) (int64, error)
 	VerifyInlineCompleteV2Statement3(ctx context.Context, arg VerifyInlineCompleteV2Statement3Params) error
 	VerifyInlineCompleteV2Statement4(ctx context.Context, arg VerifyInlineCompleteV2Statement4Params) error
 	VerifyInlineCompleteV2Statement5(ctx context.Context, arg VerifyInlineCompleteV2Statement5Params) error
@@ -1003,7 +1020,7 @@ type Querier interface {
 	VerifyInlinePersistStatement2(ctx context.Context, arg VerifyInlinePersistStatement2Params) error
 	VerifyInlinePersistStatement3(ctx context.Context, language string, generationID int64) error
 	VerifyInlineVersionsStatement1(ctx context.Context, language string) ([]VerifyInlineVersionsStatement1Row, error)
-	VerifyLegacyProxyVerificationCurrentTarget(ctx context.Context, arg VerifyLegacyProxyVerificationCurrentTargetParams) (VerifyLegacyProxyVerificationCurrentTargetRow, error)
+	VerifyLeaseDeadline(ctx context.Context, id pgtype.UUID) (pgtype.Timestamptz, error)
 	VerifyLegacyRenewVerification(ctx context.Context, leaseMicroseconds int64, iD pgtype.UUID, leaseToken *string) (int64, error)
 	VerifyLegacyTryCompilerCacheInstallLock(ctx context.Context, platform string) (bool, error)
 	VerifyLegacyUnlockCompilerCacheInstall(ctx context.Context, platform string) (bool, error)
@@ -1015,15 +1032,18 @@ type Querier interface {
 	VerifyLockCreation(ctx context.Context, arg VerifyLockCreationParams) (string, error)
 	VerifyLockCreationTrace(ctx context.Context, arg VerifyLockCreationTraceParams) (int64, error)
 	VerifyLockPublication(ctx context.Context, chainID string, address []byte) error
-	VerifyProxySubmissionTarget(ctx context.Context, chainID pgtype.Numeric, proxyAddress []byte) (VerifyProxySubmissionTargetRow, error)
 	VerifyPublicationBlockIdentity(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (string, error)
+	// An authenticated submission may accelerate one exact canonical input.
+	// Missing, ambiguous or superseded hints must not start a history scan.
+	VerifyRequestCreationTrace(ctx context.Context, address []byte, chainID pgtype.Numeric, txHash []byte) error
 	VerifyResolveTarget(ctx context.Context, arg VerifyResolveTargetParams) (VerifyResolveTargetRow, error)
+	VerifyStartDispatch(ctx context.Context, iD pgtype.UUID, leaseToken *string, upstream string) (VerifyStartDispatchRow, error)
 	VerifyTargetPosition(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (VerifyTargetPositionRow, error)
 	VerifyV2ClaimRunnable(ctx context.Context, arg VerifyV2ClaimRunnableParams) (VerifyV2ClaimRunnableRow, error)
-	VerifyV2FindActiveJobByDigest(ctx context.Context, requestDigest []byte) (VerifyV2FindActiveJobByDigestRow, error)
+	VerifyV2FindActiveJobByDigest(ctx context.Context, requestDigest []byte, admissionPrincipal string) (VerifyV2FindActiveJobByDigestRow, error)
 	VerifyV2GetJob(ctx context.Context, jobID pgtype.UUID) (VerifyV2GetJobRow, error)
-	VerifyV2GetJobOutcome(ctx context.Context, id pgtype.UUID) ([]byte, error)
-	VerifyV2GetJobSummary(ctx context.Context, id pgtype.UUID) (VerifyV2GetJobSummaryRow, error)
+	VerifyV2GetJobOutcome(ctx context.Context, iD pgtype.UUID, principal string) ([]byte, error)
+	VerifyV2GetJobSummary(ctx context.Context, iD pgtype.UUID, principal string) (VerifyV2GetJobSummaryRow, error)
 	VerifyV2LockRunningJob(ctx context.Context, iD pgtype.UUID, leaseToken *string) (VerifyV2LockRunningJobRow, error)
 	VerifyV2SubmitJob(ctx context.Context, arg VerifyV2SubmitJobParams) (VerifyV2SubmitJobRow, error)
 	VerifyVyperPersistRuntime(ctx context.Context, arg VerifyVyperPersistRuntimeParams) error

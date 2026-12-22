@@ -10,7 +10,11 @@
 Every role exposes `GET /health/live`, `GET /health/ready`, and `GET /metrics`
 on `server.metrics_address`. Readiness requires the shared component lifecycle
 and PostgreSQL. The API role additionally requires durable core readiness on
-its public listener.
+its public listener. The stored status requires an unexpired writer of
+the same term, the observed canonical tip hash and a head observation no
+older than one minute. Poll more often than this limit. A writer handoff,
+a changed hash at the same height or an expired observation withdraws
+readiness until the new head is verified. Historical reads remain available.
 
 Use the status response and its coverage metadata to distinguish head lag
 from missing history. A healthy recent window can report `core_ready=true`,

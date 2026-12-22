@@ -46,7 +46,8 @@ recipe lock without installing an API compiler runtime.
   the current binding before admission to the verification queue. A missing canonical mapping returns 503. A
   mismatched implementation or missing source returns 409 before admission.
   A queued job returns 202. A still-current binding returns 200 with its
-  original successful job.
+  original successful job for the same principal. Other callers receive
+  their own independent operation.
 
 - `GET /api/v1/verifier/jobs/{id}` accepts the same key and reads native
   job IDs and historical proxy GUIDs. A successful proxy outcome identifies the proxy and
@@ -64,7 +65,9 @@ recipe lock without installing an API compiler runtime.
 - Native verification resolves the target directly on the PostgreSQL writer.
   Tool adapters and automatic discovery use the same resolver. It selects
   the last successful creation in transaction and numeric frame order, or
-  authenticated Genesis. A top-level receipt requires no Trace publication.
+  authenticated Genesis with deployed code. A successful top-level status
+  receipt is sufficient. A state root alone needs a successful published
+  trace before the creation is usable.
   A nested CREATE or CREATE2 requires the current complete `trace@4`
   generation. A pending replay cannot expose an earlier creation as current.
   Native and browser address submissions may supply a
@@ -73,8 +76,10 @@ recipe lock without installing an API compiler runtime.
   that block number, hash and index. A hint for another deployment, a
   Genesis account or an unpublished creation returns
   `verification_target_unavailable` before admission. This lookup needs
-  only the local creation evidence and runtime observation. It does not
-  require a historical factory scan. The job pins the resolved position,
+  only local creation evidence and an exact runtime observation. When Trace
+  is enabled, a unique canonical hint with matching code evidence can
+  schedule the missing block input. The request remains unavailable until
+  publication. There is no historical factory scan. The job pins the resolved position,
   so providing the matching hint leaves its identity unchanged.
   An optional constructor-argument suffix is stripped only after exact
   comparison with the canonical creation
@@ -288,7 +293,13 @@ retaining TLS verification, redirect rejection and all source-verification fence
 
 PostgreSQL reserves capacity when creating a job and releases it when the job
 reaches a terminal state. Both updates occur in the job transaction and take
-the shared budget lock before job row locks. Reusing a job consumes no extra capacity.
+the shared budget lock before job row locks. A job belongs to its admission
+principal. Reusing that principal's job consumes no extra capacity. Workers
+flush deferred checks while holding the job row and compare the original
+lease deadline to database time before commit, including proxy publication.
+A factory result references an immutable compilation, source file and contract
+name. Address bindings hold identities and ABI availability. Document reads
+resolve those references on demand. Authorization and capacity stay per job.
 Small job metadata and source-free status projections remain available after
 failed-input retention expires. The source body stores the base compiler input
 once, with ordered settings alternatives, and workers reconstruct variants before

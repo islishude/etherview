@@ -143,7 +143,7 @@ func (q *Queries) ListAnalyticsHours(ctx context.Context, arg ListAnalyticsHours
 }
 
 const listAnalyticsSnapshots = `-- name: ListAnalyticsSnapshots :many
-SELECT rule.metric, canonical.number::text AS block_number, canonical.block_hash,
+SELECT rule.metric,rule.rule_version::text AS rule_version, canonical.number::text AS block_number, canonical.block_hash,
        rollup.successor_hour AS completed_to,
        (SELECT min(first.bucket_start)::timestamptz FROM chart_hourly_rollups first
          WHERE first.chain_id=rollup.chain_id AND first.metric=rule.metric
@@ -163,6 +163,7 @@ WHERE rule.metric=ANY($2::text[])
 
 type ListAnalyticsSnapshotsRow struct {
 	Metric        string             `db:"metric" json:"metric"`
+	RuleVersion   string             `db:"rule_version" json:"rule_version"`
 	BlockNumber   string             `db:"block_number" json:"block_number"`
 	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
 	CompletedTo   pgtype.Timestamptz `db:"completed_to" json:"completed_to"`
@@ -180,6 +181,7 @@ func (q *Queries) ListAnalyticsSnapshots(ctx context.Context, chainID pgtype.Num
 		var i ListAnalyticsSnapshotsRow
 		if err := rows.Scan(
 			&i.Metric,
+			&i.RuleVersion,
 			&i.BlockNumber,
 			&i.BlockHash,
 			&i.CompletedTo,

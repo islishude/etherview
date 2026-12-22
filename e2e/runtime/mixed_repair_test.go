@@ -44,7 +44,12 @@ func TestProductionMixedRepair(t *testing.T) {
 			h.rpcCall(ctx, &accepted, "anvil_setCode", token, code[0])
 			h.rpcCall(ctx, &accepted, "anvil_setCode", factory, code[1])
 			h.rpcCall(ctx, &h.fixture.accounts, "eth_accounts")
+			var funding string
 			mint := func(n int) {
+				if n >= 4 {
+					funding = h.sendTransaction(ctx, map[string]any{"from": h.fixture.accounts[0], "to": nativeTransferTarget,
+						"value": fmt.Sprintf("0x%x", n), "gas": "0x5208"})
+				}
 				hash := h.sendTransaction(ctx, map[string]any{"from": h.fixture.accounts[0], "to": token, "data": fmt.Sprintf("0x%x%064x", crypto.Keccak256([]byte("update(uint112)"))[:4], n), "gas": "0x100000"})
 				h.mine(ctx, start+uint64(n))
 				if r := h.waitReceipt(ctx, hash); r.Status != "0x1" {
@@ -124,6 +129,24 @@ func TestProductionMixedRepair(t *testing.T) {
 			h.enterPhase("published holder and pool")
 			first := release("")
 			last := position(4)
+			// Leave a healthy reader on branch 4 and the original revision of
+			// block 2. Both databases share the dataset and Genesis identity.
+			h.enterPhase("hold reader at the original publication")
+			h.compose(ctx, "exec", "-T", "postgres", "createdb", "-U", "etherview", "frozen")
+			h.compose(ctx, "exec", "-T", "postgres", "pg_dump", "-U", "etherview", "-Fc", "-f", "/tmp/frozen.dump", "etherview")
+			h.compose(ctx, "exec", "-T", "postgres", "pg_restore", "-U", "etherview", "--exit-on-error", "-d", "frozen", "/tmp/frozen.dump")
+			env["ETHERVIEW_DATABASE_READ_URL"] = "postgres://etherview:" + env["POSTGRES_PASSWORD"] + "@postgres:5432/frozen?sslmode=disable"
+			args := []string{"up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "90"}
+			if mode == "distributed" {
+				args = append(args, "--scale", "api=2")
+			}
+			h.compose(ctx, append(args, h.apiService)...)
+			h.resolveAPI(ctx)
+			h.waitReady(ctx)
+			var connected bool
+			if err := h.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname='frozen')").Scan(&connected); err != nil || !connected {
+				t.Fatalf("reader connected=%t: %v", connected, err)
+			}
 			invalid := func(id string) {
 				var state string
 				if err := h.db.QueryRow(ctx, "SELECT state FROM defi_runs WHERE id=$1", id).Scan(&state); err != nil || state != "invalid" {
@@ -140,6 +163,21 @@ func TestProductionMixedRepair(t *testing.T) {
 				branch = snapshot()
 				mint(amount)
 				next := position(amount)
+				tip := h.latestBlock(ctx).Hash
+				var blocks gen.BlockListResponse
+				var detail gen.BlockResponse
+				var tx gen.TransactionResponse
+				var address gen.AddressResponse
+				h.mustGetJSON(ctx, "/api/v1/blocks?limit=1", &blocks)
+				h.mustGetJSON(ctx, "/api/v1/blocks/4", &detail)
+				h.mustGetJSON(ctx, "/api/v1/transactions/"+funding, &tx)
+				h.mustGetJSON(ctx, "/api/v1/addresses/"+nativeTransferTarget, &address)
+				included, err := tx.Data.AsIncludedTransactionDetail()
+				if err != nil || len(blocks.Data) != 1 || blocks.Data[0].Hash != tip || detail.Data.Hash != tip ||
+					included.Transaction.BlockHash == nil || *included.Transaction.BlockHash != tip ||
+					address.Data.Origin == nil || address.Data.Origin.TransactionHash == nil || *address.Data.Origin.TransactionHash != funding {
+					t.Fatalf("reader disagrees with replacement %s, origin=%+v, tx=%v", tip, address.Data.Origin, err)
+				}
 				invalid(last)
 				last = next
 				if release("") != first {

@@ -19,6 +19,7 @@ export interface WalletInteractionSession {
 }
 
 interface BaseInteractionTarget {
+  readonly interactionId?: string;
   readonly transactionTarget: Address;
   readonly abiAddress: Address;
   readonly abiCodeHash?: string;
@@ -29,6 +30,7 @@ interface BaseInteractionTarget {
 
 export interface DirectContractInteractionTarget extends BaseInteractionTarget {
   readonly kind: "contract";
+  readonly deployment?: string;
   readonly supportsWrites: true;
   readonly requiresFreshBinding: false;
 }
@@ -80,6 +82,7 @@ export interface UUPSImplementationDirectTarget extends BoundInteractionTarget {
 
 export interface TransparentProxyAdminTarget extends BoundInteractionTarget {
   readonly kind: "transparent_proxy_admin";
+  readonly blockHash: Hex;
   readonly supportsWrites: true;
   readonly proxyPattern: "transparent";
   readonly bindingId: string;
@@ -88,6 +91,7 @@ export interface TransparentProxyAdminTarget extends BoundInteractionTarget {
 
 export interface BeaconManagementTarget extends BoundInteractionTarget {
   readonly kind: "beacon_management";
+  readonly blockHash: Hex;
   readonly supportsWrites: true;
   readonly proxyPattern: "beacon";
   readonly bindingId: string;
@@ -167,6 +171,13 @@ export interface RefreshInteractionOptions {
 }
 
 export interface SubmitFencedTransactionOptions extends RefreshInteractionOptions {
+  readonly authorizeManagement?: (
+    target: TransparentProxyAdminTarget | BeaconManagementTarget,
+  ) => Promise<boolean>;
+  readonly loadArtifact?: (
+    address: Address,
+    codeHash: string,
+  ) => Promise<Pick<schemas.VerifiedContract, "target" | "source" | "resolution">>;
   readonly send: (target: ContractInteractionTarget, expectedChainID: string) => Promise<unknown>;
 }
 
@@ -197,6 +208,7 @@ const BINDING_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 export function buildContractInteractionTargets(
   contractAddress: string,
   proxy?: ProxyDetails,
+  artifact?: Pick<schemas.VerifiedContract, "target" | "source" | "resolution">,
 ): readonly ContractInteractionTarget[] {
   const address = checkedAddress(contractAddress);
   const targets: ContractInteractionTarget[] = [
@@ -206,9 +218,21 @@ export function buildContractInteractionTargets(
       abiAddress: address,
       supportsWrites: true,
       requiresFreshBinding: false,
+      ...(artifact?.resolution === "exact_address" &&
+      addressesMatch(artifact.target.address, address) &&
+      artifact.target.code_hash.toLowerCase() === proxy?.interaction_code_hash?.toLowerCase()
+        ? {
+            abiCodeHash: artifact.target.code_hash.toLowerCase(),
+            deployment: artifact.source.valid_from_block,
+          }
+        : {}),
     }),
   ];
 
+  const boundTargets = () =>
+    Object.freeze(
+      targets.map((target) => freezeTarget({ ...target, interactionId: proxy?.interaction_id })),
+    );
   const diamond = confirmedDiamond(proxy, address);
   if (diamond) {
     for (const facet of diamond.facets) {
@@ -279,7 +303,7 @@ export function buildContractInteractionTargets(
     );
   }
 
-  if (!binding) return Object.freeze(targets);
+  if (!binding) return boundTargets();
 
   if (
     binding.pattern === "uups" &&
@@ -312,6 +336,7 @@ export function buildContractInteractionTargets(
       targets.push(
         freezeTarget({
           kind: "transparent_proxy_admin",
+          blockHash: proxy!.snapshot.block_hash as Hex,
           transactionTarget: management.address,
           abiAddress: management.address,
           abiCodeHash: management.codeHash,
@@ -339,6 +364,7 @@ export function buildContractInteractionTargets(
       targets.push(
         freezeTarget({
           kind: "beacon_management",
+          blockHash: proxy!.snapshot.block_hash as Hex,
           transactionTarget: management.address,
           abiAddress: management.address,
           abiCodeHash: management.codeHash,
@@ -365,7 +391,7 @@ export function buildContractInteractionTargets(
     }
   }
 
-  return Object.freeze(targets);
+  return boundTargets();
 }
 
 export function buildDelegatedEOAInteractionTarget(
@@ -394,6 +420,7 @@ export function buildDelegatedEOAInteractionTarget(
     delegationChainID: binding.chain_id,
     delegationBlockNumber: binding.block_number,
     delegationBlockHash: binding.block_hash.toLowerCase(),
+    interactionId: binding.interaction_id,
     supportsWrites: true,
     requiresFreshBinding: true,
   });
@@ -555,7 +582,47 @@ export async function submitFencedTransaction(
 ): Promise<InteractionSendOutcome> {
   let target: ContractInteractionTarget;
   try {
-    target = await refreshInteractionTarget(options);
+    const loaded = options.fence.target;
+    assertWalletFence(options.fence, options.getCurrentWallet());
+    if (loaded.kind === "contract") {
+      if (!loaded.abiCodeHash || !options.loadArtifact || !options.loadFreshProxy)
+        throw new InteractionFenceError("FRESH_BINDING_REQUIRED");
+      const artifact = await options.loadArtifact(loaded.abiAddress, loaded.abiCodeHash);
+      const fresh = freshProxyResponse(await options.loadFreshProxy(loaded.transactionTarget));
+      if (
+        normalizeChainID(fresh.details.snapshot.chain_id) !== options.fence.chainID ||
+        normalizeChainID(artifact.target.chain_id) !== options.fence.chainID ||
+        !addressesMatch(fresh.details.address, loaded.transactionTarget) ||
+        fresh.details.status === "unavailable" ||
+        fresh.details.status === "failed"
+      ) {
+        throw new InteractionFenceError("TARGET_CHANGED");
+      }
+      const direct = buildContractInteractionTargets(
+        loaded.transactionTarget,
+        fresh.details,
+        artifact,
+      )[0];
+      if (
+        direct?.kind !== "contract" ||
+        direct.abiCodeHash !== loaded.abiCodeHash ||
+        direct.deployment !== loaded.deployment
+      )
+        throw new InteractionFenceError("TARGET_CHANGED");
+      target = direct;
+    } else {
+      target = await refreshInteractionTarget(options);
+    }
+    if (!target.interactionId || target.interactionId !== loaded.interactionId)
+      throw new InteractionFenceError("BINDING_CHANGED");
+    if (target.kind === "transparent_proxy_admin" || target.kind === "beacon_management") {
+      if (!(await options.authorizeManagement?.(target)))
+        throw new InteractionFenceError("FUNCTION_NOT_ALLOWED");
+      target = await refreshInteractionTarget(options);
+      if (target.interactionId !== loaded.interactionId)
+        throw new InteractionFenceError("BINDING_CHANGED");
+    }
+    assertWalletFence(options.fence, options.getCurrentWallet());
   } catch (error) {
     return Object.freeze({ status: "not_submitted" as const, error });
   }
@@ -592,6 +659,16 @@ export function isInteractionFunctionAllowed(
   write = false,
 ): boolean {
   if (write && !target.supportsWrites) return false;
+  if (write && (target.kind === "transparent_proxy_admin" || target.kind === "beacon_management")) {
+    return (
+      canonicalSignature === "transferOwnership(address)" ||
+      canonicalSignature === "renounceOwnership()" ||
+      canonicalSignature ===
+        (target.kind === "transparent_proxy_admin"
+          ? "upgradeAndCall(address,address,bytes)"
+          : "upgradeTo(address)")
+    );
+  }
   if (target.kind === "diamond_facet") {
     try {
       return target.facetSelectors.includes(toFunctionSelector(canonicalSignature) as Hex);

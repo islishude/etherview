@@ -36,6 +36,8 @@ See [operator procedures](../operations/chain-data.md) and
   ERC-721 owners and ERC-1155 balances require exact `ownerOf`/`balanceOf`
   observations at the same fixed canonical block, carry `rpc_exact`
   confidence, and may be reused only while that block hash remains canonical.
+  An ERC-721 revert leaves the candidate unverified. It cannot prove
+  absence or justify filtering the candidate as an exact zero.
   These exact NFT rows are write-once: identical concurrent writes preserve the
   original audit timestamp, while disagreement returns a typed integrity error
   instead of overwriting a block fact. Token and proxy exact-state calls share
@@ -74,10 +76,16 @@ account balances and NFT processing are independent of registration.
 2. A worker processes at most 512 raw canonical events in execution order per
    scan. The first page also seeds the reviewed allocations. Malformed Transfer
    events fail discovery. The checkpoint and deduplicated candidates commit
-   together. This path has no dependency on Token, Proxy or NFT processing.
+   together. An eligible earlier release supplies the complete candidate set,
+   including zero balances, in keyset pages of at most 512. Follow-up scans
+   read only later blocks. A corrected input invalidates the base. Reviewed
+   initial allocations can establish discovery even with no transfer logs.
+   This path has no dependency on Token, Proxy or NFT processing.
 3. Sync acquires code, total supply and batches of at most 200 exact balances
-   on one endpoint using the target hash with `requireCanonical`. Every release
-   verifies all candidates, including previous zeroes. A retained code and
+   on one endpoint using the target hash with `requireCanonical`. Every new
+   block requires fresh verification of all candidates, including previous
+   zeroes. On interrupted acquisition, the same rule, block, attachment,
+   revision, endpoint and supply allow reuse of proven balances. A retained code and
    supply response keeps the endpoint pinned between pages. Consumed balance
    inputs are deleted with the checkpoint. A terminal transition retires the
    remaining input group.
@@ -93,6 +101,12 @@ account balances and NFT processing are independent of registration.
    The latest valid release is selected by height and then release ID. An
    address cursor keeps its chosen release until withdrawal. Counts read only
    the rule and the indexed release summary. Pages seek by release and address.
+   The UI keeps totals, supply and both pagination directions on the same
+   `release_id`. A withdrawn cursor requires restarting the traversal.
+6. Failed membership rows become reclaimable after seven days only when
+   superseded and unused by active acquisition. Each cleanup removes at most
+   512 addresses from one release. Summaries, valid cursor targets, withdrawn
+   publications and audit evidence remain durable.
 
 ## NFT metadata and media boundaries
 

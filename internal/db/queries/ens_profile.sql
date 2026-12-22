@@ -3,7 +3,7 @@ SELECT ens_name_known(p.source_id,@name::text)::boolean FROM ens_effective_polic
 WHERE p.target_chain_id= @chain_id AND p.policy_digest= @policy_digest;
 
 -- name: ReadENSProfilePublications :many
-SELECT e.id,e.direction,e.state,e.address,e.valid_until,o.profile_data,o.block_hash,b.number
+SELECT e.id,e.direction,e.state,e.address,o.resolver,e.valid_until,o.profile_data,o.block_hash,b.number
 FROM (VALUES ('forward'),('profile')) AS requested(direction)
 JOIN LATERAL (
     SELECT publication.* FROM ens_effective_publications publication

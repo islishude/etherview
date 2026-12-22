@@ -606,6 +606,104 @@ describe("interaction fences", () => {
 });
 
 describe("fenced transaction outcomes", () => {
+  const artifact = {
+    resolution: "exact_address" as const,
+    target: {
+      address: PROXY,
+      code_hash: PROXY_HASH,
+      chain_id: "31337",
+      block_number: "12",
+      block_hash: BLOCK_HASH,
+    },
+    source: {
+      address: PROXY,
+      code_hash: PROXY_HASH,
+      valid_from_block: "1",
+      created_at: "2026-01-01T00:00:00Z",
+    },
+  };
+
+  it("submits a direct write only with the same deployment and current code", async () => {
+    const direct = targetOfKind(
+      buildContractInteractionTargets(PROXY, proxyDetails(), artifact),
+      "contract",
+    );
+    const send = vi.fn(async () => TRANSACTION_HASH);
+    const submit = (details: ProxyDetails, validFrom = "1") =>
+      submitFencedTransaction({
+        fence: captureInteractionFence(direct, "31337", wallet),
+        getCurrentWallet: () => wallet,
+        loadFreshProxy: async () => details,
+        loadArtifact: async () => ({
+          ...artifact,
+          source: { ...artifact.source, valid_from_block: validFrom },
+        }),
+        send,
+      });
+    expect(
+      (await submit(proxyDetails("uups", { interaction_code_hash: IMPLEMENTATION_HASH }))).status,
+    ).toBe("not_submitted");
+    expect((await submit(proxyDetails("uups", { interaction_id: "reorg" }))).status).toBe(
+      "not_submitted",
+    );
+    expect((await submit(proxyDetails(), "2")).status).toBe("not_submitted");
+    expect(send).not.toHaveBeenCalled();
+    expect((await submit(proxyDetails())).status).toBe("submitted");
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("prevents delegated sends with an obsolete publication", async () => {
+    const binding = {
+      authority: PROXY,
+      status: "delegated" as const,
+      delegate: IMPLEMENTATION,
+      delegate_code_hash: IMPLEMENTATION_HASH,
+      chain_id: "31337",
+      block_number: "12",
+      block_hash: BLOCK_HASH,
+      interaction_id: "preview",
+    };
+    const fence = captureInteractionFence(
+      buildDelegatedEOAInteractionTarget(PROXY, binding),
+      "31337",
+      wallet,
+    );
+    const send = vi.fn(async () => TRANSACTION_HASH);
+    for (const interaction_id of [undefined, "new"]) {
+      const result = await submitFencedTransaction({
+        fence,
+        getCurrentWallet: () => wallet,
+        loadFreshDelegation: async () => ({ ...binding, interaction_id }),
+        send,
+      });
+      expect(result.status).toBe("not_submitted");
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["contract", "implementation_as_proxy", "diamond_facet"] as const)(
+    "blocks %s when Core outruns proxy publication",
+    async (kind) => {
+      const details =
+        kind === "diamond_facet"
+          ? { ...diamondProxyDetails(), interaction_id: "preview" }
+          : proxyDetails();
+      const target = targetOfKind(buildContractInteractionTargets(PROXY, details, artifact), kind);
+      const send = vi.fn(async () => TRANSACTION_HASH);
+      const stale = proxyResponse({ ...details });
+      delete stale.data.interaction_id;
+      const result = await submitFencedTransaction({
+        fence: captureInteractionFence(target, "31337", wallet),
+        getCurrentWallet: () => wallet,
+        loadFreshProxy: async () => stale,
+        loadArtifact: async () => artifact,
+        send,
+      });
+      expect(result.status).toBe("not_submitted");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it("submits exactly once after a matching fresh binding", async () => {
     const send = vi.fn(async () => TRANSACTION_HASH);
     const loadFreshProxy = vi.fn(async () => proxyResponse());
@@ -735,6 +833,8 @@ function proxyDetails(
   overrides: Partial<ProxyDetails> = {},
 ): ProxyDetails {
   const details: ProxyDetails = {
+    interaction_id: "preview",
+    interaction_code_hash: PROXY_HASH,
     address: PROXY,
     status: "verified",
     snapshot: {

@@ -3265,7 +3265,10 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
     "href",
     `/tx/${walletTransactionHash}?tab=overview`,
   );
-  expect(backendRequests).toEqual([]);
+  expect(backendRequests).toEqual([
+    `GET /api/v1/contracts/${address}/verification`,
+    `GET /api/v1/contracts/${address}/proxy`,
+  ]);
 
   const requests = await page.evaluate(
     () => (window as WalletWindow).__etherviewE2EWallet.requests,
@@ -3319,6 +3322,16 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
   });
   await activateInView(page.getByRole("button", { name: "Send transaction" }));
   await expect(page.getByRole("button", { name: "Waiting for wallet…" })).toBeDisabled();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as WalletWindow).__etherviewE2EWallet.requests.filter(
+            ({ method }) => method === "eth_sendTransaction",
+          ).length,
+      ),
+    )
+    .toBe(2);
   await page.evaluate(
     ({ account }) => {
       const wallet = (window as WalletWindow).__etherviewE2EWallet;
