@@ -218,6 +218,11 @@ recipe lock without installing an API compiler runtime.
   publication consent. Bounded asynchronous polling returns an external result
   only; local address publication still requires the ordinary compiler,
   transformation, runtime, lease, and canonicality checks.
+  The original normalized upstream must be enabled for both claim and
+  exhaustion handling. An unknown outcome with a late ticket can use one
+  recovery claim on that upstream, even after request body cleanup. It
+  performs only status GETs. Principal and worker capacity limits still
+  apply. An absent ticket or disabled upstream cannot authorize another POST.
   The Web Verify entry lives under More and uses a two-step form/result flow.
   SIWE login is required to submit or read a task, with no Etherview API-key
   field. Four explicit session endpoints under `/api/v1/verification-jobs`

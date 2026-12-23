@@ -451,30 +451,51 @@ func writeIndentedJSON(writer io.Writer, value any) error {
 }
 
 func (b *Backend) adminDataset(ctx context.Context, db *pgxpool.Pool, cfg config.Config, action string, args []string) error {
-	if action != "rotate" {
-		return errors.New("expected admin dataset rotate")
+	if action != "rotate" && action != "resume-sync" {
+		return errors.New("expected admin dataset rotate or resume-sync")
 	}
-	fs := flag.NewFlagSet("admin dataset rotate", flag.ContinueOnError)
+	fs := flag.NewFlagSet("admin dataset "+action, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	id := fs.String("expected-id", "", "dataset UUID recorded in the backup")
-	height := fs.String("finalized-number", "", "trusted finalized height")
-	hash := fs.String("finalized-hash", "", "trusted finalized hash")
+	var height, hash, reason string
+	var term int64
+	if action == "rotate" {
+		fs.StringVar(&height, "finalized-number", "", "trusted finalized height")
+		fs.StringVar(&hash, "finalized-hash", "", "trusted finalized hash")
+	} else {
+		fs.Int64Var(&term, "halt-term", 0, "term recorded by the safety halt")
+		fs.StringVar(&reason, "reason", "", "audited reason for resuming sync")
+	}
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return errors.New("invalid dataset rotation arguments")
+		return errors.New("invalid dataset arguments")
 	}
 	genesis, err := ethrpc.ParseHash(cfg.Chain.GenesisHash)
 	if err != nil {
-		return errors.New("dataset rotation requires the configured genesis hash")
+		return errors.New("dataset action requires the configured genesis hash")
 	}
 	expected, err := uuid.Parse(*id)
 	if err != nil || expected.String() != *id {
 		return errors.New("expected-id must be a dataset UUID")
 	}
-	number, err := decimal.ParseUint64(*height)
+	if action == "resume-sync" {
+		reason = strings.TrimSpace(reason)
+		if term <= 0 || reason == "" || len(reason) > 512 {
+			return errors.New("require a positive halt term and a reason of at most 512 bytes")
+		}
+		n, err := dbgen.New(db).ResumeHaltedWriter(ctx, dbgen.ResumeHaltedWriterParams{ChainID: strconv.FormatUint(cfg.Chain.ID, 10), ExpectedID: *id, GenesisHash: genesis.Bytes(), Term: term, Reason: reason})
+		if err != nil {
+			return errors.New("sync recovery failed, check the recorded halt before retrying")
+		}
+		if n != 1 {
+			return errors.New("stop all serving roles and verify the dataset, genesis and halted writer term")
+		}
+		return json.NewEncoder(b.output()).Encode(map[string]string{"dataset_id": *id, "resumed_term": strconv.FormatInt(term, 10)})
+	}
+	number, err := decimal.ParseUint64(height)
 	if err != nil {
 		return errors.New("invalid finalized number")
 	}
-	finalized, err := ethrpc.ParseHash(*hash)
+	finalized, err := ethrpc.ParseHash(hash)
 	if err != nil {
 		return errors.New("invalid finalized hash")
 	}
@@ -492,6 +513,6 @@ func (b *Backend) adminDataset(ctx context.Context, db *pgxpool.Pool, cfg config
 	}
 	return json.NewEncoder(b.output()).Encode(map[string]string{
 		"chain_id": identity.ChainID, "genesis_hash": genesis.Hex(), "previous_dataset_id": *id, "dataset_id": next,
-		"finalized_number": *height, "finalized_hash": finalized.Hex(),
+		"finalized_number": height, "finalized_hash": finalized.Hex(),
 	})
 }

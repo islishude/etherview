@@ -331,7 +331,7 @@ func (q *Queries) PushSave(ctx context.Context, arg PushSaveParams) (PushSaveRow
 const pushScan = `-- name: PushScan :one
 WITH candidates AS MATERIALIZED (
  SELECT scan.watch_id,scan.subscription_id,scan.watch_version,scan.token,
-        c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision,
+        c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision,f.number AS finalized,
         COALESCE(pub.job_generation,0) AS generation,
         CASE WHEN scan.revision=c.bundle_revision AND scan.generation=COALESCE(pub.job_generation,0)
              THEN scan.after_source ELSE '' END AS after_source,
@@ -351,9 +351,11 @@ WITH candidates AS MATERIALIZED (
    AND (NOT scan.token OR pub.job_generation IS NOT NULL)
  ORDER BY scan.next_number NULLS FIRST,scan.watch_id,scan.subscription_id
  LIMIT 32 FOR UPDATE OF scan SKIP LOCKED
-), page AS MATERIALIZED (
- SELECT a.watch_id, a.subscription_id, a.watch_version, a.token, a.chain_id, a.number, a.block_hash, a.attachment, a.bundle_revision, a.generation, a.after_source, a.kinds, a.direction, a.address,ev.source_key,ev.source_kind
- FROM candidates a LEFT JOIN LATERAL (
+), filters AS (
+ SELECT DISTINCT chain_id,number,block_hash,token,kinds,direction,address,after_source,finalized FROM candidates
+), matches AS MATERIALIZED (
+ SELECT a.chain_id, a.number, a.block_hash, a.token, a.kinds, a.direction, a.address, a.after_source, a.finalized,ev.source_key,ev.source_kind
+ FROM filters a LEFT JOIN LATERAL (
     SELECT src.source_key,src.source_kind
     FROM watch_activity_sources src
     WHERE src.chain_id=a.chain_id AND src.block_number=a.number AND src.block_hash=a.block_hash
@@ -363,6 +365,9 @@ WITH candidates AS MATERIALIZED (
         OR (a.direction IN ('out','both') AND src.from_address=a.address))
     ORDER BY src.source_key LIMIT 64
  ) ev ON true
+), page AS MATERIALIZED (
+ SELECT c.watch_id, c.subscription_id, c.watch_version, c.token, c.chain_id, c.number, c.block_hash, c.attachment, c.bundle_revision, c.finalized, c.generation, c.after_source, c.kinds, c.direction, c.address,m.source_key,m.source_kind
+ FROM candidates c JOIN matches m USING(chain_id,number,block_hash,token,kinds,direction,address,after_source,finalized)
 ), queued AS (
  INSERT INTO push_deliveries(chain_id,watch_id,watch_version,subscription_id,block_number,block_hash,
                              attachment,bundle_revision,source_key,source_kind,source_generation)
@@ -370,20 +375,30 @@ WITH candidates AS MATERIALIZED (
         source_key,source_kind,generation FROM page WHERE source_key IS NOT NULL
  ON CONFLICT DO NOTHING
 ), progress AS (
- SELECT watch_id,subscription_id,token,number,bundle_revision,generation,
+ SELECT watch_id,subscription_id,token,chain_id,number,finalized,bundle_revision,generation,
         count(source_key)=64 AS more,max(source_key) AS last_key
- FROM page GROUP BY watch_id,subscription_id,token,number,bundle_revision,generation
+ FROM page GROUP BY watch_id,subscription_id,token,chain_id,number,finalized,bundle_revision,generation
+), jumps AS MATERIALIZED (
+ SELECT a.chain_id,a.number,COALESCE((
+    SELECT min(h.n) FROM generate_series(a.number+1,least(a.number+63,a.finalized)) h(n)
+    LEFT JOIN canonical_blocks c ON c.chain_id=a.chain_id AND c.number=h.n
+    LEFT JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
+    WHERE b.transaction_count IS DISTINCT FROM 0
+ ),least(a.number+64,a.finalized+1)) AS next_number
+ FROM (SELECT DISTINCT chain_id,number,finalized FROM progress
+       WHERE NOT token AND NOT more AND number<finalized) a
 ), advanced AS (
- UPDATE push_scans s SET next_number=CASE WHEN a.more THEN a.number ELSE a.number+1 END,
+ UPDATE push_scans s SET next_number=CASE WHEN a.more THEN a.number ELSE COALESCE(j.next_number,a.number+1) END,
    after_source=CASE WHEN a.more THEN a.last_key ELSE '' END,revision=a.bundle_revision,generation=a.generation
- FROM progress a WHERE s.watch_id=a.watch_id AND s.subscription_id=a.subscription_id AND s.token=a.token
+ FROM progress a LEFT JOIN jumps j USING(chain_id,number) WHERE s.watch_id=a.watch_id AND s.subscription_id=a.subscription_id AND s.token=a.token
  RETURNING s.watch_id
 )
 SELECT count(*) FROM advanced
 `
 
-// Scan a bounded page of matching events per eligible watch/device. Only
-// the next height can advance. A gap never blocks a later enrollment.
+// Share only the event lookup. Progress, enrollment and delivery identity
+// stay per device. A transaction scan can skip a proved empty suffix of
+// up to 63 additional finalized blocks. Token gaps always stop progress.
 func (q *Queries) PushScan(ctx context.Context, chainID pgtype.Numeric, token bool) (int64, error) {
 	row := q.db.QueryRow(ctx, pushScan, chainID, token)
 	var count int64

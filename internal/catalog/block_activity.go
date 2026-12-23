@@ -34,7 +34,7 @@ func (b BlockReader) Counts(ctx context.Context, number string) (BlockCounts, er
 		return BlockCounts{}, fmt.Errorf("read block activity counts: %w", err)
 	}
 	if row.BlockHash == nil {
-		if compareUnsignedDecimal(number, row.Tip) > 0 {
+		if row.Future {
 			return BlockCounts{}, ErrNotFound
 		}
 		return BlockCounts{}, ErrUnavailable

@@ -48,33 +48,37 @@ func (p *HolderPublisher) Run(ctx context.Context) error {
 	// Bound cleanup independently of the number of configured assets.
 	q := dbgen.New(p.DB)
 	nextCleanup := time.Time{}
-	interval := p.PollInterval
-	if len(p.Rules) == 0 {
-		interval = time.Minute
-	}
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	// One bounded deletion per turn. Back off when idle, but let an
+	// instance with no active rules continue draining retired work.
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for ctx.Err() == nil {
 		if !time.Now().Before(nextCleanup) {
-			if _, err := q.HolderCleanupFailed(ctx, dbaccess.NumericFromUint64(p.ChainID)); err != nil && p.Logger != nil && ctx.Err() == nil {
+			n, err := q.HolderCleanupFailed(ctx, dbaccess.NumericFromUint64(p.ChainID))
+			if err != nil && p.Logger != nil && ctx.Err() == nil {
 				p.Logger.WarnContext(ctx, "holder cleanup deferred", "error_code", "holder_cleanup_unavailable")
 			}
-			nextCleanup = time.Now().Add(time.Minute)
+			delay := time.Minute
+			if err == nil && n > 0 {
+				delay = 250 * time.Millisecond
+			}
+			nextCleanup = time.Now().Add(delay)
 		}
-		var worked bool
-		var err error
+		delay := time.Until(nextCleanup)
 		if len(p.Rules) > 0 {
-			worked, err = p.Step(ctx)
+			worked, err := p.Step(ctx)
+			if err == nil && worked {
+				continue
+			}
+			if err != nil && ctx.Err() == nil && p.Logger != nil {
+				p.Logger.WarnContext(ctx, "holder release deferred", "error_code", "holder_release_unavailable")
+			}
+			delay = min(delay, p.PollInterval)
 		}
-		if err == nil && worked {
-			continue
-		}
-		if err != nil && ctx.Err() == nil && p.Logger != nil {
-			p.Logger.WarnContext(ctx, "holder release deferred", "error_code", "holder_release_unavailable")
-		}
+		timer.Reset(delay)
 		select {
 		case <-ctx.Done():
-		case <-tick.C:
+		case <-timer.C:
 		}
 	}
 	return nil
@@ -243,17 +247,17 @@ func (p *HolderPublisher) balancePage(ctx context.Context, q *dbgen.Queries, tas
 	if task.Endpoint != nil && *task.Endpoint != endpoint {
 		return release("holder_endpoint_changed")
 	}
-	members := make([]map[string]string, len(addresses))
-	for i, address := range addresses {
-		members[i] = map[string]string{"address": hex.EncodeToString(address), "amount": new(big.Int).SetBytes(rows[i+2].Result).String()}
+	supply := new(big.Int).SetBytes(rows[1].Result)
+	if task.TotalSupply != "" && task.TotalSupply != supply.String() {
+		return release("holder_supply_conflict")
 	}
-	raw, err := json.Marshal(members)
-	if err != nil {
-		return err
+	amounts := make([]pgtype.Numeric, len(addresses))
+	for i := range addresses {
+		amounts[i] = pgtype.Numeric{Int: new(big.Int).SetBytes(rows[i+2].Result), Valid: true}
 	}
 	err = checkHolderClaim(q.HolderWritePage(ctx, dbgen.HolderWritePageParams{
-		ReleaseID: task.ID, ClaimToken: task.ClaimToken, Members: raw, Endpoint: endpoint,
-		TotalSupply: pgtype.Numeric{Int: new(big.Int).SetBytes(rows[1].Result), Valid: true},
+		ReleaseID: task.ID, ClaimToken: task.ClaimToken, Addresses: addresses, Amounts: amounts, Endpoint: endpoint,
+		TotalSupply: pgtype.Numeric{Int: supply, Valid: true},
 	}))
 	if err != nil {
 		return err

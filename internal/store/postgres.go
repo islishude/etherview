@@ -331,6 +331,9 @@ func (r *PostgresRepository) ApplyReorg(ctx context.Context, chainID string, reo
 	if err != nil {
 		return err
 	}
+	if err := checkReorgDependencies(ctx, tx, chainID, reorg.Detached, attachedReferences); err != nil {
+		return err
+	}
 	if len(reorg.BeforeWindow) > 0 {
 		if err := dbgen.New(tx).StoreCancelDetachedBackfill(ctx, chainID); err != nil {
 			return fmt.Errorf("cancel detached backfill: %w", err)
@@ -445,6 +448,30 @@ func (r *PostgresRepository) Checkpoint(ctx context.Context, chainID, stage stri
 		return Checkpoint{}, false, err
 	}
 	return Checkpoint{Stage: stage, ContiguousThrough: parsedHeight, BlockHash: parsedHash, UpdatedAt: updatedAt}, true, nil
+}
+
+// Charge both sides, including previously orphaned journals being restored.
+// The switch timeout separately bounds lock waits and trigger work.
+func checkReorgDependencies(ctx context.Context, tx pgx.Tx, chainID string, detached, attached []BlockRef) error {
+	const limit = 100_000
+	hashes := make([][]byte, 0, len(detached)+len(attached))
+	for _, branch := range [][]BlockRef{detached, attached} {
+		for i := range branch {
+			hashes = append(hashes, branch[i].Hash[:])
+		}
+	}
+	args := dbgen.StoreReorgDependenciesParams{ChainID: chainID, Hashes: hashes, RowLimit: limit + 1}
+	if len(detached) > 0 {
+		args.FirstDetached = dbaccess.NumericFromUint64(detached[len(detached)-1].Number)
+	}
+	n, err := dbgen.New(tx).StoreReorgDependencies(ctx, args)
+	if err != nil {
+		return err
+	}
+	if n > limit {
+		return ErrReorgBudget
+	}
+	return nil
 }
 
 func (r *PostgresRepository) Finality(ctx context.Context, chainID string) (Finality, bool, error) {

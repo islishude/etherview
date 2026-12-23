@@ -257,7 +257,7 @@ func (r *PostgresReader) UserOperation(ctx context.Context, rawHash string) (gen
 		if snapshot.SnapshotNumber < tip.SnapshotNumber {
 			return gen.UserOperationDetail{}, publicquery.ErrNotReady
 		}
-		return gen.UserOperationDetail{}, publicquery.ErrNotFound
+		return gen.UserOperationDetail{}, r.coreMiss(ctx, dbgen.New(tx))
 	}
 	if err != nil {
 		return gen.UserOperationDetail{}, fmt.Errorf("query UserOperation detail: %w", err)

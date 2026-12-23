@@ -48,27 +48,36 @@ func (q *Queries) VerifyLeaseDeadline(ctx context.Context, id pgtype.UUID) (pgty
 
 const verifyStartDispatch = `-- name: VerifyStartDispatch :one
 WITH owned AS (
-    SELECT id FROM verification_jobs WHERE id=$1::uuid AND status='running'
+    SELECT id,summary_chain_id,summary_address,request_payload IS NOT NULL AND NOT poll_recovery_used AS may_submit FROM verification_jobs WHERE id=$1::uuid AND status='running'
       AND lease_token=$2 AND lease_expires_at>clock_timestamp()
       AND kind IN ('sourcify','sourcify_from_etherscan') FOR UPDATE
 ), started AS (
-    INSERT INTO sourcify_dispatches(job_id,upstream) SELECT id,$3::text FROM owned
+    INSERT INTO sourcify_dispatches(job_id,upstream) SELECT id,$3::text FROM owned WHERE may_submit
     ON CONFLICT DO NOTHING RETURNING job_id
 )
-SELECT EXISTS(SELECT FROM started) AS first_send, COALESCE(d.verification_id,'')::text AS ticket,COALESCE(d.upstream,'')::text AS upstream
+SELECT EXISTS(SELECT FROM started) AS first_send, coalesce(owned.summary_chain_id,'')::text AS target_chain,coalesce(owned.summary_address,'')::text AS target_address,
+       COALESCE(d.verification_id,'')::text AS ticket,COALESCE(d.upstream,'')::text AS upstream
 FROM owned LEFT JOIN sourcify_dispatches d ON d.job_id=owned.id
 `
 
 type VerifyStartDispatchRow struct {
-	FirstSend bool   `db:"first_send" json:"first_send"`
-	Ticket    string `db:"ticket" json:"ticket"`
-	Upstream  string `db:"upstream" json:"upstream"`
+	FirstSend     bool   `db:"first_send" json:"first_send"`
+	TargetChain   string `db:"target_chain" json:"target_chain"`
+	TargetAddress string `db:"target_address" json:"target_address"`
+	Ticket        string `db:"ticket" json:"ticket"`
+	Upstream      string `db:"upstream" json:"upstream"`
 }
 
 func (q *Queries) VerifyStartDispatch(ctx context.Context, iD pgtype.UUID, leaseToken *string, upstream string) (VerifyStartDispatchRow, error) {
 	row := q.db.QueryRow(ctx, verifyStartDispatch, iD, leaseToken, upstream)
 	var i VerifyStartDispatchRow
-	err := row.Scan(&i.FirstSend, &i.Ticket, &i.Upstream)
+	err := row.Scan(
+		&i.FirstSend,
+		&i.TargetChain,
+		&i.TargetAddress,
+		&i.Ticket,
+		&i.Upstream,
+	)
 	return i, err
 }
 
@@ -83,12 +92,15 @@ WITH exhausted AS (
     WHERE id = (
         SELECT id FROM verification_jobs
         WHERE (status = 'queued' OR (status = 'running' AND lease_expires_at <= clock_timestamp()))
-          AND ((kind = 'sourcify_import' AND language IS NULL) OR kind IN ('proxy', 'sourcify', 'sourcify_from_etherscan')
-               OR ($4::boolean AND language IN ('solidity', 'yul'))
-               OR ($5::boolean AND language = 'geas')
-               OR ($6::boolean AND language = 'vyper')
-               OR ($7::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
-          AND attempt_count >= max_attempts
+          AND ((kind = 'sourcify_import' AND language IS NULL) OR kind = 'proxy' OR
+              (kind IN ('sourcify','sourcify_from_etherscan') AND $4::boolean
+               AND NOT EXISTS (SELECT FROM sourcify_dispatches d WHERE d.job_id=verification_jobs.id
+                 AND $5::text<>'' AND d.upstream<>$5))
+               OR ($6::boolean AND language IN ('solidity', 'yul'))
+               OR ($7::boolean AND language = 'geas')
+               OR ($8::boolean AND language = 'vyper')
+               OR ($9::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
+          AND (attempt_count >= max_attempts OR poll_recovery_used)
           AND (poll_recovery_used OR NOT EXISTS (SELECT FROM sourcify_dispatches d
             WHERE d.job_id=verification_jobs.id AND d.verification_id IS NOT NULL))
         ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1
@@ -96,12 +108,23 @@ WITH exhausted AS (
     RETURNING id
 ), candidate AS (
     SELECT id FROM verification_jobs
-    WHERE (status = 'queued' OR (status = 'running' AND lease_expires_at <= clock_timestamp()))
-      AND ((kind = 'sourcify_import' AND language IS NULL) OR kind IN ('proxy', 'sourcify', 'sourcify_from_etherscan')
-           OR ($4::boolean AND language IN ('solidity', 'yul'))
-           OR ($5::boolean AND language = 'geas')
-               OR ($6::boolean AND language = 'vyper')
-               OR ($7::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
+    WHERE NOT poll_recovery_used
+      AND (status = 'queued' OR (status = 'running' AND lease_expires_at <= clock_timestamp())
+        OR (status='failed' AND error_code='sourcify_outcome_unknown'
+            AND EXISTS (SELECT FROM sourcify_dispatches d
+                        WHERE d.job_id=verification_jobs.id AND d.verification_id IS NOT NULL)
+            AND EXISTS (SELECT FROM verification_budget b
+                        LEFT JOIN verification_principal_budget p ON p.principal=verification_jobs.admission_principal
+                        WHERE b.jobs<b.max_jobs AND b.bytes+verification_jobs.input_bytes<=b.max_bytes
+                          AND (verification_jobs.admission_principal LIKE 'system:%' OR coalesce(p.jobs,0)<b.max_user_jobs))))
+      AND ((kind = 'sourcify_import' AND language IS NULL) OR kind = 'proxy' OR
+              (kind IN ('sourcify','sourcify_from_etherscan') AND $4::boolean
+               AND NOT EXISTS (SELECT FROM sourcify_dispatches d WHERE d.job_id=verification_jobs.id
+                 AND $5::text<>'' AND d.upstream<>$5))
+           OR ($6::boolean AND language IN ('solidity', 'yul'))
+           OR ($7::boolean AND language = 'geas')
+               OR ($8::boolean AND language = 'vyper')
+               OR ($9::boolean AND language = 'vyper' AND compiler_digest IS NOT NULL AND executor_kind = 'node_vyper_wasm_v1'))
       AND (attempt_count < max_attempts OR (NOT poll_recovery_used AND EXISTS (
           SELECT FROM sourcify_dispatches d WHERE d.job_id=verification_jobs.id AND d.verification_id IS NOT NULL)))
       AND NOT EXISTS (SELECT 1 FROM exhausted WHERE exhausted.id = verification_jobs.id)
@@ -113,7 +136,8 @@ WITH exhausted AS (
 UPDATE verification_jobs AS job
 SET status = 'running', leased_by = $1, lease_token = $2,
     lease_expires_at = clock_timestamp() + ($3::bigint * INTERVAL '1 microsecond'),
-    poll_recovery_used = job.attempt_count = job.max_attempts,
+    poll_recovery_used = job.status='failed' OR job.attempt_count = job.max_attempts,
+    error_code = NULL,
     attempt_count = LEAST(job.max_attempts,job.attempt_count + 1), updated_at = clock_timestamp()
 FROM candidate
 WHERE job.id = candidate.id
@@ -129,6 +153,8 @@ type VerifyV2ClaimRunnableParams struct {
 	LeasedBy             *string `db:"leased_by" json:"leased_by"`
 	LeaseToken           *string `db:"lease_token" json:"lease_token"`
 	LeaseMicroseconds    int64   `db:"lease_microseconds" json:"lease_microseconds"`
+	SourcifyEnabled      bool    `db:"sourcify_enabled" json:"sourcify_enabled"`
+	Upstream             string  `db:"upstream" json:"upstream"`
 	SolidityEnabled      bool    `db:"solidity_enabled" json:"solidity_enabled"`
 	GeasEnabled          bool    `db:"geas_enabled" json:"geas_enabled"`
 	VyperEnabled         bool    `db:"vyper_enabled" json:"vyper_enabled"`
@@ -163,6 +189,8 @@ func (q *Queries) VerifyV2ClaimRunnable(ctx context.Context, arg VerifyV2ClaimRu
 		arg.LeasedBy,
 		arg.LeaseToken,
 		arg.LeaseMicroseconds,
+		arg.SourcifyEnabled,
+		arg.Upstream,
 		arg.SolidityEnabled,
 		arg.GeasEnabled,
 		arg.VyperEnabled,

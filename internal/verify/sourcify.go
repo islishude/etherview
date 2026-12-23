@@ -285,7 +285,7 @@ func newSourcifyClient(
 // RunV2 executes one explicit Sourcify workflow outside any database
 // transaction. A completed upstream rejection is a normal verification
 // outcome; transport and response-integrity failures remain system errors.
-func (c *SourcifyClient) runV2(ctx context.Context, kind JobKind, raw json.RawMessage, prior string, acknowledge func(string) error) (SourcifyWorkflowResult, error) {
+func (c *SourcifyClient) runV2(ctx context.Context, kind JobKind, raw json.RawMessage, acknowledge func(string) error) (SourcifyWorkflowResult, error) {
 	if c == nil || !jsonObject(raw) || len(raw) > c.maxRequestBytes {
 		return SourcifyWorkflowResult{}, errors.New("invalid Sourcify workflow request")
 	}
@@ -301,37 +301,40 @@ func (c *SourcifyClient) runV2(ctx context.Context, kind JobKind, raw json.RawMe
 	if err := json.Unmarshal(raw, &target); err != nil {
 		return SourcifyWorkflowResult{}, ErrSourcifyInvalidResponse
 	}
-	ticket.VerificationID = prior
-	if prior == "" {
-		if err := c.doJSON(ctx, http.MethodPost, c.endpoint(path), payload, http.StatusAccepted, &ticket); err != nil {
-			if errors.Is(err, ErrSourcifyRejected) || errors.Is(err, ErrSourcifyAlreadyVerified) {
-				return SourcifyWorkflowResult{Successful: false}, nil
-			}
-			return SourcifyWorkflowResult{}, errDispatchUnknown
+	if err := c.doJSON(ctx, http.MethodPost, c.endpoint(path), payload, http.StatusAccepted, &ticket); err != nil {
+		if errors.Is(err, ErrSourcifyRejected) || errors.Is(err, ErrSourcifyAlreadyVerified) {
+			return SourcifyWorkflowResult{Successful: false}, nil
 		}
-		if !validSourcifyVerificationID(ticket.VerificationID) {
-			return SourcifyWorkflowResult{}, errDispatchUnknown
-		}
-		if err := acknowledge(ticket.VerificationID); err != nil {
-			return SourcifyWorkflowResult{}, errDispatchUnknown
-		}
+		return SourcifyWorkflowResult{}, errDispatchUnknown
 	}
+	if !validSourcifyVerificationID(ticket.VerificationID) {
+		return SourcifyWorkflowResult{}, errDispatchUnknown
+	}
+	if err := acknowledge(ticket.VerificationID); err != nil {
+		return SourcifyWorkflowResult{}, errDispatchUnknown
+	}
+	return c.pollTicket(ctx, sourcifyPoll{ticket: ticket.VerificationID, chain: target.Chain, address: target.Address})
+}
+
+type sourcifyPoll struct{ ticket, chain, address string }
+
+func (c *SourcifyClient) pollTicket(ctx context.Context, target sourcifyPoll) (SourcifyWorkflowResult, error) {
 	for poll := 0; poll < c.maxPolls; poll++ {
 		var job SourcifyJob
 		err := c.retry(ctx, func() error {
 			var statusErr error
-			job, statusErr = c.Status(ctx, ticket.VerificationID)
+			job, statusErr = c.Status(ctx, target.ticket)
 			return statusErr
 		})
 		if err != nil {
 			return SourcifyWorkflowResult{}, err
 		}
-		if job.Contract != nil && (job.Contract.ChainID != target.Chain || !strings.EqualFold(job.Contract.Address, target.Address)) {
+		if job.Contract != nil && (job.Contract.ChainID != target.chain || !strings.EqualFold(job.Contract.Address, target.address)) {
 			return SourcifyWorkflowResult{}, ErrSourcifyInvalidResponse
 		}
 		if job.IsJobCompleted {
 			return SourcifyWorkflowResult{
-				VerificationID: ticket.VerificationID,
+				VerificationID: target.ticket,
 				Successful:     job.ErrorCode == "" && sourcifyJobHasMatch(job.Contract),
 			}, nil
 		}

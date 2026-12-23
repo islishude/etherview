@@ -68,3 +68,22 @@ WITH live_status AS (
     UPDATE bytecode_db_lookups SET lease_token=NULL,lease_expires_at=NULL WHERE lease_token IS NOT NULL
 )
 UPDATE address_export_admissions SET released=true WHERE NOT released AND expires_at>statement_timestamp();
+
+-- name: ResumeHaltedWriter :execrows
+-- Offline operator action. Record the exact halt and release it atomically.
+WITH stopped AS MATERIALIZED (
+    SELECT w.chain_id,c.dataset_id,w.term,w.halt_code,w.halted_at
+    FROM chain_writers w JOIN chains c USING(chain_id)
+    WHERE c.chain_id=sqlc.arg(chain_id)::text::numeric AND c.dataset_id=sqlc.arg(expected_id)::text::uuid
+      AND c.genesis_hash=sqlc.arg(genesis_hash)::bytea
+      AND w.term=sqlc.arg(term) AND w.halt_code IS NOT NULL
+      AND pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':etherview-dataset', 0))
+    FOR UPDATE OF w
+), resumed AS (
+    UPDATE chain_writers w SET halt_code=NULL,halted_at=NULL,expires_at=clock_timestamp()
+    FROM stopped s WHERE w.chain_id=s.chain_id AND w.term=s.term
+    RETURNING w.chain_id
+)
+INSERT INTO sync_resumptions(chain_id,dataset_id,term,halt_code,halted_at,reason)
+SELECT s.chain_id,s.dataset_id,s.term,s.halt_code,s.halted_at,sqlc.arg(reason)::text
+FROM stopped s JOIN resumed USING(chain_id);

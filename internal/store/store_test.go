@@ -22,12 +22,24 @@ func TestReorgPreparationLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	total := chainbundle.WorkSize{RawBytes: MaxReorgRawBytes - size.RawBytes, Rows: MaxReorgRows - size.Rows}
+	total := chainbundle.WorkSize{RawBytes: MaxReorgRawBytes - size.RawBytes, Rows: 0}
 	if err := AccountReorgWork(&total, block); err != nil {
 		t.Fatal(err)
 	}
 	if err := AccountReorgWork(&total, block); !errors.Is(err, ErrReorgBudget) {
 		t.Fatalf("path limit: %v", err)
+	}
+	// Both independent limits fit, but the combined working set does not.
+	total = chainbundle.WorkSize{RawBytes: MaxReorgRawBytes - size.RawBytes, Rows: MaxReorgRows - size.Rows}
+	if err := AccountReorgWork(&total, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("combined budget: %v", err)
+	}
+	total = chainbundle.WorkSize{Rows: MaxReorgRows - size.Rows}
+	if err := AccountReorgWork(&total, block); err != nil {
+		t.Fatal(err)
+	}
+	if err := AccountReorgWork(&total, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("row limit: %v", err)
 	}
 	block.RawBlock = append(block.RawBlock, bytes.Repeat([]byte{' '}, preparationBytes)...)
 	if err := AccountReorgWork(&chainbundle.WorkSize{}, block); !errors.Is(err, ErrReorgBudget) {

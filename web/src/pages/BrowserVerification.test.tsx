@@ -132,9 +132,14 @@ describe("browser verification flow", () => {
     await waitFor(() => expect(view.client.getMutationCache().getAll()).toHaveLength(0));
   });
 
-  it.each(["sourcify_outcome_unknown", "attempts_exhausted", "sourcify_unavailable"])(
+  it.each([
+    ["sourcify_outcome_unknown", /Its status is unknown/],
+    ["attempts_exhausted", /before submission/],
+    ["sourcify_unavailable", /could not confirm the result/],
+    ["sourcify_target_mismatch", /did not match the requested contract/],
+  ] as const)(
     "retains a reconciliation ID and avoids resubmission advice after %s",
-    (code) => {
+    (code, summary) => {
       render(
         <VerificationJobPanel
           loading={false}
@@ -149,7 +154,7 @@ describe("browser verification flow", () => {
           }}
         />,
       );
-      expect(screen.getByText(/It will not be sent again/)).toBeVisible();
+      expect(screen.getByText(summary)).toBeVisible();
       expect(screen.getByText(id)).toBeInTheDocument();
       expect(screen.queryByText(/before submitting again/)).toBeNull();
     },

@@ -110,8 +110,9 @@ func (h *harness) exerciseHistory(timestamp uint64) historyResult {
 	crash := time.Now()
 	h.compose(ctx, "kill", "-s", "SIGKILL", writer)
 	hashes = append(hashes, mine(initial+1, 20, 1))
-	// Do not restart the migration service alongside live split workers.
-	args := []string{"up", "-d", "--no-deps", "--no-recreate"}
+	// Replace only the crashed writer service. Wait for its new binding
+	// before resolving the monolith API port. Migration must stay stopped.
+	args := []string{"up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "90"}
 	if h.mode == "distributed" {
 		args = append(args, "--scale", "sync=2")
 	}

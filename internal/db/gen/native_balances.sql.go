@@ -23,6 +23,27 @@ func (q *Queries) NativeBalanceCanonicalHash(ctx context.Context, chainID pgtype
 	return block_number, err
 }
 
+const nativeBalanceCanonicalMarker = `-- name: NativeBalanceCanonicalMarker :one
+SELECT c.number::text AS height,c.block_hash FROM chain_finality f
+JOIN canonical_blocks c ON c.chain_id=f.chain_id
+ AND c.number=CASE $1::text WHEN 'safe' THEN f.safe_number WHEN 'finalized' THEN f.finalized_number END
+ AND c.block_hash=CASE $1 WHEN 'safe' THEN f.safe_hash WHEN 'finalized' THEN f.finalized_hash END
+WHERE f.chain_id=$2::numeric
+ AND NOT EXISTS(SELECT FROM chain_writers w WHERE w.chain_id=f.chain_id AND w.halt_code IS NOT NULL)
+`
+
+type NativeBalanceCanonicalMarkerRow struct {
+	Height    string `db:"height" json:"height"`
+	BlockHash []byte `db:"block_hash" json:"block_hash"`
+}
+
+func (q *Queries) NativeBalanceCanonicalMarker(ctx context.Context, marker string, chainID pgtype.Numeric) (NativeBalanceCanonicalMarkerRow, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceCanonicalMarker, marker, chainID)
+	var i NativeBalanceCanonicalMarkerRow
+	err := row.Scan(&i.Height, &i.BlockHash)
+	return i, err
+}
+
 const nativeBalanceCanonicalNumber = `-- name: NativeBalanceCanonicalNumber :one
 SELECT block_hash FROM canonical_blocks
 WHERE chain_id=$1::numeric AND number=$2::numeric

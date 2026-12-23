@@ -82,7 +82,7 @@ WHERE r.chain_id=sqlc.arg(chain_id)::numeric AND r.active
    WHEN prev.state IN ('scan','balances') THEN false
    WHEN r.refresh_request_id IS NOT NULL THEN true
    WHEN prev.updated_at>statement_timestamp()-interval '5 minutes' THEN false
-   WHEN prev.last_error='holder_state_unavailable' THEN true
+   WHEN prev.last_error IN ('holder_state_unavailable','holder_supply_conflict') THEN true
    WHEN f.finalized_number<=prev.block_number THEN false
    WHEN prev.state='failed' OR prev.updated_at<=statement_timestamp()-interval '1 day' THEN true
    ELSE EXISTS (
@@ -113,7 +113,7 @@ WITH task AS (
  JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
  LEFT JOIN erc20_holder_snapshots p ON p.id=sqlc.arg(previous_id) AND p.rule_id=t.id
    AND t.refresh_request_id IS NULL AND p.block_number<=c.number
-   AND (p.state='published' OR (p.state='failed' AND p.last_error IN ('holder_state_unavailable','holder_endpoint_changed')))
+   AND (p.state='published' OR (p.state='failed' AND p.last_error IN ('holder_state_unavailable','holder_endpoint_changed','holder_supply_conflict')))
  CROSS JOIN LATERAL (SELECT p.last_error='holder_state_unavailable' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
    AND p.bundle_revision=c.bundle_revision AND p.reused_count=0 AND p.total_supply IS NOT NULL AS allowed) reuse
  ON CONFLICT DO NOTHING RETURNING rule_id,refresh_request_id
@@ -131,7 +131,7 @@ UPDATE erc20_holder_snapshots s SET claim_token=gen_random_uuid(),
  due_at=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
 FROM next n,erc20_holder_rules r
 WHERE s.id=n.id AND s.rule_id=r.id AND r.active
-RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.due_at,s.state,s.endpoint,r.token_address,r.code_hash;
+RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.due_at,s.state,s.endpoint,COALESCE(s.total_supply::text,'')::text AS total_supply,r.token_address,r.code_hash;
 
 -- name: HolderScan :execrows
 -- Use the raw address/topic index in execution order. Registration, not
@@ -146,7 +146,14 @@ WITH task AS MATERIALIZED (
  FROM task t CROSS JOIN LATERAL (
     SELECT holder_address,balance FROM erc20_holder_balances
     WHERE release_id=t.base_release_id AND holder_address>t.copy_after ORDER BY holder_address LIMIT 512
- ) b WHERE t.scan_log<0
+ ) b WHERE t.scan_log<0 AND t.base_release_id IS NOT NULL
+ UNION ALL
+ -- Registration sorts the bounded allocation. Use the same durable
+ -- checkpoint for both sources and finish the seed before scanning logs.
+ SELECT a.holder_address,NULL::numeric FROM task t CROSS JOIN LATERAL (
+    SELECT holder_address FROM unnest(t.initial_holders) a(holder_address)
+    WHERE holder_address>t.copy_after ORDER BY holder_address LIMIT 512
+ ) a WHERE t.scan_log<0 AND t.base_release_id IS NULL
 ), events AS (
  SELECT e.* FROM task t CROSS JOIN LATERAL (
    SELECT l.block_number,l.tx_index,l.log_index,l.topic1,l.topic2,
@@ -162,7 +169,6 @@ WITH task AS MATERIALIZED (
 ), candidates AS (
  SELECT substr(topic1,13) AS address FROM events
  UNION SELECT substr(topic2,13) FROM events
- UNION SELECT unnest(t.initial_holders) FROM task t WHERE t.scan_log<0 AND t.base_release_id IS NULL
  UNION SELECT holder_address FROM prior
 ), seeded AS (
  INSERT INTO erc20_holder_balances(release_id,holder_address,balance)
@@ -237,9 +243,10 @@ WITH task AS (
  SELECT s.id FROM erc20_holder_snapshots s WHERE s.id=sqlc.arg(release_id)::bigint AND s.state='balances'
    AND s.claim_token=sqlc.arg(claim_token)::uuid AND s.due_at>clock_timestamp() FOR UPDATE
 ), recorded AS (
- UPDATE erc20_holder_balances b SET balance=x.amount::numeric
- FROM task t,jsonb_to_recordset(sqlc.arg(members)::jsonb) x(address text,amount text)
- WHERE b.release_id=t.id AND b.holder_address=decode(x.address,'hex') AND b.balance IS NULL
+ UPDATE erc20_holder_balances b SET balance=x.amount
+ FROM task t, (SELECT unnest(sqlc.arg(addresses)::bytea[]) AS address,
+                      unnest(sqlc.arg(amounts)::numeric[]) AS amount) x
+ WHERE b.release_id=t.id AND b.holder_address=x.address AND b.balance IS NULL
  RETURNING b.balance
 )
 UPDATE erc20_holder_snapshots s SET holder_count=s.holder_count+(SELECT count(*) FROM recorded WHERE balance>0),
@@ -248,7 +255,8 @@ UPDATE erc20_holder_snapshots s SET holder_count=s.holder_count+(SELECT count(*)
 FROM task t WHERE s.id=t.id AND s.due_at>clock_timestamp()
  AND (s.endpoint IS NULL OR s.endpoint=sqlc.arg(endpoint))
  AND (s.total_supply IS NULL OR s.total_supply=sqlc.arg(total_supply))
- AND (SELECT count(*) FROM recorded)=jsonb_array_length(sqlc.arg(members)::jsonb);
+ AND cardinality(sqlc.arg(addresses))=cardinality(sqlc.arg(amounts))
+ AND (SELECT count(*) FROM recorded)=cardinality(sqlc.arg(addresses));
 
 -- name: HolderPublish :one
 -- Run after recording a page in the same transaction so the pending index

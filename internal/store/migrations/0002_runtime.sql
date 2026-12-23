@@ -393,15 +393,13 @@ CREATE TABLE sync_runtime_status (
 
 CREATE VIEW current_sync_status AS
 SELECT s.chain_id,s.latest_number,s.indexed_number,s.highest_covered_number,
-       s.backfill_complete,s.last_poll_at,s.last_error_code,
+       s.backfill_complete,s.last_poll_at,coalesce(w.halt_code,s.last_error_code) AS last_error_code,
        (s.ready AND s.last_poll_at >= clock_timestamp()-interval '1 minute'
-        AND EXISTS (SELECT FROM chain_writers w
-                     JOIN core_coverage_ranges r USING(chain_id)
+        AND w.halt_code IS NULL AND w.term=s.writer_term AND w.expires_at>clock_timestamp()
+        AND EXISTS (SELECT FROM core_coverage_ranges r
                      JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end
-                     WHERE w.chain_id=s.chain_id AND w.term=s.writer_term
-                       AND w.expires_at>clock_timestamp()
-                       AND c.number=s.indexed_number AND c.block_hash=s.indexed_hash)) AS ready
-FROM sync_runtime_status s;
+                     WHERE r.chain_id=s.chain_id AND c.number=s.indexed_number AND c.block_hash=s.indexed_hash)) IS TRUE AS ready
+FROM sync_runtime_status s LEFT JOIN chain_writers w USING(chain_id);
 
 CREATE TABLE transactional_outbox (
     inputs_pending boolean NOT NULL DEFAULT false,

@@ -11,7 +11,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/chainbundle"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/islishude/etherview/internal/enrich"
+	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/indexer"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
@@ -190,6 +192,67 @@ func TestAttachmentLifetimeRejectsFirstClaimAfterReturn(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_statistics WHERE block_hash=$1`, 0, a.Block.Hash().Bytes())
 }
 
+func TestChainWriterExpiresWhileWaitingForFinalLock(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
+	defer stop()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	b := testBundle(0, testHash(823), testHash(0), testHash(824), "check")
+	ok, err := repo.WithChainWriter(ctx, "1", time.Minute, func(run context.Context, w store.Repository) error {
+		execFixture(t, run, db, "UPDATE chain_writers SET expires_at=clock_timestamp()+interval '2 seconds' WHERE chain_id=1")
+		l, e := db.Begin(run)
+		if e != nil {
+			return e
+		}
+		defer dbaccess.Rollback(ctx, l)
+		if _, e = l.Exec(run, "SELECT term FROM chain_writers WHERE chain_id=1 FOR UPDATE"); e != nil {
+			return e
+		}
+		ch := make(chan error, 1)
+		go func() { _, e := w.CommitCanonicalSegment(run, "1", []chainbundle.Bundle{b}); ch <- e }()
+		var waiting bool
+		for !waiting {
+			if e = db.QueryRow(run, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)))", l.Conn().PgConn().PID()).Scan(&waiting); e != nil {
+				return e
+			}
+			select {
+			case x := <-ch:
+				t.Fatalf("ended before scheduled wait %v", x)
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		var expired bool
+		for !expired {
+			if err := db.QueryRow(run, "SELECT clock_timestamp() >= expires_at FROM chain_writers WHERE chain_id=1").Scan(&expired); err != nil {
+				return err
+			}
+			if !expired {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		if e = l.Rollback(run); e != nil {
+			return e
+		}
+		e = <-ch
+		if !errors.Is(e, store.ErrWriterLost) {
+			t.Errorf("inner publication returned %v", e)
+		}
+		return e
+	})
+	if !ok || !errors.Is(err, store.ErrWriterLost) {
+		t.Fatalf("acquired=%v error=%v", ok, err)
+	}
+	for _, table := range []string{"canonical_blocks", "canonical_attachments", "chain_changes", "transactional_outbox", "runtime_events", "core_coverage_ranges", "index_checkpoints", "browsing_blocks", "browsing_coverage"} {
+		assertRowCount(t, ctx, db, "SELECT count(*) FROM "+table, 0)
+	}
+}
+
 func TestChainWriterRejectsExpiredTermAcrossBothEdgesAndFinality(t *testing.T) {
 	db, ctx := newMigratedPostgres(t), t.Context()
 	repo, _ := store.NewPostgresRepository(db)
@@ -339,6 +402,16 @@ func TestBeneficiaryLookupRequiresGenesisForCompleteHistory(t *testing.T) {
 		}
 	}
 	reader := catalog.BlockReader{DB: db, ChainID: 1}
+	if _, err := reader.Counts(ctx, "8"); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Fatalf("future without an observation: %v", err)
+	}
+	execFixture(t, ctx, db, "INSERT INTO sync_runtime_status(chain_id, writer_term, latest_number, last_poll_at) VALUES (1, 1, 5, now()) ON CONFLICT (chain_id) DO UPDATE SET latest_number=5")
+	if _, err := reader.Counts(ctx, "6"); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Fatalf("missing prefix with an older head: %v", err)
+	}
+	if _, err := reader.Counts(ctx, "7"); err != nil {
+		t.Fatalf("known block with an older head: %v", err)
+	}
 	page, err := reader.BeneficiaryBlocks(ctx, testAddress(1).Hex(), "desc", "", 1)
 	if err != nil || len(page.Blocks) != 1 || page.Snapshot.Browsing.State != "partial" || page.Snapshot.Browsing.FromBlock != "7" {
 		t.Fatalf("configured history: %+v %v", page.Snapshot.Browsing, err)
@@ -586,6 +659,61 @@ func (h forkHistory) BundleByHash(_ context.Context, hash common.Hash) (chainbun
 	return b, ok, nil
 }
 
+type preparedPrefixSource struct {
+	*replicaHeadSource
+	prefix []chainbundle.Bundle
+}
+
+func (s preparedPrefixSource) ObserveHead(ctx context.Context) (syncer.HeadObservation, error) {
+	head, err := s.replicaHeadSource.ObserveHead(ctx)
+	head.At = func(ctx context.Context, height uint64) (syncer.HeadObservation, error) {
+		return (&replicaHeadSource{bundle: s.prefix[height]}).ObserveHead(ctx)
+	}
+	head.Finality = func(context.Context) (*store.BlockRef, *store.BlockRef, error) {
+		last := s.prefix[len(s.prefix)-1].Block
+		return nil, &store.BlockRef{Number: last.NumberU64(), Hash: last.Hash(), ParentHash: last.ParentHash()}, nil
+	}
+	return head, err
+}
+
+func TestAdjacentFinalityRejectsSealedPrefix(t *testing.T) {
+	db, ctx := newMigratedPostgres(t), t.Context()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	var prefix []chainbundle.Bundle
+	parent := testHash(0)
+	for n := uint64(0); n <= 3; n++ {
+		block := testBundle(n, testHash(5900+n), parent, testHash(8900+n), "first branch")
+		prefix = append(prefix, block)
+		parent = block.Block.Hash()
+	}
+	if _, err = repo.CommitCanonicalSegment(ctx, "1", prefix[:2]); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.PrepareRange(ctx, "1", prefix[2:]); err != nil {
+		t.Fatal(err)
+	}
+	// H=1. The observed F=3 authorizes an already sealed prefix in
+	// isolation, but the head at 4 explicitly names a different parent.
+	head := testBundle(4, testHash(5914), testHash(5913), testHash(8914), "second branch")
+	src := preparedPrefixSource{&replicaHeadSource{bundle: head}, prefix}
+	service := syncer.Service{ChainID: "1", BackfillBatchBlocks: 2, Workers: 1, Source: src, Repository: repo, Tracker: &syncer.Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err = service.Cycle(ctx); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Errorf("head and finality: %v", err)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM core_bundle_seals", 4)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_blocks", 2)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM chain_changes", 1)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM transactional_outbox", 2)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM chain_finality WHERE finalized_number IS NOT NULL", 0)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM chain_writers WHERE halt_code='finalized_reorg'", 1)
+}
+
 func TestPostgresForkBeforeWindowChecksAncestorBeforePublication(t *testing.T) {
 	ctx, db := t.Context(), newMigratedPostgres(t)
 	repo, err := store.NewPostgresRepository(db)
@@ -627,6 +755,30 @@ func TestPostgresForkBeforeWindowChecksAncestorBeforePublication(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_blocks WHERE block_hash IN ($1,$2,$3,$4)`, 4, ancestor.Block.Hash().Bytes(), next[0].Block.Hash().Bytes(), next[1].Block.Hash().Bytes(), next[2].Block.Hash().Bytes())
 }
 
+func TestReorgRejectsExcessiveDependentWritesBeforeDetaching(t *testing.T) {
+	db, ctx := newMigratedPostgres(t), t.Context()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testBundle(0, testHash(5400), testHash(0), testHash(7400), "root")
+	old := testBundle(1, testHash(5401), g.Block.Hash(), testHash(7401), "old")
+	next := testBundle(1, testHash(5402), g.Block.Hash(), testHash(7402), "next")
+	commitCanonical(t, ctx, repo, g)
+	commitCanonical(t, ctx, repo, old)
+	execFixture(t, ctx, db, `INSERT INTO block_journals(chain_id,block_hash,stage,sequence,payload,canonical)
+        SELECT 1,$1,'derived',i,'{}',true FROM generate_series(1,100001) i`, old.Block.Hash().Bytes())
+	change := store.Reorg{Ancestor: mustBlockRef(t, g), Detached: []store.BlockRef{mustBlockRef(t, old)}, Attached: []chainbundle.Bundle{next},
+		Checkpoint: store.NewCoreCheckpoint(mustBlockRef(t, next)), Reason: "dependency budget"}
+	if err := repo.ApplyReorg(ctx, "1", change); !errors.Is(err, store.ErrReorgBudget) {
+		t.Fatalf("journal budget: %v", err)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM chain_changes", 2)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_blocks WHERE block_hash=$1", 1, old.Block.Hash().Bytes())
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM transactional_outbox", 2)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM block_journals WHERE canonical AND stage='derived'", 100001)
+}
+
 func TestReorgPreparesBoundedBatchesBeforeOneSwitch(t *testing.T) {
 	db, ctx := newMigratedPostgres(t), t.Context()
 	repo, err := store.NewPostgresRepository(db)
@@ -661,4 +813,88 @@ func TestReorgPreparesBoundedBatchesBeforeOneSwitch(t *testing.T) {
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM core_prepared_ranges WHERE last_height-first_height>=64`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM chain_changes`, 3)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_blocks`, 66)
+}
+
+var errLostReply = errors.New("test: dropped reply after committed transaction")
+
+type dropCommitReply struct{ store.Repository }
+
+func (r dropCommitReply) WithChainWriter(ctx context.Context, chain string, ttl time.Duration, fn func(context.Context, store.Repository) error) (bool, error) {
+	return r.Repository.WithChainWriter(ctx, chain, ttl, func(run context.Context, w store.Repository) error { return fn(run, dropCommitReply{w}) })
+}
+
+func (r dropCommitReply) AppendAfter(ctx context.Context, c string, a store.Anchor, b []chainbundle.Bundle) (store.CoreCoverage, error) {
+	_, e := r.Repository.AppendAfter(ctx, c, a, b)
+	if e == nil {
+		e = errLostReply
+	}
+	return store.CoreCoverage{}, e
+}
+
+func (r dropCommitReply) CommitBackfillSegment(ctx context.Context, l store.BackfillLease, b []chainbundle.Bundle) (store.CoreCoverage, error) {
+	_, e := r.Repository.CommitBackfillSegment(ctx, l, b)
+	if e == nil {
+		e = errLostReply
+	}
+	return store.CoreCoverage{}, e
+}
+
+type commitReplySource struct {
+	*replicaHeadSource
+	genesis chainbundle.Bundle
+}
+
+func (r commitReplySource) BundleByNumber(_ context.Context, _ ethrpc.Purpose, n uint64) (chainbundle.Bundle, error) {
+	if n == 0 {
+		return r.genesis, nil
+	}
+	return r.bundle, nil
+}
+
+func TestLostCommitReplyPreservesAttachmentsAndOutbox(t *testing.T) {
+	for _, left := range []bool{false, true} {
+		db := newMigratedPostgres(t)
+		ctx := t.Context()
+		repo, _ := store.NewPostgresRepository(db)
+		g := testBundle(0, testHash(500), testHash(0), testHash(600), "g")
+		b := testBundle(1, testHash(501), g.Block.Hash(), testHash(601), "b")
+		if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+			t.Fatal(err)
+		}
+		if left {
+			commitCanonical(t, ctx, repo, b)
+		} else {
+			commitCanonical(t, ctx, repo, g)
+		}
+		src := commitReplySource{&replicaHeadSource{bundle: b}, g}
+		run := func(r store.Repository) error {
+			s := &syncer.Service{ChainID: "1", Workers: 1, LeaseDuration: time.Minute, Source: src, Repository: r, Tracker: &syncer.Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: r}}
+			return s.Cycle(ctx)
+		}
+		first := run(dropCommitReply{repo})
+		if !errors.Is(first, errLostReply) {
+			t.Fatal(first)
+		}
+		read := func() string {
+			t.Helper()
+			assertRowCount(t, ctx, db, "SELECT count(*) FROM chain_changes", 2)
+			assertRowCount(t, ctx, db, "SELECT count(*) FROM transactional_outbox WHERE topic='core.block.canonical'", 2)
+			var attachments string
+			if err := db.QueryRow(ctx, "SELECT string_agg(concat(number,'@',attachment),',' ORDER BY number) FROM canonical_blocks").Scan(&attachments); err != nil {
+				t.Fatal(err)
+			}
+			return attachments
+		}
+		before := read()
+		reopened, err := store.NewPostgresRepository(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := run(reopened); err != nil {
+			t.Fatal(err)
+		}
+		if after := read(); after != before {
+			t.Fatalf("history=%t changed attachments after restart: %s -> %s", left, before, after)
+		}
+	}
 }

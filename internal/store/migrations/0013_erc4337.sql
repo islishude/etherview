@@ -301,6 +301,8 @@ CREATE TABLE erc4337_covered_blocks (
     CONSTRAINT erc4337_covered_blocks_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
 
+CREATE INDEX erc4337_covered_position ON erc4337_covered_blocks(chain_id,block_number,block_hash);
+
 CREATE TABLE erc4337_user_operations (
     chain_id numeric(78,0) NOT NULL,
     configuration_digest bytea NOT NULL,

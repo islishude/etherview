@@ -140,7 +140,9 @@ func (q *Queries) BeneficiaryBlocksDesc(ctx context.Context, arg BeneficiaryBloc
 }
 
 const blockActivityCounts = `-- name: BlockActivityCounts :one
-SELECT greatest(coverage.range_end, status.latest_number)::text AS tip, c.block_hash,
+SELECT coalesce(status.latest_number >= coverage.range_end
+                AND $1::text::numeric > status.latest_number, false)::boolean AS future,
+       c.block_hash,
        (SELECT count(*)::text FROM transaction_inclusions i
         WHERE i.chain_id=c.chain_id AND i.block_number=c.number AND i.block_hash=c.block_hash) AS transactions,
        COALESCE(tr.state, 'pending')::text AS trace_state,
@@ -177,7 +179,7 @@ type BlockActivityCountsParams struct {
 }
 
 type BlockActivityCountsRow struct {
-	Tip           string `db:"tip" json:"tip"`
+	Future        bool   `db:"future" json:"future"`
 	BlockHash     []byte `db:"block_hash" json:"block_hash"`
 	Transactions  string `db:"transactions" json:"transactions"`
 	TraceState    string `db:"trace_state" json:"trace_state"`
@@ -189,7 +191,7 @@ type BlockActivityCountsRow struct {
 }
 
 // One statement pins Core and both publications to the same canonical hash.
-// Keep the window even for a miss so a gap is distinct from a future height.
+// A missing observation or a head behind the selected tip cannot prove a future height.
 func (q *Queries) BlockActivityCounts(ctx context.Context, arg BlockActivityCountsParams) (BlockActivityCountsRow, error) {
 	row := q.db.QueryRow(ctx, blockActivityCounts,
 		arg.Number,
@@ -199,7 +201,7 @@ func (q *Queries) BlockActivityCounts(ctx context.Context, arg BlockActivityCoun
 	)
 	var i BlockActivityCountsRow
 	err := row.Scan(
-		&i.Tip,
+		&i.Future,
 		&i.BlockHash,
 		&i.Transactions,
 		&i.TraceState,

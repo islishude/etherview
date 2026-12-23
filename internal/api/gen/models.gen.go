@@ -10356,6 +10356,9 @@ type SubmitProxyVerificationJSONBody struct {
 
 // GetDeveloperBalanceParams defines parameters for GetDeveloperBalance.
 type GetDeveloperBalanceParams struct {
+	// Tag latest, earliest (Genesis), safe, finalized, a canonical decimal or 0x hexadecimal block number, or a 32-byte 0x block hash.
+	Tag *string `form:"tag,omitempty" json:"tag,omitempty"`
+
 	// XRequestID Unique client request ID for safe retries. Omit to allocate a fresh ID.
 	// Retrying a priced read returns 409 with the existing charge ID, state
 	// and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount

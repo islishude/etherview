@@ -140,7 +140,11 @@ func (s *PostgresStore) RecordStatus(ctx context.Context, status SyncStatus) (Ev
 	if err := queries.EventsWriteStatusPrune(ctx, s.chainNumeric, int32(s.replayLimit-1)); err != nil {
 		return Event{}, fmt.Errorf("prune runtime event replay window: %w", err)
 	}
-	if _, err := queries.StoreFenceWriter(ctx, s.chainID, status.WriterOwner, status.WriterTerm); err != nil {
+	halted, err := queries.StoreFenceWriter(ctx, s.chainID, status.WriterOwner, status.WriterTerm)
+	if halted && !status.SafetyHalt {
+		return Event{}, nil
+	}
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Event{}, nil
 		}

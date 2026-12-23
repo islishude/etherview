@@ -137,6 +137,10 @@ func TestDeveloperCoreCoverageDistinguishesGapsFromAuthoritativeResults(t *testi
 	if err != nil || len(mined.Blocks) != 3 || mined.Blocks[0].Number != "0" || mined.Blocks[2].Number != "2" {
 		t.Fatalf("beneficiary blocks=%+v err=%v", mined, err)
 	}
+	if _, err := blocks.ByTime(ctx, target, "before"); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Fatalf("unknown head: %v", err)
+	}
+	watchLive(t, db)
 	if timed, err := blocks.ByTime(ctx, target, "before"); err != nil || timed.Number != "1" {
 		t.Fatalf("block by time=%+v err=%v", timed, err)
 	}

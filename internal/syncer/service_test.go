@@ -730,9 +730,9 @@ func TestRunKeepsFatalSafetyHaltObservableUntilOperatorStopsIt(t *testing.T) {
 	go func() { done <- service.Run(ctx) }()
 	select {
 	case reason := <-observer.halted:
-		if held, err := repository.WithChainWriter(ctx, "1", time.Minute, func(context.Context, store.Repository) error { return nil }); err != nil || !held {
+		if held, err := repository.WithChainWriter(ctx, "1", time.Minute, func(context.Context, store.Repository) error { return nil }); err != nil || held {
 			cancel()
-			t.Fatalf("halted session still owns the writer: %v", err)
+			t.Fatalf("writer acquired during safety halt: %v", err)
 		}
 		if reason != "finalized_reorg" {
 			t.Fatalf("halt reason=%q", reason)
@@ -957,6 +957,55 @@ func (source *observedHeadSource) Finality(context.Context) (*store.BlockRef, *s
 	return source.safe, source.finalized, nil
 }
 
+func TestAdjacentHeadContradictionRejectsEntireBatch(t *testing.T) {
+	for _, width := range []uint64{2, 8} {
+		chain := testChain(5)
+		repo := store.NewMemoryRepository()
+		source := &observedHeadSource{fakeSource: &fakeSource{head: 1, bundles: chain}}
+		service := &Service{ChainID: "1", BackfillBatchBlocks: width, Source: source, Repository: repo, Tracker: &Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+		ctx := t.Context()
+		if err := service.Cycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		f := mustSyncTestRef(chain[3])
+		fork := testBundle(3, chain[2].Block.Hash(), 92)
+		chain[4] = testBundle(4, fork.Block.Hash(), 93)
+		source.head, source.finalized = 4, &f
+		if width == 8 {
+			safe := mustSyncTestRef(chain[4])
+			source.safe = &safe
+		}
+		if err := service.Cycle(ctx); !errors.Is(err, indexer.ErrFinalizedReorg) {
+			t.Errorf("width %d: %v", width, err)
+		}
+		tip, _, _ := repo.CanonicalTip(ctx, "1")
+		fin, _, _ := repo.Finality(ctx, "1")
+		if tip.Number != 1 || fin.Finalized != nil || fin.Safe != nil {
+			t.Errorf("width %d published H=%d markers=%+v", width, tip.Number, fin)
+		}
+	}
+}
+
+func TestAdjacentMarkersRejectBeforeDistantHeadPrefix(t *testing.T) {
+	chain := testChain(8)
+	repo := store.NewMemoryRepository()
+	source := &observedHeadSource{fakeSource: &fakeSource{head: 1, bundles: chain}}
+	service := &Service{ChainID: "1", BackfillBatchBlocks: 2, Source: source, Repository: repo, Tracker: &Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err := service.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	finalized := mustSyncTestRef(chain[3])
+	fork := testBundle(3, chain[2].Block.Hash(), 92)
+	safe := mustSyncTestRef(testBundle(4, fork.Block.Hash(), 93))
+	source.head, source.safe, source.finalized = 7, &safe, &finalized
+	if err := service.Cycle(t.Context()); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Errorf("adjacent markers: %v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(t.Context(), "1"); err != nil || tip.Number != 1 {
+		t.Fatalf("prefix published: %v %v", tip, err)
+	}
+}
+
 func TestFinalityContradictionDoesNotPublishPrefix(t *testing.T) {
 	chain := testChain(5)
 	repo := store.NewMemoryRepository()
@@ -978,7 +1027,7 @@ func TestFinalityContradictionDoesNotPublishPrefix(t *testing.T) {
 		t.Fatalf("first marker published: %v %v", tip, err)
 	}
 	source.head, source.finalized = 4, &f
-	if err := service.Cycle(t.Context()); !errors.Is(err, indexer.ErrFinalizedReorg) {
+	if err := service.liveOnceOwned(t.Context(), repo, service.Canonicalizer); !errors.Is(err, indexer.ErrFinalizedReorg) {
 		t.Fatalf("contradiction: %v", err)
 	}
 	if tip, _, err := repo.CanonicalTip(t.Context(), "1"); err != nil || tip.Number != 1 {

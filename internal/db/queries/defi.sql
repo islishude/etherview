@@ -29,15 +29,16 @@ WITH targets AS (
         max(CASE WHEN own THEN block_number END) AS previous
  FROM targets
 )
-SELECT c.number::text AS number,c.block_hash,c.attachment
+SELECT c.number::text AS number,c.block_hash,c.attachment,origin.block_hash AS start_hash
 FROM core_coverage_ranges h
+JOIN canonical_blocks origin ON origin.chain_id=h.chain_id AND origin.number= @start_block::numeric
 JOIN chains ch ON ch.chain_id=h.chain_id AND ch.genesis_hash= @genesis_hash
 CROSS JOIN progress p
 JOIN canonical_blocks c ON c.chain_id=h.chain_id AND c.number=CASE
  WHEN p.furthest>= @start_block::numeric AND p.furthest>coalesce(p.previous,-1)
  THEN p.furthest ELSE h.range_end END
 WHERE h.chain_id= @chain_id AND h.range_start<= @start_block::numeric AND h.range_end>= @start_block::numeric
-FOR SHARE OF c;
+FOR SHARE OF origin,c NOWAIT;
 
 -- name: DeFiCanonicalBlock :one
 SELECT attachment FROM canonical_blocks

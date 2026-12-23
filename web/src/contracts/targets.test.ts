@@ -617,7 +617,7 @@ describe("interaction fences", () => {
     expect(loadFreshProxy).toHaveBeenCalledWith(PROXY);
   });
 
-  it("does not fetch proxy details for a direct contract target", async () => {
+  it("reselects an exact canonical hash for a direct contract read", async () => {
     const direct = targetOfKind(buildContractInteractionTargets(PROXY), "contract");
     const fence = captureInteractionFence(direct, "31337", wallet);
     const loadFreshProxy = vi.fn(async () => proxyResponse());
@@ -628,8 +628,8 @@ describe("interaction fences", () => {
         getCurrentWallet: () => wallet,
         loadFreshProxy,
       }),
-    ).resolves.toBe(fence.target);
-    expect(loadFreshProxy).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ blockHash: BLOCK_HASH });
+    expect(loadFreshProxy).toHaveBeenCalledWith(PROXY);
   });
 });
 

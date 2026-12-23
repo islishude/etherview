@@ -78,6 +78,7 @@ func TestDerivedJournalTracksSingleAndMultiBlockReorgs(t *testing.T) {
 			for _, block := range oldBranch {
 				assertDerivedBlockState(t, ctx, db, block, false)
 			}
+			watchLive(t, db)
 			assertOrphanQueriesUnavailable(t, ctx, reader, contract, oldBranch[len(oldBranch)-1])
 
 			for _, block := range newBranch {

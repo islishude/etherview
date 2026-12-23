@@ -25,6 +25,7 @@ type MemoryRepository struct {
 }
 
 type memoryChain struct {
+	halted          bool
 	seq             int64
 	slots           map[uint64]int64
 	blocks          map[string]chainbundle.Bundle
@@ -518,12 +519,25 @@ func checkFinalityRegression(previous, next Finality) error {
 
 func (r *MemoryRepository) WriterIdentity() (string, int64) { return "", 0 }
 
+func (r *MemoryRepository) HaltWriter(_ context.Context, chainID, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.chain(chainID).halted = true
+	return nil
+}
+
 // WithChainWriter models exclusive selection for deterministic unit tests.
-func (r *MemoryRepository) WithChainWriter(ctx context.Context, _ string, _ time.Duration, work func(context.Context, Repository) error) (bool, error) {
+func (r *MemoryRepository) WithChainWriter(ctx context.Context, chainID string, _ time.Duration, work func(context.Context, Repository) error) (bool, error) {
 	if !r.liveMu.TryLock() {
 		return false, nil
 	}
 	defer r.liveMu.Unlock()
+	r.mu.Lock()
+	halted := r.chain(chainID).halted
+	r.mu.Unlock()
+	if halted {
+		return false, nil
+	}
 	return true, work(ctx, r)
 }
 

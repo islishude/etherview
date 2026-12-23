@@ -23,6 +23,7 @@ const usage = `Usage:
   etherview reindex [--config path] [--log-level level] [--log-format json|text] [arguments]
   etherview admin api-key <create|rotate|revoke|list> [--config path] [--log-level level] [--log-format json|text] [arguments]
   etherview admin label <set|delete|list> [--config path] [--log-level level] [--log-format json|text] [arguments]
+  etherview admin dataset resume-sync --expected-id uuid --halt-term term --reason text [--config path]
   etherview admin dataset rotate --expected-id uuid --finalized-number height --finalized-hash hash [--config path]
   etherview admin repair list [--config path] [--log-level level] [--log-format json|text] [--limit count] [--format json|table]
   etherview admin user set-role --address address --role admin|user [--config path] [--log-level level] [--log-format json|text]

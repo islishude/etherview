@@ -228,6 +228,7 @@ func TestAddressLogsPublishedDirectoryAndReplay(t *testing.T) {
 		parent = b.Block.Hash()
 	}
 	reader, _ := catalog.NewPostgres(db, catalog.Options{})
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM abi_decodings WHERE object_kind='log' AND status='decoded' AND arguments='[]'::jsonb", 508)
 	// Omitting either stored ABI field would let this oversized detail fit.
 	var firstBytes int
 	if err := db.QueryRow(ctx, `SELECT octet_length(l.raw::text) + octet_length(d.arguments::text) + octet_length(d.candidates::text)

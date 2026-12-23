@@ -77,6 +77,14 @@ transaction identity.
 
 - The SPA uses the public API for explorer data. Contract `eth_call` and
   `eth_sendTransaction` use only an injected wallet provider.
+  Refresh the same-origin target and verified artifact before direct
+  interaction. Pin reads to the selected block hash with `requireCanonical`.
+  A following read waits for canonical inclusion of the submitted hash.
+  Management calls require a separate confirmation, a proven authority
+  and the intended target. Recheck those bindings before sending and
+  repeat the authority check if the selected block has changed. Calls
+  needing proxy or beacon context require that context even in a generic
+  ABI form. A wallet or target change invalidates an open confirmation.
 
 - Browser verified-ABI parsing normalizes historical Solidity field omissions
   and consistent `constant`/`payable` flags into one immutable modern ABI.
@@ -139,7 +147,10 @@ the current version. Replacing device credentials or its session rotates
 the subscription identity.
 
 One maintenance sender per chain advances persistent watch/device positions
-through finalized Core and complete Token heights independently. Each page
+through finalized Core and complete Token heights independently. Equal
+filters and cursor positions can share one matching read. Each device
+retains independent progress and delivery identity. A Core page can cross
+up to 64 contiguous empty heights, stopping before a gap or activity. Each page
 queues intents and advances progress atomically. A missing Token height
 blocks only that input. Event identity uses the watch version, device,
 block hash, transaction or log and sub-index position, and event type.
@@ -159,8 +170,14 @@ Service Worker and explicit permission/subscribe controls in Watchlist. Session
 expiry, logout, revocation and disabled accounts stop new sends. The worker has
 no offline cache; notification clicks open a validated transaction path.
 A synchronous CSV request pins its exact UTC interval, filter, finalized
-hash, Core attachments and bundle revisions, and selected Token publication
-identities. Bounded keyset pages read the writer without a long transaction.
+hash and continuous Core and selected Token coverage. Within that interval
+it pins the maximum revision separately for each stage. Each stage serializes
+revision allocation including withdrawals, so any replacement advances
+its own maximum. Finalized exports require the canonical anchor and
+complete history for the request. They can proceed without a live head
+observation or active sync owner. A recorded safety halt blocks exports.
+Notification scans still require a fresh observation and an active owner.
+Bounded keyset pages read the writer without a long transaction.
 A final writer read rechecks those pins, the same active session and the
 unexpired admission before any bytes leave. A newer finalized tip may
 extend the range. Withdrawal aborts the file. Only admission needs crash

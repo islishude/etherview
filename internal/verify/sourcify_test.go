@@ -571,7 +571,7 @@ func TestSourcifyV2MetadataWorkflowPollsToSuccess(t *testing.T) {
 			"A.sol":"contract A {}"
 		}
 	}`)
-	result, err := client.runV2(t.Context(), JobSourcify, request, "", func(string) error { return nil })
+	result, err := client.runV2(t.Context(), JobSourcify, request, func(string) error { return nil })
 	if err != nil || !result.Successful || result.VerificationID != verificationID || polls.Load() != 2 {
 		t.Fatalf("result=%+v polls=%d error=%v", result, polls.Load(), err)
 	}

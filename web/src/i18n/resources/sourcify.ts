@@ -35,6 +35,12 @@ const resources = {
       importNotFound: "No verified contract was found on Sourcify for this chain and address.",
       importMismatch: "Sourcify runtime bytecode does not match the local contract.",
       importInvalid: "Sourcify sources or compiler settings cannot be imported.",
+      externalMismatch:
+        "The Sourcify response did not match the requested contract. Keep the job ID for review.",
+      externalUnavailable:
+        "Sourcify could not confirm the result. Keep the job ID to check the original request.",
+      externalExhausted:
+        "The job ran out of attempts before submission. Keep the job ID for review.",
       externalUnknown:
         "Sourcify may have received this submission. Its status is unknown. It will not be sent again.",
       upstreamUnavailable: "Sourcify could not complete this request.",
@@ -194,6 +200,9 @@ const resources = {
       importNotFound: "Sourcify 上没有找到此链和地址的已验证合约。",
       importMismatch: "Sourcify 运行时字节码与本地合约不匹配。",
       importInvalid: "无法导入 Sourcify 源码或编译器设置。",
+      externalMismatch: "Sourcify 的响应与请求的合约不符。请保留任务编号以便核查。",
+      externalUnavailable: "Sourcify 暂时无法确认结果。请保留任务编号，查询原请求。",
+      externalExhausted: "任务在提交前已耗尽尝试次数。请保留任务编号以便核查。",
       externalUnknown: "Sourcify 可能已收到本次提交。结果尚未确认，系统不会重发。",
       upstreamUnavailable: "Sourcify 未能完成本次请求。",
       failedSummary: "校验未能完成，请查看技术详情中的错误码后再尝试提交。",

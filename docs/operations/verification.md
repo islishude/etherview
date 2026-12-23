@@ -30,7 +30,11 @@ The principal, normalized service path and outbound body identify the
 operation. Address case, JSON key order and the local metadata filename
 do not create a new request. If the worker stops on its last claim, one
 additional claim may poll an acknowledged ticket with GET. An unacknowledged
-intent stays unknown. Record the original UUID, digest, ticket, timestamps
+intent stays unknown. A late ticket remains bound to that dispatch after
+the job reports an unknown outcome or its request body expires. If the
+adapter is disabled or points elsewhere, keep the original records. Only
+the original enabled service can use the remaining read-only recovery
+claim. Record the original UUID, digest, ticket, timestamps
 and outcome for reconciliation. An operator can check these on the writer
 using a read-only session and the original job UUID as the psql variable
 `job_id`.

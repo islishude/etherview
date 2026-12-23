@@ -188,7 +188,12 @@ function resultSummary(job: BrowserVerificationJob, external: boolean) {
       : "verification.successSummary";
   if (job.status === "cancelled") return "verification.cancelledSummary";
   if (job.status !== "failed") return "verification.pendingSummary";
-  if (external) return "verification.externalUnknown";
+  if (external) {
+    if (job.error_code === "sourcify_target_mismatch") return "verification.externalMismatch";
+    if (job.error_code === "sourcify_unavailable") return "verification.externalUnavailable";
+    if (job.error_code === "attempts_exhausted") return "verification.externalExhausted";
+    return "verification.externalUnknown";
+  }
   if (job.error_code === "target_not_canonical") return "verification.targetChanged";
   if (job.error_code?.includes("too_large")) return "verification.resourceLimit";
   if (job.error_code?.startsWith("compiler_") || job.error_code === "sandbox_required")

@@ -57,6 +57,14 @@ SELECT observation.address::bytea AS address,
                  AND observation.address=ANY(conflict.disputed_addresses)) AS disputed
 FROM observation;
 
+-- name: NativeBalanceCanonicalMarker :one
+SELECT c.number::text AS height,c.block_hash FROM chain_finality f
+JOIN canonical_blocks c ON c.chain_id=f.chain_id
+ AND c.number=CASE sqlc.arg(marker)::text WHEN 'safe' THEN f.safe_number WHEN 'finalized' THEN f.finalized_number END
+ AND c.block_hash=CASE sqlc.arg(marker) WHEN 'safe' THEN f.safe_hash WHEN 'finalized' THEN f.finalized_hash END
+WHERE f.chain_id=sqlc.arg(chain_id)::numeric
+ AND NOT EXISTS(SELECT FROM chain_writers w WHERE w.chain_id=f.chain_id AND w.halt_code IS NOT NULL);
+
 -- name: NativeBalanceCanonicalHash :one
 SELECT number::text AS block_number FROM canonical_blocks
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_hash=sqlc.arg(block_hash);

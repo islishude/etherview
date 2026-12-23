@@ -3,11 +3,13 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math/big"
 	"sync"
 	"testing"
+	"time"
 
 	"bytes"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/chaininput"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/defi"
 	"github.com/islishude/etherview/internal/deficontract"
@@ -197,6 +200,53 @@ func TestDeFiWorkerIsolatesMissingOwnerInput(t *testing.T) {
 	if page := read(service.owner); page.Deployments[0] != ready.Deployments[0] || page.Summary != ready.Summary {
 		t.Fatalf("late failure changed a published partition: %+v", page)
 	}
+}
+
+func TestDeFiWorkerYieldsToCoreAtDeploymentStart(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testBundle(0, testHash(1), testHash(0), testHash(10), "genesis")
+	if err := store.BindChainIdentity(ctx, db, "1", g.Block.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	start := testBundle(1, testHash(2), g.Block.Hash(), testHash(11), "deployment")
+	tip := testBundle(2, testHash(3), start.Block.Hash(), testHash(12), "tip")
+	commitCanonical(t, ctx, repo, g)
+	commitCanonical(t, ctx, repo, start)
+	commitCanonical(t, ctx, repo, tip)
+	d := defi.Deployment{ID: "lido", Protocol: deficontract.Lido, Start: 1, StartHash: start.Block.Hash()}
+	w := defi.Worker{DB: db, Manifest: defi.Manifest{Version: 1, ChainID: "1", Genesis: g.Block.Hash(), Deployments: []defi.Deployment{d}}}
+	core, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbaccess.Rollback(ctx, core)
+	q := dbgen.New(core)
+	if _, err = q.StoreLockCanonicalBlock(ctx, "1", "1"); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := w.Step(bounded, d); err != nil {
+		t.Fatalf("worker did not yield: %v", err)
+	}
+	if _, err = q.StoreLockCanonicalTip(bounded, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM defi_runs", 0)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM defi_sources WHERE failures=0 AND lease_token IS NULL", 1)
+	execFixture(t, ctx, db, "UPDATE defi_sources SET next_run_at=now()")
+	if err := w.Step(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM defi_runs WHERE block_number=2", 1)
 }
 
 func TestDeFiWorkerPublishesBeforeHTTPAndRefreshesIdleHoldings(t *testing.T) {

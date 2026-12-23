@@ -127,6 +127,7 @@ export function ContractPage({ address }: { address: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const validAddress = isAddress(address);
+  const [submitted, setSubmitted] = useState<{ address: string; hash: string }>();
   const requestedTab = contractTabFromHash(location.hash);
   const activeTab = requestedTab ?? "code";
   const proxy = useContractProxy(address, validAddress);
@@ -406,6 +407,8 @@ export function ContractPage({ address }: { address: string }) {
                         <AbiFunctionExplorer
                           abi={artifact.data?.abi ?? []}
                           mode={activeTab === "read-contract" ? "read" : "write"}
+                          lastWrite={submitted?.address === address ? submitted.hash : undefined}
+                          onSubmitted={(hash) => setSubmitted({ address, hash })}
                           targets={contractTargets}
                           onBindingChanged={() => {
                             void proxy.refetch();

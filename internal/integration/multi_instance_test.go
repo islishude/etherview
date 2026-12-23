@@ -13,6 +13,7 @@ import (
 
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbaccess "github.com/islishude/etherview/internal/db"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/events"
@@ -128,60 +129,130 @@ func (s *conflictingFinalitySource) ObserveHead(ctx context.Context) (syncer.Hea
 	return head, err
 }
 
-func TestSafetyHaltWithdrawsReadyAndWatchWhenStatusWriteFails(t *testing.T) {
-	db := newMigratedPostgres(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	repo, err := store.NewPostgresRepository(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, err := events.NewPostgresStore(db, "1", events.PostgresOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	genesis := testBundle(0, testHash(1), testHash(0), testHash(10), "halt-0")
-	tip := testBundle(1, testHash(2), genesis.Block.Hash(), testHash(11), "halt-1")
-	commitCanonical(t, ctx, repo, genesis)
-	commitCanonical(t, ctx, repo, tip)
-	src := &conflictingFinalitySource{&replicaHeadSource{bundle: tip}, mustBlockRef(t, genesis), make(chan struct{})}
-	wake := make(chan struct{}, 1)
-	service := syncer.Service{ChainID: "1", Workers: 1, PollInterval: time.Hour, LeaseDuration: time.Minute,
-		Source: src, Repository: repo, Tracker: &syncer.Tracker{}, Status: status, Wake: wake,
-		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
-	done := make(chan error, 1)
-	go func() { done <- service.Run(ctx) }()
-	defer func() {
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Errorf("sync exited: %v", err)
-		}
-	}()
-	await := func(want bool) {
-		t.Helper()
-		for {
-			var stored, ready, watch bool
-			err := db.QueryRow(ctx, `SELECT s.ready,c.ready,EXISTS (SELECT FROM watch_finality WHERE chain_id=1)
-				FROM sync_runtime_status s JOIN current_sync_status c USING(chain_id) WHERE chain_id=1`).Scan(&stored, &ready, &watch)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+func TestSafetyHaltRequiresOperatorRecovery(t *testing.T) {
+	for _, failStatus := range []bool{false, true} {
+		t.Run(fmt.Sprintf("statusFailure=%t", failStatus), func(t *testing.T) {
+			db := newMigratedPostgres(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			repo, err := store.NewPostgresRepository(db)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if stored && ready == want && watch == want && service.Tracker.Snapshot().Ready == want {
-				return
+			status, err := events.NewPostgresStore(db, "1", events.PostgresOptions{})
+			if err != nil {
+				t.Fatal(err)
 			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("stored=%v ready=%v watch=%v want=%v", stored, ready, watch, want)
-			case <-time.After(10 * time.Millisecond):
+			genesis := testBundle(0, testHash(1), testHash(0), testHash(10), "halt-0")
+			tip := testBundle(1, testHash(2), genesis.Block.Hash(), testHash(11), "halt-1")
+			if err := store.BindChainIdentity(ctx, db, "1", genesis.Block.Hash()); err != nil {
+				t.Fatal(err)
 			}
-		}
+			commitCanonical(t, ctx, repo, genesis)
+			commitCanonical(t, ctx, repo, tip)
+			src := &conflictingFinalitySource{&replicaHeadSource{bundle: tip}, mustBlockRef(t, genesis), make(chan struct{})}
+			wake := make(chan struct{}, 1)
+			service := syncer.Service{ChainID: "1", Workers: 1, PollInterval: time.Hour, LeaseDuration: time.Minute,
+				Source: src, Repository: repo, Tracker: &syncer.Tracker{}, Status: status, Wake: wake,
+				Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+			done := make(chan struct{})
+			go func(run context.Context) {
+				defer close(done)
+				if err := service.Run(run); !errors.Is(err, context.Canceled) {
+					t.Errorf("sync exited: %v", err)
+				}
+			}(ctx)
+			defer func() { cancel(); <-done }()
+			await := func(want bool) {
+				t.Helper()
+				for {
+					var stored, ready, watch bool
+					err := db.QueryRow(ctx, `SELECT s.ready,c.ready,EXISTS (SELECT FROM watch_finality WHERE chain_id=1)
+				FROM sync_runtime_status s JOIN current_sync_status c USING(chain_id) WHERE chain_id=1`).Scan(&stored, &ready, &watch)
+					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal(err)
+					}
+					if err == nil && stored == (want || failStatus) && ready == want && watch == want && service.Tracker.Snapshot().Ready == want {
+						return
+					}
+					select {
+					case <-ctx.Done():
+						t.Fatalf("stored=%v ready=%v watch=%v want=%v", stored, ready, watch, want)
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			}
+			await(true)
+			// Keep the previous successful row on disk even after both lanes stop.
+			if failStatus {
+				execFixture(t, ctx, db, "ALTER TABLE sync_runtime_status ADD CONSTRAINT refuse_halt CHECK(ready)")
+			}
+			close(src.conflict)
+			wake <- struct{}{}
+			await(false)
+			// An independent process has healthy inputs and no in-memory halt.
+			next := testBundle(2, testHash(3), tip.Block.Hash(), testHash(12), "halt-2")
+			other, err := store.NewPostgresRepository(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replica := syncer.Service{ChainID: "1", Workers: 1, Source: &replicaHeadSource{bundle: next}, Repository: other, Tracker: &syncer.Tracker{}, Status: status, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: other}}
+			if err := replica.Cycle(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if head, _, err := other.CanonicalTip(ctx, "1"); err != nil || head.Number != 1 || replica.Tracker.Snapshot().Ready {
+				t.Fatalf("replica bypassed halt: %+v %v", head, err)
+			}
+			assertRowCount(t, ctx, db, "SELECT count(*) FROM watch_finality", 0)
+			cancel()
+			<-done
+			ctx = t.Context()
+			if failStatus {
+				execFixture(t, ctx, db, "ALTER TABLE sync_runtime_status DROP CONSTRAINT refuse_halt")
+			}
+			var id string
+			var term int64
+			if err := db.QueryRow(ctx, "SELECT dataset_id::text,term FROM chains JOIN chain_writers USING(chain_id) WHERE halt_code='finalized_reorg'").Scan(&id, &term); err != nil {
+				t.Fatal(err)
+			}
+			execFixture(t, ctx, db, "UPDATE chain_writers SET expires_at=now()-interval '1 hour'")
+			if err := replica.Cycle(ctx); err != nil || replica.Tracker.Snapshot().Ready {
+				t.Fatalf("restarted during halt: %v", err)
+			}
+			q := dbgen.New(db)
+			resume := dbgen.ResumeHaltedWriterParams{ChainID: "1", ExpectedID: id, GenesisHash: genesis.Block.Hash().Bytes(), Term: term + 1, Reason: "reconciled finality against trusted anchor"}
+			if n, err := q.ResumeHaltedWriter(ctx, resume); err != nil || n != 0 {
+				t.Fatalf("wrong term resumed: %d %v", n, err)
+			}
+			resume.Term = term
+			active, err := db.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			locked, err := dbgen.New(active).PinServingDataset(ctx)
+			if err != nil || !locked {
+				active.Release()
+				t.Fatalf("pin serving dataset: %v", err)
+			}
+			n, resumeErr := q.ResumeHaltedWriter(ctx, resume)
+			_, err = active.Exec(ctx, "SELECT pg_advisory_unlock_all()")
+			active.Release()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resumeErr != nil || n != 0 {
+				t.Fatalf("resumed online: %d %v", n, resumeErr)
+			}
+			if n, err := q.ResumeHaltedWriter(ctx, resume); err != nil || n != 1 {
+				t.Fatalf("resume: %d %v", n, err)
+			}
+			if err := replica.Cycle(ctx); err != nil || !replica.Tracker.Snapshot().Ready {
+				t.Fatalf("new term: %v", err)
+			}
+			assertRowCount(t, ctx, db, "SELECT count(*) FROM sync_resumptions WHERE halt_code='finalized_reorg'", 1)
+			assertRowCount(t, ctx, db, "SELECT count(*) FROM canonical_blocks WHERE number=2", 1)
+		})
 	}
-	await(true)
-	// Keep the previous successful row on disk even after both lanes stop.
-	execFixture(t, ctx, db, `ALTER TABLE sync_runtime_status ADD CONSTRAINT refuse_halt CHECK(ready)`)
-	close(src.conflict)
-	wake <- struct{}{}
-	await(false)
 }
 
 func TestMaintenanceReplicasFenceLostSessionRepair(t *testing.T) {

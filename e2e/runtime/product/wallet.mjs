@@ -14,9 +14,8 @@ export async function interact({ api, from, rpc, address, abi }) {
   try {
     const page = await browser.newPage({ baseURL: api });
     page.setDefaultTimeout(12000);
-    // Resolve the injected provider's default block exactly once per read.
-    // After the write the local receipt identifies the new state.
-    let blockHash = (await rpc("eth_getBlockByNumber", "latest", false)).hash;
+    let receiptHash;
+    let reads = 0;
     let sent;
     await page.exposeFunction("localRequest", async ({ method, params }) => {
       if (method === "eth_chainId") return "0x1";
@@ -27,13 +26,19 @@ export async function interact({ api, from, rpc, address, abi }) {
       assert.equal(params[0].to.toLowerCase(), address.toLowerCase());
       assert.equal(params[0].data, data);
       const tx = { from, to: address, data };
-      if (read) return rpc(method, tx, { blockHash, requireCanonical: true });
+      if (read) {
+        reads++;
+        assert.equal(params[1]?.requireCanonical, true);
+        assert.match(params[1].blockHash, /^0x[0-9a-f]{64}$/i);
+        if (sent) assert.equal(params[1].blockHash, receiptHash);
+        return rpc(method, params[0], params[1]);
+      }
       assert.equal(sent, undefined);
       sent = await rpc(method, tx);
       await rpc("evm_mine");
       const receipt = await rpc("eth_getTransactionReceipt", sent);
       assert.equal(receipt.status, "0x1");
-      blockHash = receipt.blockHash;
+      receiptHash = receipt.blockHash;
       return sent;
     });
     await connect(page, address);
@@ -50,7 +55,31 @@ export async function interact({ api, from, rpc, address, abi }) {
       "href",
       "/tx/" + sent + "?tab=overview",
     );
+    // A submitted transaction may not be visible to the explorer yet.
+    // No provider read is allowed at the old snapshot in this interval.
+    const pending = "**/api/v1/transactions/" + sent;
+    await page.route(pending, (route) =>
+      route.fulfill({ status: 503, json: { error: { code: "not_ready" } } }),
+    );
+    await page.getByRole("tab", { name: "Read contract", exact: true }).click();
+    await page.getByRole("button", { name: "Read contract" }).click();
+    await expect(
+      page.getByText("The selected block does not yet include your transaction.", { exact: false }),
+    ).toBeVisible();
+    assert.equal(reads, 1);
+    await page.unroute(pending);
+    await expect
+      .poll(
+        async () => {
+          const response = await page.request.get("/api/v1/contracts/" + address + "/proxy");
+          const { data } = await response.json();
+          return data?.interaction_id && data.snapshot.block_hash;
+        },
+        { timeout: 90000 },
+      )
+      .toBe(receiptHash);
     await read("2");
+    assert.equal(reads, 2);
     console.log("wallet read, write receipt and new value agree");
   } finally {
     await browser.close();

@@ -470,7 +470,7 @@ CREATE TABLE verification_jobs (
     CONSTRAINT verification_jobs_kind_check CHECK ((kind = ANY (ARRAY['address'::text, 'sourcify_import'::text, 'derived'::text, 'proxy'::text, 'sourcify'::text, 'sourcify_from_etherscan'::text, 'solidity_multipart'::text, 'solidity_standard_json'::text, 'solidity_batch_multipart'::text, 'solidity_batch_standard_json'::text, 'vyper_multipart'::text, 'vyper_standard_json'::text]))),
     CONSTRAINT verification_jobs_language_check CHECK (((language IS NULL) OR (language = ANY (ARRAY['solidity'::text, 'yul'::text, 'geas'::text, 'vyper'::text])))),
     CONSTRAINT verification_jobs_lease_check CHECK ((((leased_by IS NULL) = (lease_token IS NULL)) AND ((leased_by IS NULL) = (lease_expires_at IS NULL)) AND ((status = 'running'::text) = (leased_by IS NOT NULL)))),
-    CONSTRAINT verification_jobs_request_check CHECK (jsonb_typeof(request)='object' AND octet_length(request_digest)=32 AND ((request_payload IS NULL AND status IN ('failed','cancelled')) OR (request_payload IS NOT NULL AND octet_length(request_payload) BETWEEN 2 AND 67108864 AND request=verification_request_metadata(request_payload)))),
+    CONSTRAINT verification_jobs_request_check CHECK (jsonb_typeof(request)='object' AND octet_length(request_digest)=32 AND ((request_payload IS NULL AND (status IN ('failed','cancelled') OR (kind IN ('sourcify','sourcify_from_etherscan') AND poll_recovery_used))) OR (request_payload IS NOT NULL AND octet_length(request_payload) BETWEEN 2 AND 67108864 AND request=verification_request_metadata(request_payload)))),
     CONSTRAINT verification_jobs_result_size_check CHECK (((outcome IS NULL) OR (octet_length((outcome)::text) <= 268435456))),
     CONSTRAINT verification_jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text]))),
     CONSTRAINT verification_jobs_target_check CHECK ((((kind = ANY (ARRAY['address'::text, 'sourcify_import'::text, 'proxy'::text, 'derived'::text])) AND (chain_id IS NOT NULL) AND (octet_length(address) = 20) AND (octet_length(code_hash) = 32) AND (octet_length(block_hash) = 32)) OR ((kind <> ALL (ARRAY['address'::text, 'sourcify_import'::text, 'proxy'::text, 'derived'::text])) AND (chain_id IS NULL) AND (address IS NULL) AND (code_hash IS NULL) AND (block_hash IS NULL)))),
@@ -714,6 +714,8 @@ ALTER TABLE ONLY verified_contracts
 
 CREATE UNIQUE INDEX verification_jobs_active_request_key ON verification_jobs (admission_principal, request_digest) WHERE status IN ('queued','running','succeeded') OR kind IN ('sourcify','sourcify_from_etherscan');
 
+CREATE INDEX verification_jobs_late_poll ON verification_jobs(created_at,id)
+ WHERE status='failed' AND error_code='sourcify_outcome_unknown' AND NOT poll_recovery_used;
 CREATE INDEX verification_jobs_claim_idx ON verification_jobs USING btree (status, created_at, id) WHERE (status = ANY (ARRAY['queued'::text, 'running'::text]));
 
 CREATE INDEX verification_jobs_target_idx ON verification_jobs USING btree (chain_id, address, code_hash, created_at DESC) WHERE (kind = 'address'::text);

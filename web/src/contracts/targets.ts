@@ -20,6 +20,7 @@ export interface WalletInteractionSession {
 
 interface BaseInteractionTarget {
   readonly blockHash?: Hex;
+  readonly blockNumber?: string;
   readonly interactionId?: string;
   readonly transactionTarget: Address;
   readonly abiAddress: Address;
@@ -171,10 +172,18 @@ export interface RefreshInteractionOptions {
   readonly requireExactDelegationSnapshot?: boolean;
 }
 
+export type ManagementTarget =
+  | TransparentProxyAdminTarget
+  | BeaconManagementTarget
+  | ImplementationAsProxyTarget
+  | DirectContractInteractionTarget;
+
 export interface SubmitFencedTransactionOptions extends RefreshInteractionOptions {
   readonly signature: string;
+  readonly proxyArgument?: string;
   readonly authorizeManagement?: (
-    target: TransparentProxyAdminTarget | BeaconManagementTarget | ImplementationAsProxyTarget,
+    target: ManagementTarget,
+    phase: "confirm" | "recheck",
   ) => Promise<boolean>;
   readonly loadArtifact?: (
     address: Address,
@@ -565,7 +574,29 @@ export async function refreshInteractionTarget({
   requireExactDelegationSnapshot,
 }: RefreshInteractionOptions): Promise<ContractInteractionTarget> {
   assertWalletFence(fence, getCurrentWallet());
-  if (!fence.target.requiresFreshBinding) return fence.target;
+  if (fence.target.kind === "contract") {
+    if (!loadFreshProxy) throw new InteractionFenceError("FRESH_PROXY_REQUIRED");
+    const { details, metaChainID } = freshProxyResponse(
+      await loadFreshProxy(fence.target.transactionTarget),
+    );
+    assertWalletFence(fence, getCurrentWallet());
+    if (!details.interaction_id || details.status === "failed" || details.status === "unavailable")
+      throw new InteractionFenceError("FRESH_PROXY_UNAVAILABLE");
+    if (
+      normalizeChainID(details.snapshot.chain_id) !== fence.chainID ||
+      (metaChainID !== undefined && normalizeChainID(metaChainID) !== fence.chainID) ||
+      !addressesMatch(details.address, fence.target.transactionTarget) ||
+      (fence.target.abiCodeHash &&
+        fence.target.abiCodeHash !== details.interaction_code_hash?.toLowerCase())
+    )
+      throw new InteractionFenceError("TARGET_CHANGED");
+    return freezeTarget({
+      ...fence.target,
+      blockHash: details.snapshot.block_hash as Hex,
+      blockNumber: details.snapshot.block_number,
+      interactionId: details.interaction_id,
+    });
+  }
   if (fence.target.kind === "delegated_eoa") {
     if (!loadFreshDelegation) throw new InteractionFenceError("FRESH_BINDING_REQUIRED");
     const fresh = await loadFreshDelegation(fence.target.authorityAddress);
@@ -582,6 +613,69 @@ export async function refreshInteractionTarget({
   return assertFreshInteractionFence(fence, getCurrentWallet(), fresh);
 }
 
+async function writeTarget(
+  options: SubmitFencedTransactionOptions,
+): Promise<ContractInteractionTarget> {
+  const loaded = options.fence.target;
+  assertWalletFence(options.fence, options.getCurrentWallet());
+  if (loaded.kind === "contract") {
+    if (!loaded.abiCodeHash || !options.loadArtifact)
+      throw new InteractionFenceError("FRESH_BINDING_REQUIRED");
+    const artifact = await options.loadArtifact(loaded.abiAddress, loaded.abiCodeHash);
+    if (
+      artifact.resolution !== "exact_address" ||
+      normalizeChainID(artifact.target.chain_id) !== options.fence.chainID ||
+      !addressesMatch(artifact.target.address, loaded.abiAddress) ||
+      artifact.target.code_hash.toLowerCase() !== loaded.abiCodeHash ||
+      artifact.source.valid_from_block !== loaded.deployment
+    )
+      throw new InteractionFenceError("TARGET_CHANGED");
+  }
+  let target = await refreshInteractionTarget(options);
+  if (!target.interactionId || target.interactionId !== loaded.interactionId)
+    throw new InteractionFenceError("BINDING_CHANGED");
+  assertInteractionFunctionAllowed(target, options.signature, true);
+  if (loaded.kind !== "contract") return target;
+
+  // A ProxyAdmin page has no bound proxy. Resolve the actual argument and
+  // require that proxy's exact management binding at the same snapshot.
+  if (options.signature === "upgradeAndCall(address,address,bytes)") {
+    if (!options.loadFreshProxy || !options.proxyArgument)
+      throw new InteractionFenceError("FRESH_PROXY_REQUIRED");
+    const proxy = checkedAddress(options.proxyArgument);
+    const response = freshProxyResponse(await options.loadFreshProxy(proxy));
+    const manager = buildContractInteractionTargets(proxy, response.details).find(
+      (candidate) => candidate.kind === "transparent_proxy_admin",
+    );
+    if (
+      !manager ||
+      !manager.interactionId ||
+      manager.proxyChainID !== options.fence.chainID ||
+      (response.metaChainID !== undefined &&
+        normalizeChainID(response.metaChainID) !== options.fence.chainID) ||
+      manager.blockHash !== target.blockHash ||
+      manager.abiCodeHash !== loaded.abiCodeHash ||
+      manager.transactionTarget !== loaded.transactionTarget
+    )
+      throw new InteractionFenceError("TARGET_CHANGED");
+    target = manager;
+  }
+  assertWalletFence(options.fence, options.getCurrentWallet());
+  return target;
+}
+
+function isManagementCall(
+  target: ContractInteractionTarget,
+  signature: string,
+): target is ManagementTarget {
+  return (
+    target.kind === "transparent_proxy_admin" ||
+    target.kind === "beacon_management" ||
+    ((target.kind === "implementation_as_proxy" || target.kind === "contract") &&
+      isManagementSignature(signature))
+  );
+}
+
 /**
  * Submits at most once. Once send starts, an invalid hash, provider-declared
  * unknown outcome, or wallet drift is returned as `unknown`, never as a safe
@@ -592,50 +686,22 @@ export async function submitFencedTransaction(
 ): Promise<InteractionSendOutcome> {
   let target: ContractInteractionTarget;
   try {
-    const loaded = options.fence.target;
-    assertWalletFence(options.fence, options.getCurrentWallet());
-    if (loaded.kind === "contract") {
-      if (!loaded.abiCodeHash || !options.loadArtifact || !options.loadFreshProxy)
-        throw new InteractionFenceError("FRESH_BINDING_REQUIRED");
-      const artifact = await options.loadArtifact(loaded.abiAddress, loaded.abiCodeHash);
-      const fresh = freshProxyResponse(await options.loadFreshProxy(loaded.transactionTarget));
-      if (
-        normalizeChainID(fresh.details.snapshot.chain_id) !== options.fence.chainID ||
-        normalizeChainID(artifact.target.chain_id) !== options.fence.chainID ||
-        !addressesMatch(fresh.details.address, loaded.transactionTarget) ||
-        fresh.details.status === "unavailable" ||
-        fresh.details.status === "failed"
-      ) {
-        throw new InteractionFenceError("TARGET_CHANGED");
-      }
-      const direct = buildContractInteractionTargets(
-        loaded.transactionTarget,
-        fresh.details,
-        artifact,
-      )[0];
-      if (
-        direct?.kind !== "contract" ||
-        direct.abiCodeHash !== loaded.abiCodeHash ||
-        direct.deployment !== loaded.deployment
-      )
-        throw new InteractionFenceError("TARGET_CHANGED");
-      target = direct;
-    } else {
-      target = await refreshInteractionTarget(options);
-    }
-    if (!target.interactionId || target.interactionId !== loaded.interactionId)
-      throw new InteractionFenceError("BINDING_CHANGED");
-    assertInteractionFunctionAllowed(target, options.signature, true);
-    if (
-      target.kind === "transparent_proxy_admin" ||
-      target.kind === "beacon_management" ||
-      (target.kind === "implementation_as_proxy" && isManagementSignature(options.signature))
-    ) {
-      if (!(await options.authorizeManagement?.(target)))
+    target = await writeTarget(options);
+    if (isManagementCall(target, options.signature)) {
+      const authorize = options.authorizeManagement;
+      if (!authorize || !(await authorize(target, "confirm")))
         throw new InteractionFenceError("FUNCTION_NOT_ALLOWED");
-      target = await refreshInteractionTarget(options);
-      if (target.interactionId !== loaded.interactionId)
+      const checked = await writeTarget(options);
+      if (
+        !isManagementCall(checked, options.signature) ||
+        checked.interactionId !== target.interactionId ||
+        !targetsMatch(target, checked)
+      )
         throw new InteractionFenceError("BINDING_CHANGED");
+      // An ownership transfer can leave every routing and code binding intact.
+      if (checked.blockHash !== target.blockHash && !(await authorize(checked, "recheck")))
+        throw new InteractionFenceError("FUNCTION_NOT_ALLOWED");
+      target = checked;
     }
     assertWalletFence(options.fence, options.getCurrentWallet());
   } catch (error) {
@@ -663,7 +729,7 @@ export function isUnknownTransactionOutcome(error: unknown): error is WalletBoun
   return error instanceof WalletBoundaryError && error.code === "TRANSACTION_OUTCOME_UNKNOWN";
 }
 
-function isManagementSignature(signature: string) {
+export function isManagementSignature(signature: string) {
   return /^(?:upgrade|changeAdmin|transferOwnership\(|renounceOwnership\()/u.test(signature);
 }
 
@@ -678,6 +744,14 @@ export function isInteractionFunctionAllowed(
   write = false,
 ): boolean {
   if (write && !target.supportsWrites) return false;
+  if (write && target.kind === "contract" && isManagementSignature(canonicalSignature)) {
+    // Beacon and UUPS upgrades need the dedicated proxy context.
+    return [
+      "upgradeAndCall(address,address,bytes)",
+      "transferOwnership(address)",
+      "renounceOwnership()",
+    ].includes(canonicalSignature);
+  }
   if (write && (target.kind === "transparent_proxy_admin" || target.kind === "beacon_management")) {
     return (
       canonicalSignature === "transferOwnership(address)" ||

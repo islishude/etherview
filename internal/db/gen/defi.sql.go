@@ -394,20 +394,21 @@ WITH targets AS (
         max(CASE WHEN own THEN block_number END) AS previous
  FROM targets
 )
-SELECT c.number::text AS number,c.block_hash,c.attachment
+SELECT c.number::text AS number,c.block_hash,c.attachment,origin.block_hash AS start_hash
 FROM core_coverage_ranges h
-JOIN chains ch ON ch.chain_id=h.chain_id AND ch.genesis_hash= $1
+JOIN canonical_blocks origin ON origin.chain_id=h.chain_id AND origin.number= $1::numeric
+JOIN chains ch ON ch.chain_id=h.chain_id AND ch.genesis_hash= $2
 CROSS JOIN progress p
 JOIN canonical_blocks c ON c.chain_id=h.chain_id AND c.number=CASE
- WHEN p.furthest>= $2::numeric AND p.furthest>coalesce(p.previous,-1)
+ WHEN p.furthest>= $1::numeric AND p.furthest>coalesce(p.previous,-1)
  THEN p.furthest ELSE h.range_end END
-WHERE h.chain_id= $3 AND h.range_start<= $2::numeric AND h.range_end>= $2::numeric
-FOR SHARE OF c
+WHERE h.chain_id= $3 AND h.range_start<= $1::numeric AND h.range_end>= $1::numeric
+FOR SHARE OF origin,c NOWAIT
 `
 
 type LatestDeFiBlockParams struct {
-	GenesisHash    []byte         `db:"genesis_hash" json:"genesis_hash"`
 	StartBlock     pgtype.Numeric `db:"start_block" json:"start_block"`
+	GenesisHash    []byte         `db:"genesis_hash" json:"genesis_hash"`
 	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	SourceID       string         `db:"source_id" json:"source_id"`
 	ManifestDigest string         `db:"manifest_digest" json:"manifest_digest"`
@@ -417,20 +418,26 @@ type LatestDeFiBlockRow struct {
 	Number     string `db:"number" json:"number"`
 	BlockHash  []byte `db:"block_hash" json:"block_hash"`
 	Attachment int64  `db:"attachment" json:"attachment"`
+	StartHash  []byte `db:"start_hash" json:"start_hash"`
 }
 
 // Reuse the most advanced target for this manifest when catching up. A
 // deployment that has reached it can start a new target at the current tip.
 func (q *Queries) LatestDeFiBlock(ctx context.Context, arg LatestDeFiBlockParams) (LatestDeFiBlockRow, error) {
 	row := q.db.QueryRow(ctx, latestDeFiBlock,
-		arg.GenesisHash,
 		arg.StartBlock,
+		arg.GenesisHash,
 		arg.ChainID,
 		arg.SourceID,
 		arg.ManifestDigest,
 	)
 	var i LatestDeFiBlockRow
-	err := row.Scan(&i.Number, &i.BlockHash, &i.Attachment)
+	err := row.Scan(
+		&i.Number,
+		&i.BlockHash,
+		&i.Attachment,
+		&i.StartHash,
+	)
 	return i, err
 }
 

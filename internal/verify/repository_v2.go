@@ -169,7 +169,7 @@ func (repository *PostgresRepository) Claim(
 	workerID string,
 	leaseFor time.Duration,
 ) (VerificationLease, bool, error) {
-	return repository.claimRunnable(ctx, workerID, leaseFor, CompilerAvailability{SolcJS: true, Geas: true, Vyper: true})
+	return repository.claimRunnable(ctx, workerID, leaseFor, CompilerAvailability{SolcJS: true, Geas: true, Vyper: true, Sourcify: true})
 }
 
 func (repository *PostgresRepository) ClaimRunnable(
@@ -208,7 +208,7 @@ func (repository *PostgresRepository) claimRunnable(
 	}
 	job, err := func() (VerificationJob, error) {
 
-		row, err := dbgen.New(tx).VerifyV2ClaimRunnable(ctx, dbgen.VerifyV2ClaimRunnableParams{LeasedBy: new(workerID), LeaseToken: new(token), LeaseMicroseconds: microseconds, SolidityEnabled: availability.SolcJS, GeasEnabled: availability.Geas, VyperEnabled: availability.Vyper, VyperPreparedEnabled: availability.VyperBound})
+		row, err := dbgen.New(tx).VerifyV2ClaimRunnable(ctx, dbgen.VerifyV2ClaimRunnableParams{LeasedBy: new(workerID), LeaseToken: new(token), LeaseMicroseconds: microseconds, SolidityEnabled: availability.SolcJS, GeasEnabled: availability.Geas, VyperEnabled: availability.Vyper, VyperPreparedEnabled: availability.VyperBound, SourcifyEnabled: availability.Sourcify, Upstream: availability.Upstream})
 		if err != nil {
 			return VerificationJob{}, err
 		}
@@ -687,8 +687,14 @@ func (repository *PostgresRepository) decodeV2Job(row dbgen.VerifyV2GetJobRow) (
 		generation = pgtype.Int8{Int64: *row.CatalogGenerationID, Valid: true}
 	}
 
-	// Expired terminal inputs are not needed to recover the operation.
-	if payload == nil && (job.Status == JobFailed || job.Status == JobCancelled) && len(digest) == sha256.Size {
+	// A late acknowledgement can reopen a job whose source body has
+	// expired. Only the persisted ticket and original target permit polling.
+	if payload == nil && len(digest) == sha256.Size {
+		if job.Kind == JobSourcify || job.Kind == JobSourcifyFromEtherscan {
+			job.RequestV2 = &SubmissionV2{Kind: job.Kind}
+		} else if job.Status != JobFailed && job.Status != JobCancelled {
+			return VerificationJob{}, errors.New("missing verification input")
+		}
 		copy(job.RequestDigest[:], digest)
 		if errorCode.Valid {
 			job.ErrorCode = ErrorCode(errorCode.String)
@@ -1005,22 +1011,22 @@ func canonicalV2Target(ctx context.Context, tx pgx.Tx, target *VerificationTarge
 	return strconv.ParseUint(blockNumber, 10, 64)
 }
 
-func (repository *PostgresRepository) startDispatch(ctx context.Context, lease VerificationLease, upstream string) (string, error) {
+func (repository *PostgresRepository) startDispatch(ctx context.Context, lease VerificationLease, upstream string) (sourcifyPoll, error) {
 	var id pgtype.UUID
 	if err := id.Scan(lease.Job.ID); err != nil {
-		return "", err
+		return sourcifyPoll{}, err
 	}
 	row, err := dbgen.New(repository.db).VerifyStartDispatch(ctx, id, new(lease.Token), upstream)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrLeaseLost
+		return sourcifyPoll{}, ErrLeaseLost
 	}
 	if err != nil {
-		return "", err
+		return sourcifyPoll{}, err
 	}
 	if !row.FirstSend && (row.Ticket == "" || row.Upstream != upstream) {
-		return "", errDispatchUnknown
+		return sourcifyPoll{}, errDispatchUnknown
 	}
-	return row.Ticket, nil
+	return sourcifyPoll{ticket: row.Ticket, chain: row.TargetChain, address: row.TargetAddress}, nil
 }
 
 // An acknowledgement belongs to the immutable operation even if its worker

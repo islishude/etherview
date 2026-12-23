@@ -92,6 +92,20 @@ func TestWatchlistOwnershipReorgAndExport(t *testing.T) {
 	if _, e = service.Export(ctx, user, session, inputExport); !errors.Is(e, watchlist.ErrUnavailable) {
 		t.Fatalf("unpublished token export: %v", e)
 	}
+	inputExport.Kind = "transaction"
+	for _, update := range []string{"UPDATE sync_runtime_status SET last_poll_at=now()-interval '2 minutes'", "UPDATE chain_writers SET expires_at=now()-interval '1 second'"} {
+		watchLive(t, db)
+		execFixture(t, ctx, db, update)
+		frozen, err := service.Export(ctx, user, session, inputExport)
+		if err != nil || string(frozen.Bytes) != string(result.Bytes) {
+			t.Fatalf("confirmed range while live tip unavailable: %v", err)
+		}
+		assertRowCount(t, ctx, db, "SELECT count(*) FROM watch_finality", 0)
+	}
+	execFixture(t, ctx, db, "UPDATE chain_writers SET halt_code='finalized_reorg',halted_at=now()")
+	if _, err := service.Export(ctx, user, session, inputExport); !errors.Is(err, watchlist.ErrUnavailable) {
+		t.Fatalf("export during safety halt: %v", err)
+	}
 	if e = service.Delete(ctx, user, watch.Id); e != nil {
 		t.Fatal(e)
 	}
@@ -450,7 +464,7 @@ func TestWatchlistEmptyHistoryGrowth(t *testing.T) {
 		}
 		watchFinalize(t, db, repo, parent)
 		started := time.Now()
-		for range count {
+		for range (count + 63) / 64 {
 			if n, err := q.PushScan(ctx, chain, false); err != nil || n != 1 {
 				t.Fatalf("advance through empty history %d: %v", n, err)
 			}

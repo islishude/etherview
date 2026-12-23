@@ -18,11 +18,15 @@ import (
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/config"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/erc4337"
+	"github.com/islishude/etherview/internal/events"
+	"github.com/islishude/etherview/internal/indexer"
 	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/syncer"
 )
 
 const integrationEntryPointABI = `[
@@ -158,6 +162,7 @@ func TestERC4337StagePublishesCanonicalAPIsAndWithdrawsOnReorg(t *testing.T) {
 	if err != nil || len(page.Items) != 0 || page.CoverageEnd != 1 {
 		t.Fatalf("replacement UserOperation page=%+v err=%v", page, err)
 	}
+	watchLive(t, db)
 	if _, err := reader.UserOperation(ctx, userOpHash.Hex()); !errors.Is(err, publicquery.ErrNotFound) {
 		t.Fatalf("orphan UserOperation detail error=%v", err)
 	}
@@ -441,6 +446,43 @@ func TestUserOperationPagesPinConnectedRange(t *testing.T) {
 		}
 		cursors[name] = fresh.NextCursor
 	}
+	watchLive(t, db)
+	miss := testHash(78224).Hex()
+	if _, err := reader.UserOperation(ctx, miss); !errors.Is(err, publicquery.ErrNotFound) {
+		t.Fatalf("complete miss: %v", err)
+	}
+	execFixture(t, ctx, db, "UPDATE sync_runtime_status SET latest_number=5,ready=false,backfill_complete=false")
+	checkGap := func(step string) {
+		t.Helper()
+		_, op := reader.UserOperation(ctx, miss)
+		_, search := reader.Search(ctx, miss, 10)
+		_, tx := reader.Transaction(ctx, miss)
+		_, block := reader.Block(ctx, "4")
+		_, _, page := reader.BlockTransactions(ctx, "4", "", 10)
+		for name, got := range map[string]error{"operation": op, "search": search, "transaction": tx, "block": block, "block transactions": page} {
+			if !errors.Is(got, publicquery.ErrNotReady) {
+				t.Errorf("%s %s miss: %v", step, name, got)
+			}
+		}
+		if _, err := reader.UserOperation(ctx, testHash(78222).Hex()); err != nil {
+			t.Fatalf("%s known operation: %v", step, err)
+		}
+	}
+	checkGap("lag")
+	if err := dbgen.New(db).ExpireRestoredLeases(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkGap("restored")
+	status, err := events.NewPostgresStore(db, "1", events.PostgresOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := syncer.Service{ChainID: "1", Source: unavailableHead{&replicaHeadSource{}}, Repository: repo, Tracker: &syncer.Tracker{}, Status: status, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err := service.Cycle(ctx); err == nil {
+		t.Fatal("missing head accepted")
+	}
+	checkGap("failed first poll")
+	watchLive(t, db)
 	repaired, err := withIntegrationBlockRawField(blocks[2], "providerNote", "corrected")
 	if err != nil {
 		t.Fatal(err)
@@ -498,4 +540,10 @@ func TestUserOperationPagesPinConnectedRange(t *testing.T) {
 			}
 		}
 	}
+}
+
+type unavailableHead struct{ *replicaHeadSource }
+
+func (unavailableHead) ObserveHead(context.Context) (syncer.HeadObservation, error) {
+	return syncer.HeadObservation{}, errors.New("head unavailable")
 }

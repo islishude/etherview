@@ -560,7 +560,9 @@ export const listDeveloperErc721Inventory = <ThrowOnError extends boolean = fals
 
 /**
  * Requires api:read. Uses the etherview.account.balance price.
- * One current ETH balance in wei from the native balance index.
+ * One ETH balance in wei from the native balance index. Omission and
+ * latest select the current local tip. All other selections require
+ * local historical proof and never fall back to the tip or RPC.
  */
 export const getDeveloperBalance = <ThrowOnError extends boolean = false>(options: Options<GetDeveloperBalanceData, ThrowOnError>): RequestResult<GetDeveloperBalanceResponses, GetDeveloperBalanceErrors, ThrowOnError> => options.client.get<GetDeveloperBalanceResponses, GetDeveloperBalanceErrors, ThrowOnError>({
     security: [{ name: 'X-API-Key', type: 'apiKey' }],

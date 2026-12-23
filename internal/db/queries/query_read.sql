@@ -180,7 +180,7 @@ WHERE chain_id = sqlc.arg('chain_id')::numeric;
 -- name: CoreHistoryComplete :one
 SELECT EXISTS (
     SELECT FROM core_coverage_ranges r
-    LEFT JOIN sync_runtime_status s USING (chain_id)
+    JOIN sync_runtime_status s USING (chain_id)
     WHERE r.chain_id = sqlc.arg(chain_id)::numeric AND r.range_start = 0
-      AND (s.latest_number IS NULL OR r.range_end >= s.latest_number)
+      AND r.range_end = s.latest_number
 ) AS complete;

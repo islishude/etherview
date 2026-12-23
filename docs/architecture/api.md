@@ -113,7 +113,7 @@ return `billing_request_conflict`. The signed-in owner can also match
 | `/stats/blocks/{target}/countdown`                          | `block.getblockcountdown`          | Future height, remaining blocks, estimated seconds, sample count and both sample endpoints |
 | `/addresses/{address}/blocks`                               | `account.getminedblocks`           | Execution header beneficiary, with a frozen canonical interval and cursor                  |
 | `/stats/blocks/{number}/counts`                             | `block.getblocktxnscount`          | Core transactions and independently published Trace and Token counts for one hash          |
-| `/addresses/{address}/balance`                              | `account.balance`                  | Current ETH balance in wei as a one-item batch                                             |
+| `/addresses/{address}/balance`                              | `account.balance`                  | ETH balance in wei at an optional `tag` as a one-item batch                                |
 | `/balances?addresses=…`                                     | `account.balancemulti`             | Current ETH balances in request order, including duplicates                                |
 | `/tokens/{address}/balances/{owner}`                        | `account.tokenbalance`             | Exact ERC-20 `balanceOf(owner)` in raw units                                               |
 | `/tokens/{address}/supply`                                  | `stats.tokensupply`                | Exact ERC-20 `totalSupply()` in raw units                                                  |
@@ -220,7 +220,13 @@ confirmed misses and hits returns 200.
 ### Current balances and block queries
 
 Current reads select the writer's canonical tip once. The response includes
-its number, hash and source. The routes take no block tag. Sync obtains missing state
+its number, hash and source. Only the single-address ETH route accepts
+`tag`. Omission and `latest` select the current tip. A canonical block hash,
+decimal height, hexadecimal quantity, `earliest` (Genesis), `safe` or
+`finalized` resolves against one writer snapshot and uses local balance
+history. A missing marker or unresolved coverage returns an unavailable
+result. Historical reads never substitute the current balance or enqueue
+acquisition. For current reads sync obtains missing state
 at the selected hash. A tip advance does not move the request. Loss of
 canonicality prevents a successful read. Token calls use `eth_call` directly
 against the specified contract, including for owners with zero balance.
@@ -256,9 +262,10 @@ matching height. The writer uses the beneficiary index in either direction.
 An empty lookup requires genesis coverage for 404. A missing prefix returns
 503 on a miss and partial browsing metadata on a hit.
 
-A count lookup needs only the selected height. Missing Core coverage returns
-503 and a height above the connected tip returns 404. One SQL statement
-counts inclusions, non-root calls and transfer, mint and burn events for the
+A count lookup needs only the selected height. A missing height returns
+404 only when it exceeds an observed head at or above the connected tip.
+A gap, missing observation or older head returns 503 on a miss. One SQL
+statement counts inclusions, non-root calls and transfer, mint and burn events for the
 same canonical hash. Only a complete Trace publication supplies
 `internal_transactions`. Only a complete Token publication supplies the
 three transfer counts. Check `trace_state` and `token_state` before consuming
@@ -373,6 +380,10 @@ repeated or unknown values return HTTP 400 with `invalid_filter`. Aave supply
 and borrow are lending. Only finalized withdrawal requests count as
 claimable. Recorded pool amounts can include principal. The original Lido
 request is exposed separately as `requested_asset` when available.
+Unavailable Lido observations omit both the requested amount and the
+claim details, even if discovery supplied an amount hint. Collectors
+recheck the origin and target attachments together using nonblocking
+share locks. Contention with a Core switch yields the claim for retry.
 A transferred withdrawal claim and a completed withdrawal have separate
 states. Only a unique canonical `WithdrawalClaimed` event matching the queue,
 request and owner identifies the receiver, paid wei and transaction. Missing

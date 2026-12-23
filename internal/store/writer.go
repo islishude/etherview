@@ -22,6 +22,17 @@ func (r *PostgresRepository) WriterIdentity() (string, int64) {
 	return r.writer.owner, r.writer.term
 }
 
+func (r *PostgresRepository) HaltWriter(ctx context.Context, chainID, code string) error {
+	n, err := dbgen.New(r.db).StoreHaltWriter(ctx, dbgen.StoreHaltWriterParams{ChainID: chainID, Owner: r.writer.owner, Term: r.writer.term, Code: code})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrWriterLost
+	}
+	return nil
+}
+
 // WithChainWriter binds both synchronization lanes to the same non-transferable
 // term. No pooled connection is held across the callback. The database clock
 // decides ownership, including when the heartbeat is stalled or interrupted.
@@ -161,8 +172,8 @@ func (w writerTerm) fence(ctx context.Context, q *dbgen.Queries, chainID string,
 		}
 		return nil
 	}
-	_, err := q.StoreFenceWriter(ctx, chainID, w.owner, w.term)
-	if errors.Is(err, pgx.ErrNoRows) {
+	halted, err := q.StoreFenceWriter(ctx, chainID, w.owner, w.term)
+	if halted || errors.Is(err, pgx.ErrNoRows) {
 		return ErrWriterLost
 	}
 	return err

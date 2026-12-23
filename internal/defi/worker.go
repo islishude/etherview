@@ -20,6 +20,7 @@ import (
 	"github.com/islishude/etherview/internal/deficontract"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -93,7 +94,13 @@ func (w *Worker) Step(ctx context.Context, d Deployment) (resultErr error) {
 	}()
 	run, e := q.ActiveDeFiRun(ctx, source)
 	if errors.Is(e, pgx.ErrNoRows) {
-		return w.startRun(ctx, d, source, lease, chain)
+		err := w.startRun(ctx, d, source, lease, chain)
+		// Yield a contested deployment or target to Core. The transaction
+		// rolled back, so release in a fresh statement without a protocol failure.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+			return releaseSource(ctx, q, source, lease, 1)
+		}
+		return err
 	}
 	if e != nil {
 		return e
@@ -384,6 +391,8 @@ func observeCandidate(ctx context.Context, state *State, inputs *chaininput.Sess
 		p.Debts = []deficontract.Asset{}
 		p.Claimable = []deficontract.Asset{}
 		p.UnsettledFees = []deficontract.Asset{}
+		p.RequestedAsset = nil
+		p.Claim = nil
 		p.ReceiptAmount = ""
 		p.ReceiptAsset = nil
 		p.Liquidity = ""
@@ -445,7 +454,7 @@ func (w *Worker) startRun(ctx context.Context, d Deployment, source, lease strin
 		if e != nil {
 			return e
 		}
-		if _, e = q.DeFiCanonicalBlock(ctx, chain, dbaccess.NumericFromUint64(d.Start), d.StartHash[:]); e != nil {
+		if !bytes.Equal(block.StartHash, d.StartHash[:]) {
 			return deficontract.ErrUnsupported
 		}
 		input := dbgen.InsertDeFiRunParams{ID: uuid.NewString(), SourceID: source, BlockNumber: numeric(block.Number), BlockHash: block.BlockHash, Attachment: block.Attachment, CoverageStart: dbaccess.NumericFromUint64(d.Start), ScanNumber: dbaccess.NumericFromUint64(d.Start), ScanIndex: -1, State: "instruments"}

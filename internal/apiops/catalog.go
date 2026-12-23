@@ -231,7 +231,7 @@ var catalog = []Spec{
 	developerRead("listDeveloperERC721Inventory", usage("account", "addresstokennftinventory", 100, "asset candidates and batch state reconciliation"), "/developer/addresses/{address}/erc721-holdings/{contract}/inventory",
 		pathParameter("address", ParameterAddress), pathParameter("contract", ParameterAddress), cursorParameter(), limitParameter("25")),
 	developerRead("getDeveloperBalance", usage("account", "balance", 2, "exact state or bounded composite lookup"), "/developer/addresses/{address}/balance",
-		pathParameter("address", ParameterAddress)),
+		pathParameter("address", ParameterAddress), boundedTextParameter("tag", false, 1, 66, false)),
 	developerRead("getDeveloperBalances", usage("account", "balancemulti", 40, "up to 20 exact account balances"), "/developer/balances",
 		boundedTextParameter("addresses", true, 0, 859, false)),
 	developerRead("getDeveloperTokenBalance", usage("account", "tokenbalance", 2, "exact state or bounded composite lookup"), "/developer/tokens/{address}/balances/{owner}",

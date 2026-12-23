@@ -145,7 +145,7 @@ UPDATE erc20_holder_snapshots s SET claim_token=gen_random_uuid(),
  due_at=clock_timestamp()+$1::bigint*interval '1 millisecond'
 FROM next n,erc20_holder_rules r
 WHERE s.id=n.id AND s.rule_id=r.id AND r.active
-RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.due_at,s.state,s.endpoint,r.token_address,r.code_hash
+RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.due_at,s.state,s.endpoint,COALESCE(s.total_supply::text,'')::text AS total_supply,r.token_address,r.code_hash
 `
 
 type HolderClaimRow struct {
@@ -157,6 +157,7 @@ type HolderClaimRow struct {
 	DueAt        pgtype.Timestamptz `db:"due_at" json:"due_at"`
 	State        string             `db:"state" json:"state"`
 	Endpoint     *string            `db:"endpoint" json:"endpoint"`
+	TotalSupply  string             `db:"total_supply" json:"total_supply"`
 	TokenAddress []byte             `db:"token_address" json:"token_address"`
 	CodeHash     []byte             `db:"code_hash" json:"code_hash"`
 }
@@ -173,6 +174,7 @@ func (q *Queries) HolderClaim(ctx context.Context, leaseMs int64, chainID pgtype
 		&i.DueAt,
 		&i.State,
 		&i.Endpoint,
+		&i.TotalSupply,
 		&i.TokenAddress,
 		&i.CodeHash,
 	)
@@ -216,7 +218,7 @@ WHERE r.chain_id=$1::numeric AND r.active
    WHEN prev.state IN ('scan','balances') THEN false
    WHEN r.refresh_request_id IS NOT NULL THEN true
    WHEN prev.updated_at>statement_timestamp()-interval '5 minutes' THEN false
-   WHEN prev.last_error='holder_state_unavailable' THEN true
+   WHEN prev.last_error IN ('holder_state_unavailable','holder_supply_conflict') THEN true
    WHEN f.finalized_number<=prev.block_number THEN false
    WHEN prev.state='failed' OR prev.updated_at<=statement_timestamp()-interval '1 day' THEN true
    ELSE EXISTS (
@@ -472,7 +474,14 @@ WITH task AS MATERIALIZED (
  FROM task t CROSS JOIN LATERAL (
     SELECT holder_address,balance FROM erc20_holder_balances
     WHERE release_id=t.base_release_id AND holder_address>t.copy_after ORDER BY holder_address LIMIT 512
- ) b WHERE t.scan_log<0
+ ) b WHERE t.scan_log<0 AND t.base_release_id IS NOT NULL
+ UNION ALL
+ -- Registration sorts the bounded allocation. Use the same durable
+ -- checkpoint for both sources and finish the seed before scanning logs.
+ SELECT a.holder_address,NULL::numeric FROM task t CROSS JOIN LATERAL (
+    SELECT holder_address FROM unnest(t.initial_holders) a(holder_address)
+    WHERE holder_address>t.copy_after ORDER BY holder_address LIMIT 512
+ ) a WHERE t.scan_log<0 AND t.base_release_id IS NULL
 ), events AS (
  SELECT e.block_number, e.tx_index, e.log_index, e.topic1, e.topic2, e.malformed FROM task t CROSS JOIN LATERAL (
    SELECT l.block_number,l.tx_index,l.log_index,l.topic1,l.topic2,
@@ -488,7 +497,6 @@ WITH task AS MATERIALIZED (
 ), candidates AS (
  SELECT substr(topic1,13) AS address FROM events
  UNION SELECT substr(topic2,13) FROM events
- UNION SELECT unnest(t.initial_holders) FROM task t WHERE t.scan_log<0 AND t.base_release_id IS NULL
  UNION SELECT holder_address FROM prior
 ), seeded AS (
  INSERT INTO erc20_holder_balances(release_id,holder_address,balance)
@@ -539,7 +547,7 @@ WITH task AS (
  JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
  LEFT JOIN erc20_holder_snapshots p ON p.id=$2 AND p.rule_id=t.id
    AND t.refresh_request_id IS NULL AND p.block_number<=c.number
-   AND (p.state='published' OR (p.state='failed' AND p.last_error IN ('holder_state_unavailable','holder_endpoint_changed')))
+   AND (p.state='published' OR (p.state='failed' AND p.last_error IN ('holder_state_unavailable','holder_endpoint_changed','holder_supply_conflict')))
  CROSS JOIN LATERAL (SELECT p.last_error='holder_state_unavailable' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
    AND p.bundle_revision=c.bundle_revision AND p.reused_count=0 AND p.total_supply IS NOT NULL AS allowed) reuse
  ON CONFLICT DO NOTHING RETURNING rule_id,refresh_request_id
@@ -579,12 +587,13 @@ func (q *Queries) HolderStateInputGroup(ctx context.Context, releaseID int64, cl
 
 const holderWritePage = `-- name: HolderWritePage :execrows
 WITH task AS (
- SELECT s.id FROM erc20_holder_snapshots s WHERE s.id=$4::bigint AND s.state='balances'
-   AND s.claim_token=$5::uuid AND s.due_at>clock_timestamp() FOR UPDATE
+ SELECT s.id FROM erc20_holder_snapshots s WHERE s.id=$5::bigint AND s.state='balances'
+   AND s.claim_token=$6::uuid AND s.due_at>clock_timestamp() FOR UPDATE
 ), recorded AS (
- UPDATE erc20_holder_balances b SET balance=x.amount::numeric
- FROM task t,jsonb_to_recordset($3::jsonb) x(address text,amount text)
- WHERE b.release_id=t.id AND b.holder_address=decode(x.address,'hex') AND b.balance IS NULL
+ UPDATE erc20_holder_balances b SET balance=x.amount
+ FROM task t, (SELECT unnest($3::bytea[]) AS address,
+                      unnest($4::numeric[]) AS amount) x
+ WHERE b.release_id=t.id AND b.holder_address=x.address AND b.balance IS NULL
  RETURNING b.balance
 )
 UPDATE erc20_holder_snapshots s SET holder_count=s.holder_count+(SELECT count(*) FROM recorded WHERE balance>0),
@@ -593,13 +602,15 @@ UPDATE erc20_holder_snapshots s SET holder_count=s.holder_count+(SELECT count(*)
 FROM task t WHERE s.id=t.id AND s.due_at>clock_timestamp()
  AND (s.endpoint IS NULL OR s.endpoint=$2)
  AND (s.total_supply IS NULL OR s.total_supply=$1)
- AND (SELECT count(*) FROM recorded)=jsonb_array_length($3::jsonb)
+ AND cardinality($3)=cardinality($4)
+ AND (SELECT count(*) FROM recorded)=cardinality($3)
 `
 
 type HolderWritePageParams struct {
 	TotalSupply pgtype.Numeric `db:"total_supply" json:"total_supply"`
 	Endpoint    string         `db:"endpoint" json:"endpoint"`
-	Members     []byte         `db:"members" json:"members"`
+	Addresses   interface{}    `db:"addresses" json:"addresses"`
+	Amounts     interface{}    `db:"amounts" json:"amounts"`
 	ReleaseID   int64          `db:"release_id" json:"release_id"`
 	ClaimToken  pgtype.UUID    `db:"claim_token" json:"claim_token"`
 }
@@ -608,7 +619,8 @@ func (q *Queries) HolderWritePage(ctx context.Context, arg HolderWritePageParams
 	result, err := q.db.Exec(ctx, holderWritePage,
 		arg.TotalSupply,
 		arg.Endpoint,
-		arg.Members,
+		arg.Addresses,
+		arg.Amounts,
 		arg.ReleaseID,
 		arg.ClaimToken,
 	)

@@ -1152,7 +1152,7 @@ type decodedABIObservation struct {
 func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Identity, observation abiObservation, mutableProxy bool) decodedABIObservation {
 	switch observation.objectKind {
 	case abiObjectTransactionCalldata:
-		decoded := registry.DecodeCalldata(identity, observation.input)
+		decoded := registry.MatchCalldata(identity, observation.input)
 		if mutableProxy && decoded.NeedsDelegate() {
 			decoded = observation.delegate.Decode(registry, identity, observation.input, nil).Input
 		}
@@ -1171,7 +1171,7 @@ func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Ident
 		}
 		return decodedABIObservation{result: decoded.Input, returnStatus: decoded.ReturnStatus, returns: decoded.Returns}
 	case abiObjectLog:
-		decoded := registry.DecodeLog(identity, observation.topics, observation.data)
+		decoded := registry.MatchLog(identity, observation.topics, observation.data)
 		if mutableProxy && decoded.Source == abicontract.SourceProxyImplementation {
 			decoded = abidecode.DecodeResult{
 				Kind: abidecode.KindEvent, Status: abidecode.DecodeAmbiguous,
@@ -1204,9 +1204,9 @@ func persistABIDecoding(
 			return Permanent(fmt.Errorf("encode event definition: %w", err))
 		}
 	}
-	// Lists use the resolved method and its attribution. Parameter values
-	// belong to transaction details, where the input and ABI are available.
-	if observation.objectKind == abiObjectTransactionCalldata {
+	// Keep exact routing evidence for Diamond frames. Ordinary method and
+	// event indexes need identity and attribution only.
+	if observation.objectKind == abiObjectTransactionCalldata || observation.objectKind == abiObjectLog {
 		result.Arguments = []abidecode.DecodedArgument{}
 	}
 	arguments, err := json.Marshal(result.Arguments)

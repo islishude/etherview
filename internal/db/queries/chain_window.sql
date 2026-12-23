@@ -5,7 +5,7 @@ VALUES (sqlc.arg(chain_id)::text::numeric, sqlc.arg(owner)::text::uuid, 1,
 ON CONFLICT (chain_id) DO UPDATE
 SET owner=EXCLUDED.owner, term=chain_writers.term+1,
     expires_at=clock_timestamp() + sqlc.arg(ttl_us)::bigint * interval '1 microsecond'
-WHERE chain_writers.expires_at <= clock_timestamp()
+WHERE chain_writers.halt_code IS NULL AND chain_writers.expires_at <= clock_timestamp()
 RETURNING term;
 
 -- name: StoreRenewWriter :execrows
@@ -19,11 +19,24 @@ UPDATE chain_writers SET expires_at=clock_timestamp()
 WHERE chain_id=sqlc.arg(chain_id)::text::numeric AND owner=sqlc.arg(owner)::text::uuid
   AND term=sqlc.arg(term) AND expires_at>clock_timestamp();
 
--- name: StoreFenceWriter :one
-SELECT term FROM chain_writers
+-- name: StoreHaltWriter :execrows
+-- Independent of status/event persistence. An expired but unsuperseded
+-- writer can still report a safety violation, never clear one.
+UPDATE chain_writers SET halt_code=sqlc.arg(code)::text, halted_at=clock_timestamp()
 WHERE chain_id=sqlc.arg(chain_id)::text::numeric AND owner=sqlc.arg(owner)::text::uuid
-  AND term=sqlc.arg(term) AND expires_at>clock_timestamp()
-FOR UPDATE;
+  AND term=sqlc.arg(term) AND halt_code IS NULL;
+
+-- name: StoreFenceWriter :one
+-- PostgreSQL may evaluate a lock predicate before waiting, then return
+-- the unchanged row without evaluating it again. Read the clock outside.
+WITH locked AS MATERIALIZED (
+    SELECT expires_at,halt_code FROM chain_writers
+    WHERE chain_id=sqlc.arg(chain_id)::text::numeric AND owner=sqlc.arg(owner)::text::uuid
+      AND term=sqlc.arg(term)
+    FOR UPDATE
+)
+SELECT (halt_code IS NOT NULL)::boolean AS halted FROM locked
+WHERE expires_at>clock_timestamp();
 
 -- name: StoreNewView :one
 SELECT nextval('chain_view_seq')::bigint AS seq,
@@ -133,3 +146,20 @@ WHERE chain_id=sqlc.arg(chain_id)::text::numeric AND owner=sqlc.arg(owner)::text
 
 -- name: StoreFlushDeferred :exec
 SET CONSTRAINTS ALL IMMEDIATE;
+
+-- name: StoreReorgDependencies :one
+-- The old slots are locked. A fresh snapshot includes business publishers
+-- that committed while we waited. Stop at the first over-budget row.
+SELECT count(*)::bigint AS affected FROM (
+    SELECT 1 FROM block_journals j
+    WHERE j.chain_id=sqlc.arg(chain_id)::text::numeric AND j.block_hash=ANY(sqlc.arg(hashes)::bytea[])
+    UNION ALL
+    SELECT 1 FROM erc20_holder_snapshots s
+    WHERE s.chain_id=sqlc.arg(chain_id)::text::numeric AND s.block_number>=sqlc.narg(first_detached)::numeric
+      AND s.state IN ('scan','balances','published','failed')
+    UNION ALL
+    SELECT 1 FROM erc4337_covered_blocks u
+    WHERE u.chain_id=sqlc.arg(chain_id)::text::numeric AND u.block_number>=sqlc.narg(first_detached)::numeric
+      AND u.block_hash=ANY(sqlc.arg(hashes)::bytea[])
+    LIMIT sqlc.arg(row_limit)::bigint
+) work;

@@ -149,7 +149,7 @@ func newDeveloperClient(t *testing.T, db *pgxpool.Pool, current *state.Reader, o
 			}
 		}
 		handler, err := httpapi.New(httpapi.Options{CursorPrefix: "53db79a3-9030-4fa1-b513-316f08e8d271.", Config: cfg, Reader: base, ConsensusReader: blob, Catalog: tokens, Usage: usage,
-			DeveloperReader: base, BlockReader: &catalog.BlockReader{DB: db, ChainID: 1}, CurrentState: current,
+			DeveloperReader: base, BlockReader: &catalog.BlockReader{DB: db, ChainID: 1}, CurrentState: current, BalanceHistory: state.BalanceHistory{DB: db, ChainID: 1},
 			Etherscan: etherscan.Handler{ChainID: 1, Backend: backend, PublicOrigin: cfg.Server.PublicURL, Usage: usage, APIBilling: cfg.Features.APIBilling},
 		})
 		if err != nil {
@@ -234,6 +234,7 @@ func TestDeveloperReadsSharePreflightQuotaAndPrepaidLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	watchLive(t, db)
 	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
 	demand := &state.BalanceDemand{Store: cache, Timeout: 300 * time.Millisecond}
 	current := &state.Reader{Canonical: state.PostgresCanonicalSource{DB: db, ChainID: "1"}, BalanceDemand: demand}
@@ -341,6 +342,7 @@ func TestDeveloperReadsSharePreflightQuotaAndPrepaidLedger(t *testing.T) {
 	missing := developer + "transactions/" + testHash(308).Hex() + "/receipt-status"
 	get(missing, user.Token, 503)
 	prependHistory(t, ctx, repo, blocks[:128])
+	watchLive(t, db)
 	get(missing, user.Token, 404)
 	get(other, user.Token, 404)
 	var page gen.BeneficiaryBlocksResponse
@@ -456,6 +458,21 @@ func TestDeveloperReadsSharePreflightQuotaAndPrepaidLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitCanonical(t, ctx, repo, block)
+	watchLive(t, db)
+	single := developer + "addresses/" + owner.Hex() + "/balance?tag="
+	for _, tag := range []string{"pending", "01", "0x080", "18446744073709551616", "128&tag=latest"} {
+		get(single+tag, user.Token, 422)
+	}
+	get(single+"safe", user.Token, 503)
+	get(single+"earliest", user.Token, 503)
+	watchFinalize(t, db, repo, blocks[128])
+	for _, tag := range []string{"128", "0x80", blob.hash, "safe", "finalized"} {
+		var historical gen.CurrentBalancesResponse
+		body := get(single+tag, user.Token, 200)
+		if err := json.Unmarshal(body, &historical); err != nil || historical.Data.BlockHash != blob.hash || historical.Data.BlockNumber != "128" || historical.Data.Source != "native_balance" || len(historical.Data.Items) != 1 || historical.Data.Items[0].Balance == nil || *historical.Data.Items[0].Balance != "0" {
+			t.Fatalf("balance at %s: %s %v", tag, body, err)
+		}
+	}
 	tx := block.Block.Transactions()[0]
 	sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
 	if err != nil {
@@ -544,7 +561,7 @@ func TestDeveloperReadsSharePreflightQuotaAndPrepaidLedger(t *testing.T) {
 		}
 	}
 	account, err = ledger.Account(ctx, userID)
-	if err != nil || account.TotalDebitAtomic != "599" || account.AvailableAtomic != "851" || account.ReservedAtomic != "0" {
+	if err != nil || account.TotalDebitAtomic != "629" || account.AvailableAtomic != "821" || account.ReservedAtomic != "0" {
 		t.Fatalf("priced filters=%+v err=%v", account, err)
 	}
 	// A true empty page retains its coverage and releases the reservation.

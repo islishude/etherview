@@ -18,7 +18,7 @@ VALUES ($1::text::numeric, $2::text::uuid, 1,
 ON CONFLICT (chain_id) DO UPDATE
 SET owner=EXCLUDED.owner, term=chain_writers.term+1,
     expires_at=clock_timestamp() + $3::bigint * interval '1 microsecond'
-WHERE chain_writers.expires_at <= clock_timestamp()
+WHERE chain_writers.halt_code IS NULL AND chain_writers.expires_at <= clock_timestamp()
 RETURNING term
 `
 
@@ -127,17 +127,23 @@ func (q *Queries) StoreCheckBundle(ctx context.Context, arg StoreCheckBundlePara
 }
 
 const storeFenceWriter = `-- name: StoreFenceWriter :one
-SELECT term FROM chain_writers
-WHERE chain_id=$1::text::numeric AND owner=$2::text::uuid
-  AND term=$3 AND expires_at>clock_timestamp()
-FOR UPDATE
+WITH locked AS MATERIALIZED (
+    SELECT expires_at,halt_code FROM chain_writers
+    WHERE chain_id=$1::text::numeric AND owner=$2::text::uuid
+      AND term=$3
+    FOR UPDATE
+)
+SELECT (halt_code IS NOT NULL)::boolean AS halted FROM locked
+WHERE expires_at>clock_timestamp()
 `
 
-func (q *Queries) StoreFenceWriter(ctx context.Context, chainID string, owner string, term int64) (int64, error) {
+// PostgreSQL may evaluate a lock predicate before waiting, then return
+// the unchanged row without evaluating it again. Read the clock outside.
+func (q *Queries) StoreFenceWriter(ctx context.Context, chainID string, owner string, term int64) (bool, error) {
 	row := q.db.QueryRow(ctx, storeFenceWriter, chainID, owner, term)
-	var term_2 int64
-	err := row.Scan(&term_2)
-	return term_2, err
+	var halted bool
+	err := row.Scan(&halted)
+	return halted, err
 }
 
 const storeFlushDeferred = `-- name: StoreFlushDeferred :exec
@@ -147,6 +153,34 @@ SET CONSTRAINTS ALL IMMEDIATE
 func (q *Queries) StoreFlushDeferred(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, storeFlushDeferred)
 	return err
+}
+
+const storeHaltWriter = `-- name: StoreHaltWriter :execrows
+UPDATE chain_writers SET halt_code=$1::text, halted_at=clock_timestamp()
+WHERE chain_id=$2::text::numeric AND owner=$3::text::uuid
+  AND term=$4 AND halt_code IS NULL
+`
+
+type StoreHaltWriterParams struct {
+	Code    string `db:"code" json:"code"`
+	ChainID string `db:"chain_id" json:"chain_id"`
+	Owner   string `db:"owner" json:"owner"`
+	Term    int64  `db:"term" json:"term"`
+}
+
+// Independent of status/event persistence. An expired but unsuperseded
+// writer can still report a safety violation, never clear one.
+func (q *Queries) StoreHaltWriter(ctx context.Context, arg StoreHaltWriterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, storeHaltWriter,
+		arg.Code,
+		arg.ChainID,
+		arg.Owner,
+		arg.Term,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const storeLoadPreparedRange = `-- name: StoreLoadPreparedRange :many
@@ -345,6 +379,43 @@ func (q *Queries) StoreRenewWriter(ctx context.Context, arg StoreRenewWriterPara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const storeReorgDependencies = `-- name: StoreReorgDependencies :one
+SELECT count(*)::bigint AS affected FROM (
+    SELECT 1 FROM block_journals j
+    WHERE j.chain_id=$2::text::numeric AND j.block_hash=ANY($3::bytea[])
+    UNION ALL
+    SELECT 1 FROM erc20_holder_snapshots s
+    WHERE s.chain_id=$2::text::numeric AND s.block_number>=$4::numeric
+      AND s.state IN ('scan','balances','published','failed')
+    UNION ALL
+    SELECT 1 FROM erc4337_covered_blocks u
+    WHERE u.chain_id=$2::text::numeric AND u.block_number>=$4::numeric
+      AND u.block_hash=ANY($3::bytea[])
+    LIMIT $1::bigint
+) work
+`
+
+type StoreReorgDependenciesParams struct {
+	RowLimit      int64          `db:"row_limit" json:"row_limit"`
+	ChainID       string         `db:"chain_id" json:"chain_id"`
+	Hashes        [][]byte       `db:"hashes" json:"hashes"`
+	FirstDetached pgtype.Numeric `db:"first_detached" json:"first_detached"`
+}
+
+// The old slots are locked. A fresh snapshot includes business publishers
+// that committed while we waited. Stop at the first over-budget row.
+func (q *Queries) StoreReorgDependencies(ctx context.Context, arg StoreReorgDependenciesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, storeReorgDependencies,
+		arg.RowLimit,
+		arg.ChainID,
+		arg.Hashes,
+		arg.FirstDetached,
+	)
+	var affected int64
+	err := row.Scan(&affected)
+	return affected, err
 }
 
 const storeReserveBundles = `-- name: StoreReserveBundles :many

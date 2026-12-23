@@ -16,6 +16,8 @@ const (
 )
 
 type CompilerAvailability struct {
+	Sourcify   bool
+	Upstream   string
 	SolcJS     bool
 	Geas       bool
 	Vyper      bool

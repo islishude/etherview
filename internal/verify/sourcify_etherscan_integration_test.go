@@ -173,12 +173,23 @@ func TestSourcifyLastClaimRecoveryAndRetention(t *testing.T) {
 			if _, err := db.Exec(ctx, `UPDATE verification_jobs SET lease_expires_at=now() WHERE id=$1`, job.ID); err != nil {
 				t.Fatal(err)
 			}
+			disabled, err := NewWorker(repo, &verifyTestCompiler{provenance: testSolcJSProvenance()}, WorkerOptions{WorkerID: "disabled"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if claimed, err := disabled.ProcessOne(ctx); err != nil || claimed {
+				t.Fatalf("disabled worker claimed=%v err=%v", claimed, err)
+			}
+			var state string
+			if err := db.QueryRow(ctx, "SELECT status FROM verification_jobs WHERE id=$1", job.ID).Scan(&state); err != nil || state != "running" {
+				t.Fatalf("disabled worker exhausted %s: %v", state, err)
+			}
 			lease, ok, err = repo.Claim(ctx, "recovery", time.Minute)
 			if err != nil || ok != ticket {
 				t.Fatal(ok, err)
 			}
 			if ticket {
-				if got, err := repo.startDispatch(ctx, lease, upstream); err != nil || got != id {
+				if got, err := repo.startDispatch(ctx, lease, upstream); err != nil || got.ticket != id {
 					t.Fatal(got, err)
 				}
 				if err := repo.Fail(ctx, lease, ErrorSourcifyUnavailable); err != nil {
@@ -227,5 +238,96 @@ func TestSourcifyMetadataDispatchIdentity(t *testing.T) {
 	changed := submit(address, "metadata.json", strings.Replace(metadata, "992", "993", 1), true)
 	if again.ID != first.ID || changed.ID == first.ID {
 		t.Fatal("dispatch identity did not follow the exact metadata sent upstream")
+	}
+}
+
+func TestSourcifyLateTicketAfterUnknownAndCleanup(t *testing.T) {
+	ctx, db := t.Context(), bytecodeDBPostgres(t)
+	repo, err := NewPostgresRepository(db, RepositoryOptions{MaxAttempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := SubmissionV2{Kind: JobSourcifyFromEtherscan, SourcifyRequest: json.RawMessage(sourcifyEtherscanTestRequest)}
+	job, created, err := repo.SubmitV2(ctx, input)
+	if err != nil || !created {
+		t.Fatal(created, err)
+	}
+	lease, ok, err := repo.Claim(ctx, "original", time.Minute)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	const ticket = "123e4567-e89b-42d3-a456-426614174011"
+	var polls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/"+ticket) {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		polls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"isJobCompleted":true,"verificationId":"` + ticket + `","contract":{"match":"exact_match","creationMatch":"exact_match","runtimeMatch":"exact_match","chainId":"1","address":"0x1111111111111111111111111111111111111111"}}`))
+	}))
+	defer server.Close()
+	if _, err = repo.startDispatch(ctx, lease, server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(ctx, "UPDATE verification_jobs SET lease_expires_at=now() WHERE id=$1", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	compiler := &verifyTestCompiler{provenance: testSolcJSProvenance()}
+	disabled, err := NewWorker(repo, compiler, WorkerOptions{WorkerID: "disabled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skip := func() {
+		t.Helper()
+		if claimed, err := disabled.ProcessOne(ctx); err != nil || claimed {
+			t.Fatalf("disabled worker claimed=%t err=%v", claimed, err)
+		}
+	}
+	skip()
+	if _, ok, err := repo.Claim(ctx, "timeout", time.Minute); err != nil || ok {
+		t.Fatalf("timeout claimed=%t err=%v", ok, err)
+	}
+	if again, _, err := repo.Job(ctx, job.ID); err != nil || again.ErrorCode != ErrorSourcifyUnknown {
+		t.Fatal(again.Status, again.ErrorCode, err)
+	}
+	if _, err = db.Exec(ctx, "UPDATE verification_jobs SET updated_at=now()-interval '8 days' WHERE id=$1", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := dbgen.New(db).VerifyCleanupInputs(ctx); err != nil || count != 1 {
+		t.Errorf("removed %d bodies: %v", count, err)
+	}
+	if err := repo.acknowledgeDispatch(ctx, job.ID, ticket); err != nil {
+		t.Fatal(err)
+	}
+	skip()
+	restarted, err := NewPostgresRepository(db, RepositoryOptions{MaxAttempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := newSourcifyClient(SourcifyOptions{BaseURL: server.URL, Attempts: 1}, server.Client(), nil, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	availability := CompilerAvailability{Sourcify: true, Upstream: server.URL + "/other"}
+	if _, claimed, err := restarted.ClaimRunnable(ctx, "different-service", time.Minute, availability); err != nil || claimed {
+		t.Fatalf("different upstream claimed=%t err=%v", claimed, err)
+	}
+	worker, err := NewWorker(restarted, compiler, WorkerOptions{WorkerID: "resumed", Sourcify: remote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := worker.ProcessOne(ctx); err != nil || !claimed {
+		t.Fatalf("read-only recovery claimed=%t err=%v", claimed, err)
+	}
+	summary, found, err := restarted.JobSummary(ctx, job.ID)
+	if err != nil || !found || summary.Status != JobSucceeded || summary.ChainID != "1" || summary.Address != "0x1111111111111111111111111111111111111111" || !bytes.Contains(summary.Outcome, []byte(ticket)) {
+		t.Fatalf("lost target or ticket in public status: %+v %v", summary, err)
+	}
+	again, created, err := restarted.SubmitV2(ctx, input)
+	if err != nil || created || again.ID != job.ID || again.Status != JobSucceeded || polls.Load() != 1 {
+		t.Fatalf("created=%t same=%t state=%s polls=%d err=%v", created, again.ID == job.ID, again.Status, polls.Load(), err)
 	}
 }

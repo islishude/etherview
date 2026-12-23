@@ -196,7 +196,10 @@ the owner, monotonically increasing term and expiry on the database clock.
 Renewal uses a separate short statement while the two lanes fetch and prepare.
 A new term can replace a previous term's history claim. Its own active history
 batch stays exclusive and binds the original left attachment. The last
-transactional check locks the unexpired owner and term after deferred work.
+transactional check locks the writer row for the expected owner and term
+after deferred work. It reads the database clock after the lock is granted.
+Expiry during the wait rolls back the entire view change, including the
+history checkpoint, derived coverage, attachment and outbox.
 A lost owner cannot reacquire through its scoped repository. Standalone
 synchronous mutations take a single-transaction term only on an idle chain.
 
@@ -236,11 +239,19 @@ blocks survive by hash as orphans. The old safe marker is cleared if its
 block was detached. The verified finalized marker can only advance on the
 selected path. A marker outside the window waits for a later observation.
 
+Before selecting even the first prefix, compare each marker with the
+original observed head when equal in height or one parent away. Also
+check adjacent safe and finalized headers against each other. Truncating
+a batch or fetching a replacement overlap must preserve these checks.
+
 A finalized crossing, excessive depth, missing common ancestor at the
 configured floor or inconsistent ancestry stops synchronization. The first
-fatal worker cancels both lanes, records `etherview_sync_halted{reason}`
-and leaves the process scrapeable for operator diagnosis. An unavailable
-parent is retryable. See [recovery](../operations/recovery.md).
+fatal worker cancels both lanes. The writer records the reason and time
+on `chain_writers` independently of runtime status and event delivery.
+The halt prevents acquisition, publication and live readiness across
+expiry, restart and failover. The process stays scrapeable with
+`etherview_sync_halted{reason}`. Follow [offline recovery](../operations/recovery.md#resume-halted-sync)
+to clear the recorded halt. An unavailable parent remains retryable.
 
 ### Adjacent history and catch-up
 
@@ -326,8 +337,10 @@ attempt, trying publication advisory ownership before nonblocking row ownership.
 Busy candidates are skipped, including during exhaustion processing.
 
 Browsing publication triggers compare only publication-relevant fields and merge
-transaction-local chain/stage/height work. Deferred refresh drains in that order
-before commit. All deferred projection paths acquire locks in the same order:
+transaction-local chain/stage/height work. Canonical inserts and deletes
+queue affected slots using statement transition tables. Deferred refresh
+groups heights by chain and stage, writes changed per-height revisions as
+a set and merges coverage for each affected digest before commit. All deferred projection paths acquire locks in the same order:
 proxy interaction coverage, chart source, then browsing stages. This prefix also
 applies when an earlier source mutation queues browsing ahead of outbox work.
 Heartbeat expiry extensions do not refresh publication; changing

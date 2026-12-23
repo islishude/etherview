@@ -109,7 +109,7 @@ const exportCoverage = `-- name: ExportCoverage :one
 WITH bounds AS MATERIALIZED (
  SELECT f.chain_id,f.number,f.block_hash,f.timestamp,
    CASE WHEN f.range_start=0 THEN 0 ELSE oldest.timestamp END AS available_from
- FROM watch_finality f
+ FROM export_finality f
  JOIN canonical_blocks low ON low.chain_id=f.chain_id AND low.number=f.range_start
  JOIN blocks oldest ON oldest.chain_id=low.chain_id AND oldest.number=low.number AND oldest.hash=low.block_hash
  JOIN users u ON u.chain_id=f.chain_id AND u.id=$4::uuid AND u.status='active'
@@ -123,19 +123,19 @@ WITH bounds AS MATERIALIZED (
 )
 SELECT f.number::text AS finalized_number,f.block_hash,f.timestamp::bigint AS finalized_at,
        f.available_from::bigint AS available_from, inputs.first_number,inputs.last_number,
-       inputs.missing_number,inputs.missing_time,inputs.versions
+       inputs.missing_number,inputs.missing_time,inputs.core_revision,inputs.token_revision
 FROM bounds f CROSS JOIN LATERAL (
  SELECT min(c.number)::numeric AS first_number,max(c.number)::numeric AS last_number,
-   COALESCE(min(c.number) FILTER (WHERE $1::boolean AND p.durable_job_id IS NULL)::text,'')::text AS missing_number,
-   COALESCE(min(b.timestamp) FILTER (WHERE $1 AND p.durable_job_id IS NULL),0)::bigint AS missing_time,
-   string_agg(int8send(c.attachment)||int8send(c.bundle_revision)||
-         int8send(COALESCE(p.durable_job_id,0))||int8send(COALESCE(p.job_generation,0)),
-         ''::bytea ORDER BY c.number)::bytea AS versions
+   COALESCE(min(c.number) FILTER (WHERE core.revision IS NULL OR ($1::boolean AND p.revision IS NULL))::text,'')::text AS missing_number,
+   COALESCE(min(b.timestamp) FILTER (WHERE core.revision IS NULL OR ($1 AND p.revision IS NULL)),0)::bigint AS missing_time,
+   COALESCE(max(core.revision),0)::bigint AS core_revision,
+   COALESCE(max(p.revision),0)::bigint AS token_revision
  FROM blocks b
  JOIN canonical_blocks c ON c.chain_id=b.chain_id AND c.number=b.number AND c.block_hash=b.hash
- LEFT JOIN current_block_stage_results p ON $1 AND p.chain_id=c.chain_id
-    AND p.block_number=c.number AND p.block_hash=c.block_hash
-    AND p.stage='token' AND p.stage_version=2 AND p.state='complete'
+ LEFT JOIN browsing_blocks core ON core.chain_id=c.chain_id AND core.block_number=c.number
+    AND core.stage='core' AND core.stage_version=1 AND core.complete
+ LEFT JOIN browsing_blocks p ON $1 AND p.chain_id=c.chain_id
+    AND p.block_number=c.number AND p.stage='token' AND p.stage_version=2 AND p.complete
  WHERE b.chain_id=f.chain_id AND b.timestamp>=$2::numeric
    AND b.timestamp<$3::numeric AND c.number<=f.number
    AND $2>=f.available_from AND $3<=f.timestamp+1
@@ -162,11 +162,13 @@ type ExportCoverageRow struct {
 	LastNumber      pgtype.Numeric `db:"last_number" json:"last_number"`
 	MissingNumber   string         `db:"missing_number" json:"missing_number"`
 	MissingTime     int64          `db:"missing_time" json:"missing_time"`
-	Versions        []byte         `db:"versions" json:"versions"`
+	CoreRevision    int64          `db:"core_revision" json:"core_revision"`
+	TokenRevision   int64          `db:"token_revision" json:"token_revision"`
 }
 
-// Keep fixed-width, exact revision tuples for just the selected heights.
-// Both checks read the writer. A later finalized tip may extend this window.
+// Browsing serializes revisions separately per chain and stage, including
+// withdrawals. Any changed height in this window advances that stage's
+// maximum. Never combine the two maxima or include an unrelated later tip.
 func (q *Queries) ExportCoverage(ctx context.Context, arg ExportCoverageParams) (ExportCoverageRow, error) {
 	row := q.db.QueryRow(ctx, exportCoverage,
 		arg.Tokens,
@@ -188,7 +190,8 @@ func (q *Queries) ExportCoverage(ctx context.Context, arg ExportCoverageParams) 
 		&i.LastNumber,
 		&i.MissingNumber,
 		&i.MissingTime,
-		&i.Versions,
+		&i.CoreRevision,
+		&i.TokenRevision,
 	)
 	return i, err
 }

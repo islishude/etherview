@@ -5219,7 +5219,12 @@ export type GetDeveloperBalanceData = {
     path: {
         address: Address;
     };
-    query?: never;
+    query?: {
+        /**
+         * latest, earliest (Genesis), safe, finalized, a canonical decimal or 0x hexadecimal block number, or a 32-byte 0x block hash.
+         */
+        tag?: string;
+    };
     url: '/developer/addresses/{address}/balance';
 };
 

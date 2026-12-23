@@ -8,12 +8,13 @@ import (
 	"github.com/islishude/etherview/internal/catalog"
 )
 
-// HistoricalBalanceRequest selects a canonical hash when supplied, otherwise
-// the explicit number (including block zero). There is no latest selector.
+// HistoricalBalanceRequest selects one local marker, canonical hash or
+// explicit number (including block zero). There is no latest selector.
 type HistoricalBalanceRequest struct {
 	Address     common.Address
 	BlockHash   *common.Hash
 	BlockNumber uint64
+	Marker      string // safe or finalized
 }
 
 type HistoricalBalanceReader interface {

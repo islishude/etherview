@@ -92,6 +92,48 @@ func (q *Queries) PinServingDataset(ctx context.Context) (bool, error) {
 	return acquired, err
 }
 
+const resumeHaltedWriter = `-- name: ResumeHaltedWriter :execrows
+WITH stopped AS MATERIALIZED (
+    SELECT w.chain_id,c.dataset_id,w.term,w.halt_code,w.halted_at
+    FROM chain_writers w JOIN chains c USING(chain_id)
+    WHERE c.chain_id=$2::text::numeric AND c.dataset_id=$3::text::uuid
+      AND c.genesis_hash=$4::bytea
+      AND w.term=$5 AND w.halt_code IS NOT NULL
+      AND pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':etherview-dataset', 0))
+    FOR UPDATE OF w
+), resumed AS (
+    UPDATE chain_writers w SET halt_code=NULL,halted_at=NULL,expires_at=clock_timestamp()
+    FROM stopped s WHERE w.chain_id=s.chain_id AND w.term=s.term
+    RETURNING w.chain_id
+)
+INSERT INTO sync_resumptions(chain_id,dataset_id,term,halt_code,halted_at,reason)
+SELECT s.chain_id,s.dataset_id,s.term,s.halt_code,s.halted_at,$1::text
+FROM stopped s JOIN resumed USING(chain_id)
+`
+
+type ResumeHaltedWriterParams struct {
+	Reason      string `db:"reason" json:"reason"`
+	ChainID     string `db:"chain_id" json:"chain_id"`
+	ExpectedID  string `db:"expected_id" json:"expected_id"`
+	GenesisHash []byte `db:"genesis_hash" json:"genesis_hash"`
+	Term        int64  `db:"term" json:"term"`
+}
+
+// Offline operator action. Record the exact halt and release it atomically.
+func (q *Queries) ResumeHaltedWriter(ctx context.Context, arg ResumeHaltedWriterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resumeHaltedWriter,
+		arg.Reason,
+		arg.ChainID,
+		arg.ExpectedID,
+		arg.GenesisHash,
+		arg.Term,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const rotateRestoredDataset = `-- name: RotateRestoredDataset :one
 UPDATE chains SET dataset_id=gen_random_uuid()
 WHERE chain_id=$1::text::numeric

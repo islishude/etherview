@@ -871,6 +871,8 @@ type ChainWriter struct {
 	Owner     pgtype.UUID        `db:"owner" json:"owner"`
 	Term      int64              `db:"term" json:"term"`
 	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	HaltCode  *string            `db:"halt_code" json:"halt_code"`
+	HaltedAt  pgtype.Timestamptz `db:"halted_at" json:"halted_at"`
 }
 
 type ChartDirtyTotal struct {
@@ -1126,7 +1128,7 @@ type CurrentSyncStatus struct {
 	BackfillComplete     bool               `db:"backfill_complete" json:"backfill_complete"`
 	LastPollAt           pgtype.Timestamptz `db:"last_poll_at" json:"last_poll_at"`
 	LastErrorCode        string             `db:"last_error_code" json:"last_error_code"`
-	Ready                *bool              `db:"ready" json:"ready"`
+	Ready                interface{}        `db:"ready" json:"ready"`
 }
 
 type DefiCandidate struct {
@@ -2096,6 +2098,14 @@ type ExecutionRequestSet struct {
 	JobGeneration int64          `db:"job_generation" json:"job_generation"`
 }
 
+type ExportFinality struct {
+	ChainID    pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Number     pgtype.Numeric `db:"number" json:"number"`
+	BlockHash  []byte         `db:"block_hash" json:"block_hash"`
+	Timestamp  pgtype.Numeric `db:"timestamp" json:"timestamp"`
+	RangeStart pgtype.Numeric `db:"range_start" json:"range_start"`
+}
+
 type ExternalAdapterObservation struct {
 	ID             int64              `db:"id" json:"id"`
 	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
@@ -2964,6 +2974,17 @@ type SyncCapability struct {
 	HistoricalState string         `db:"historical_state" json:"historical_state"`
 	Trace           string         `db:"trace" json:"trace"`
 	StateDiff       string         `db:"state_diff" json:"state_diff"`
+}
+
+type SyncResumption struct {
+	ChainID   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	DatasetID pgtype.UUID        `db:"dataset_id" json:"dataset_id"`
+	Term      int64              `db:"term" json:"term"`
+	HaltCode  string             `db:"halt_code" json:"halt_code"`
+	HaltedAt  pgtype.Timestamptz `db:"halted_at" json:"halted_at"`
+	ResumedAt pgtype.Timestamptz `db:"resumed_at" json:"resumed_at"`
+	ResumedBy string             `db:"resumed_by" json:"resumed_by"`
+	Reason    string             `db:"reason" json:"reason"`
 }
 
 type SyncRuntimeStatus struct {

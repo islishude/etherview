@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/islishude/etherview/internal/accelerator"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/apiops"
@@ -272,10 +273,49 @@ func (h *Handler) developerBeneficiaryBlocks(r *http.Request, query url.Values) 
 
 func (h *Handler) developerBalance(r *http.Request, query url.Values) (url.Values, http.HandlerFunc) {
 	address := r.PathValue("address")
-	if len(query) != 0 || !addressPattern.MatchString(address) {
+	if !addressPattern.MatchString(address) || len(query) > 0 && (len(query) != 1 || len(query["tag"]) != 1) {
 		return nil, nil
 	}
-	return url.Values{"address": {strings.ToLower(address)}, "tag": {"latest"}}, h.currentBalances([]common.Address{common.HexToAddress(address)})
+	request := publicquery.HistoricalBalanceRequest{Address: common.HexToAddress(address)}
+	values := url.Values{"address": {strings.ToLower(address)}, "tag": {"latest"}}
+	tag := query.Get("tag")
+	switch {
+	case len(query) == 0 || tag == "latest":
+		return values, h.currentBalances([]common.Address{request.Address})
+	case tag == "safe" || tag == "finalized":
+		request.Marker = tag
+	case tag == "earliest":
+		tag = "0"
+	case hashPattern.MatchString(tag):
+		request.BlockHash = new(common.HexToHash(tag))
+		tag = request.BlockHash.Hex()
+	default:
+		var err error
+		if strings.HasPrefix(tag, "0x") {
+			request.BlockNumber, err = hexutil.DecodeUint64(tag)
+		} else {
+			request.BlockNumber, err = decimal.ParseUint64(tag)
+		}
+		if err != nil {
+			return nil, nil
+		}
+		tag = strconv.FormatUint(request.BlockNumber, 10)
+	}
+	values.Set("tag", tag)
+	return values, func(w http.ResponseWriter, r *http.Request) {
+		if h.balanceHistory == nil {
+			h.handleReaderError(w, r, ErrUnavailable)
+			return
+		}
+		result, err := h.balanceHistory.HistoricalBalance(r.Context(), request)
+		if err != nil {
+			h.handleReaderError(w, r, err)
+			return
+		}
+		data := gen.CurrentBalances{BlockNumber: result.BlockNumber, BlockHash: result.BlockHash, Source: gen.NativeBalance,
+			Items: []gen.CurrentBalanceItem{{Address: result.Address, Status: gen.CurrentBalanceItemStatusAvailable, Balance: &result.Balance}}}
+		writeJSON(w, http.StatusOK, gen.CurrentBalancesResponse{Data: data, Meta: h.meta(r)})
+	}
 }
 
 func (h *Handler) developerBalances(_ *http.Request, query url.Values) (url.Values, http.HandlerFunc) {

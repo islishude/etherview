@@ -859,6 +859,11 @@ closed-page delivery through a real browser provider.
 
 ### P81-T08
 
+The [second review repairs](#second-review-repairs) close the local
+finality and lease counterexamples against `053e1ede`. T08 remains in
+progress. The five external checks and deployment-scale measurements
+below still need independent evidence.
+
 Both production layouts passed the 48 outstanding local checks in the
 [product audit](#product-audit). Five decisions still require independent
 infrastructure or records. The [remaining acceptance](#remaining-acceptance)
@@ -869,6 +874,169 @@ from the repository root. Measurements below use the P81 working tree
 and PostgreSQL 19. Use the same `IMAGE` for the build and all prebuilt
 gates. The asset regression compares the same fixtures before
 and after each membership change.
+
+#### Second review repairs
+
+Fresh PostgreSQL 19, an isolated chain, synthetic archives and simulated
+external services were used throughout. The following evidence supersedes
+earlier results for these cases.
+
+- **P0.1, P0.6 · N-R01, N-R08, N-R09.** With H=1, N=4 and a conflicting
+  parent at F=3, both two- and eight-block windows retained H=1 and wrote
+  neither marker. Adjacent conflicting Safe and F behind N=7 also stopped
+  the first prefix. PostgreSQL retained four sealed blocks, two selected
+  blocks and one view change through the same adjacent conflict.
+  `TestSafetyHaltRequiresOperatorRecovery` exercised
+  a second owner, restart, expiry and failed status persistence. Neither
+  readiness nor watch finality returned. An active dataset pin and the
+  wrong term both blocked offline recovery. The CLI accepted the correct
+  term exactly once and wrote one audit row. A blocked final writer lock
+  crossed the database deadline and rolled back the mapping, attachment,
+  checkpoint, changes and outbox. Lost commit replies on append and
+  prepend left exactly two attachments, changes and canonical events.
+- **P0.2–3 · N-R10.** UserOperation detail, search, block, transaction
+  and block transactions returned unavailable across a known head gap,
+  restored leases and an unsuccessful first poll. An established hit
+  remained readable. Block counts with only height 7 selected and an
+  older observation of 5 treated 6 as unknown and returned the known
+  counts for 7. A missing observation could not establish 8 as future.
+  Verified absence still requires complete coverage.
+  ERC-4337 correction and recovery, stale cursors and NFT revert cases
+  passed. The single-address `account.balance` route now accepts a
+  canonical tag with the original weight of two. Developer reads tested
+  identity, billing, invalid tags and local proof gaps.
+- **P0.4, P1.8 · N-R02, N-R07.** The injected test provider passed the
+  browser's exact call and block parameters to Anvil. Both layouts read
+  1, withheld the read during an unavailable inclusion lookup, then read
+  2 at the receipt hash. Generic ProxyAdmin calls verified the proxy
+  argument, owner, management identity and independent confirmation.
+  Cancellation, changed ownership and changed bindings stopped the send.
+  Dedicated Beacon and UUPS paths also exercised authority and simulation.
+- **P0.5, P1.5 · N-R03, N-R04.** A late acknowledgement survived final
+  claim expiry, an unknown outcome, input cleanup and worker restart.
+  Disabled and different services skipped it. Only the original service
+  received one status GET. The public summary retained the chain, target
+  and ticket under the same job ID. Independent principals, shared
+  artifacts and both orderings of factory repair and dispatch passed.
+- **P1.1–4, P1.6–7.** Name expiry, replay, reverse proxy publication order,
+  verified Genesis origin, pre-status receipts, six Amsterdam boundary
+  cases, Holder release pagination, optional Blob bodies, consensus
+  snapshots, resolver and chart rules passed locally. Allocation,
+  ReviewedHolder, NameHistory, Product, Charts, Routes and MixedRepair
+  passed in both layouts. A frozen reader saw neither of two replacements
+  while current API reads tracked the writer and the same-hash repair.
+- **P2.1–3, P2.5 · N-R05, N-R06, N-R11.** DeFi yielded to Core at the
+  origin row and retried with both identities checked. ENS and deferred
+  proxy, chart and browsing contention tests passed. Unavailable Lido
+  observations omitted both requested and settled quantities. Interrupted
+  acquisition reused 200 of 201 balances only with matching evidence.
+  Supply conflict quarantined the attempt and the retry read all 201.
+  A 1,537-address seed and retired cleanup spanned four bounded pages.
+  A separate run seeded 4,096 distinct addresses with zero and large
+  nonzero balances. Exact-hash fixture RPC read one code, one supply
+  and 4,096 balances per release, yielding 3,856 positive members.
+  Discovery took 113 and 171 ms. Acquisition took 37.40 and 36.53 s.
+  Final pages including publication took 6.50 and 5.78 ms. Same-hash
+  invalidation and old-cursor rejection took 57 ms. Both complete
+  membership versions remained on disk. Two synthetic million-member
+  versions used 177,053,696 then 354,050,048 cumulative relation bytes.
+  This measures storage and paging only. Real archive acquisition, long
+  retention and reclamation under continued arrivals remain open.
+- **P2.2, P2.4, P2.6.** Batches retained per-height revisions and
+  withdrawal semantics. Ordinary log arguments were materialized on
+  demand for an indexed 508-log fixture. With a verified ERC-20 ABI,
+  deferring formatting for a transfer call reduced allocations
+  from 17 to 7 and bytes from 1,528 to 1,072. For a Transfer log the
+  corresponding figures were 30 to 16 and 2,548 to 1,867 bytes per
+  operation across three benchmark runs. Diamond execution routes and
+  shared compilation units remained readable. The dependency guard
+  rejected 100,001 existing journals before detaching. Failure in block
+  65 kept the first 64 private. A retry switched once. The admission
+  estimate is separate from peak heap and WAL measurements.
+
+A cleanup run started with 51,200 never-published, retired balances
+older than seven days. With the production scheduler, 512-row batches
+drained in 25.80 s (1,985 rows/s). During cleanup, appends every 150 ms
+after the preceding work and same-hash repairs of the first block
+completed together. The 145 appends and 144 repairs had P95 of 21.76
+and 14.45 ms, maxima of 42.46 and 32.65 ms. All 146 canonical heights
+remained selected. The combined WAL delta was 8,090,840 bytes. This
+short run measures transaction time, including any lock waits.
+
+Local cost comparisons used the same input on `053e1ede` and the repair
+tree. The switch replaced one selected block with 65, with either zero
+or 20,000 synthetic journal records on the old block. The median of
+three runs fell from 185 to 130 ms and from 3,452 to 330 ms respectively.
+In the latter case median WAL was 11.19 and 11.22 MB. Sampled Go heap
+growth in the repair trials was 4.48–4.80 MB. Full-history heap, lock
+waits and WAL for complex business withdrawals remain unmeasured.
+
+**P2.7.** For 2,000 events the single-device scan took 302 then 281 ms,
+and the 16-device scan took 4,316 then 525 ms.
+For 256 empty heights the single-device scan took 243 then 30 ms.
+Single-device CSV took 259 then 246 ms for 2,000 events and 45.3 then
+44.8 ms for 256 empty heights. The six fixed-time exports across both
+device layouts matched byte for byte at 50, 500 and 2,000 events.
+Confirmed CSV remained available with a stale observation or expired
+writer. A safety halt, missing input, withdrawal or revoked session
+prevented delivery. One-, five- and ten-year hourly query P95 in the
+repair run was 30, 41 and 55 ms over five reads per span. These timings
+describe local samples with concurrent tests.
+
+The history gate replaced the crashed writer service in isolation and
+verified a higher term before publishing. Each layout closed a 32-block
+gap during four live arrivals, recorded 74 inputs and served 1,200 hot
+requests in 30 seconds with zero errors and final lag zero.
+
+| History and recovery                 |       All roles |    Split roles |
+| ------------------------------------ | --------------: | -------------: |
+| Net catch-up in blocks per second    |           30.35 |          30.00 |
+| Drain time in seconds                |            9.30 |          10.30 |
+| Requests per second                  |           40.02 |          40.01 |
+| P95 / P99 in ms                      | 203.10 / 257.55 | 35.13 / 139.25 |
+| Database growth in bytes             |      15,998,976 |     16,449,536 |
+| WAL in bytes                         |      21,427,240 |     22,965,208 |
+| Writer replacement in seconds        |           25.50 |          25.09 |
+| Verified dump and restore in seconds |            2.19 |           7.18 |
+| Restored H / F                       |         40 / 38 |        40 / 38 |
+
+At depth one, withdrawing one or 200 transfers touched 64 monitored
+rows in each layout. A separate local exercise restored a PostgreSQL
+dump and a RustFS object into empty services. Three references resolved
+to one 131,072-byte body. Wrong anchor, old dataset identity, absent
+object and corrupt bytes were rejected. All services shared one host.
+
+Local gates included `make check`, `make test-e2e` (286 Chromium
+tests), four isolated PostgreSQL shards in normal and race modes,
+`make test-rustfs` and `make test-vyper-matrix` (25 compiler releases).
+The finality, recovery, count, worker and Holder regressions also ran
+individually with the race detector. Production image identity, schema,
+runtime, Hardhat 3, Foundry, Vyper, Browser Verification and local
+Rustack gates passed. The dual-chain test restored pending and credited
+snapshots in each layout, reconciling eight credits totalling 800 and a
+single debit of two. Independent evidence beyond a backup cutoff
+remains necessary.
+
+A separate short run scheduled 30,000 requests per layout over 60 s
+at 500 RPS, using the same four hot reads during history recovery.
+The 512-worker samples used a five-second timeout and the reference
+rate, P95, error and lag thresholds. The first 128-worker trial stopped
+after the all-roles layout achieved 332.42 RPS with 9,618 errors and
+730.93 ms P95. The repeats below kept both layouts running even when
+one missed a threshold. Final lag was zero throughout.
+
+| Short trial                    | All roles RPS | Split roles RPS | All roles P95 (ms) | Split roles P95 (ms) | Errors (all / split) |
+| ------------------------------ | ------------: | --------------: | -----------------: | -------------------: | -------------------: |
+| 128 workers                    |        490.33 |          483.36 |             291.82 |               360.55 |            226 / 705 |
+| 512 workers during other gates |        409.92 |          499.45 |             226.25 |                65.45 |            5,402 / 0 |
+| 512 workers after the gates    |        499.57 |          499.58 |              42.97 |                53.73 |                0 / 0 |
+
+The earlier failures lacked an HTTP status. The original driver groups
+admission drops and transport failures together, so those results cannot
+identify the cause. A repeat that distinguished client errors observed
+only HTTP 200 responses in both layouts. The short fixture lacks the
+reference data, topology, concurrent Holder and ENS work, independent
+resource samples and 30-minute observation required for P70-T04.
 
 #### Acceptance repairs
 

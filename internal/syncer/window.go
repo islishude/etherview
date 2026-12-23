@@ -43,8 +43,14 @@ func (s *Service) liveOnceOwned(ctx context.Context, repository store.Repository
 	if safe != nil && finalized != nil && (safe.Number < finalized.Number || safe.Number == finalized.Number && safe.Hash != finalized.Hash) {
 		return indexer.ErrSourceInconsistent
 	}
+	if safe != nil && finalized != nil && safe.Number > 0 && safe.Number-1 == finalized.Number && safe.ParentHash != finalized.Hash {
+		return indexer.ErrFinalizedReorg
+	}
 	for _, m := range []*store.BlockRef{safe, finalized} {
-		if m != nil && m.Number == n && m.Hash != head.Reference.Hash {
+		// Check the original observation before selecting even a prepared
+		// prefix. The batch end or reorg overlap can replace head below.
+		if m != nil && (m.Number == n && m.Hash != head.Reference.Hash ||
+			n > 0 && m.Number == n-1 && m.Hash != head.Reference.ParentHash) {
 			return indexer.ErrFinalizedReorg
 		}
 	}

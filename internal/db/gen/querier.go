@@ -83,7 +83,7 @@ type Querier interface {
 	BeneficiaryBlocksDesc(ctx context.Context, arg BeneficiaryBlocksDescParams) ([]BeneficiaryBlocksDescRow, error)
 	BindENSSyncJobDependency(ctx context.Context, arg BindENSSyncJobDependencyParams) (int64, error)
 	// One statement pins Core and both publications to the same canonical hash.
-	// Keep the window even for a miss so a gap is distinct from a future height.
+	// A missing observation or a head behind the selected tip cannot prove a future height.
 	BlockActivityCounts(ctx context.Context, arg BlockActivityCountsParams) (BlockActivityCountsRow, error)
 	BlockByTimeAfter(ctx context.Context, chainID string, timestamp string) (BlockByTimeAfterRow, error)
 	BlockByTimeBefore(ctx context.Context, chainID string, timestamp string) (BlockByTimeBeforeRow, error)
@@ -452,8 +452,9 @@ type Querier interface {
 	ExportActivity(ctx context.Context, arg ExportActivityParams) ([]ExportActivityRow, error)
 	ExportAdmit(ctx context.Context, token pgtype.UUID, userID pgtype.UUID) (int64, error)
 	ExportCleanup(ctx context.Context) error
-	// Keep fixed-width, exact revision tuples for just the selected heights.
-	// Both checks read the writer. A later finalized tip may extend this window.
+	// Browsing serializes revisions separately per chain and stage, including
+	// withdrawals. Any changed height in this window advances that stage's
+	// maximum. Never combine the two maxima or include an unrelated later tip.
 	ExportCoverage(ctx context.Context, arg ExportCoverageParams) (ExportCoverageRow, error)
 	ExportLock(ctx context.Context) error
 	ExportRelease(ctx context.Context, token pgtype.UUID) error
@@ -733,6 +734,7 @@ type Querier interface {
 	MetadataWriteRetryMetadataJob(ctx context.Context, arg MetadataWriteRetryMetadataJobParams) (int64, error)
 	NativeBalanceAuthorizeRepair(ctx context.Context, jobID int64) error
 	NativeBalanceCanonicalHash(ctx context.Context, chainID pgtype.Numeric, blockHash []byte) (string, error)
+	NativeBalanceCanonicalMarker(ctx context.Context, marker string, chainID pgtype.Numeric) (NativeBalanceCanonicalMarkerRow, error)
 	NativeBalanceCanonicalNumber(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric) ([]byte, error)
 	NativeBalanceConfirmedTerminal(ctx context.Context, arg NativeBalanceConfirmedTerminalParams) (bool, error)
 	NativeBalanceConflict(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (NativeBalanceConflictRow, error)
@@ -790,8 +792,9 @@ type Querier interface {
 	PushLockSubscriptions(ctx context.Context) error
 	PushReplace(ctx context.Context, arg PushReplaceParams) error
 	PushSave(ctx context.Context, arg PushSaveParams) (PushSaveRow, error)
-	// Scan a bounded page of matching events per eligible watch/device. Only
-	// the next height can advance. A gap never blocks a later enrollment.
+	// Share only the event lookup. Progress, enrollment and delivery identity
+	// stay per device. A transaction scan can skip a proved empty suffix of
+	// up to 63 additional finalized blocks. Token gaps always stop progress.
 	PushScan(ctx context.Context, chainID pgtype.Numeric, token bool) (int64, error)
 	PushSession(ctx context.Context, sessionID pgtype.UUID, userID pgtype.UUID, chainID pgtype.Numeric) (pgtype.Timestamptz, error)
 	PutENSEffectivePublication(ctx context.Context, arg PutENSEffectivePublicationParams) (int64, error)
@@ -872,6 +875,8 @@ type Querier interface {
 	RequestsWriteItems(ctx context.Context, arg RequestsWriteItemsParams) ([]int32, error)
 	RequestsWriteSet(ctx context.Context, arg RequestsWriteSetParams) (int64, error)
 	ReserveBillingUsage(ctx context.Context, arg ReserveBillingUsageParams) (ReserveBillingUsageRow, error)
+	// Offline operator action. Record the exact halt and release it atomically.
+	ResumeHaltedWriter(ctx context.Context, arg ResumeHaltedWriterParams) (int64, error)
 	RetryBillingTopupVerification(ctx context.Context, arg RetryBillingTopupVerificationParams) (BillingPayment, error)
 	RetryENSHistoryPending(ctx context.Context, sourceID int64, blockHash []byte, logIndex int64) error
 	RetryENSSyncJob(ctx context.Context, arg RetryENSSyncJobParams) (int64, error)
@@ -933,9 +938,14 @@ type Querier interface {
 	StoreDeleteCanonicalBlocksBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) (int64, error)
 	StoreDeleteCoreBlockFacts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
 	StoreDeleteDerivedBlockFacts(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) error
-	StoreFenceWriter(ctx context.Context, chainID string, owner string, term int64) (int64, error)
+	// PostgreSQL may evaluate a lock predicate before waiting, then return
+	// the unchanged row without evaluating it again. Read the clock outside.
+	StoreFenceWriter(ctx context.Context, chainID string, owner string, term int64) (bool, error)
 	StoreFinality(ctx context.Context, chainID string) (StoreFinalityRow, error)
 	StoreFlushDeferred(ctx context.Context) error
+	// Independent of status/event persistence. An expired but unsuperseded
+	// writer can still report a safety violation, never clear one.
+	StoreHaltWriter(ctx context.Context, arg StoreHaltWriterParams) (int64, error)
 	StoreInsertCanonicalBlocksBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StoreInsertCoreOutboxBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error
 	StoreLegacyAppendJournalStatement1(ctx context.Context, arg StoreLegacyAppendJournalStatement1Params) (int64, error)
@@ -978,6 +988,9 @@ type Querier interface {
 	StoreReleaseWriter(ctx context.Context, chainID string, owner string, term int64) (int64, error)
 	StoreRenewBackfill(ctx context.Context, arg StoreRenewBackfillParams) (pgtype.Timestamptz, error)
 	StoreRenewWriter(ctx context.Context, arg StoreRenewWriterParams) (int64, error)
+	// The old slots are locked. A fresh snapshot includes business publishers
+	// that committed while we waited. Stop at the first over-budget row.
+	StoreReorgDependencies(ctx context.Context, arg StoreReorgDependenciesParams) (int64, error)
 	StoreReserveBundles(ctx context.Context, chainID string, ruleVersion int32, bundles []byte) ([][]byte, error)
 	StoreSealPreparedRange(ctx context.Context, arg StoreSealPreparedRangeParams) (StoreSealPreparedRangeRow, error)
 	StoreSetBlockJournalsCanonicalBatch(ctx context.Context, canonical bool, chainID pgtype.Numeric, blockHashes []byte) error

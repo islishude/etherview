@@ -179,8 +179,8 @@ term can immediately replace an old history claim. Independent business
 jobs retain their own expiry and takeover rules.
 The current chain writer also publishes aggregate status and runtime events.
 Losing its term prevents even a delayed successful observation from refreshing
-readiness. A canonical safety halt retains the term while the owner is healthy.
-After shutdown or expiry the next owner independently checks the same boundary.
+readiness. A canonical safety halt blocks every new term until an operator
+[resumes sync offline](recovery.md#resume-halted-sync).
 API replicas independently replay PostgreSQL runtime events. NATS, Redis,
 and S3 may be restarted under traffic. Their loss changes latency or quota scope only.
 The runtime Compose smoke exercises monolith/distributed semantic parity and

@@ -108,6 +108,7 @@ type RefreshOptions struct {
 // database transaction.
 type Repository interface {
 	WriterIdentity() (string, int64)
+	HaltWriter(ctx context.Context, chainID, code string) error
 	WithChainWriter(context.Context, string, time.Duration, func(context.Context, Repository) error) (bool, error)
 	ConfigureIndex(ctx context.Context, chainID string, configuredStart uint64) error
 	Coverage(ctx context.Context, chainID string) (CoreCoverage, bool, error)
@@ -150,6 +151,11 @@ func ValidateReorg(reorg Reorg) error {
 
 var ErrReorgBudget = errors.New("reorg exceeds preparation budget")
 
+// Charge retained JSON, a decoded/copy allowance and 2 KiB per estimated
+// relational row (including transaction, receipt and log objects). This is
+// an admission estimate, not a process RSS limit.
+const reorgWorkingSetBytes = 384 << 20
+
 // AccountReorgWork bounds owned raw buffers and relational expansion on
 // both paths, including ancestry proofs outside the connected window.
 func AccountReorgWork(total *chainbundle.WorkSize, bundle chainbundle.Bundle) error {
@@ -160,7 +166,8 @@ func AccountReorgWork(total *chainbundle.WorkSize, bundle chainbundle.Bundle) er
 	if err := total.Add(size); err != nil {
 		return err
 	}
-	if size.RawBytes > preparationBytes || size.Rows > preparationRows || total.RawBytes > MaxReorgRawBytes || total.Rows > MaxReorgRows {
+	if size.RawBytes > preparationBytes || size.Rows > preparationRows || total.RawBytes > MaxReorgRawBytes || total.Rows > MaxReorgRows ||
+		2*total.RawBytes+2048*total.Rows > reorgWorkingSetBytes {
 		return ErrReorgBudget
 	}
 	return nil

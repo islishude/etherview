@@ -22,8 +22,8 @@ zero lag and `backfill_complete=false`. Check that `coverage_start` decreases
 toward the configured start while `coverage_end` tracks the head. If it
 stalls, check the history RPC and the block immediately below the current
 left edge. After a failed worker, let the lease expire. Resume from the
-persisted edge without editing checkpoints. A safety halt requires diagnosis
-before restart. Provision a fresh database for this schema. Retain the prior
+persisted edge without editing checkpoints. A recorded safety halt requires
+[offline recovery](recovery.md#resume-halted-sync). Provision a fresh database for this schema. Retain the prior
 database separately if its data is needed.
 
 When `head_disagreement` persists, check reachability, sync progress and
@@ -186,9 +186,9 @@ Important series include:
 The Helm `PrometheusRule` covers canonical safety halts, sync lag, RPC error
 rate, durable backlog, stale PostgreSQL metric snapshots, stalled or failed
 repair/reindex work, trace/verification failures, metadata SSRF rejection, and
-rate-limit pressure. A canonical safety halt is not self-healing: keep the
-process scrapeable, diagnose the named reason, repair the source or database,
-and restart only after the identity boundary is safe.
+rate-limit pressure. For a canonical safety halt, keep the process
+scrapeable for diagnosis and use the [recovery procedure](recovery.md#resume-halted-sync)
+before restarting. The halt also fences other replicas.
 
 ## Multi-instance polling ownership
 

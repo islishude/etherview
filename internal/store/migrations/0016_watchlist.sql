@@ -101,13 +101,18 @@ JOIN core_coverage_ranges r ON r.chain_id=s.chain_id AND r.range_end=s.latest_nu
 JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end
 WHERE s.ready;
 
-CREATE VIEW watch_finality AS
+-- A closed export needs a canonical, covered finalized marker. Enrollment
+-- and external delivery additionally require a current observation.
+CREATE VIEW export_finality AS
 SELECT c.chain_id,c.number,c.block_hash,b.timestamp,r.range_start
 FROM chain_finality f
 JOIN canonical_blocks c ON c.chain_id=f.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
 JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN core_coverage_ranges r ON r.chain_id=c.chain_id AND c.number BETWEEN r.range_start AND r.range_end
-JOIN watch_live_tips t ON t.chain_id=c.chain_id;
+WHERE NOT EXISTS (SELECT FROM chain_writers w WHERE w.chain_id=c.chain_id AND w.halt_code IS NOT NULL);
+
+CREATE VIEW watch_finality AS
+SELECT f.* FROM export_finality f JOIN watch_live_tips t ON t.chain_id=f.chain_id;
 
 -- Indexes
 

@@ -74,7 +74,8 @@ account balances and NFT processing are independent of registration.
    [refresh](../operations/recovery.md#holder-reconciliation) can select the
    same finalized target again.
 2. A worker processes at most 512 raw canonical events in execution order per
-   scan. The first page also seeds the reviewed allocations. Malformed Transfer
+   scan. Before the first scan, reviewed allocations and any eligible
+   prior membership are seeded in separate keyset pages of at most 512. Malformed Transfer
    events fail discovery. The checkpoint and deduplicated candidates commit
    together. An eligible earlier release supplies the complete candidate set,
    including zero balances, in keyset pages of at most 512. Follow-up scans
@@ -87,7 +88,10 @@ account balances and NFT processing are independent of registration.
    zeroes. On interrupted acquisition, the same rule, block, attachment,
    revision, endpoint and supply allow reuse of proven balances. A retained code and
    supply response keeps the endpoint pinned between pages. Consumed balance
-   inputs are deleted with the checkpoint. A terminal transition retires the
+   inputs are deleted with the checkpoint. A supply contradiction on the
+   same endpoint quarantines that attempt as `holder_supply_conflict`.
+   After five minutes a new attempt can reuse discovery and must verify
+   the entire balance set again. A terminal transition retires the
    remaining input group.
 4. Each page must still own its unexpired claim. The final transaction checks
    the rule, target identity, finality and Core coverage. It publishes the
@@ -105,7 +109,9 @@ account balances and NFT processing are independent of registration.
    `release_id`. A withdrawn cursor requires restarting the traversal.
 6. Failed membership rows become reclaimable after seven days only when
    superseded and unused by active acquisition. Each cleanup removes at most
-   512 addresses from one release. Summaries, valid cursor targets, withdrawn
+   512 addresses from one release. During backlog the next cleanup becomes
+   eligible after 250 ms. An idle pass waits a minute. These intervals
+   do not guarantee a deletion deadline. Summaries, valid cursor targets, withdrawn
    publications and audit evidence remain durable.
 
 ## NFT metadata and media boundaries

@@ -285,11 +285,12 @@ func TestReviewedHolderReleases(t *testing.T) {
 }
 
 func TestReviewedHolderRecovery(t *testing.T) {
-	t.Run("same endpoint", func(t *testing.T) { runHolderRecovery(t, false) })
-	t.Run("replacement endpoint", func(t *testing.T) { runHolderRecovery(t, true) })
+	t.Run("same endpoint", func(t *testing.T) { runHolderRecovery(t, false, false) })
+	t.Run("replacement endpoint", func(t *testing.T) { runHolderRecovery(t, true, false) })
+	t.Run("supply conflict", func(t *testing.T) { runHolderRecovery(t, false, true) })
 }
 
-func runHolderRecovery(t *testing.T, replace bool) {
+func runHolderRecovery(t *testing.T, replace, conflict bool) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
@@ -430,12 +431,27 @@ func runHolderRecovery(t *testing.T, replace bool) {
 	cleanup(0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots s JOIN erc20_holder_snapshots p ON p.id=s.base_release_id
 	 WHERE s.state='balances' AND s.reused_count=200 AND s.endpoint=p.endpoint AND s.scan_number=s.block_number+1`, 1)
+	if conflict {
+		stop()
+		state.supply = big.NewInt(202)
+		stop = startExactCollector(t, db, pool, "1")
+	}
 	step()
 	waitExactInputs(t, db, 3)
 	step()
 	checkReads(1)
+	if conflict {
+		assertRowCount(t, ctx, db, "SELECT count(*) FROM erc20_holder_snapshots WHERE state='failed' AND last_error='holder_supply_conflict' AND reused_count=200", 1)
+		assertRowCount(t, ctx, db, "SELECT count(*) FROM erc20_holder_snapshots WHERE state='published'", 0)
+		stop()
+		state.supply = big.NewInt(201)
+		startExactCollector(t, db, pool, "1")
+		execFixture(t, ctx, db, "UPDATE erc20_holder_snapshots SET updated_at=now()-interval '6 minutes' WHERE last_error='holder_supply_conflict'")
+	}
 	if replace {
 		assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE last_error='holder_endpoint_changed' AND state='failed' AND reused_count=200`, 1)
+	}
+	if replace || conflict {
 		step()
 		step()
 		waitExactInputs(t, db, 202)
@@ -444,7 +460,10 @@ func runHolderRecovery(t *testing.T, replace bool) {
 		waitExactInputs(t, db, 3)
 		step()
 		checkReads(201)
-		assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE endpoint='holder-new' AND state='published' AND reused_count=0 AND holder_count=201`, 1)
+		var selected string
+		if err := db.QueryRow(ctx, "SELECT endpoint FROM erc20_holder_snapshots WHERE state='published' AND reused_count=0 AND holder_count=201").Scan(&selected); err != nil || selected != map[bool]string{true: "holder-new", false: "holder-restart"}[replace] {
+			t.Fatal(selected, err)
+		}
 	}
 	t.Logf("201 balances plus code and supply across two pages, local RPC and PostgreSQL: %s", time.Since(started))
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM state_input_groups WHERE consumer LIKE 'holder/%'`, 0)
@@ -454,7 +473,7 @@ func runHolderRecovery(t *testing.T, replace bool) {
 	}
 	cleanup(201)
 	cleanup(0)
-	if replace {
+	if replace || conflict {
 		return
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='failed' AND holder_count=200`, 1)
@@ -692,6 +711,63 @@ func runHolderWithoutTransfers(t *testing.T, amount int64) {
 		t.Fatalf("missed periodic audit %t %v", worked, err)
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_holder_snapshots WHERE state='balances' AND block_number=2 AND scan_number=2`, 1)
+}
+
+// The initial allocation may span several discovery pages. Retiring
+// its rule mid-copy must still allow an idle worker to drain the backlog.
+func TestHolderSegmentedSeedAndRetiredCleanup(t *testing.T) {
+	ctx := t.Context()
+	db := newMigratedPostgres(t)
+	repo, err := watchRepository(t, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis, err := newIntegrationBundle(integrationBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repo, genesis)
+	watchFinalize(t, db, repo, genesis)
+	rule := config.HolderRule{ChainID: 1, Token: testAddress(33), RuntimeCodeHash: crypto.Keccak256Hash([]byte{1}), Review: "seed"}
+	for i := 1; i <= 1537; i++ {
+		rule.InitialHolders = append(rule.InitialHolders, common.BigToAddress(big.NewInt(int64(i))))
+	}
+	pub := enrich.HolderPublisher{DB: db, ChainID: 1, Rules: []config.HolderRule{rule}, LeaseDuration: time.Minute, PollInterval: time.Millisecond}
+	if err := pub.Register(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{512, 1024, 1536, 1537} {
+		if worked, err := pub.Step(ctx); err != nil || !worked {
+			t.Fatalf("seed %d: %v", n, err)
+		}
+		assertRowCount(t, ctx, db, "SELECT count(*) FROM erc20_holder_balances", n)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM erc20_holder_snapshots WHERE state='balances'", 1)
+	pub.Rules = nil
+	if err := pub.Register(ctx); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "UPDATE erc20_holder_snapshots SET updated_at=now()-interval '8 days'")
+	run, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- pub.Run(run) }()
+	defer func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	for {
+		var empty bool
+		if err := db.QueryRow(run, "SELECT NOT EXISTS(SELECT FROM erc20_holder_balances)").Scan(&empty); err != nil {
+			t.Fatal(err)
+		}
+		if empty {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func TestReviewedHolderReadPlans(t *testing.T) {

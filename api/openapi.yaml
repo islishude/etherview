@@ -1251,10 +1251,19 @@ paths:
         - APIKey: []
       description: |-
         Requires api:read. Uses the etherview.account.balance price.
-        One current ETH balance in wei from the native balance index.
+        One ETH balance in wei from the native balance index. Omission and
+        latest select the current local tip. All other selections require
+        local historical proof and never fall back to the tip or RPC.
       parameters:
         - $ref: "#/components/parameters/BillingRequestID"
         - $ref: "#/components/parameters/Address"
+        - in: query
+          name: tag
+          description: latest, earliest (Genesis), safe, finalized, a canonical decimal or 0x hexadecimal block number, or a 32-byte 0x block hash.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 66
       responses:
         "200":
           description: Exact values at the selected canonical block.

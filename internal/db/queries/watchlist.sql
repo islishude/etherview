@@ -46,13 +46,14 @@ UPDATE address_export_admissions SET released=TRUE WHERE token=sqlc.arg('token')
 -- name: ExportCleanup :exec
 DELETE FROM address_export_admissions WHERE token IN (SELECT token FROM address_export_admissions WHERE started_at<now()-interval '1 minute' AND (released OR expires_at<now()) LIMIT 1000 FOR UPDATE SKIP LOCKED);
 
--- Keep fixed-width, exact revision tuples for just the selected heights.
--- Both checks read the writer. A later finalized tip may extend this window.
+-- Browsing serializes revisions separately per chain and stage, including
+-- withdrawals. Any changed height in this window advances that stage's
+-- maximum. Never combine the two maxima or include an unrelated later tip.
 -- name: ExportCoverage :one
 WITH bounds AS MATERIALIZED (
  SELECT f.chain_id,f.number,f.block_hash,f.timestamp,
    CASE WHEN f.range_start=0 THEN 0 ELSE oldest.timestamp END AS available_from
- FROM watch_finality f
+ FROM export_finality f
  JOIN canonical_blocks low ON low.chain_id=f.chain_id AND low.number=f.range_start
  JOIN blocks oldest ON oldest.chain_id=low.chain_id AND oldest.number=low.number AND oldest.hash=low.block_hash
  JOIN users u ON u.chain_id=f.chain_id AND u.id=sqlc.arg(user_id)::uuid AND u.status='active'
@@ -66,19 +67,19 @@ WITH bounds AS MATERIALIZED (
 )
 SELECT f.number::text AS finalized_number,f.block_hash,f.timestamp::bigint AS finalized_at,
        f.available_from::bigint AS available_from, inputs.first_number,inputs.last_number,
-       inputs.missing_number,inputs.missing_time,inputs.versions
+       inputs.missing_number,inputs.missing_time,inputs.core_revision,inputs.token_revision
 FROM bounds f CROSS JOIN LATERAL (
  SELECT min(c.number)::numeric AS first_number,max(c.number)::numeric AS last_number,
-   COALESCE(min(c.number) FILTER (WHERE sqlc.arg(tokens)::boolean AND p.durable_job_id IS NULL)::text,'')::text AS missing_number,
-   COALESCE(min(b.timestamp) FILTER (WHERE sqlc.arg(tokens) AND p.durable_job_id IS NULL),0)::bigint AS missing_time,
-   string_agg(int8send(c.attachment)||int8send(c.bundle_revision)||
-         int8send(COALESCE(p.durable_job_id,0))||int8send(COALESCE(p.job_generation,0)),
-         ''::bytea ORDER BY c.number)::bytea AS versions
+   COALESCE(min(c.number) FILTER (WHERE core.revision IS NULL OR (sqlc.arg(tokens)::boolean AND p.revision IS NULL))::text,'')::text AS missing_number,
+   COALESCE(min(b.timestamp) FILTER (WHERE core.revision IS NULL OR (sqlc.arg(tokens) AND p.revision IS NULL)),0)::bigint AS missing_time,
+   COALESCE(max(core.revision),0)::bigint AS core_revision,
+   COALESCE(max(p.revision),0)::bigint AS token_revision
  FROM blocks b
  JOIN canonical_blocks c ON c.chain_id=b.chain_id AND c.number=b.number AND c.block_hash=b.hash
- LEFT JOIN current_block_stage_results p ON sqlc.arg(tokens) AND p.chain_id=c.chain_id
-    AND p.block_number=c.number AND p.block_hash=c.block_hash
-    AND p.stage='token' AND p.stage_version=2 AND p.state='complete'
+ LEFT JOIN browsing_blocks core ON core.chain_id=c.chain_id AND core.block_number=c.number
+    AND core.stage='core' AND core.stage_version=1 AND core.complete
+ LEFT JOIN browsing_blocks p ON sqlc.arg(tokens) AND p.chain_id=c.chain_id
+    AND p.block_number=c.number AND p.stage='token' AND p.stage_version=2 AND p.complete
  WHERE b.chain_id=f.chain_id AND b.timestamp>=sqlc.arg(from_timestamp)::numeric
    AND b.timestamp<sqlc.arg(to_timestamp)::numeric AND c.number<=f.number
    AND sqlc.arg(from_timestamp)>=f.available_from AND sqlc.arg(to_timestamp)<=f.timestamp+1

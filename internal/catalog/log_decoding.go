@@ -64,6 +64,11 @@ func resolveTransactionLogDecodingBudget(
 	if err != nil {
 		return TransactionLogDecoding{}, err
 	}
+	// A published signature indexes the event, not its values. Reuse the
+	// bounded, page-local decoder for both newly bound and indexed logs.
+	if stored.Status == "decoded" && len(stored.Arguments) == 0 {
+		hasStored = false
+	}
 	if hasStored && (!bytes.Equal(row.TargetAddress, address[:]) ||
 		row.Source != nil && *row.Source == string(abicontract.SourceProxyImplementation)) {
 		hasStored = false

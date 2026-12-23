@@ -443,7 +443,7 @@ func TestVerificationTraceRetryAfterOperatorReplayIsBounded(t *testing.T) {
 }
 
 func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
-	for _, change := range []string{"code", "trace", "creation", "reattachment", "redeployment"} {
+	for _, change := range []string{"code", "trace", "trace before dispatch", "creation", "reattachment", "redeployment"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			db := newMigratedPostgres(t)
@@ -461,14 +461,36 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 			raw := nestedImmutableCloneCreationTrace(t, creation.Block.Transactions()[0], []immutableCloneTraceCreation{{kind: "CREATE2", address: address, runtime: runtime}})
 			targets := verify.TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 1 << 20, TraceEnabled: true}
 			creationTx := creation.Block.Transactions()[0].Hash()
-			if change == "trace" {
+			if change == "trace" || change == "trace before dispatch" {
+				queue, err := enrich.NewPostgresJobQueue(db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dispatcher, err := enrich.NewOutboxDispatcher(db, queue, enrich.OutboxDispatcherOptions{Stages: []enrich.StageID{enrich.ProxyStage, enrich.TraceStage}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				dispatch := func() {
+					t.Helper()
+					if out, err := dispatcher.DispatchOne(ctx); err != nil || out.State != enrich.OutboxPublished {
+						t.Fatalf("dispatch: %+v err=%v", out, err)
+					}
+				}
+				if change == "trace" {
+					dispatch()
+				}
 				for range 2 {
 					if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx); !errors.Is(err, verify.ErrTargetUnavailable) {
 						t.Fatalf("missing trace %v", err)
 					}
 				}
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM block_inputs WHERE kind='trace@4' AND block_number=0`, 1)
-				execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=clock_timestamp() WHERE topic='core.block.canonical' AND message_key=$1`, creation.Block.Hash().String())
+				if change == "trace before dispatch" {
+					assertRowCount(t, ctx, db, "SELECT count(*) FROM durable_jobs WHERE stage='proxy'", 0)
+					dispatch()
+				}
+				// Advance the delayed queue without injecting an extra job or generation.
+				execFixture(t, ctx, db, "UPDATE durable_jobs SET available_at=now() WHERE available_at>now()")
 				execFixture(t, ctx, db, `UPDATE block_inputs SET error_code='trace_input_unavailable', evidence='{}' WHERE kind='trace@4'`)
 				runTracePublication(t, ctx, db, 0, nil)
 				for range 2 {
@@ -481,6 +503,7 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 				if ok, err := collector.CollectOne(ctx); err != nil || !ok {
 					t.Fatalf("collect requested trace %v: %v", ok, err)
 				}
+				execFixture(t, ctx, db, "UPDATE durable_jobs SET available_at=now() WHERE available_at>now()")
 				runTracePublication(t, ctx, db, 0, nil)
 				if _, err := targets.ResolveVerificationTarget(ctx, address.Hex(), &creationTx); !errors.Is(err, verify.ErrTargetUnavailable) {
 					t.Fatalf("trace alone replaced pinned code: %v", err)
@@ -494,15 +517,14 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				queue, err := enrich.NewPostgresJobQueue(db)
-				if err != nil {
-					t.Fatal(err)
-				}
 				worker, err := enrich.NewWorker(queue, []enrich.Processor{processor}, enrich.WorkerOptions{ID: "factory-observer", LeaseDuration: time.Minute})
 				if err != nil {
 					t.Fatal(err)
 				}
-				runDurableProxyBlock(t, ctx, db, queue, worker, creation)
+				execFixture(t, ctx, db, "UPDATE durable_jobs SET available_at=now() WHERE available_at>now()")
+				if ok, err := worker.ProcessOne(ctx); !ok || err != nil {
+					t.Fatalf("ordinary proxy work: %v %v", ok, err)
+				}
 			} else {
 				publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{})
 				execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code)
@@ -627,7 +649,7 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 					t.Fatal(err)
 				}
 				publishTraceFixture(t, ctx, db, creation, raw, enrich.ReplaySource{Kind: "repair", Key: "creation"})
-			case "trace":
+			case "trace", "trace before dispatch":
 				outcome = bytes.Replace(outcome, []byte(`"abi":[]`), []byte(`"abi":[{"type":"constructor","inputs":[]}]`), 1)
 
 				queue, err := enrich.NewPostgresJobQueue(db)
@@ -651,7 +673,7 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRowCount(t, ctx, db, `SELECT count(*) FROM verified_contracts`, 1)
-			if change == "trace" {
+			if change == "trace" || change == "trace before dispatch" {
 				reader, err := catalog.NewPostgres(db, catalog.Options{})
 				if err != nil {
 					t.Fatal(err)

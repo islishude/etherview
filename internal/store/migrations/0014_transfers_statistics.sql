@@ -346,6 +346,11 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flush_chart_sources(
 CREATE FUNCTION queue_chart_source() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE source jsonb; number numeric;
 BEGIN
+    -- Only the first journal proves publication. Avoid converting large
+    -- payloads to JSON during a batch fork switch.
+    IF TG_TABLE_NAME='block_journals' THEN
+        IF (TG_OP='INSERT' OR OLD.sequence<>1) AND (TG_OP='DELETE' OR NEW.sequence<>1) THEN RETURN NULL; END IF;
+    END IF;
     -- A queued or leased job cannot contribute a stage publication.
     IF TG_TABLE_NAME='durable_jobs' THEN
         IF (TG_OP='INSERT' OR OLD.status NOT IN ('succeeded','failed'))

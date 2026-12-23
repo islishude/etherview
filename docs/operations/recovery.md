@@ -3,7 +3,44 @@
 [Operations index](../operations.md) · Commands run from the repository root.
 
 - [Repair and reindex](#repair-and-reindex)
+- [Resume halted sync](#resume-halted-sync)
 - [Restore a backup](#restore-a-backup)
+
+## Resume halted sync
+
+A safety halt survives release, expiry, dataset rotation and process
+restart. Preserve the affected data and collect the reason on the writer.
+
+```sql
+SELECT c.chain_id, encode(c.genesis_hash, 'hex'), c.dataset_id,
+       w.term, w.halt_code, w.halted_at, f.finalized_number,
+       encode(f.finalized_hash, 'hex')
+FROM chains c JOIN chain_writers w USING (chain_id)
+LEFT JOIN chain_finality f USING (chain_id)
+WHERE w.halt_code IS NOT NULL;
+```
+
+1. Stop every serving role and administrative writer. Check the chain,
+   Genesis and dataset identity against the deployment. Verify the selected
+   ancestry and finalized hash against an independent trusted anchor.
+   Investigate the recorded reason and correct the source, storage or
+   resource constraint. Leave the halt in place while any conflict remains.
+2. Connect directly to the writer. Use the recorded dataset UUID and term
+   and a non-sensitive audit reason of 1–512 bytes. Configure `chain.id` and
+   `chain.genesis_hash` explicitly.
+
+   ```sh
+   etherview admin dataset resume-sync --config /etc/etherview/config.yaml \
+     --expected-id "$DATASET_ID" --halt-term "$HALT_TERM" \
+     --reason "Corrected upstream and verified the finalized anchor"
+   ```
+
+3. Check `sync_resumptions` for that dataset and term and recheck
+   `chain_writers` if the command outcome is uncertain. The transaction
+   requires exclusive dataset access and records the original reason and
+   time before expiring the term. It leaves the selected chain unchanged.
+   Restart the roles and confirm a fresh observation in a new term before
+   restoring traffic. Never clear the halt by editing leases.
 
 ## Restore a backup
 

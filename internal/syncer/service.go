@@ -118,6 +118,7 @@ type Service struct {
 	liveErrorCode   string
 	backfillErrCode string
 	safetyHaltCode  string
+	haltRecorded    bool
 	progressMu      sync.Mutex
 	lastProgress    syncProgressSnapshot
 	lastProgressAt  time.Time
@@ -149,7 +150,7 @@ func (s *Service) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err != nil {
-			// Stop renewing the writer even when persisting the halt failed.
+			// The operator must clear the durable halt before restart.
 			if isFatal(err) {
 				reason := cycleErrorCode(err)
 				if s.Observer != nil {
@@ -321,6 +322,26 @@ func (s *syncSession) recordRuntimeStatus(ctx context.Context) error {
 	// cannot overwrite a safety halt already published by the other lane.
 	s.statusMu.Lock()
 	defer s.statusMu.Unlock()
+	// Stop selection independently of the fallible status snapshot and
+	// outbox. Keep the term while retrying transient database failures.
+	if s.safetyHaltCode != "" && !s.haltRecorded {
+		for {
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err := s.writer.HaltWriter(save, s.ChainID, s.safetyHaltCode)
+			cancel()
+			if err == nil {
+				s.haltRecorded = true
+				break
+			}
+			if errors.Is(err, store.ErrWriterLost) || ctx.Err() != nil {
+				return err
+			}
+			s.logger().ErrorContext(ctx, "persist sync safety halt failed", "error_code", s.safetyHaltCode)
+			if err := polling.Wait(ctx, time.Second, nil); err != nil {
+				return err
+			}
+		}
+	}
 	head := s.latest.Load()
 	coverage, exists, err := s.Repository.Coverage(ctx, s.ChainID)
 	if err != nil {

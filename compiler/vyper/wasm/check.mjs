@@ -1,6 +1,15 @@
 // Offline candidate comparison. Production SEA/native acceptance remains separate.
 import { execFileSync } from "node:child_process";
-import { writeFileSync, readFileSync, readdirSync, mkdirSync } from "node:fs";
+import {
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { bundle } from "./packages.mjs";
@@ -10,7 +19,12 @@ import { ROOT, HERE, versions } from "./tooling.mjs";
 
 const outputBase = resolve(process.argv[2] ?? join(ROOT, ".local/vyper-wasm"));
 mkdirSync(outputBase, { recursive: true });
-execFileSync(process.execPath, [join(HERE, "prepare.mjs"), join(outputBase, "shared")], {
+// Legacy Emscripten uses require() in .js files. Keep the authenticated
+// runtimes outside the workspace's ES module scope, as in the SEA image.
+// Node checks the resolved paths against the per-runtime read permission.
+const runtimeRoot = realpathSync(mkdtempSync(join(tmpdir(), "etherview-matrix-")));
+process.once("exit", () => rmSync(runtimeRoot, { recursive: true, force: true }));
+execFileSync(process.execPath, [join(HERE, "prepare.mjs"), runtimeRoot], {
   cwd: ROOT,
   stdio: "inherit",
 });
@@ -26,7 +40,7 @@ for (const item of versions().filter((v) => !selected || v.version === selected)
   reports.push(report);
   try {
     await bundle(item, destination);
-    const shared = join(outputBase, "shared", runtimeFor(item.version).id);
+    const shared = join(runtimeRoot, runtimeFor(item.version).id);
     for (const file of readdirSync(fixtureRoot)
       .filter((n) => n.endsWith(".input.json"))
       .sort()) {

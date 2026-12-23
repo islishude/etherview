@@ -102,6 +102,27 @@ export async function getContractProxy(
   return adaptContractProxy((await getContractProxyResponse(address, signal)).data);
 }
 
+// A read after a local write must not silently return the pre-write value
+// while the explorer is still indexing the transaction.
+export async function getSubmittedWritePosition(hash: string) {
+  try {
+    const { data } = requireEnvelope(
+      await sdk.getTransaction({ client: apiClient, path: { hash } }),
+    );
+    if (data.kind !== "included") return;
+    const tx = data.transaction;
+    if (
+      tx.canonical &&
+      tx.hash.toLowerCase() === hash.toLowerCase() &&
+      tx.block_number !== undefined &&
+      tx.block_hash !== undefined
+    )
+      return { number: BigInt(tx.block_number), hash: tx.block_hash.toLowerCase() };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function getContractProxyResponse(
   address: string,
   signal?: AbortSignal,

@@ -58,6 +58,18 @@ func TestABIRegistryDecodesCalldataLogAndRevertWithConfidence(t *testing.T) {
 		t.Fatalf("log=%+v", logResult)
 	}
 
+	for _, payload := range [][]byte{calldata, calldata[:35]} {
+		match, detail := registry.MatchCalldata(identity, payload), registry.DecodeCalldata(identity, payload)
+		if match.Status != detail.Status || match.Signature != detail.Signature || match.Source != detail.Source || len(match.Arguments) > 0 {
+			t.Fatalf("calldata match = %+v, detail = %+v", match, detail)
+		}
+	}
+	for _, data := range [][]byte{wordBytes(uintWord(99)), nil} {
+		match, detail := registry.MatchLog(identity, topics, data), registry.DecodeLog(identity, topics, data)
+		if match.Status != detail.Status || match.Signature != detail.Signature || len(match.Arguments) > 0 || match.Status == DecodeDecoded && len(match.EventDefinition.IndexedFields) != 2 {
+			t.Fatalf("log match = %+v, detail = %+v", match, detail)
+		}
+	}
 	revert := append(selectorBytes("Unauthorized(address)"), wordBytes(addressWord(address))...)
 	revertResult := registry.DecodeRevert(identity, revert)
 	if revertResult.Status != DecodeDecoded || revertResult.Name != "Unauthorized" || revertResult.Arguments[0].Value != address.String() {
@@ -300,6 +312,12 @@ func TestABIRegistryDecodesTupleAndDynamicArray(t *testing.T) {
 	payload = append(payload, wordBytes(uintWord(2))...)
 	payload = append(payload, wordBytes(uintWord(11))...)
 	payload = append(payload, wordBytes(uintWord(12))...)
+	for _, data := range [][]byte{payload, payload[:len(payload)-1]} {
+		input := append(selectorBytes("mix((uint256,address),uint256[])"), data...)
+		if got := registry.MatchCalldata(identity, input); got.Status != registry.DecodeCalldata(identity, input).Status || len(got.Arguments) != 0 {
+			t.Fatalf("nested match: %+v", got)
+		}
+	}
 	result := registry.DecodeCalldata(identity, append(selectorBytes("mix((uint256,address),uint256[])"), payload...))
 	if result.Status != DecodeDecoded || len(result.Arguments) != 2 {
 		t.Fatalf("tuple/array result=%+v", result)

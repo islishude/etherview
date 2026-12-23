@@ -34,8 +34,10 @@ LIMIT sqlc.arg('limit')::bigint;
 
 -- name: BlockActivityCounts :one
 -- One statement pins Core and both publications to the same canonical hash.
--- Keep the window even for a miss so a gap is distinct from a future height.
-SELECT greatest(coverage.range_end, status.latest_number)::text AS tip, c.block_hash,
+-- A missing observation or a head behind the selected tip cannot prove a future height.
+SELECT coalesce(status.latest_number >= coverage.range_end
+                AND sqlc.arg('number')::text::numeric > status.latest_number, false)::boolean AS future,
+       c.block_hash,
        (SELECT count(*)::text FROM transaction_inclusions i
         WHERE i.chain_id=c.chain_id AND i.block_number=c.number AND i.block_hash=c.block_hash) AS transactions,
        COALESCE(tr.state, 'pending')::text AS trace_state,

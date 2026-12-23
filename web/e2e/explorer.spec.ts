@@ -3256,6 +3256,7 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
   await expect(page.getByRole("button", { name: "Read contract" })).toBeEnabled();
   await activateInView(page.getByRole("button", { name: "Read contract" }));
   await expect(page.locator(".abi-output").getByText("2", { exact: true })).toBeVisible();
+  expect(backendRequests.splice(0)).toEqual([`GET /api/v1/contracts/${address}/proxy`]);
   await activateInView(page.getByRole("tab", { name: "Write contract" }));
   await page.getByLabel("newValue").fill("15");
   await activateInView(page.getByRole("button", { name: "Send transaction" }));

@@ -130,7 +130,22 @@ CREATE TABLE chain_writers (
     chain_id numeric(78,0) PRIMARY KEY REFERENCES chains(chain_id),
     owner uuid NOT NULL,
     term bigint NOT NULL CHECK (term > 0),
-    expires_at timestamptz NOT NULL
+    expires_at timestamptz NOT NULL,
+    halt_code text CHECK (halt_code IN ('finalized_reorg','reorg_too_deep','no_common_ancestor','source_inconsistent')),
+    halted_at timestamptz,
+    CHECK ((halt_code IS NULL) = (halted_at IS NULL))
+);
+
+CREATE TABLE sync_resumptions (
+    chain_id numeric(78,0) NOT NULL REFERENCES chains(chain_id),
+    dataset_id uuid NOT NULL,
+    term bigint NOT NULL,
+    halt_code text NOT NULL,
+    halted_at timestamptz NOT NULL,
+    resumed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    resumed_by text NOT NULL DEFAULT session_user,
+    reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 512),
+    PRIMARY KEY (chain_id, term)
 );
 
 CREATE SEQUENCE chain_view_seq;

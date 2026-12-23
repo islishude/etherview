@@ -182,11 +182,18 @@ func appendUniqueABIEntry(entries []abiEntry, candidate abiEntry) []abiEntry {
 }
 
 func (registry *Registry) DecodeCalldata(identity Identity, input []byte) DecodeResult {
-	result, _ := registry.decodeCalldataWithEntry(identity, input)
+	result, _ := registry.decodeCalldataWithEntry(identity, input, false)
 	return result
 }
 
-func (registry *Registry) decodeCalldataWithEntry(identity Identity, input []byte) (DecodeResult, *abiEntry) {
+// MatchCalldata validates the same candidates as DecodeCalldata, including
+// nested values and ambiguous selectors, without allocating display values.
+func (registry *Registry) MatchCalldata(identity Identity, input []byte) DecodeResult {
+	result, _ := registry.decodeCalldataWithEntry(identity, input, true)
+	return result
+}
+
+func (registry *Registry) decodeCalldataWithEntry(identity Identity, input []byte, validateOnly bool) (DecodeResult, *abiEntry) {
 	if registry == nil {
 		return DecodeResult{Status: DecodeUnknown, Kind: KindFunction, Warning: "no ABI registry"}, nil
 	}
@@ -210,7 +217,7 @@ func (registry *Registry) decodeCalldataWithEntry(identity Identity, input []byt
 	var selector [4]byte
 	copy(selector[:], input[:4])
 	entries := registry.callableEntries(identity, KindFunction, selector)
-	result, selected := registry.decodeCallablesWithEntry(KindFunction, selector, entries, input[4:])
+	result, selected := registry.decodeCallablesWithEntry(KindFunction, selector, entries, input[4:], validateOnly)
 	if result.Status != DecodeUnknown {
 		return result, selected
 	}
@@ -225,7 +232,7 @@ func (registry *Registry) DecodeCall(identity Identity, input, output []byte, di
 	if directReverted {
 		return CallDecodeResult{Input: registry.DecodeCalldata(identity, input), ReturnStatus: ReturnNotApplicable}
 	}
-	decoded, selected := registry.decodeCalldataWithEntry(identity, input)
+	decoded, selected := registry.decodeCalldataWithEntry(identity, input, false)
 	result := CallDecodeResult{Input: decoded, ReturnStatus: ReturnUnknown}
 	if decoded.Status != DecodeDecoded || selected == nil {
 		return result
@@ -302,7 +309,7 @@ func (registry *Registry) DecodeRevert(identity Identity, data []byte) DecodeRes
 		return *builtin
 	}
 	entries := registry.callableEntries(identity, KindError, selector)
-	result, _ := registry.decodeCallablesWithEntry(KindError, selector, entries, data[4:])
+	result, _ := registry.decodeCallablesWithEntry(KindError, selector, entries, data[4:], false)
 	return result
 }
 
@@ -382,11 +389,11 @@ func (registry *Registry) callableEntries(identity Identity, kind Kind, selector
 }
 
 func (registry *Registry) decodeCallables(kind Kind, selector [4]byte, entries []abiEntry, payload []byte) DecodeResult {
-	result, _ := registry.decodeCallablesWithEntry(kind, selector, entries, payload)
+	result, _ := registry.decodeCallablesWithEntry(kind, selector, entries, payload, false)
 	return result
 }
 
-func (registry *Registry) decodeCallablesWithEntry(kind Kind, selector [4]byte, entries []abiEntry, payload []byte) (DecodeResult, *abiEntry) {
+func (registry *Registry) decodeCallablesWithEntry(kind Kind, selector [4]byte, entries []abiEntry, payload []byte, validateOnly bool) (DecodeResult, *abiEntry) {
 	identifier := "0x" + hex.EncodeToString(selector[:])
 	if len(entries) == 0 {
 		return DecodeResult{Status: DecodeUnknown, Kind: kind, Warning: "unknown ABI identifier " + identifier}, nil
@@ -394,6 +401,7 @@ func (registry *Registry) decodeCallablesWithEntry(kind Kind, selector [4]byte, 
 	var decoded []decodedABICandidate
 	failures := make([]string, 0, len(entries))
 	budget := newABIDecodeBudget(registry.limits)
+	budget.validateOnly = validateOnly
 	for _, entry := range entries {
 		values, err := decodeABIValuesWithBudget(entry.types, payload, registry.limits, budget)
 		if err != nil {
@@ -510,6 +518,15 @@ func abiCandidateLabel(entry abiEntry) string {
 }
 
 func (registry *Registry) DecodeLog(identity Identity, topics []common.Hash, data []byte) DecodeResult {
+	return registry.decodeLog(identity, topics, data, false)
+}
+
+// MatchLog keeps the event definition needed by the address directory.
+func (registry *Registry) MatchLog(identity Identity, topics []common.Hash, data []byte) DecodeResult {
+	return registry.decodeLog(identity, topics, data, true)
+}
+
+func (registry *Registry) decodeLog(identity Identity, topics []common.Hash, data []byte, validateOnly bool) DecodeResult {
 	if registry == nil {
 		return DecodeResult{Status: DecodeUnknown, Kind: KindEvent, Warning: "no ABI registry"}
 	}
@@ -536,6 +553,7 @@ func (registry *Registry) DecodeLog(identity Identity, topics []common.Hash, dat
 	var decoded []decodedABICandidate
 	var failures []string
 	budget := newABIDecodeBudget(registry.limits)
+	budget.validateOnly = validateOnly
 	for _, entry := range entries {
 		arguments, err := registry.decodeEvent(entry, topics, data, budget)
 		if err != nil {
@@ -598,29 +616,36 @@ func (registry *Registry) decodeEvent(entry abiEntry, topics []common.Hash, data
 	if err != nil {
 		return nil, fmt.Errorf("decode event data: %w", err)
 	}
-	arguments := make([]DecodedArgument, len(entry.inputs))
+	var arguments []DecodedArgument
+	if !budget.validateOnly {
+		arguments = make([]DecodedArgument, len(entry.inputs))
+	}
 	topicIndex, dataIndex := signatureTopics, 0
 	for index, input := range entry.inputs {
-		argument := decodedArgumentForParameter(input, nil)
 		if !input.Indexed {
-			argument.Value = nonIndexedValues[dataIndex]
-			dataIndex++
-			arguments[index] = argument
+			if !budget.validateOnly {
+				arguments[index] = decodedArgumentForParameter(input, nonIndexedValues[dataIndex])
+				dataIndex++
+			}
 			continue
 		}
-		if indexedValueIsHashed(entry.types[index]) {
-			argument.Hashed = true
-			argument.Value = topics[topicIndex].String()
-		} else {
+		hashed := indexedValueIsHashed(entry.types[index])
+		var value any
+		if !hashed {
 			decoder := abiDecoder{data: topics[topicIndex][:], limits: registry.limits, budget: budget}
-			value, err := decoder.decodeStatic(entry.types[index], 0, 1)
+			value, err = decoder.decodeStatic(entry.types[index], 0, 1)
 			if err != nil {
 				return nil, fmt.Errorf("decode indexed input %d: %w", index, err)
 			}
-			argument.Value = value
+		}
+		if !budget.validateOnly {
+			if hashed {
+				value = topics[topicIndex].String()
+			}
+			arguments[index] = decodedArgumentForParameter(input, value)
+			arguments[index].Hashed = hashed
 		}
 		topicIndex++
-		arguments[index] = argument
 	}
 	return arguments, nil
 }

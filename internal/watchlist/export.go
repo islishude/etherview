@@ -121,7 +121,7 @@ func (s *Service) Export(ctx context.Context, user, session string, input gen.Ad
 	}
 	bounds.PinnedHash = pin.BlockHash
 	current, err := q.ExportCoverage(ctx, bounds)
-	if err != nil || current.MissingNumber != "" || !bytes.Equal(current.Versions, pin.Versions) {
+	if err != nil || current.MissingNumber != "" || current.CoreRevision != pin.CoreRevision || current.TokenRevision != pin.TokenRevision {
 		return Export{}, ErrUnavailable
 	}
 	return out, nil

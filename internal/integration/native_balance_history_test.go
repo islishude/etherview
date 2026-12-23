@@ -175,6 +175,8 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 			t.Fatalf("coverage %s, want complete=%t through=%q highest=%q first=%q gaps=%q", data, complete, through, highest, firstGap, gaps)
 		}
 	}
+	missing(unseen, "block_number=5", 503, "not_ready", "")
+	watchLive(t, db)
 	missing(unseen, "block_number=5", 404, "not_found", "")
 	missing(unseen, "block_number=0", 503, "capability_unavailable", "balance_baseline_missing")
 	coverage(false, "", "", "", "0")
@@ -377,6 +379,7 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &response) != nil || response.Data.BlockHash != hash(4).Hex() || response.Data.Balance != "7" {
 		t.Fatalf("in-flight read mixed branches: %d %s", rec.Code, rec.Body)
 	}
+	watchLive(t, db)
 	missing(rpcOnly, "block_hash="+hash(4).Hex(), 404, "not_found", "")
 }
 

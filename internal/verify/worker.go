@@ -32,7 +32,7 @@ type WorkerOptions struct {
 var errDispatchUnknown = errors.New("sourcify submission outcome unknown")
 
 type sourcifyDispatchStore interface {
-	startDispatch(context.Context, VerificationLease, string) (string, error)
+	startDispatch(context.Context, VerificationLease, string) (sourcifyPoll, error)
 	acknowledgeDispatch(context.Context, string, string) error
 }
 
@@ -176,6 +176,10 @@ func (worker *Worker) processOneRunnable(
 		observer.RecordVerificationCompiler(string(CompilerFamilyGeas), availability.Geas)
 		observer.RecordVerificationCompiler(string(CompilerFamilyVyper), availability.Vyper)
 	}
+	if client := worker.options.Sourcify; client != nil {
+		availability.Sourcify = true
+		availability.Upstream = client.baseURL.String()
+	}
 	lease, found, err := worker.repository.ClaimRunnable(
 		ctx, worker.options.WorkerID, worker.options.LeaseDuration, availability,
 	)
@@ -234,11 +238,14 @@ func (worker *Worker) processLeaseV2(ctx context.Context, lease VerificationLeas
 			return worker.failLease(ctx, lease, ErrorSourcifyUnavailable)
 		}
 		result, err := runWithLeaseHeartbeat(ctx, worker, lease, func(ctx context.Context) (SourcifyWorkflowResult, error) {
-			ticket, err := dispatches.startDispatch(ctx, lease, client.baseURL.String())
+			target, err := dispatches.startDispatch(ctx, lease, client.baseURL.String())
 			if err != nil {
 				return SourcifyWorkflowResult{}, err
 			}
-			return client.runV2(ctx, request.Kind, request.SourcifyRequest, ticket, func(id string) error {
+			if target.ticket != "" {
+				return client.pollTicket(ctx, target)
+			}
+			return client.runV2(ctx, request.Kind, request.SourcifyRequest, func(id string) error {
 				save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
 				return dispatches.acknowledgeDispatch(save, lease.Job.ID, id)
