@@ -119,12 +119,24 @@ export function HomePage() {
       )}
       <dl className="home-indexing-summary" aria-label={t("home.metrics")}>
         <div>
+          <dt>{t("home.availableFrom")}</dt>
+          <dd>{formatInteger(snapshot.data?.status.coverage_start, locale)}</dd>
+        </div>
+        <div>
           <dt>{t("home.indexed")}</dt>
           <dd>{formatInteger(snapshot.data?.status.indexed_block, locale)}</dd>
         </div>
         <div>
           <dt>{t("home.networkHead")}</dt>
           <dd>{formatInteger(snapshot.data?.status.latest_block, locale)}</dd>
+        </div>
+        <div>
+          <dt>{t("home.observed")}</dt>
+          <dd>
+            {snapshot.data?.status.observed_at
+              ? new Date(snapshot.data.status.observed_at).toLocaleString(locale)
+              : "—"}
+          </dd>
         </div>
         <div>
           <dt>{t("home.lag")}</dt>

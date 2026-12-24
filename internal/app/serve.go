@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/islishude/etherview/internal/accelerator"
 	"github.com/islishude/etherview/internal/auth"
@@ -31,7 +32,8 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	if err != nil {
 		return err
 	}
-	db, err := openDatabase(ctx, cfg.Database)
+	var identityPin atomic.Pointer[store.ChainIdentity]
+	db, err := openDatabaseWithOptions(ctx, cfg.Database, "etherview-writer", false, &identityPin)
 	if err != nil {
 		return err
 	}
@@ -45,7 +47,7 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	}
 	readDB := db
 	if readCfg, useDedicatedReadPool := readDatabaseConfigForRoles(cfg.Database, roleSet); useDedicatedReadPool {
-		dbForRead, err := openReadDatabase(ctx, readCfg)
+		dbForRead, err := openReadDatabase(ctx, readCfg, &identityPin)
 		if err != nil {
 			return err
 		}
@@ -100,10 +102,8 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		}()
 	}
 
-	var (
-		rpcBuild         *RPCBuild
-		databaseIdentity store.ChainIdentity
-	)
+	var rpcBuild *RPCBuild
+	var saveCapabilities func(context.Context) error
 	if needsRPC(roleSet) {
 		built, err := buildRPC(ctx, cfg, logger, businessObserver)
 		if err != nil {
@@ -117,60 +117,52 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		if err := chain.Scan(built.Identity.ChainID); err != nil {
 			return err
 		}
-		saveCapabilities := func(ctx context.Context) error {
+		saveCapabilities = func(ctx context.Context) error {
 			value := configuredCompleteness(cfg, rpcBuild)
 			return dbgen.New(db).RecordSyncCapabilities(ctx, dbgen.RecordSyncCapabilitiesParams{
 				ChainID: chain, HistoricalState: string(value.State), Trace: string(value.Trace),
 				StateDiff: string(stateDiffCapability(cfg, rpcBuild)),
 			})
 		}
-		if err := saveCapabilities(ctx); err != nil {
-			return err
-		}
 		built.Recovery.recovered = func(ctx context.Context, endpoint ethrpc.Endpoint) error {
 			rpcBuild.Reports[endpoint.Name] = endpoint.Capabilities
 			return saveCapabilities(ctx)
 		}
-		databaseIdentity = store.ChainIdentity{
-			ChainID: built.Identity.ChainID, GenesisHash: built.Identity.GenesisHash,
+	} else if cfg.Chain.GenesisHash != "" {
+		configuredGenesis, parseErr := ethrpc.ParseHash(cfg.Chain.GenesisHash)
+		if parseErr != nil {
+			return fmt.Errorf("parse configured genesis hash: %w", parseErr)
 		}
-	} else {
-		if cfg.Chain.GenesisHash != "" {
-			configuredGenesis, parseErr := ethrpc.ParseHash(cfg.Chain.GenesisHash)
-			if parseErr != nil {
-				return fmt.Errorf("parse configured genesis hash: %w", parseErr)
-			}
-			// API-only processes must be able to participate in a fresh
-			// split deployment without racing the first RPC-backed role. Every
-			// role receives the same server configuration; BindChainIdentity
-			// serializes the exact pair and rejects any discovered mismatch.
-			if err := store.BindChainIdentity(
-				ctx,
-				db,
-				strconv.FormatUint(cfg.Chain.ID, 10),
-				configuredGenesis,
-			); err != nil {
-				return err
-			}
-		}
-		chainID := strconv.FormatUint(cfg.Chain.ID, 10)
-		identity, err := store.ReadChainIdentity(ctx, db, chainID)
-		for errors.Is(err, store.ErrChainUninitialized) {
-			if waitErr := polling.Delay(ctx, cfg.Runtime.PollInterval); waitErr != nil {
-				return waitErr
-			}
-			identity, err = store.ReadChainIdentity(ctx, db, chainID)
-		}
-		if err != nil {
+		// API-only processes must be able to participate in a fresh
+		// split deployment without racing the first RPC-backed role. Every
+		// role receives the same server configuration; BindChainIdentity
+		// serializes the exact pair and rejects any discovered mismatch.
+		if err := store.BindChainIdentity(
+			ctx,
+			db,
+			strconv.FormatUint(cfg.Chain.ID, 10),
+			configuredGenesis,
+		); err != nil {
 			return err
 		}
-		if cfg.Chain.GenesisHash != "" && !strings.EqualFold(cfg.Chain.GenesisHash, identity.GenesisHash.String()) {
-			return fmt.Errorf("configured genesis %s does not match database genesis %s", cfg.Chain.GenesisHash, identity.GenesisHash)
-		}
-		databaseIdentity = identity
 	}
+	chainID := strconv.FormatUint(cfg.Chain.ID, 10)
+	identity, err := store.ReadChainIdentity(ctx, db, chainID)
+	for errors.Is(err, store.ErrChainUninitialized) {
+		if waitErr := polling.Delay(ctx, cfg.Runtime.PollInterval); waitErr != nil {
+			return waitErr
+		}
+		identity, err = store.ReadChainIdentity(ctx, db, chainID)
+	}
+	if err != nil {
+		return err
+	}
+	if cfg.Chain.GenesisHash != "" && !strings.EqualFold(cfg.Chain.GenesisHash, identity.GenesisHash.String()) {
+		return fmt.Errorf("configured genesis %s does not match database genesis %s", cfg.Chain.GenesisHash, identity.GenesisHash)
+	}
+	identityPin.Store(&identity)
 	if readDB != db {
-		if err := validateReadDatabaseIdentity(ctx, readDB, databaseIdentity); err != nil {
+		if err := validateDatabaseIdentity(ctx, readDB, identity); err != nil {
 			return err
 		}
 	}
@@ -179,13 +171,20 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	if err != nil {
 		return err
 	}
+	if err := repository.BindForkSchedule(ctx, cfg.Chain.ID, cfg.Chain.AmsterdamTime); err != nil {
+		return err
+	}
+	if saveCapabilities != nil {
+		if err := saveCapabilities(ctx); err != nil {
+			return err
+		}
+	}
 	pendingRepository, err := mempool.NewPostgres(db, mempool.PostgresOptions{
 		ChainID: cfg.Chain.ID, Enabled: cfg.Features.Mempool,
 	})
 	if err != nil {
 		return err
 	}
-	chainID := strconv.FormatUint(cfg.Chain.ID, 10)
 	runtimeEvents, err := events.NewPostgresStore(db, chainID, events.PostgresOptions{
 		ReplayLimit: events.DefaultReplayLimit,
 	})
@@ -269,7 +268,7 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 	}
 	assembly := runtimeAssembly{
 		backend: b, ctx: ctx, cfg: cfg, roles: roles, roleSet: roleSet,
-		db: db, readDB: readDB, logger: logger, registry: registry,
+		db: db, logger: logger, registry: registry,
 		businessObserver: businessObserver, tracker: tracker,
 		metricCollector: metricCollector, telemetry: telemetry,
 		repository: repository, pendingRepository: pendingRepository,
@@ -281,7 +280,7 @@ func (b *Backend) Serve(ctx context.Context, cfg config.Config, roleNames []stri
 		verificationReader: verificationReader, verificationSubmitter: verificationSubmitter,
 		compatibilityVerification: compatibilityVerification, sourcify: sourcify,
 		lifecycle: lifecycle, componentRegistry: componentRegistry,
-		databaseHealth: databaseHealth, chainID: chainID, boundGenesisHash: databaseIdentity.GenesisHash,
+		databaseHealth: databaseHealth, chainID: chainID, identity: identity,
 	}
 	if roleSet[components.RoleSync] {
 		if err := assembly.registerSyncComponents(rpcBuild); err != nil {
@@ -324,7 +323,7 @@ func enrichmentDispatchStages(features config.FeatureConfig) []stagecontract.ID 
 		stages = append(stages, stagecontract.Trace)
 	}
 	stages = append(stages, stagecontract.Proxy, stagecontract.ABI, stagecontract.Token,
-		stagecontract.Holder, stagecontract.Stats, stagecontract.NativeBalance)
+		stagecontract.Stats, stagecontract.NativeBalance)
 	if features.UserOperations {
 		stages = append(stages, stagecontract.UserOperation)
 	}

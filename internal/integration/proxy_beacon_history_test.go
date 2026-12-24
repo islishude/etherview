@@ -96,7 +96,8 @@ func TestUpgradeableBeaconSharedHistoryFanoutAndReorg(t *testing.T) {
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM proxy_observations
 		WHERE chain_id = 1 AND block_hash = $1 AND beacon_address = $2
-		  AND proxy_address IN ($3, $4) AND proxy_kind = 'beacon' AND canonical`, 2,
+		  AND proxy_address IN ($3, $4) AND proxy_kind = 'beacon' AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 2,
 		creation.Block.Hash().Bytes(), beacon.Bytes(), proxyOne.Bytes(), proxyTwo.Bytes())
 	assertSharedBeaconImplementation(t, ctx, db, creation, beacon, implementationA, proxyOne, proxyTwo)
 	assertOneEthCall(t, calls[creation.Block.Hash().String()])
@@ -110,10 +111,9 @@ func TestUpgradeableBeaconSharedHistoryFanoutAndReorg(t *testing.T) {
 			       encode(observation.proxy_code_hash, 'hex'),
 			       COALESCE((
 			           SELECT encode(code.code_hash, 'hex')
-			           FROM contract_code_observations AS code
+			           FROM canonical_contract_code_observations AS code
 			           WHERE code.chain_id = observation.chain_id
 			             AND code.address = observation.proxy_address
-			             AND code.canonical
 			           ORDER BY code.block_number DESC, code.observed_at DESC
 			           LIMIT 1
 			       ), ''),
@@ -122,7 +122,8 @@ func TestUpgradeableBeaconSharedHistoryFanoutAndReorg(t *testing.T) {
 			           WHERE evidence.chain_id = observation.chain_id
 			             AND evidence.address = observation.proxy_address
 			             AND evidence.candidate_kind = 'proxy'
-			             AND evidence.canonical
+			             AND ((evidence.chain_id, evidence.block_number, evidence.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 			       )
 			FROM proxy_observations AS observation
 			WHERE observation.chain_id = 1
@@ -169,7 +170,8 @@ func TestUpgradeableBeaconSharedHistoryFanoutAndReorg(t *testing.T) {
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM beacon_implementation_observations
 		WHERE chain_id = 1 AND block_hash = $1 AND beacon_address = $2
-		  AND implementation_address = $3 AND NOT canonical`, 1,
+		  AND implementation_address = $3 AND NOT ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 1,
 		oldUpgrade.Block.Hash().Bytes(), beacon.Bytes(), implementationB.Bytes())
 
 	replacementJob := runDurableProxyBlock(t, ctx, db, queue, worker, replacementUpgrade)
@@ -241,7 +243,8 @@ func assertPublishedBeaconGeneration(
 		  AND witness.observation_block_hash = $2
 		  AND witness.durable_job_id = $3
 		  AND witness.job_generation = $4
-		  AND observation.canonical = $5`, 1,
+		  AND ((observation.chain_id, observation.block_number, observation.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) = $5`, 1,
 		beacon.Bytes(), block.Block.Hash().Bytes(), jobID, 1, canonical)
 }
 
@@ -276,7 +279,7 @@ func assertSharedBeaconImplementation(
 		     AND published.durable_job_id = witness.durable_job_id
 		     AND published.job_generation = witness.job_generation
 		    WHERE proxy.chain_id = 1 AND proxy.block_number <= $1::numeric
-		      AND proxy.beacon_address = $2 AND proxy.canonical
+		      AND proxy.beacon_address = $2
 		      AND proxy.proxy_address IN ($3, $4)
 		    ORDER BY proxy.proxy_address, proxy.block_number DESC, proxy.block_hash DESC
 		), current_beacon AS (
@@ -301,7 +304,7 @@ func assertSharedBeaconImplementation(
 		    WHERE observation.chain_id = 1
 		      AND observation.beacon_address = $2
 		      AND observation.block_number <= $1::numeric
-		      AND observation.canonical
+
 		    ORDER BY observation.block_number DESC, observation.block_hash DESC
 		    LIMIT 1
 		)

@@ -5,7 +5,7 @@
 - [Implementation policy](#implementation-policy)
 - [Boundary checklist](#boundary-checklist)
 - [Database access](#database-access)
-- [V2 query pricing changes](#v2-query-pricing-changes)
+- [Developer query pricing changes](#developer-query-pricing-changes)
 
 ## Implementation policy
 
@@ -68,10 +68,12 @@ bridges, exported-query scans, or compatibility adapters. Name query arguments
 and computed result columns in SQL. Use `:execrows` when callers enforce an
 affected-row condition and `:exec` when only execution errors matter.
 
-## V2 query pricing changes
+## Developer query pricing changes
 
-Every new supported Etherscan V2 action must declare its billing classification in
-`internal/etherscanops`. Queries require an explicit positive complexity weight and
+Declare each paid read in `internal/apiops` on its native developer route.
+Keep ledger IDs stable across changes to paths and tool adapters. The two
+verification preflights reuse the native ABI and source prices. Job submission
+and polling are unpriced. Each paid read requires a positive complexity weight and
 cost rationale, plus catalog/handler coverage tests. Reassess bounded query work when
 changing existing query paths or limits. Do not add zero weights, missing-price free
 fallbacks, or deployment-specific per-action prices. Public prices and reservation

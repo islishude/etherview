@@ -18,3 +18,13 @@ func ValidateBlockGas(header *types.Header, chargedGas uint64) error {
 	}
 	return nil
 }
+
+// ValidateAmsterdam binds both fork fields to the configured chain schedule.
+// Gas accounting is validated separately when the receipts are decoded.
+func ValidateAmsterdam(header *types.Header, activation *uint64) error {
+	active := activation != nil && header.Time >= *activation
+	if (header.SlotNumber != nil) != active || (header.BlockAccessListHash != nil) != active {
+		return validation("header", "Amsterdam fields do not match the chain fork schedule")
+	}
+	return nil
+}

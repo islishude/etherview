@@ -53,7 +53,7 @@ func TestAmsterdamReceiptLogsPaginationAndReorg(t *testing.T) {
 	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{block}); err != nil {
 		t.Fatal(err)
 	}
-	logReader, err := catalog.NewPostgres(db, catalog.Options{})
+	logReader, err := catalog.NewPostgres(newMigratedPostgres(t), catalog.Options{PositionDB: db})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,9 +101,22 @@ func TestAmsterdamReceiptLogsPaginationAndReorg(t *testing.T) {
 	if _, err := logReader.TransactionLogs(ctx, logRequest); !errors.Is(err, catalog.ErrInvalidCursor) {
 		t.Fatalf("reorg log cursor: %v", err)
 	}
-	logRequest.Cursor = ""
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{block}, "native reattach")
-	assertLogs()
+	if _, err := logReader.TransactionLogs(ctx, logRequest); !errors.Is(err, catalog.ErrInvalidCursor) {
+		t.Fatalf("log cursor survived reattachment: %v", err)
+	}
+	logRequest.Cursor = ""
+	logRequest.Cursor = assertLogs().NextCursor
+	repaired, err := withIntegrationBlockRawField(block, "providerNote", "corrected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repository.RefreshCanonical(ctx, "1", repaired, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := logReader.TransactionLogs(ctx, logRequest); !errors.Is(err, catalog.ErrInvalidCursor) {
+		t.Fatalf("log cursor survived repair: %v", err)
+	}
 }
 
 func TestAmsterdamProtocolLogsMatchReceipt(t *testing.T) {
@@ -381,5 +394,39 @@ func TestAmsterdamStatisticsSeparateGrossAndChargedGas(t *testing.T) {
 	}
 	if gross != "25000" || burn != "42000" || fee != "63000" || priority != "21000" {
 		t.Fatalf("gross=%s burn=%s fee=%s priority=%s", gross, burn, fee, priority)
+	}
+}
+
+func TestAmsterdamWriterScheduleAndRestart(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	const activation = uint64(1700000001)
+	if err := repo.BindForkSchedule(ctx, 1, new(activation)); err != nil {
+		t.Fatal(err)
+	}
+	for _, stamp := range []uint64{activation - 1, activation, activation + 1} {
+		for _, active := range []bool{false, true} {
+			bundle, err := newIntegrationBundle(integrationBundleOptions{Number: stamp - (activation - 1), Amsterdam: active, Timestamp: stamp})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = repo.PrepareRange(ctx, "1", []chainbundle.Bundle{bundle})
+			if (err == nil) != (active == (stamp >= activation)) {
+				t.Fatalf("time=%d fields=%v: %v", stamp, active, err)
+			}
+		}
+	}
+	reopened, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.BindForkSchedule(ctx, 1, nil); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("conflicting schedule: %v", err)
 	}
 }

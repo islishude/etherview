@@ -3,9 +3,11 @@
 package runtimee2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +22,37 @@ import (
 )
 
 const verificationE2ETimeout = 30 * time.Minute
+
+func nativeVerificationRequest(t *testing.T, ctx context.Context, h *harness, key, method, path string, payload []byte, result any, status int) {
+	t.Helper()
+	code, body := nativeVerificationResponse(t, ctx, h, key, method, path, payload)
+	if code != status {
+		t.Fatalf("%s %s status=%d, want %d", method, path, code, status)
+	}
+	if err := json.Unmarshal(body, result); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nativeVerificationResponse(t *testing.T, ctx context.Context, h *harness, key, method, path string, payload []byte) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, h.baseURL+path, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-API-Key", key)
+	req.Header.Set("Content-Type", "application/json")
+	response, err := h.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close() //nolint:errcheck
+	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, body
+}
 
 func verificationEtherscanRequest(
 	t *testing.T,
@@ -60,10 +93,8 @@ func verificationEtherscanRequest(
 			return nil, fmt.Errorf("decode Etherscan error result: %w", err)
 		}
 		switch result {
-		case "proxy implementation source code not verified":
-			return nil, errHardhatImplementationUnverified
-		case "proxy verification target unavailable":
-			return nil, errHardhatProxyTargetUnavailable
+		case "Contract source code not verified":
+			return nil, errHardhatContractUnverified
 		default:
 			return nil, fmt.Errorf("Etherscan %s: status=%s message=%s result=%s",
 				values.Get("action"), envelope.Status, envelope.Message, result)
@@ -91,7 +122,6 @@ func waitVerificationContractCode(t *testing.T, ctx context.Context, h *harness,
 			 AND canonical.block_hash = observation.block_hash
 			WHERE observation.chain_id = 1
 			  AND observation.address = $1
-			  AND observation.canonical
 			  AND octet_length(observation.code) > 0`, common.HexToAddress(address).Bytes()).Scan(&count)
 		return err == nil && count > 0, fmt.Sprintf("observations=%d", count), err
 	})

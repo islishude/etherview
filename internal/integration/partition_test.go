@@ -199,8 +199,8 @@ func insertDefaultPartitionFixtures(t *testing.T, ctx context.Context, db *pgxpo
 		INSERT INTO blocks (chain_id, number, hash, parent_hash, timestamp, raw)
 		VALUES (1, $1::numeric, $2, $3, 1, '{}'::jsonb)`, height, blockHash, parentHash)
 	execFixture(t, ctx, db, `
-		INSERT INTO transactions (chain_id, hash, tx_type, raw)
-		VALUES (1, $1, 2, '{}'::jsonb)`, transactionHash)
+		INSERT INTO transactions (chain_id, hash, tx_type)
+		VALUES (1, $1, 2)`, transactionHash)
 	execFixture(t, ctx, db, `
 		INSERT INTO transaction_inclusions (
 			chain_id, block_number, block_hash, tx_index, tx_hash, raw
@@ -219,8 +219,8 @@ func insertDefaultPartitionFixtures(t *testing.T, ctx context.Context, db *pgxpo
         VALUES ('Moved(uint256)',sha256(convert_to('Moved(uint256)','UTF8')),'{}',sha256(convert_to('Moved(uint256){}','UTF8')))`)
 	execFixture(t, ctx, db, `INSERT INTO address_event_logs(chain_id,block_number,block_hash,log_index,tx_index,address,signature_id)
         SELECT 1,$1::numeric,$2,0,0,$3,id FROM event_signatures`, height, blockHash, tokenAddress)
-	execFixture(t, ctx, db, `INSERT INTO address_event_blocks(chain_id,block_number,block_hash,address,signature_id,log_count)
-        SELECT 1,$1::numeric,$2,$3,id,1 FROM event_signatures`, height, blockHash, tokenAddress)
+	execFixture(t, ctx, db, `INSERT INTO address_event_blocks(chain_id,block_number,block_hash,address,signature_id)
+        SELECT 1,$1::numeric,$2,$3,id FROM event_signatures`, height, blockHash, tokenAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO withdrawals (
 			chain_id, block_number, block_hash, withdrawal_index,
@@ -231,65 +231,65 @@ func insertDefaultPartitionFixtures(t *testing.T, ctx context.Context, db *pgxpo
 		INSERT INTO token_events (
 			chain_id, block_number, block_hash, log_index, sub_index,
 			transaction_hash, token_address, standard, event_kind,
-			from_address, to_address, amount, canonical, confidence, raw
+			from_address, to_address, amount, confidence, raw
 		) VALUES (1, $1::numeric, $2, 0, 0, $3, $4, 'erc20', 'transfer',
-			$5, $6, 1, TRUE, 'high', '{}'::jsonb)`,
+			$5, $6, 1, 'high', '{}'::jsonb)`,
 		height, blockHash, transactionHash, tokenAddress, fromAddress, toAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO token_balance_deltas (
 			chain_id, block_number, block_hash, log_index, sub_index,
-			token_address, owner_address, delta, canonical
-		) VALUES (1, $1::numeric, $2, 0, 0, $3, $4, 1, TRUE)`,
+			token_address, owner_address, delta
+		) VALUES (1, $1::numeric, $2, 0, 0, $3, $4, 1)`,
 		height, blockHash, tokenAddress, toAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO normalized_traces (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
 			trace_path, depth, call_type, from_address, to_address, value,
-			reverted, canonical
-		) VALUES (1, $1::numeric, $2, $3, 0, '0', 0, 'CALL', $4, $5, 1, FALSE, TRUE)`,
+			reverted
+		) VALUES (1, $1::numeric, $2, $3, 0, '0', 0, 'CALL', $4, $5, 1, FALSE)`,
 		height, blockHash, transactionHash, fromAddress, toAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO trace_log_attributions (
 			chain_id, block_number, block_hash, transaction_hash, log_index,
-			trace_path, call_type, execution_address, canonical
-		) VALUES (1, $1::numeric, $2, $3, 0, '0', 'CALL', $4, TRUE)`,
+			trace_path, call_type, execution_address
+		) VALUES (1, $1::numeric, $2, $3, 0, '0', 'CALL', $4)`,
 		height, blockHash, transactionHash, toAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO transaction_state_changes (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
-			address, field_kind, before_value, after_value, canonical
-		) VALUES (1, $1::numeric, $2, $3, 0, $4, 'balance', '1', '2', TRUE)`,
+			address, field_kind, before_value, after_value
+		) VALUES (1, $1::numeric, $2, $3, 0, $4, 'balance', '1', '2')`,
 		height, blockHash, transactionHash, fromAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO eip7702_authorizations (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
 			authorization_index, authorization_chain_id, authorization_nonce,
 			delegate_address, y_parity, r, s, authority, signature_status,
-			application_status, canonical
+			application_status
 		) VALUES (1, $1::numeric, $2, $3, 0, 0, 1, 0, $4, 0, $5, $5,
-			$6, 'valid', 'applied', TRUE)`,
+			$6, 'valid', 'applied')`,
 		height, blockHash, transactionHash, toAddress, topic, fromAddress)
 	execFixture(t, ctx, db, `
 		INSERT INTO transaction_execution_code_resolutions (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
 			context_address, execution_address, execution_code_hash, resolution,
-			evidence_source, canonical
+			evidence_source
 		) VALUES (1, $1::numeric, $2, $3, 0, $4, $4, $5, 'direct',
-			'prestate_tracer', TRUE)`,
+			'prestate_tracer')`,
 		height, blockHash, transactionHash, toAddress, topic)
 	execFixture(t, ctx, db, `
 		INSERT INTO transaction_effective_execution_identities (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
 			context_address, execution_address, execution_code_hash, resolution,
-			evidence_source, canonical
+			evidence_source
 		) VALUES (1, $1::numeric, $2, $3, 0, $4, $4, $5, 'direct',
-			'prestate_tracer', TRUE)`,
+			'prestate_tracer')`,
 		height, blockHash, transactionHash, toAddress, topic)
 	execFixture(t, ctx, db, `
 		INSERT INTO address_activities (
 			chain_id, block_number, block_hash, transaction_hash, activity_index,
-			address, activity_kind, canonical, details
-		) VALUES (1, $1::numeric, $2, $3, 0, $4, 'transaction', TRUE, '{}'::jsonb)`,
+			address, activity_kind, details
+		) VALUES (1, $1::numeric, $2, $3, 0, $4, 'transaction', '{}'::jsonb)`,
 		height, blockHash, transactionHash, fromAddress)
 }
 

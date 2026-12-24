@@ -51,7 +51,7 @@ func (h *Handler) importSourcifyContractInput(w http.ResponseWriter, r *http.Req
 	}
 	// ResolveVerificationTarget closes its snapshot before the durable enqueue.
 	// The verification worker performs every external source request.
-	target, err := h.verificationTargets.ResolveVerificationTarget(r.Context(), address)
+	target, err := h.verificationTargets.ResolveVerificationTarget(r.Context(), address, nil)
 	if err != nil || target.ChainID != h.cfg.Chain.ID || !strings.EqualFold(target.Address, address) {
 		h.handleVerificationTargetError(w, r, err)
 		return

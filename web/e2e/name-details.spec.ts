@@ -69,6 +69,7 @@ for (const language of ["en", "zh"] as const) {
           data: [
             {
               kind: "name",
+              source: "ens",
               key: "alice.eth",
               label: "alice.eth",
               rank: 100,
@@ -76,6 +77,7 @@ for (const language of ["en", "zh"] as const) {
             },
             {
               kind: "name",
+              source: "ens",
               key: "old.eth",
               label: "old.eth",
               rank: 70,
@@ -118,6 +120,9 @@ for (const language of ["en", "zh"] as const) {
     );
     await page.goto("/search?q=alice");
     await expect(page.locator(".search-name-result")).toHaveCount(2);
+    await expect(
+      page.getByText(language === "en" ? "ENS directory" : "ENS 名称目录", { exact: true }),
+    ).toHaveCount(2);
     await expect(
       page.getByText(language === "en" ? "Expired" : "已到期", { exact: true }),
     ).toBeVisible();

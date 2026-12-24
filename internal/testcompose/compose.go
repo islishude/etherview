@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/islishude/etherview/internal/polling"
 )
 
 type Executor interface {
@@ -165,23 +167,33 @@ func (p *Project) Logs(ctx context.Context) string {
 }
 
 func (p *Project) Port(ctx context.Context, service string, containerPort int) (string, error) {
-	output, err := p.Run(ctx, "port", service, strconv.Itoa(containerPort))
-	if err != nil {
-		return "", err
+	// Docker may report the requested ephemeral port (0) briefly after
+	// the container is healthy. Never hand that placeholder to a client.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		output, err := p.Run(ctx, "port", service, strconv.Itoa(containerPort))
+		if err != nil {
+			return "", err
+		}
+		bindings := strings.Fields(string(output))
+		if len(bindings) == 0 {
+			return "", fmt.Errorf("compose project %q service %q has no published port %d", p.Name, service, containerPort)
+		}
+		for _, binding := range bindings {
+			index := strings.LastIndexByte(binding, ':')
+			port, err := strconv.ParseUint(binding[index+1:], 10, 16)
+			if index < 0 || err != nil {
+				return "", fmt.Errorf("invalid Compose port binding %q", binding)
+			}
+			if port != 0 {
+				return "127.0.0.1:" + strconv.FormatUint(port, 10), nil
+			}
+		}
+		if err := polling.Delay(ctx, 100*time.Millisecond); err != nil {
+			return "", fmt.Errorf("compose project %q service %q waiting for port %d: %w", p.Name, service, containerPort, err)
+		}
 	}
-	lines := strings.Fields(string(output))
-	if len(lines) == 0 {
-		return "", fmt.Errorf("compose project %q service %q has no published port %d", p.Name, service, containerPort)
-	}
-	binding := lines[0]
-	index := strings.LastIndexByte(binding, ':')
-	if index < 0 || index == len(binding)-1 {
-		return "", fmt.Errorf("invalid Compose port binding %q", binding)
-	}
-	if _, err := strconv.ParseUint(binding[index+1:], 10, 16); err != nil {
-		return "", fmt.Errorf("invalid Compose port binding %q: %w", binding, err)
-	}
-	return "127.0.0.1:" + binding[index+1:], nil
 }
 
 // PreviewCompilerCache uses the same host validation and restricted lifecycle

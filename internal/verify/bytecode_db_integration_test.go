@@ -108,7 +108,7 @@ func bytecodeDBSeedGenesis(t *testing.T, db *pgxpool.Pool, addresses ...string) 
 	for _, address := range addresses {
 		bytes := common.HexToAddress(address).Bytes()
 		bytecodeDBExec(t, db, `INSERT INTO genesis_account_observations(chain_id,address,block_hash,balance,nonce,code_hash,code,storage_root) VALUES(1,$1,$2,0,0,$3,$4,$2)`, bytes, hash[:], codeHash, code)
-		bytecodeDBExec(t, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code,canonical) VALUES(1,$1,0,$2,$3,$4,true)`, bytes, hash[:], codeHash, code)
+		bytecodeDBExec(t, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code) VALUES(1,$1,0,$2,$3,$4)`, bytes, hash[:], codeHash, code)
 	}
 }
 
@@ -220,6 +220,7 @@ func TestBytecodeDBManualPriorityAndSingleAutomaticCompiler(t *testing.T) {
 	addresses := []string{"0x" + strings.Repeat("11", 20), "0x" + strings.Repeat("22", 20)}
 	bytecodeDBSeedGenesis(t, db, addresses...)
 	q := dbgen.New(db)
+	targets := TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 5 << 20}
 	for _, address := range addresses {
 		if err := q.BytecodeDBEnqueueTarget(t.Context(), w.service, w.chain, common.HexToAddress(address).Bytes()); err != nil {
 			t.Fatal(err)
@@ -228,7 +229,7 @@ func TestBytecodeDBManualPriorityAndSingleAutomaticCompiler(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		target, err := ResolveTarget(t.Context(), db, 1, common.BytesToAddress(task.Address).Hex(), 5<<20)
+		target, err := targets.ResolveVerificationTarget(t.Context(), common.BytesToAddress(task.Address).Hex(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +238,7 @@ func TestBytecodeDBManualPriorityAndSingleAutomaticCompiler(t *testing.T) {
 			t.Fatalf("state=%s err=%v", state, err)
 		}
 	}
-	target, err := ResolveTarget(t.Context(), db, 1, addresses[0], 5<<20)
+	target, err := targets.ResolveVerificationTarget(t.Context(), addresses[0], nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestBytecodeDBManualPriorityAndSingleAutomaticCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, _ := NewService(w.repository, 5<<20, nil)
+	service, _ := NewService(w.repository, 5<<20)
 	manual, _, err := service.SubmitV2(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -330,12 +331,13 @@ func TestBytecodeDBMismatchDedupReorgAndLateFacts(t *testing.T) {
 	bytecodeDBExec(t, db, `INSERT INTO canonical_blocks(chain_id,number,block_hash) VALUES(1,0,$1)`, hash[:])
 	newAddress := common.HexToAddress("0x" + strings.Repeat("01", 20)).Bytes()
 	code := []byte{0x60, 2}
-	bytecodeDBExec(t, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code,canonical) VALUES(1,$1,0,$2,$3,$4,true)`, newAddress, hash[:], keccak256Bytes(code), code)
+	bytecodeDBExec(t, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code) VALUES(1,$1,0,$2,$3,$4)`, newAddress, hash[:], keccak256Bytes(code), code)
 	bytecodeDBExec(t, db, `UPDATE bytecode_db_scans SET scan_after=now(),cursor_address=''`)
 	if err = w.discover(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	target, err := ResolveTarget(t.Context(), db, 1, common.BytesToAddress(newAddress).Hex(), 5<<20)
+	targets := TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 5 << 20}
+	target, err := targets.ResolveVerificationTarget(t.Context(), common.BytesToAddress(newAddress).Hex(), nil)
 	if !errors.Is(err, ErrTargetUnavailable) {
 		t.Fatalf("ordinary missing creation accepted: %+v %v", target, err)
 	}
@@ -391,7 +393,8 @@ func TestBytecodeDBAutomaticPublicationPreservesSubmittedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := ResolveTarget(t.Context(), db, 1, address, 5<<20)
+	targets := TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 5 << 20}
+	target, err := targets.ResolveVerificationTarget(t.Context(), address, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +405,7 @@ func TestBytecodeDBAutomaticPublicationPreservesSubmittedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, _ := NewService(w.repository, 5<<20, nil)
+	service, _ := NewService(w.repository, 5<<20)
 	if _, _, err = service.SubmitV2(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +465,7 @@ func TestBytecodeDBWaitsForCreationThenFallsBackWithoutSharingEvidence(t *testin
 	}
 	hash := sha256.Sum256([]byte("genesis"))
 	txHash := sha256.Sum256([]byte("creation"))
-	bytecodeDBExec(t, db, `INSERT INTO transactions(chain_id,hash,raw) VALUES(1,$1,'{}')`, txHash[:])
+	bytecodeDBExec(t, db, `INSERT INTO transactions(chain_id,hash) VALUES(1,$1)`, txHash[:])
 	bytecodeDBExec(t, db, `INSERT INTO transaction_inclusions(chain_id,block_number,block_hash,tx_index,tx_hash,raw) VALUES(1,0,$1,0,$2,'{"input":"0x6001"}')`, hash[:], txHash[:])
 	receipt, _ := json.Marshal(map[string]string{"contractAddress": address, "status": "0x1"})
 	bytecodeDBExec(t, db, `INSERT INTO receipts(chain_id,block_number,block_hash,tx_index,tx_hash,raw) VALUES(1,0,$1,0,$2,$3)`, hash[:], txHash[:], receipt)
@@ -485,7 +488,8 @@ func TestBytecodeDBWaitsForCreationThenFallsBackWithoutSharingEvidence(t *testin
 	if err != nil || !found || artifact.VerificationOrigin != VerificationOriginBytecodeDB {
 		t.Fatalf("creation fallback publication found=%t err=%v", found, err)
 	}
-	if _, err := ResolveTarget(t.Context(), db, 1, otherAddress, 5<<20); !errors.Is(err, ErrTargetUnavailable) {
+	targets := TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 5 << 20}
+	if _, err := targets.ResolveVerificationTarget(t.Context(), otherAddress, nil); !errors.Is(err, ErrTargetUnavailable) {
 		t.Fatalf("creation evidence transferred to other address: %v", err)
 	}
 	mu.Lock()
@@ -561,7 +565,7 @@ func TestBytecodeDBDiscoveryCursorsAreIndependentAcrossChains(t *testing.T) {
 	bytecodeDBExec(t, db, `INSERT INTO chains(chain_id,genesis_hash) SELECT 2,genesis_hash FROM chains WHERE chain_id=1`)
 	bytecodeDBExec(t, db, `INSERT INTO blocks(chain_id,number,hash,parent_hash,timestamp,raw) SELECT 2,number,hash,parent_hash,timestamp,raw FROM blocks WHERE chain_id=1`)
 	bytecodeDBExec(t, db, `INSERT INTO canonical_blocks(chain_id,number,block_hash) SELECT 2,number,block_hash FROM canonical_blocks WHERE chain_id=1`)
-	bytecodeDBExec(t, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code,canonical) SELECT 2,address,block_number,block_hash,code_hash,code,canonical FROM contract_code_observations WHERE chain_id=1`)
+	bytecodeDBExec(t, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code) SELECT 2,address,block_number,block_hash,code_hash,code FROM contract_code_observations WHERE chain_id=1`)
 	other := *w
 	other.options.ChainID = 2
 	if err := other.chain.Scan("2"); err != nil {

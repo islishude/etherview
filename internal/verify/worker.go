@@ -26,11 +26,14 @@ type WorkerOptions struct {
 	PollInterval   time.Duration
 	MaxOutputBytes int
 	Observer       VerificationObserver
-	Sourcify       SourcifyWorkflow
+	Sourcify       *SourcifyClient
 }
 
-type SourcifyWorkflow interface {
-	RunV2(context.Context, JobKind, json.RawMessage) (SourcifyWorkflowResult, error)
+var errDispatchUnknown = errors.New("sourcify submission outcome unknown")
+
+type sourcifyDispatchStore interface {
+	startDispatch(context.Context, VerificationLease, string) (sourcifyPoll, error)
+	acknowledgeDispatch(context.Context, string, string) error
 }
 
 type JobEvent string
@@ -173,6 +176,10 @@ func (worker *Worker) processOneRunnable(
 		observer.RecordVerificationCompiler(string(CompilerFamilyGeas), availability.Geas)
 		observer.RecordVerificationCompiler(string(CompilerFamilyVyper), availability.Vyper)
 	}
+	if client := worker.options.Sourcify; client != nil {
+		availability.Sourcify = true
+		availability.Upstream = client.baseURL.String()
+	}
 	lease, found, err := worker.repository.ClaimRunnable(
 		ctx, worker.options.WorkerID, worker.options.LeaseDuration, availability,
 	)
@@ -225,11 +232,24 @@ func (worker *Worker) processLeaseV2(ctx context.Context, lease VerificationLeas
 		return nil
 	}
 	if request.Kind == JobSourcify || request.Kind == JobSourcifyFromEtherscan {
-		if worker.options.Sourcify == nil {
-			return worker.failLease(ctx, lease, ErrorCompilerUnavailable)
+		client := worker.options.Sourcify
+		dispatches, ok := repository.(sourcifyDispatchStore)
+		if client == nil || !ok {
+			return worker.failLease(ctx, lease, ErrorSourcifyUnavailable)
 		}
 		result, err := runWithLeaseHeartbeat(ctx, worker, lease, func(ctx context.Context) (SourcifyWorkflowResult, error) {
-			return worker.options.Sourcify.RunV2(ctx, request.Kind, request.SourcifyRequest)
+			target, err := dispatches.startDispatch(ctx, lease, client.baseURL.String())
+			if err != nil {
+				return SourcifyWorkflowResult{}, err
+			}
+			if target.ticket != "" {
+				return client.pollTicket(ctx, target)
+			}
+			return client.runV2(ctx, request.Kind, request.SourcifyRequest, func(id string) error {
+				save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				return dispatches.acknowledgeDispatch(save, lease.Job.ID, id)
+			})
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -238,7 +258,18 @@ func (worker *Worker) processLeaseV2(ctx context.Context, lease VerificationLeas
 			if errors.Is(err, ErrLeaseLost) {
 				return ErrLeaseLost
 			}
-			return worker.failLease(ctx, lease, ErrorCompilerUnavailable)
+			if errors.Is(err, errDispatchUnknown) {
+				return worker.failLease(ctx, lease, ErrorSourcifyUnknown)
+			}
+			if errors.Is(err, ErrSourcifyInvalidResponse) {
+				return worker.failLease(ctx, lease, ErrorSourcifyMismatch)
+			}
+			// A subsequent claim resumes GETs only. Preserve the ticket even
+			// after the automatic polling budget has been exhausted.
+			if lease.Job.AttemptCount < lease.Job.MaxAttempts {
+				return nil
+			}
+			return worker.failLease(ctx, lease, ErrorSourcifyUnavailable)
 		}
 		if !result.Successful {
 			return worker.completeOutcomeV2(ctx, repository, lease, "verification_failure", map[string]any{

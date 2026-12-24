@@ -1,55 +1,38 @@
-// Package etherscan implements the explicitly supported Etherscan V2
-// compatibility surface. It does not proxy arbitrary JSON-RPC methods.
+// Package etherscan adapts the Etherscan V2 source verification workflow
+// used by Forge and Hardhat to the native verifier.
 package etherscan
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/islishude/etherview/internal/apiops"
 	"github.com/islishude/etherview/internal/auth"
 	"github.com/islishude/etherview/internal/billing"
-	"github.com/islishude/etherview/internal/etherscanops"
 	"github.com/islishude/etherview/internal/verify"
 )
 
 var (
-	ErrNotFound                            = errors.New("not found")
-	ErrTraceUnavailable                    = errors.New("trace unavailable")
-	ErrPriceUnavailable                    = errors.New("price unavailable")
-	ErrStateUnavailable                    = errors.New("state unavailable")
-	ErrStatusUnavailable                   = errors.New("receipt status unavailable")
-	ErrEstimateUnavailable                 = errors.New("block time estimate unavailable")
-	ErrBlockAlreadyPassed                  = errors.New("block number already passed")
-	ErrSupplyUnavailable                   = errors.New("supply unavailable")
-	ErrTokenUnavailable                    = errors.New("token index unavailable")
-	ErrUncleUnavailable                    = errors.New("uncle index unavailable")
-	ErrHoldingWindowUnavailable            = errors.New("holding result window unavailable")
-	ErrFundedByEOARequired                 = errors.New("fundedby is available only for EOAs")
-	ErrVerificationUnavailable             = errors.New("verification workflow unavailable")
-	ErrVerificationTargetUnavailable       = fmt.Errorf("%w: canonical code or creation facts unavailable", ErrVerificationUnavailable)
-	ErrProxyVerificationTargetUnavailable  = errors.New("proxy verification target unavailable")
-	ErrProxySourceUnverified               = errors.New("proxy source code not verified")
-	ErrProxyImplementationUnverified       = errors.New("proxy implementation source code not verified")
-	ErrProxyExpectedImplementationMismatch = errors.New("expected implementation does not match canonical proxy implementation")
-	ErrProxyVerificationFailed             = errors.New("proxy verification failed")
-	ErrVerificationJobNotFound             = errors.New("verification job not found")
-	ErrVerificationFailed                  = errors.New("verification failed")
-	ErrContractUnverified                  = errors.New("contract source code not verified")
-	ErrPending                             = errors.New("result pending")
+	ErrStateUnavailable = errors.New("state unavailable")
+
+	ErrVerificationUnavailable       = errors.New("verification workflow unavailable")
+	ErrVerificationTargetUnavailable = fmt.Errorf("%w: canonical code or creation facts unavailable", ErrVerificationUnavailable)
+
+	ErrVerificationJobNotFound = errors.New("verification job not found")
+	ErrVerificationFailed      = errors.New("verification failed")
+	ErrContractUnverified      = errors.New("contract source code not verified")
+	ErrPending                 = errors.New("result pending")
 )
 
-var (
-	addressPattern = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
-	hashPattern    = regexp.MustCompile(`^0x[0-9a-fA-F]{64}$`)
-)
+var addressPattern = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 
 type Request struct {
 	Module string
@@ -77,88 +60,12 @@ type response struct {
 	Result  any    `json:"result"`
 }
 
-var supported = map[string]map[string]actionSpec{
-	"blob": {
-		"getblob": {hashes: []string{"blockhash"}, required: []string{"index"}, strict: true, validate: validateBlobParameters},
-	},
-	"account": {
-		"balance":                  {addresses: []string{"address"}, state: true},
-		"balancemulti":             {required: []string{"address"}, state: true},
-		"txlist":                   {optionalAddresses: []string{"address", "from", "to"}, extra: []string{"startblock", "endblock", "fromto_opr"}, list: true, strict: true, validate: validateNormalTransactionMode},
-		"txlistinternal":           {optionalAddresses: []string{"address", "from", "to"}, hashOptional: "txhash", extra: []string{"startblock", "endblock", "fromto_opr"}, list: true, trace: true, strict: true, validate: validateInternalTransactionMode},
-		"tokentx":                  tokenTransferActionSpec(),
-		"tokennfttx":               tokenTransferActionSpec(),
-		"token1155tx":              tokenTransferActionSpec(),
-		"tokenbalance":             {addresses: []string{"contractaddress", "address"}, state: true},
-		"getminedblocks":           {addresses: []string{"address"}, list: true},
-		"txsBeaconWithdrawal":      {optionalAddresses: []string{"address"}, extra: []string{"startblock", "endblock"}, list: true, strict: true},
-		"addresstokenbalance":      {addresses: []string{"address"}, pageOnly: true, strict: true},
-		"addresstokennftbalance":   {addresses: []string{"address"}, pageOnly: true, strict: true},
-		"addresstokennftinventory": {addresses: []string{"address", "contractaddress"}, pageOnly: true, strict: true},
-		"fundedby":                 {addresses: []string{"address"}, strict: true},
-	},
-	"contract": {
-		"getabi":                 {addresses: []string{"address"}},
-		"getsourcecode":          {addresses: []string{"address"}},
-		"getcontractcreation":    {required: []string{"contractaddresses"}},
-		"verifysourcecode":       {addresses: []string{"contractaddress"}, required: []string{"sourceCode", "codeformat", "contractname", "compilerversion"}, method: http.MethodPost, keyed: true},
-		"checkverifystatus":      {required: []string{"guid"}, keyed: true},
-		"verifyproxycontract":    {addresses: []string{"address"}, optionalAddresses: []string{"expectedimplementation"}, method: http.MethodPost, keyed: true},
-		"checkproxyverification": {required: []string{"guid"}, method: http.MethodGet, keyed: true},
-	},
-	"transaction": {
-		"getstatus":          {hashes: []string{"txhash"}},
-		"gettxreceiptstatus": {hashes: []string{"txhash"}},
-	},
-	"logs": {
-		"getLogs": {optionalAddresses: []string{"address"}, list: true},
-	},
-	"block": {
-		"getblocknobytime":  {required: []string{"timestamp", "closest"}},
-		"getblockcountdown": {required: []string{"blockno"}},
-		"getblocktxnscount": {required: []string{"blockno"}, strict: true},
-	},
-	"stats": {
-		"ethsupply":   {},
-		"ethprice":    {price: true},
-		"tokensupply": {addresses: []string{"contractaddress"}, state: true},
-	},
-	"token": {
-		"tokensupply":      {addresses: []string{"contractaddress"}, state: true},
-		"tokenbalance":     {addresses: []string{"contractaddress", "address"}, state: true},
-		"tokeninfo":        {addresses: []string{"contractaddress"}},
-		"tokenholderlist":  {addresses: []string{"contractaddress"}, pageOnly: true, strict: true},
-		"tokenholdercount": {addresses: []string{"contractaddress"}, strict: true},
-	},
-}
-
-type actionSpec struct {
-	required          []string
-	addresses         []string
-	optionalAddresses []string
-	hashes            []string
-	hashOptional      string
-	list              bool
-	pageOnly          bool
-	method            string
-	trace             bool
-	price             bool
-	state             bool
-	keyed             bool
-	strict            bool
-	extra             []string
-	validate          func(url.Values) error
-}
-
-func tokenTransferActionSpec() actionSpec {
-	return actionSpec{
-		optionalAddresses: []string{"address", "contractaddress", "from", "to"},
-		extra:             []string{"startblock", "endblock", "fromto_opr"},
-		list:              true,
-		strict:            true,
-		validate:          validateTokenTransferMode,
-	}
-}
+const (
+	getABI       = "getabi"
+	getSource    = "getsourcecode"
+	submitSource = "verifysourcecode"
+	checkSource  = "checkverifystatus"
+)
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Backend == nil || h.ChainID == 0 {
@@ -183,81 +90,83 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.writeErrorStatus(w, http.StatusBadRequest, "invalid form or request too large")
 		return
 	}
-	values := cloneValues(r.Form)
-	if err := rejectRepeatedParameters(values); err != nil {
-		h.writeErrorStatus(w, http.StatusBadRequest, "duplicate parameters are not allowed")
-		return
+	// Authentication has already consumed the key. The verifier and
+	// credit ledger must only receive credential-free parameters.
+	values := maps.Clone(r.Form)
+	for name, items := range values {
+		if name == "" || len(items) != 1 {
+			h.writeErrorStatus(w, http.StatusBadRequest, "duplicate parameters are not allowed")
+			return
+		}
 	}
-	// Authentication is complete before the compatibility handler runs. Never
-	// pass credential material into backend requests or strict action parsers.
-	delete(values, "apikey")
+	values.Del("apikey")
 	chainID, err := strconv.ParseUint(values.Get("chainid"), 10, 64)
 	if err != nil || chainID != h.ChainID {
 		h.writeError(w, "missing or unsupported chainid")
 		return
 	}
 	module, action := values.Get("module"), values.Get("action")
-	if module == "blob" {
-		w.Header().Set("Cache-Control", "no-store")
-	}
-	actions, ok := supported[module]
-	if !ok {
+	if module != "contract" {
 		h.writeError(w, "unsupported module")
 		return
 	}
-	spec, ok := actions[action]
-	if !ok {
-		h.writeError(w, "unsupported action")
-		return
-	}
-	if spec.method != "" && r.Method != spec.method {
-		h.writeError(w, "action requires "+spec.method)
-		return
-	}
 	identity := auth.IdentityFrom(r.Context())
-	if module == "blob" && !identity.Authenticated {
-		h.writeErrorStatus(w, http.StatusUnauthorized, "API Key required")
-		return
-	}
-	verificationOperation := spec.keyed ||
-		(module == "contract" && (action == "getabi" || action == "getsourcecode"))
-	if identity.Authenticated && !identity.HasScope(auth.ScopeRead) &&
-		(!verificationOperation || !identity.HasScope(auth.ScopeVerification)) {
-		h.writeErrorStatus(w, http.StatusForbidden, "API key scope does not authorize this action")
-		return
-	}
-	if spec.keyed && !identity.HasScope(auth.ScopeVerification) {
-		if identity.Authenticated {
+	var operation string
+	switch action {
+	case getABI, getSource:
+		if identity.Authenticated && !identity.HasScope(auth.ScopeRead) && !identity.HasScope(auth.ScopeVerification) {
 			h.writeErrorStatus(w, http.StatusForbidden, "API key scope does not authorize this action")
 			return
 		}
-		h.writeError(w, "API Key required")
-		return
-	}
-	if err := validateValues(values, spec); err != nil {
-		h.writeError(w, err.Error())
-		return
-	}
-	operation, operationExists := etherscanops.LookupAction(module, action)
-	if !operationExists {
-		h.writeErrorStatus(w, http.StatusInternalServerError, "compatibility operation catalog is unavailable")
-		return
-	}
-	_, priced := h.Usage.Price(operation.ID)
-	if (h.APIBilling || h.Usage != nil) && operation.BillingEligible && !priced {
-		h.writeUsageError(w, http.StatusServiceUnavailable, "billing_unavailable", "API billing is unavailable")
-		return
-	}
-	if priced {
-		values, err = canonicalBillableValues(r.Method, module, action, values, spec)
-		if err != nil {
-			if errors.Is(err, ErrHoldingWindowUnavailable) {
-				h.writeBackendError(w, err)
-				return
-			}
-			h.writeErrorStatus(w, http.StatusBadRequest, "invalid billing resource")
+		if !addressPattern.MatchString(values.Get("address")) {
+			h.writeError(w, "invalid address parameter address")
 			return
 		}
+		if h.APIBilling || h.Usage != nil {
+			operation = "etherview.contract." + action
+			if _, priced := h.Usage.Price(operation); !priced {
+				h.writeUsageError(w, http.StatusServiceUnavailable, "billing_unavailable", "API billing is unavailable")
+				return
+			}
+			// Priced preflight has exactly four resource parameters:
+			// chainid, module, action and address. Do not drop extra inputs.
+			address, err := parseAddressParameter(values.Get("address"), "address")
+			if err != nil || len(values) != 4 || values.Get("chainid") != strconv.FormatUint(chainID, 10) {
+				h.writeErrorStatus(w, http.StatusBadRequest, "invalid billing resource")
+				return
+			}
+			values.Set("address", strings.ToLower(address.Hex()))
+		}
+	case submitSource, checkSource:
+		if action == submitSource && r.Method != http.MethodPost {
+			h.writeError(w, "action requires POST")
+			return
+		}
+		if !identity.Authenticated {
+			h.writeError(w, "API Key required")
+			return
+		}
+		if !identity.HasScope(auth.ScopeVerification) {
+			h.writeErrorStatus(w, http.StatusForbidden, "API key scope does not authorize this action")
+			return
+		}
+		required := []string{"guid"}
+		if action == submitSource {
+			required = []string{"sourceCode", "codeformat", "contractname", "compilerversion"}
+			if !addressPattern.MatchString(values.Get("contractaddress")) {
+				h.writeError(w, "invalid address parameter contractaddress")
+				return
+			}
+		}
+		for _, name := range required {
+			if strings.TrimSpace(values.Get(name)) == "" {
+				h.writeError(w, "missing required parameter "+name)
+				return
+			}
+		}
+	default:
+		h.writeError(w, "unsupported action")
+		return
 	}
 	request := Request{Module: module, Action: action, Values: values}
 	execute := http.HandlerFunc(func(destination http.ResponseWriter, requestHTTP *http.Request) {
@@ -268,7 +177,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.write(destination, http.StatusOK, response{Status: "1", Message: "OK", Result: result})
 	})
-	if !priced {
+	if operation == "" {
 		h.serveQuota(execute, w, r)
 		return
 	}
@@ -284,7 +193,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveQuota(execute, w, r)
 		return
 	}
-	resourceDigest, canonicalErr := h.canonicalBillingResource(r.Method, values)
+	resourceDigest, canonicalErr := billing.UsageResourceDigest(h.PublicOrigin, r.Method, values)
 	if canonicalErr != nil {
 		h.writeErrorStatus(w, http.StatusBadRequest, "invalid billing resource")
 		return
@@ -292,8 +201,8 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	billed := http.HandlerFunc(func(destination http.ResponseWriter, requestHTTP *http.Request) {
 		h.Usage.Serve(destination, requestHTTP, billing.UsageRequest{
 			UserID: *identity.OwnerUserID, APIKeyPrefix: identity.Prefix,
-			Operation: operation.ID, Resource: billing.Digest(resourceDigest),
-			MaxBodyBytes: operation.MaxResponseBytes,
+			Operation: operation, Resource: resourceDigest,
+			MaxBodyBytes: apiops.DefaultBillableResponseBytes,
 			Chargeable:   etherscanChargeable,
 			WriteError:   h.writeUsageError,
 		}, execute)
@@ -314,26 +223,8 @@ func (h Handler) serveQuota(handler http.Handler, w http.ResponseWriter, r *http
 	wrapped.ServeHTTP(w, r)
 }
 
-func (h Handler) canonicalBillingResource(method string, values url.Values) ([sha256.Size]byte, error) {
-	if h.PublicOrigin == "" || len(values) == 0 {
-		return [sha256.Size]byte{}, errors.New("billing resource is unavailable")
-	}
-	canonical := make(url.Values, len(values))
-	for name, items := range values {
-		if name == "apikey" || name == "" || len(items) != 1 || items[0] == "" {
-			return [sha256.Size]byte{}, errors.New("billing resource is ambiguous")
-		}
-		canonical.Set(name, items[0])
-	}
-	resource := method + "\n" + strings.TrimSuffix(h.PublicOrigin, "/") + "/v2/api?" + canonical.Encode()
-	if len(resource) > 4096 {
-		return [sha256.Size]byte{}, errors.New("billing resource is oversized")
-	}
-	return sha256.Sum256([]byte(resource)), nil
-}
-
 func etherscanChargeable(status int, _ http.Header, body []byte) bool {
-	if status != http.StatusOK || len(body) == 0 || len(body) > 8<<20 {
+	if status != http.StatusOK || len(body) == 0 || int64(len(body)) > apiops.DefaultBillableResponseBytes {
 		return false
 	}
 	var envelope response
@@ -345,63 +236,6 @@ func etherscanChargeable(status int, _ http.Header, body []byte) bool {
 
 func (h Handler) writeUsageError(w http.ResponseWriter, status int, _ string, message string) {
 	h.writeErrorStatus(w, status, message)
-}
-
-func validateValues(values url.Values, spec actionSpec) error {
-	for _, name := range spec.required {
-		if strings.TrimSpace(values.Get(name)) == "" {
-			return fmt.Errorf("missing required parameter %s", name)
-		}
-	}
-	for _, name := range spec.addresses {
-		if !addressPattern.MatchString(values.Get(name)) {
-			return fmt.Errorf("invalid address parameter %s", name)
-		}
-	}
-	for _, name := range spec.optionalAddresses {
-		if value := values.Get(name); value != "" && !addressPattern.MatchString(value) {
-			return fmt.Errorf("invalid address parameter %s", name)
-		}
-	}
-	for _, name := range spec.hashes {
-		if !hashPattern.MatchString(values.Get(name)) {
-			return fmt.Errorf("invalid hash parameter %s", name)
-		}
-	}
-	if spec.hashOptional != "" && values.Get(spec.hashOptional) != "" && !hashPattern.MatchString(values.Get(spec.hashOptional)) {
-		return fmt.Errorf("invalid hash parameter %s", spec.hashOptional)
-	}
-	if spec.list || spec.pageOnly {
-		if raw := values.Get("page"); raw != "" {
-			page, err := strconv.Atoi(raw)
-			if err != nil || page < 1 {
-				return errors.New("page must be a positive integer")
-			}
-		}
-		if raw := values.Get("offset"); raw != "" {
-			offset, err := strconv.Atoi(raw)
-			if err != nil || offset < 1 || offset > 1000 {
-				return errors.New("offset must be between 1 and 1000")
-			}
-		}
-		if order := values.Get("sort"); spec.list && order != "" && order != "asc" && order != "desc" {
-			return errors.New("sort must be asc or desc")
-		}
-	}
-	if spec.validate != nil {
-		if err := spec.validate(values); err != nil {
-			return err
-		}
-	}
-	if spec.strict {
-		allowed := actionParameterNames(spec)
-		for name := range values {
-			if !allowed[name] {
-				return fmt.Errorf("unsupported parameter %s", name)
-			}
-		}
-	}
-	return nil
 }
 
 func (h Handler) writeBackendError(w http.ResponseWriter, err error) {
@@ -416,44 +250,8 @@ func (h Handler) writeBackendError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
-	case errors.Is(err, ErrBlobUnavailable):
-		h.writeError(w, "blob content unavailable")
-	case errors.Is(err, ErrNotFound):
-		h.write(w, http.StatusOK, response{Status: "0", Message: "No records found", Result: []any{}})
-	case errors.Is(err, ErrCoreUnavailable):
-		h.writeError(w, "core coverage unavailable")
-	case errors.Is(err, ErrTraceUnavailable):
-		h.writeError(w, "trace capability unavailable")
-	case errors.Is(err, ErrPriceUnavailable):
-		h.writeError(w, "price capability unavailable")
 	case errors.Is(err, ErrStateUnavailable):
 		h.writeError(w, "state capability unavailable")
-	case errors.Is(err, ErrStatusUnavailable):
-		h.writeError(w, "receipt status unavailable")
-	case errors.Is(err, ErrEstimateUnavailable):
-		h.writeError(w, "block time estimate unavailable")
-	case errors.Is(err, ErrBlockAlreadyPassed):
-		h.writeError(w, "Error! Block number already pass")
-	case errors.Is(err, ErrSupplyUnavailable):
-		h.writeError(w, "supply capability unavailable")
-	case errors.Is(err, ErrTokenUnavailable):
-		h.writeError(w, "token index capability unavailable")
-	case errors.Is(err, ErrUncleUnavailable):
-		h.writeError(w, "uncle index capability unavailable")
-	case errors.Is(err, ErrHoldingWindowUnavailable):
-		h.writeError(w, "holding result window unavailable")
-	case errors.Is(err, ErrFundedByEOARequired):
-		h.writeError(w, "fundedby is available only for EOAs")
-	case errors.Is(err, ErrProxyVerificationTargetUnavailable):
-		h.writeError(w, "proxy verification target unavailable")
-	case errors.Is(err, ErrProxySourceUnverified):
-		h.writeError(w, "proxy source code not verified")
-	case errors.Is(err, ErrProxyImplementationUnverified):
-		h.writeError(w, "proxy implementation source code not verified")
-	case errors.Is(err, ErrProxyExpectedImplementationMismatch):
-		h.writeError(w, "expected implementation does not match canonical proxy implementation")
-	case errors.Is(err, ErrProxyVerificationFailed):
-		h.writeError(w, "Fail - Unable to verify proxy contract")
 	case errors.Is(err, ErrVerificationTargetUnavailable):
 		h.writeError(w, "verification target state unavailable")
 	case errors.Is(err, ErrVerificationUnavailable):
@@ -485,12 +283,4 @@ func (Handler) write(w http.ResponseWriter, status int, payload response) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func cloneValues(values url.Values) url.Values {
-	result := make(url.Values, len(values))
-	for key, items := range values {
-		result[key] = append([]string(nil), items...)
-	}
-	return result
 }

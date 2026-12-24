@@ -94,7 +94,11 @@ func startVerificationTopology(t *testing.T, ctx context.Context, root, mode, su
 	h.rpcCall(ctx, &genesis, "eth_getBlockByNumber", "0x0", false)
 	h.fixture.genesisHash = genesis.Hash
 	h.rpcCall(ctx, &h.fixture.accounts, "eth_accounts")
-	h.mine(ctx, uint64(time.Now().Unix()))
+	timestamp := h.baseTimestamp
+	if timestamp == 0 {
+		timestamp = uint64(time.Now().Unix())
+	}
+	h.mine(ctx, timestamp)
 	first := h.latestBlock(ctx)
 	project.Env["ETHERVIEW_CHAIN_GENESIS_HASH"] = genesis.Hash
 	h.startTopology(ctx)

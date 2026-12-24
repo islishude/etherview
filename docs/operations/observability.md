@@ -10,7 +10,27 @@
 Every role exposes `GET /health/live`, `GET /health/ready`, and `GET /metrics`
 on `server.metrics_address`. Readiness requires the shared component lifecycle
 and PostgreSQL. The API role additionally requires durable core readiness on
-its public listener.
+its public listener. The stored status requires an unexpired writer of
+the same term, the observed canonical tip hash and a head observation no
+older than one minute. Poll more often than this limit. A writer handoff,
+a changed hash at the same height or an expired observation withdraws
+readiness until the new head is verified. Historical reads remain available.
+
+Use the status response and its coverage metadata to distinguish head lag
+from missing history. A healthy recent window can report `core_ready=true`,
+zero lag and `backfill_complete=false`. Check that `coverage_start` decreases
+toward the configured start while `coverage_end` tracks the head. If it
+stalls, check the history RPC and the block immediately below the current
+left edge. After a failed worker, let the lease expire. Resume from the
+persisted edge without editing checkpoints. A recorded safety halt requires
+[offline recovery](recovery.md#resume-halted-sync). Provision a fresh database for this schema. Retain the prior
+database separately if its data is needed.
+
+When `head_disagreement` persists, check reachability, sync progress and
+the hash at the overlap on every HTTP(S) head endpoint. To shorten the
+branch, all of them must also agree on the new tip height. The previous
+selection stays visible during retries. Restore or resynchronize the
+affected endpoint and let the live owner retry.
 
 Logs default to JSON at the `info` level. Set `observability.log_level` to
 `debug`, `info`, `warn`, or `error`, and set `observability.log_format` to
@@ -124,7 +144,7 @@ POST uses the separate finite `server.payment_request_timeout` before authentica
 (see [payment deadlines](billing.md#payment-request-deadlines)). HTTP logging and
 metrics enclose budget enforcement and therefore record its final wire status.
 `server.write_timeout` is the response-write budget for ordinary handlers and
-the per-write/flush budget for `/api/v1/events` and `/api/v1/home/stream`.
+the per-write/flush budget for `/api/v1/events`.
 Idle SSE connections intentionally outlive that duration; a 15-second
 heartbeat keeps intermediaries aware of the stream without turning the timeout
 into a connection-lifetime limit. On SIGTERM, API request contexts are canceled
@@ -166,18 +186,28 @@ Important series include:
 The Helm `PrometheusRule` covers canonical safety halts, sync lag, RPC error
 rate, durable backlog, stale PostgreSQL metric snapshots, stalled or failed
 repair/reindex work, trace/verification failures, metadata SSRF rejection, and
-rate-limit pressure. A canonical safety halt is not self-healing: keep the
-process scrapeable, diagnose the named reason, repair the source or database,
-and restart only after the identity boundary is safe.
+rate-limit pressure. For a canonical safety halt, keep the process
+scrapeable for diagnosis and use the [recovery procedure](recovery.md#resume-halted-sync)
+before restarting. The halt also fences other replicas.
 
 ## Multi-instance polling ownership
 
-Live sync, mempool, NFT source discovery and compiler catalog refresh use
+For chain sync inspect `chain_writers` on the PostgreSQL writer. Compare
+`expires_at` with `clock_timestamp()` and follow `term` and the latest
+`chain_changes.view_seq`. Stop a failing owner and allow a contender to
+acquire a new term after release or expiry. The new owner rechecks the
+selected tip and can take over the old history batch. A single terminated
+pool connection does not revoke a term. Never edit leases or promote
+prepared rows manually. An expired owner's prepared range is safe to reuse
+only after the new owner verifies its endpoint. Investigate conflicting
+payloads in `core_bundle_evidence` against the trusted block source before
+requesting an authorized core repair.
+
+Mempool, NFT source discovery and compiler catalog refresh use
 PostgreSQL session advisory locks. A replica that loses a lock-owning connection
 cannot publish the in-flight result through another connection. Other replicas
 can resume on their next poll; slow upstream requests retain ownership until
-the bounded request ends or the database session closes. Backfill ranges and
-ordinary durable workers retain their existing independent claims. Increasing
+the bounded request ends or the database session closes. Increasing
 replicas therefore does not increase concurrent singleton polls.
 
 Each active singleton cycle borrows one writer-pool connection without holding

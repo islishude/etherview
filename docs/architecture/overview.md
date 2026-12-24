@@ -34,8 +34,8 @@ flowchart LR
 
 The diagram shows data flow, not independent databases for each role. API
 admission, worker leases and publication all use the same PostgreSQL authority.
-A configured reader serves only eligible projections; correctness fences stay
-on the writer. Verification workers own compiler execution; API processes admit
+Public reads use the writer. A configured reader participates in startup
+identity validation and readiness. Verification workers own compiler execution; API processes admit
 and read jobs. Compiler catalogs, metadata sources and payment facilitators have
 separate bounded external-service contracts.
 
@@ -114,8 +114,9 @@ checks the import boundary against both production code and deliberately invalid
 
 Each deployment binds chain ID and genesis hash. Blocks retain immutable hash
 identity; canonical height is a mutable mapping, and reorgs retain orphan facts.
-Live-head sync and historical backfill share durable coverage, so an isolated
-higher block cannot establish complete history or readiness.
+The first verified head opens one continuous browsing window. Live sync extends
+its right edge and leased history extends its left edge. Recent reads can be
+ready while the prefix checkpoint and history-dependent answers are pending.
 
 Core facts commit atomically. Derived output becomes visible only through the
 exact canonical block, stage version, lease and publication generation. Reorgs
@@ -127,7 +128,7 @@ calls, and publication rechecks identity and ownership afterward. See
 
 ## Public Boundaries
 
-The native API lives under `/api/v1`, Etherscan compatibility under `/v2/api`,
+The native API lives under `/api/v1`, the source verification adapter under `/v2/api`,
 and operational endpoints on a separate listener. OpenAPI owns generated server
 and browser contracts; integers beyond JavaScript's safe range are strings.
 Unavailable, incomplete and observed-empty data remain distinct states.
@@ -160,21 +161,21 @@ source label does not establish local verification. See
 indexing, effective publication, recovery after BAL expiry and historical
 reads from PostgreSQL.
 
-| Domain                                                                       | Detailed design                                                                          |
-| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Components, package boundaries, readiness, telemetry and replica ownership   | [Runtime](runtime.md)                                                                    |
-| PostgreSQL pools, SQL ownership, partitions and disposable accelerators      | [Storage](storage.md)                                                                    |
-| Genesis, RPC ingestion, coverage, reorgs, repair and pending transactions    | [Chain indexing](indexing.md)                                                            |
-| Leases, generations, journals, outbox, events, statistics and UserOperations | [Durable publication](publication.md)                                                    |
-| Trace, proxy, Diamond, CWIA, ABI and execution identity                      | [Contract intelligence](contract-intelligence.md)                                        |
-| Verification jobs, compilers, Sourcify and source discovery                  | [Contract verification](verification.md)                                                 |
-| HTTP contracts, search, partial browsing and event-log queries               | [Public API](api.md) and [Etherscan compatibility matrix](etherscan-v2-compatibility.md) |
-| Embedded assets, client lifecycle, watches, push, exports and Turnstile      | [Web and browser services](web.md)                                                       |
-| ENS discovery, registration, resolution, history and invalidation            | [Background ENS](ens.md)                                                                 |
-| Balances, holder reconciliation, NFT metadata and media                      | [Tokens and NFTs](tokens.md)                                                             |
-| Keys, prepaid credit, payment options and facilitator settlement             | [Accounts and billing](billing.md)                                                       |
-| Amsterdam, Beacon observations, execution requests and blob archives         | [Consensus and protocol projections](consensus.md)                                       |
-| Disposable local nodes, gateway, genesis contracts and payment fixtures      | [Preview architecture](../../preview/docs/architecture.md)                               |
+| Domain                                                                       | Detailed design                                                                       |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Components, package boundaries, readiness, telemetry and replica ownership   | [Runtime](runtime.md)                                                                 |
+| PostgreSQL pools, SQL ownership, partitions and disposable accelerators      | [Storage](storage.md)                                                                 |
+| Genesis, RPC ingestion, coverage, reorgs, repair and pending transactions    | [Chain indexing](indexing.md)                                                         |
+| Leases, generations, journals, outbox, events, statistics and UserOperations | [Durable publication](publication.md)                                                 |
+| Trace, proxy, Diamond, CWIA, ABI and execution identity                      | [Contract intelligence](contract-intelligence.md)                                     |
+| Verification jobs, compilers, Sourcify and source discovery                  | [Contract verification](verification.md)                                              |
+| HTTP contracts, search, partial browsing and event-log queries               | [Public API](api.md) and [Source verification adapter](etherscan-v2-compatibility.md) |
+| Embedded assets, client lifecycle, watches, push, exports and Turnstile      | [Web and browser services](web.md)                                                    |
+| ENS discovery, registration, resolution, history and invalidation            | [Background ENS](ens.md)                                                              |
+| Balances, holder reconciliation, NFT metadata and media                      | [Tokens and NFTs](tokens.md)                                                          |
+| Keys, prepaid credit, payment options and facilitator settlement             | [Accounts and billing](billing.md)                                                    |
+| Amsterdam, Beacon observations, execution requests and blob archives         | [Consensus and protocol projections](consensus.md)                                    |
+| Disposable local nodes, gateway, genesis contracts and payment fixtures      | [Preview architecture](../../preview/docs/architecture.md)                            |
 
 ## Source-of-Truth Routing
 
@@ -191,6 +192,14 @@ unresolved blockers. Routine change evidence belongs in PRs and Git.
 The optional enrich-owned DeFi index uses reviewed current-chain deployment
 identities, canonical Transfer candidates and exact-block state inputs collected by sync.
 PostgreSQL retains resumable runs, immutable observations and lease-fenced
-publications. API readers consume completed canonical publications without
-calling RPC. Address Assets presents protocol quantities and explicit coverage
-states. See [operations](../operations/defi.md).
+publications. A deployment seals discovery before publishing any owner. An
+owner becomes readable when every candidate for that owner has an observation.
+An empty set is conclusive only after discovery. Pending requests rotate behind
+untouched candidates. A failed position marks only its owner's result partial,
+while incomplete instrument discovery applies to the deployment.
+
+API readers select a common canonical target across the requested deployments
+and pin the corresponding run IDs for the summary, filters and subsequent
+pages. Reads never call RPC. A correction anywhere in discovery retires the
+affected runs, including already visible owners. See the
+[DeFi runbook](../operations/defi.md).

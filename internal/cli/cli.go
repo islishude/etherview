@@ -23,6 +23,8 @@ const usage = `Usage:
   etherview reindex [--config path] [--log-level level] [--log-format json|text] [arguments]
   etherview admin api-key <create|rotate|revoke|list> [--config path] [--log-level level] [--log-format json|text] [arguments]
   etherview admin label <set|delete|list> [--config path] [--log-level level] [--log-format json|text] [arguments]
+  etherview admin dataset resume-sync --expected-id uuid --halt-term term --reason text [--config path]
+  etherview admin dataset rotate --expected-id uuid --finalized-number height --finalized-hash hash [--config path]
   etherview admin repair list [--config path] [--log-level level] [--log-format json|text] [--limit count] [--format json|table]
   etherview admin user set-role --address address --role admin|user [--config path] [--log-level level] [--log-format json|text]
   etherview admin user set-status --address address --status active|disabled [--config path] [--log-level level] [--log-format json|text]
@@ -254,10 +256,10 @@ func (p Program) runRepair(ctx context.Context, kind string, args []string) erro
 func (p Program) runAdmin(ctx context.Context, args []string) error {
 	if len(args) < 2 ||
 		(args[0] != "api-key" && args[0] != "label" &&
-			args[0] != "repair" && args[0] != "user" &&
+			args[0] != "repair" && args[0] != "dataset" && args[0] != "user" &&
 			args[0] != "billing" && args[0] != "derived-verification") {
 		return errors.New(
-			"admin requires api-key, label, repair, user, billing, or derived-verification and an action",
+			"admin requires api-key, label, repair, dataset, user, billing, or derived-verification and an action",
 		)
 	}
 	resource, action := args[0], args[1]
@@ -266,8 +268,8 @@ func (p Program) runAdmin(ctx context.Context, args []string) error {
 		rest []string
 		err  error
 	)
-	if resource == "billing" || resource == "user" {
-		// User and billing administration need only the writer database.
+	if resource == "billing" || resource == "user" || resource == "dataset" {
+		// These administrative commands need only the writer database.
 		// Loading as a non-API role prevents these commands from opening
 		// session, fingerprint, or facilitator-header Secret files.
 		cfg, rest, err = loadConfigFlagForRoles(

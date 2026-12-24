@@ -23,7 +23,25 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
+func transactionMiss(ctx context.Context, tx pgx.Tx, chainID pgtype.Numeric) error {
+	complete, err := dbgen.New(tx).CoreHistoryComplete(ctx, chainID)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		return ErrUnavailable
+	}
+	return ErrNotFound
+}
+
+type transactionAttachment struct {
+	Attachment     int64 `json:"attachment"`
+	BundleRevision int64 `json:"bundle_revision"`
+	Canonical      bool  `json:"canonical"`
+}
+
 type transactionResourceCursor struct {
+	transactionAttachment
 	Version         int    `json:"v"`
 	Kind            string `json:"kind"`
 	ChainID         string `json:"chain_id"`
@@ -34,6 +52,7 @@ type transactionResourceCursor struct {
 }
 
 type transactionResourceResolution struct {
+	transactionAttachment
 	identity   TransactionResourceIdentity
 	blockHash  []byte
 	txHash     []byte
@@ -114,7 +133,7 @@ func scanTransactionInternalTransaction(
 		return TransactionInternalTransaction{}, ErrCorruptData
 	}
 	var err error
-	item.Path, err = parseTracePath(row.TracePath)
+	item.Path, err = ParseTracePath(row.TracePath)
 	if err != nil || len(item.Path) != int(row.Depth) {
 		return TransactionInternalTransaction{}, ErrCorruptData
 	}
@@ -163,7 +182,7 @@ func (catalog *Postgres) TransactionLogs(
 	if more {
 		indices = indices[:resolution.limit]
 	}
-	projector := logProjector{remaining: int64(catalog.options.MaxTraceDataBytes)}
+	projector := newLogProjector(catalog.options.MaxTraceDataBytes)
 	items, err := projector.read(ctx, tx, resolution.identity, indices)
 	if err != nil {
 		return TransactionLogPage{}, err
@@ -258,15 +277,16 @@ func (catalog *Postgres) beginTransactionResource(
 	if err := chainID.Scan(request.ChainID); err != nil {
 		return nil, transactionResourceResolution{}, fmt.Errorf("resolve transaction resource identity: %w", err)
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return nil, transactionResourceResolution{}, err
 	}
 	resolution := transactionResourceResolution{chainID: chainID, txHash: txHash, limit: limit}
 	inclusion, err := dbgen.New(tx).CatalogTransactionResourceIdentity(ctx, chainID, txHash)
 	if errors.Is(err, pgx.ErrNoRows) {
+		miss := transactionMiss(ctx, tx, chainID)
 		dbaccess.Rollback(ctx, tx) //nolint:errcheck
-		return nil, transactionResourceResolution{}, ErrNotFound
+		return nil, transactionResourceResolution{}, miss
 	}
 	if err != nil {
 		dbaccess.Rollback(ctx, tx) //nolint:errcheck
@@ -277,6 +297,7 @@ func (catalog *Postgres) beginTransactionResource(
 		dbaccess.Rollback(ctx, tx) //nolint:errcheck
 		return nil, transactionResourceResolution{}, ErrCorruptData
 	}
+	resolution.transactionAttachment = transactionAttachment{Attachment: inclusion.Attachment, BundleRevision: inclusion.BundleRevision, Canonical: inclusion.Canonical}
 	resolution.blockHash = inclusion.BlockHash
 	resolution.identity = TransactionResourceIdentity{
 		ChainID: request.ChainID, BlockNumber: inclusion.InclusionBlockNumber, BlockHash: blockHashText,
@@ -297,7 +318,8 @@ func (catalog *Postgres) beginTransactionResource(
 		if decodeCursor(request.Cursor, &cursor) != nil || cursor.Version != cursorVersion ||
 			cursor.Kind != kind || cursor.ChainID != request.ChainID ||
 			cursor.TransactionHash != normalizedHash || cursor.BlockHash != blockHashText ||
-			cursor.Generation != resolution.generation || cursor.Offset <= 0 {
+			cursor.transactionAttachment != resolution.transactionAttachment ||
+			cursor.Generation != resolution.generation || cursor.Offset <= 0 || cursor.Offset > math.MaxInt32 {
 			dbaccess.Rollback(ctx, tx) //nolint:errcheck
 			return nil, transactionResourceResolution{}, ErrInvalidCursor
 		}
@@ -382,7 +404,7 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 	return encodeCursor(transactionResourceCursor{
 		Version: cursorVersion, Kind: kind, ChainID: resolution.identity.ChainID,
 		TransactionHash: resolution.identity.TransactionHash, BlockHash: resolution.identity.BlockHash,
-		Generation: resolution.generation, Offset: offset,
+		transactionAttachment: resolution.transactionAttachment, Generation: resolution.generation, Offset: offset,
 	})
 }
 
@@ -390,6 +412,10 @@ func (resolution transactionResourceResolution) nextCursor(kind string, offset i
 type logProjector struct {
 	remaining int64
 	abiBudget *logReadBudget
+}
+
+func newLogProjector(limit int) logProjector {
+	return logProjector{remaining: int64(limit), abiBudget: &logReadBudget{bytes: limit, candidates: 256}}
 }
 
 func (p *logProjector) read(ctx context.Context, tx pgx.Tx, identity TransactionResourceIdentity, indices []int64) ([]TransactionLog, error) {
@@ -466,7 +492,7 @@ func (p *logProjector) project(ctx context.Context, tx pgx.Tx, chainID string, d
 		if row.TracePath == nil || len(row.ExecutionAddress) != common.AddressLength {
 			return TransactionLog{}, ErrCorruptData
 		}
-		path, pathErr := parseTracePath(*row.TracePath)
+		path, pathErr := ParseTracePath(*row.TracePath)
 		if pathErr != nil {
 			return TransactionLog{}, ErrCorruptData
 		}

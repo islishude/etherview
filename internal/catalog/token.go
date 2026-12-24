@@ -13,6 +13,59 @@ import (
 	pgtype "github.com/jackc/pgx/v5/pgtype"
 )
 
+type TokenSupplyReader interface {
+	TokenSupplyAt(context.Context, Snapshot, string) (string, error)
+}
+
+// TokenInformation keeps the classification's original observation while
+// reporting supply only at the selected directory tip.
+func (c *Postgres) TokenInformation(ctx context.Context, chainID, address string, state TokenSupplyReader) (TokenContract, Snapshot, error) {
+	token, _, err := checksumInputAddress(address)
+	if err != nil {
+		return TokenContract{}, Snapshot{}, err
+	}
+	tx, err := beginCatalogRead(ctx, c.options.PositionDB)
+	if err != nil {
+		return TokenContract{}, Snapshot{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	snapshot, err := readCanonicalSnapshot(ctx, tx, chainID)
+	if err != nil {
+		return TokenContract{}, Snapshot{}, err
+	}
+	if err = readTokenBrowsing(ctx, tx, &snapshot, false); err != nil {
+		return TokenContract{}, Snapshot{}, err
+	}
+	if snapshot.Browsing.State != "complete" || snapshot.Browsing.FromBlock != "0" {
+		return TokenContract{}, Snapshot{}, tokenStateUnavailable(snapshot)
+	}
+	item, err := c.tokenContractAtSnapshot(ctx, tx, snapshot, token)
+	if err != nil {
+		return TokenContract{}, Snapshot{}, err
+	}
+	if err = commitRead(ctx, tx); err != nil {
+		return TokenContract{}, Snapshot{}, err
+	}
+
+	if item.Standard != "erc20" {
+		item.TotalSupply = nil
+		return item, snapshot, nil
+	}
+	if item.ObservedBlockHash != snapshot.BlockHash {
+		item.TotalSupply = nil
+	}
+	if item.TotalSupply == nil && state != nil {
+		supply, readErr := state.TokenSupplyAt(ctx, snapshot, item.Address)
+		if err := c.recheckTokenDirectory(ctx, snapshot, false); err != nil {
+			return TokenContract{}, Snapshot{}, err
+		}
+		if readErr == nil && decimal.ValidUint256(supply) {
+			item.TotalSupply = &supply
+		}
+	}
+	return item, snapshot, nil
+}
+
 func (catalog *Postgres) TokenContract(ctx context.Context, chainID, addressText string) (TokenContract, error) {
 	if err := validateChainID(chainID); err != nil {
 		return TokenContract{}, err
@@ -21,7 +74,7 @@ func (catalog *Postgres) TokenContract(ctx context.Context, chainID, addressText
 	if err != nil {
 		return TokenContract{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return TokenContract{}, err
 	}
@@ -32,7 +85,7 @@ func (catalog *Postgres) TokenContract(ctx context.Context, chainID, addressText
 	}
 	contract, err := catalog.tokenContractAtSnapshot(ctx, tx, snapshot, address)
 	if errors.Is(err, ErrNotFound) {
-		if statusErr := readBrowsing(ctx, tx, &snapshot, StageToken, false); statusErr != nil {
+		if statusErr := readTokenBrowsing(ctx, tx, &snapshot, false); statusErr != nil {
 			return TokenContract{}, statusErr
 		}
 		if snapshot.Browsing.State != "complete" {
@@ -56,9 +109,22 @@ func (catalog *Postgres) tokenContractAtSnapshot(ctx context.Context, tx pgx.Tx,
 	if err := number.Scan(snapshot.BlockNumber); err != nil {
 		return TokenContract{}, err
 	}
-	row, err := dbgen.New(catalog.db).WithTx(tx).CatalogTokenContract(ctx, chain, address, number)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return TokenContract{}, ErrNotFound
+	row, err := dbgen.New(catalog.options.PositionDB).WithTx(tx).CatalogTokenContract(ctx, chain, address, number)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Standard == "unknown" {
+		// A reviewed allocation can precede the first Transfer event.
+		release, lookupErr := dbgen.New(tx).CatalogReviewedToken(ctx, chain, address, number)
+		if lookupErr == nil {
+			return TokenContract{ChainID: snapshot.ChainID, Address: "0x" + hex.EncodeToString(address),
+				CodeHash: "0x" + hex.EncodeToString(release.CodeHash), Standard: "erc20", Confidence: "high",
+				TotalSupply: &release.Supply, MetadataState: "unavailable", ObservedBlockNumber: release.Number,
+				ObservedBlockHash: "0x" + hex.EncodeToString(release.BlockHash), UpdatedAt: release.UpdatedAt.Time}, nil
+		}
+		if !errors.Is(lookupErr, pgx.ErrNoRows) {
+			return TokenContract{}, lookupErr
+		}
+		if err != nil {
+			return TokenContract{}, ErrNotFound
+		}
 	}
 	if err != nil {
 		return TokenContract{}, fmt.Errorf("query token contract: %w", err)
@@ -74,7 +140,7 @@ func (catalog *Postgres) TokenContracts(ctx context.Context, request TokenListRe
 	if err != nil {
 		return TokenPage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return TokenPage{}, err
 	}
@@ -107,7 +173,7 @@ func (catalog *Postgres) TokenContracts(ctx context.Context, request TokenListRe
 	if err != nil {
 		return TokenPage{}, err
 	}
-	if err := readBrowsing(ctx, tx, &snapshot, StageToken, hasAfter); err != nil {
+	if err := readTokenBrowsing(ctx, tx, &snapshot, hasAfter); err != nil {
 		return TokenPage{}, err
 	}
 	rows, err := func() ([]dbgen.CatalogTokenContractsRow, error) {
@@ -284,7 +350,7 @@ func (catalog *Postgres) TokenEvents(ctx context.Context, request TokenEventRequ
 	if err != nil {
 		return TokenEventPage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return TokenEventPage{}, err
 	}
@@ -320,11 +386,12 @@ func (catalog *Postgres) TokenEvents(ctx context.Context, request TokenEventRequ
 	if err != nil {
 		return TokenEventPage{}, err
 	}
-	if err := readBrowsing(ctx, tx, &snapshot, StageToken, hasBoundary); err != nil {
+	if err := readPositionBrowsing(ctx, tx, &snapshot, StageToken, boundaryNumber, hasBoundary); err != nil {
 		return TokenEventPage{}, err
 	}
-	rows, err := dbgen.New(catalog.db).WithTx(tx).CatalogTokenEvents(ctx, dbgen.CatalogTokenEventsParams{
-		ChainID: request.ChainID, SnapshotNumber: snapshot.BlockNumber, TokenAddress: tokenAddress, HasCursor: hasBoundary,
+	rows, err := dbgen.New(tx).CatalogTokenEvents(ctx, dbgen.CatalogTokenEventsParams{
+		ChainID: request.ChainID, MinBlockNumber: snapshot.Browsing.FromBlock, SnapshotNumber: snapshot.BlockNumber,
+		TokenAddress: tokenAddress, HasCursor: hasBoundary,
 		BeforeNumber: boundaryNumber, BeforeLogIndex: boundaryLog, BeforeSubIndex: boundarySub, BeforeBlockHash: boundaryHash, PageLimit: int32(limit + 1),
 	})
 	if err != nil {

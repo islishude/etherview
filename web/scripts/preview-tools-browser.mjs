@@ -15,6 +15,7 @@ try {
       mobile ? "zh" : "en",
     );
     const page = await context.newPage();
+    const protocolHeadings = page.locator(".address-defi").getByRole("heading", { level: 3 });
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     for (const scenario of report.scenarios) {
@@ -124,7 +125,7 @@ try {
             page.locator('a[href^="/address/' + implementation + '" i]').first(),
           ).toBeVisible({ timeout: 2000 });
         if (scenario.name === "defi") {
-          await expect(page.locator(".defi-protocol-group")).toHaveCount(6);
+          await expect(protocolHeadings).toHaveCount(6);
           await expect(page.locator(".defi-position")).toHaveCount(
             6 + 3 * Object.keys(scenario.entities.batches).length,
           );
@@ -213,7 +214,7 @@ try {
           .getByRole("button", { name: mobile ? "切换颜色主题" : "Switch color theme" })
           .click();
         await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-        await expect(page.locator(".defi-protocol-group")).toHaveCount(6);
+        await expect(protocolHeadings).toHaveCount(6);
         await expect(page.locator(".defi-position")).toHaveCount(
           6 + 3 * Object.keys(scenario.entities.batches).length,
         );

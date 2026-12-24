@@ -250,7 +250,8 @@ func (w *BytecodeDBWorker) search(ctx context.Context, lookup dbgen.BytecodeDbLo
 }
 
 func (w *BytecodeDBWorker) processTarget(ctx context.Context, task dbgen.BytecodeDbTarget) (string, time.Duration, error) {
-	target, err := ResolveTarget(ctx, w.repository.db, w.options.ChainID, common.BytesToAddress(task.Address).Hex(), w.options.MaxInputBytes)
+	resolver := TargetResolver{DB: w.repository.db, ChainID: w.options.ChainID, MaxInputBytes: w.options.MaxInputBytes}
+	target, err := resolver.ResolveVerificationTarget(ctx, common.BytesToAddress(task.Address).Hex(), nil)
 	if errors.Is(err, ErrTargetUnavailable) {
 		return "waiting_facts", time.Minute, nil
 	}

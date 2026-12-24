@@ -49,6 +49,7 @@ type TurnstileConfig struct {
 // Config is the complete runtime configuration. A deployment serves exactly
 // one chain, although chain_id remains present in persistent identities.
 type Config struct {
+	Holders       []HolderRule        `yaml:"holders"`
 	DeFi          DeFiConfig          `yaml:"defi"`
 	Turnstile     TurnstileConfig     `yaml:"turnstile"`
 	Push          PushConfig          `yaml:"push"`
@@ -89,6 +90,7 @@ type ServerConfig struct {
 }
 
 type ChainConfig struct {
+	AmsterdamTime       *uint64       `yaml:"amsterdam_time"`
 	ID                  uint64        `yaml:"id"`
 	GenesisHash         string        `yaml:"genesis_hash"`
 	GenesisFile         string        `yaml:"genesis_file"`
@@ -164,9 +166,8 @@ type MempoolConfig struct {
 // MaintenanceConfig bounds optional PostgreSQL housekeeping. Cleanup improves
 // storage behavior only; it is never a correctness prerequisite for indexing.
 type MaintenanceConfig struct {
-	Interval                   time.Duration `yaml:"interval"`
-	SearchRetentionGenerations int64         `yaml:"search_retention_generations"`
-	AdapterDeleteBatch         int           `yaml:"adapter_delete_batch"`
+	Interval           time.Duration `yaml:"interval"`
+	AdapterDeleteBatch int           `yaml:"adapter_delete_batch"`
 }
 
 // ObservabilityConfig controls process-local telemetry. OTLP tracing is
@@ -204,7 +205,6 @@ type FeatureConfig struct {
 	Verification          bool `yaml:"verification"`
 	Sourcify              bool `yaml:"sourcify"`
 	NFTMetadata           bool `yaml:"nft_metadata"`
-	Pricing               bool `yaml:"pricing"`
 	ENS                   bool `yaml:"ens"`
 	UserOperations        bool `yaml:"user_operations"`
 	UserAuth              bool `yaml:"user_auth"`
@@ -377,12 +377,6 @@ type AdapterConfig struct {
 	S3SessionToken   string        `yaml:"s3_session_token"`
 	S3PathStyle      bool          `yaml:"s3_path_style"`
 	S3MaxObjectBytes int64         `yaml:"s3_max_object_bytes"`
-	PriceBaseURL     string        `yaml:"price_base_url"`
-	FetchTimeout     time.Duration `yaml:"fetch_timeout"`
-	MaxResponseBytes int           `yaml:"max_response_bytes"`
-	MaxRedirects     int           `yaml:"max_redirects"`
-	PriceFreshness   time.Duration `yaml:"price_freshness"`
-	FailureTTL       time.Duration `yaml:"failure_ttl"`
 }
 
 // Default returns safe development defaults. A database URL and a real RPC
@@ -437,7 +431,7 @@ func Default() Config {
 			MaxResponseBytes: 16 << 20,
 		},
 		Maintenance: MaintenanceConfig{
-			Interval: 15 * time.Minute, SearchRetentionGenerations: 100_000,
+			Interval:           15 * time.Minute,
 			AdapterDeleteBatch: 1_000,
 		},
 		Observability: ObservabilityConfig{
@@ -467,8 +461,6 @@ func Default() Config {
 			Namespace: "etherview", ConnectTimeout: 2 * time.Second,
 			OperationTimeout: 500 * time.Millisecond, RedisCacheTTL: 30 * time.Second,
 			S3Prefix: "etherview", S3MaxObjectBytes: 16 << 20,
-			FetchTimeout: 5 * time.Second, MaxResponseBytes: 1 << 20, MaxRedirects: 2,
-			PriceFreshness: 5 * time.Minute, FailureTTL: 30 * time.Second,
 		},
 		Security: SecurityConfig{
 			IngressRate:                1000,

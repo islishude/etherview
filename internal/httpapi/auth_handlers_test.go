@@ -158,6 +158,7 @@ func (fake *fakeUserAdministration) Users(
 
 func (fake *fakeUserAdministration) UpdateUser(
 	_ context.Context,
+	_ userauth.AdminActor,
 	id string,
 	update userauth.AdminUserUpdate,
 	_ time.Time,
@@ -168,6 +169,7 @@ func (fake *fakeUserAdministration) UpdateUser(
 
 func (fake *fakeUserAdministration) RevokeAllSessions(
 	_ context.Context,
+	_ userauth.AdminActor,
 	id string,
 	_ time.Time,
 ) (uint64, error) {

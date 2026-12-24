@@ -1,135 +1,123 @@
--- name: AnalyticsWriteDeferDirty :exec
-UPDATE chart_rollup_dirty_hours
-SET attempts = attempts + 1, next_attempt_at = sqlc.arg('next_attempt_at')
-WHERE chain_id = sqlc.arg('chain_id')::numeric AND bucket_start = sqlc.arg('bucket_start') AND generation = sqlc.arg('generation');
-
 -- name: AnalyticsWriteDeleteDirty :execrows
 DELETE FROM chart_rollup_dirty_hours
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND bucket_start = sqlc.arg('bucket_start') AND generation = sqlc.arg('generation');
 
--- name: AnalyticsWriteDeleteRollup :exec
-DELETE FROM chart_hourly_rollups
-WHERE chain_id = sqlc.arg('chain_id')::numeric AND bucket_start = sqlc.arg('bucket_start');
-
 -- name: AnalyticsWriteNextDirty :one
-SELECT bucket_start, generation
-FROM chart_rollup_dirty_hours
-WHERE chain_id = sqlc.arg('chain_id')::numeric AND next_attempt_at <= sqlc.arg('next_attempt_at')
-ORDER BY bucket_start DESC
+-- An open hour is never a retry. Finality or a prepend can make it eligible
+-- without a new job. Also drain orphan-only hours with no canonical inputs.
+SELECT d.bucket_start, d.generation
+FROM chart_rollup_dirty_hours d
+LEFT JOIN chart_source_hours h USING (chain_id,bucket_start)
+LEFT JOIN chart_source_blocks parent ON parent.chain_id=d.chain_id AND parent.block_number=h.first_block-1
+WHERE d.chain_id=sqlc.arg('chain_id')::numeric
+  AND (h.first_block IS NULL OR (
+      (h.first_block=0 OR parent.bucket_start<d.bucket_start)
+      AND d.bucket_start < (
+          SELECT tip.bucket_start FROM chain_finality f
+          JOIN chart_source_blocks tip ON tip.chain_id=f.chain_id
+           AND tip.block_number=f.finalized_number AND tip.block_hash=f.finalized_hash
+          WHERE f.chain_id=d.chain_id)))
+ORDER BY d.bucket_start DESC
 LIMIT 1
-FOR UPDATE SKIP LOCKED;
+FOR UPDATE OF d SKIP LOCKED;
 
 -- name: AnalyticsWriteRecomputeRollup :execrows
-WITH source AS (
-    SELECT canonical.number, stats.*
-    FROM canonical_blocks AS canonical
-    JOIN blocks AS block
-      ON block.chain_id = canonical.chain_id
-     AND block.number = canonical.number
-     AND block.hash = canonical.block_hash
-    JOIN block_statistics AS stats
-      ON stats.chain_id = canonical.chain_id
-     AND stats.block_number = canonical.number
-     AND stats.block_hash = canonical.block_hash
-     AND stats.canonical
-    JOIN published_block_stage_results AS stats_result
-      ON stats_result.chain_id = canonical.chain_id
-     AND stats_result.block_number = canonical.number
-     AND stats_result.block_hash = canonical.block_hash
-     AND stats_result.stage = 'stats'
-     AND stats_result.stage_version = 4
-     AND stats_result.state = 'complete'
-    JOIN published_block_stage_results AS token_result
-      ON token_result.chain_id = canonical.chain_id
-     AND token_result.block_number = canonical.number
-     AND token_result.block_hash = canonical.block_hash
-     AND token_result.stage = 'token'
-     AND token_result.stage_version = 2
-     AND token_result.state = 'complete'
-    WHERE canonical.chain_id = sqlc.arg('chain_id')::numeric
-      AND block.timestamp >= extract(epoch FROM sqlc.arg('bucket_start')::timestamptz)::numeric
-      AND block.timestamp < extract(epoch FROM (sqlc.arg('bucket_start')::timestamptz + interval '1 hour'))::numeric
-), tokens AS (
-    SELECT count(*) FILTER (
-               WHERE event.standard = 'erc20'
-                 AND event.event_kind IN ('transfer', 'mint', 'burn')
-           ) AS erc20_transfer_count,
-           count(*) FILTER (
-               WHERE event.standard IN ('erc721', 'erc1155')
-                 AND event.event_kind IN ('transfer', 'mint', 'burn')
-           ) AS nft_transfer_count
-    FROM token_events AS event
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = event.chain_id
-     AND canonical.number = event.block_number
-     AND canonical.block_hash = event.block_hash
-    JOIN blocks AS block
-      ON block.chain_id = canonical.chain_id
-     AND block.number = canonical.number
-     AND block.hash = canonical.block_hash
-    WHERE event.chain_id = sqlc.arg('chain_id')::numeric
-      AND event.canonical
-      AND block.timestamp >= extract(epoch FROM sqlc.arg('bucket_start')::timestamptz)::numeric
-      AND block.timestamp < extract(epoch FROM (sqlc.arg('bucket_start')::timestamptz + interval '1 hour'))::numeric
+-- The selected successor closes the hour, even when it has no stage results.
+-- Each aggregate must cover every selected input position in this hour.
+WITH bounds AS MATERIALIZED (
+    SELECT h.*, successor.block_hash AS successor_hash, successor.attachment AS successor_attachment,
+           after_hour.bucket_start AS successor_hour
+    FROM chart_source_hours h
+    JOIN chain_finality f ON f.chain_id=h.chain_id AND f.finalized_number>h.last_block
+    JOIN canonical_blocks successor ON successor.chain_id=h.chain_id AND successor.number=h.last_block+1
+    JOIN chart_source_blocks after_hour ON after_hour.chain_id=h.chain_id
+        AND after_hour.block_number=successor.number AND after_hour.block_hash=successor.block_hash
+        AND after_hour.bucket_start>h.bucket_start
+    WHERE h.chain_id=sqlc.arg('chain_id')::numeric AND h.bucket_start=sqlc.arg('bucket_start')::timestamptz
+      AND h.block_count=h.last_block-h.first_block+1
+), missing AS MATERIALIZED (
+    SELECT rule.*
+    FROM bounds h CROSS JOIN chart_metric_rules rule
+    WHERE NOT EXISTS (
+        SELECT FROM chart_hourly_rollups r
+        WHERE r.chain_id=h.chain_id AND r.metric=rule.metric AND r.rule_version=rule.rule_version
+          AND r.bucket_start=h.bucket_start)
+), sources AS (
+    -- Scan each input once, regardless of the number of missing metrics.
+    SELECT h.chain_id, h.first_block, h.last_block, v.stage, v.stage_version
+    FROM bounds h CROSS JOIN (SELECT DISTINCT stage, stage_version FROM missing) v
+), inputs AS (
+    SELECT src.*, c.number, c.block_hash
+    FROM sources src
+    JOIN canonical_blocks c ON c.chain_id=src.chain_id AND c.number BETWEEN src.first_block AND src.last_block
+    JOIN current_block_stage_results r ON r.chain_id=c.chain_id AND r.block_number=c.number
+      AND r.block_hash=c.block_hash AND r.stage=src.stage AND r.stage_version=src.stage_version AND r.state='complete'
+), execution AS (
+    SELECT count(*) AS samples, sum(s.transaction_count) AS txs,
+           coalesce(sum(s.transaction_count) FILTER (WHERE s.block_interval_seconds IS NOT NULL),0) AS timed,
+           CASE WHEN count(s.failed_transaction_count)=count(*) THEN sum(s.failed_transaction_count) END AS failed,
+           CASE WHEN count(s.contract_creation_count)=count(*) THEN sum(s.contract_creation_count) END AS creations, sum(s.gas_used) AS gas_used, sum(s.gas_limit) AS gas_limit,
+           coalesce(sum(s.block_interval_seconds),0) AS seconds, count(s.block_interval_seconds) AS intervals,
+           coalesce(sum(s.base_fee_per_gas),0) AS base_fees, count(s.base_fee_per_gas) AS base_samples,
+           CASE WHEN count(s.execution_gas_fee_wei)=count(*) THEN sum(s.execution_gas_fee_wei) END AS execution_fees, CASE WHEN count(s.priority_fee_wei)=count(*) THEN sum(s.priority_fee_wei) END AS priority_fees,
+           coalesce(sum(s.burned_wei),0) AS burned, coalesce(sum(s.blob_gas_used),0) AS blob_gas,
+           coalesce(sum(s.blob_base_fee_per_gas),0) AS blob_fees, count(s.blob_base_fee_per_gas) AS blob_samples,
+           coalesce(sum(s.blob_burned_wei),0) AS blob_burned
+    FROM inputs i JOIN block_statistics s ON s.chain_id=i.chain_id AND s.block_number=i.number
+        AND s.block_hash=i.block_hash
+    WHERE i.stage='stats'
+), transfers AS (
+    SELECT (SELECT count(*) FROM inputs WHERE stage='token') AS samples,
+           count(*) FILTER (WHERE e.standard='erc20') AS erc20,
+           count(*) FILTER (WHERE e.standard IN ('erc721','erc1155')) AS nft
+    FROM inputs i JOIN token_events e ON e.chain_id=i.chain_id AND e.block_number=i.number
+        AND e.block_hash=i.block_hash
+    WHERE i.stage='token' AND e.event_kind IN ('transfer','mint','burn')
 )
-INSERT INTO chart_hourly_rollups AS current (
-    chain_id, bucket_start, source_generation, from_block, to_block, block_count,
-    transaction_count, failed_transaction_count, contract_creation_count,
-    gas_used, gas_limit, block_interval_seconds, block_interval_samples,
-    base_fee_per_gas_sum, base_fee_samples, execution_gas_fee_wei,
-    priority_fee_wei, burned_wei, blob_gas_used, blob_base_fee_per_gas_sum,
-    blob_base_fee_samples, blob_burned_wei, erc20_transfer_count,
-    nft_transfer_count
+INSERT INTO chart_hourly_rollups (
+    chain_id, metric, rule_version, bucket_start, stage, stage_version, from_block, to_block, block_count,
+    successor_hash, successor_attachment, successor_hour, numerator, denominator
 )
-SELECT sqlc.arg('chain_id')::numeric, sqlc.arg('bucket_start')::timestamptz, sqlc.arg('source_generation'), min(number), max(number), count(*),
-       sum(transaction_count), sum(failed_transaction_count), sum(contract_creation_count),
-       sum(gas_used), sum(gas_limit), COALESCE(sum(block_interval_seconds), 0),
-       count(block_interval_seconds), COALESCE(sum(base_fee_per_gas), 0),
-       count(base_fee_per_gas), sum(execution_gas_fee_wei), sum(priority_fee_wei),
-       COALESCE(sum(burned_wei), 0), COALESCE(sum(blob_gas_used), 0),
-       COALESCE(sum(blob_base_fee_per_gas), 0), count(blob_base_fee_per_gas),
-       COALESCE(sum(blob_burned_wei), 0),
-       (SELECT erc20_transfer_count FROM tokens),
-       (SELECT nft_transfer_count FROM tokens)
-FROM source
-HAVING count(*) > 0
-ON CONFLICT (chain_id, bucket_start) DO UPDATE SET
-    source_generation = EXCLUDED.source_generation,
-    from_block = EXCLUDED.from_block,
-    to_block = EXCLUDED.to_block,
-    block_count = EXCLUDED.block_count,
-    transaction_count = EXCLUDED.transaction_count,
-    failed_transaction_count = EXCLUDED.failed_transaction_count,
-    contract_creation_count = EXCLUDED.contract_creation_count,
-    gas_used = EXCLUDED.gas_used,
-    gas_limit = EXCLUDED.gas_limit,
-    block_interval_seconds = EXCLUDED.block_interval_seconds,
-    block_interval_samples = EXCLUDED.block_interval_samples,
-    base_fee_per_gas_sum = EXCLUDED.base_fee_per_gas_sum,
-    base_fee_samples = EXCLUDED.base_fee_samples,
-    execution_gas_fee_wei = EXCLUDED.execution_gas_fee_wei,
-    priority_fee_wei = EXCLUDED.priority_fee_wei,
-    burned_wei = EXCLUDED.burned_wei,
-    blob_gas_used = EXCLUDED.blob_gas_used,
-    blob_base_fee_per_gas_sum = EXCLUDED.blob_base_fee_per_gas_sum,
-    blob_base_fee_samples = EXCLUDED.blob_base_fee_samples,
-    blob_burned_wei = EXCLUDED.blob_burned_wei,
-    erc20_transfer_count = EXCLUDED.erc20_transfer_count,
-    nft_transfer_count = EXCLUDED.nft_transfer_count,
-    computed_at = now();
+SELECT h.chain_id, m.metric, m.rule_version, h.bucket_start, m.stage, m.stage_version,
+       h.first_block, h.last_block, h.block_count, h.successor_hash, h.successor_attachment,
+       h.successor_hour, value.numerator, value.denominator
+FROM bounds h
+LEFT JOIN execution s ON s.samples=h.block_count
+LEFT JOIN transfers t ON t.samples=h.block_count
+CROSS JOIN LATERAL (VALUES
+    ('transactions', s.txs, NULL::numeric),
+    ('failed-transactions', s.failed, NULL::numeric),
+    ('average-tps', s.timed, s.seconds),
+    ('erc20-transfers', t.erc20, NULL::numeric),
+    ('nft-transfers', t.nft, NULL::numeric),
+    ('contract-creations', s.creations, NULL::numeric),
+    ('blocks', s.samples, NULL::numeric),
+    ('average-block-time', s.seconds, s.intervals),
+    ('gas-used', s.gas_used, NULL::numeric),
+    ('gas-utilization', 100*s.gas_used, s.gas_limit),
+    ('average-base-fee', s.base_fees, s.base_samples),
+    ('execution-fees', s.execution_fees, NULL::numeric),
+    ('average-transaction-fee', s.execution_fees, s.txs),
+    ('priority-fees', s.priority_fees, NULL::numeric),
+    ('burned-fees', s.burned, NULL::numeric),
+    ('blob-gas-used', s.blob_gas, NULL::numeric),
+    ('average-blob-base-fee', s.blob_fees, s.blob_samples),
+    ('blob-burned-fees', s.blob_burned, NULL::numeric)
+) AS value(metric,numerator,denominator)
+JOIN missing m ON m.metric=value.metric
+WHERE value.numerator IS NOT NULL;
 
 -- name: AnalyticsWriteRefreshBackfill :exec
 INSERT INTO chart_rollup_backfill AS current(chain_id,available_from,available_to,next_block,target_start_block,completed_blocks,total_blocks,complete)
 SELECT sqlc.arg('chain_id')::numeric,
     (SELECT min(bucket_start) FROM chart_hourly_rollups WHERE chain_id=sqlc.arg('chain_id')::numeric),
-    (SELECT max(bucket_start) FROM chart_hourly_rollups WHERE chain_id=sqlc.arg('chain_id')::numeric),
+    (SELECT successor_hour FROM chart_hourly_rollups WHERE chain_id=sqlc.arg('chain_id')::numeric ORDER BY bucket_start DESC LIMIT 1),
     (SELECT block_number FROM chart_source_blocks WHERE chain_id=sqlc.arg('chain_id')::numeric AND NOT ready ORDER BY block_number LIMIT 1),
     (SELECT configured_start FROM core_index_configuration WHERE chain_id=sqlc.arg('chain_id')::numeric),
     COALESCE(t.completed_blocks,0),COALESCE(t.total_blocks,0),
-    COALESCE(t.completed_blocks=t.total_blocks,true) AND COALESCE(d.dirty_hours,0)=0
+    COALESCE(t.completed_blocks=t.total_blocks,false)
 FROM (SELECT 1) singleton
 LEFT JOIN chart_source_totals t ON t.chain_id=sqlc.arg('chain_id')::numeric
-LEFT JOIN chart_dirty_totals d ON d.chain_id=sqlc.arg('chain_id')::numeric
 ON CONFLICT(chain_id) DO UPDATE SET available_from=EXCLUDED.available_from,available_to=EXCLUDED.available_to,
     next_block=EXCLUDED.next_block,target_start_block=EXCLUDED.target_start_block,
     completed_blocks=EXCLUDED.completed_blocks,total_blocks=EXCLUDED.total_blocks,complete=EXCLUDED.complete,updated_at=now()
@@ -150,47 +138,3 @@ SELECT COALESCE(d.dirty_hours,0)::bigint AS count,
 FROM (SELECT 1) singleton
 LEFT JOIN chart_rollup_backfill b ON b.chain_id=sqlc.arg('chain_id')::numeric
 LEFT JOIN chart_dirty_totals d ON d.chain_id=sqlc.arg('chain_id')::numeric;
-
--- name: AnalyticsWriteSourceReadiness :one
-WITH source AS (
-    SELECT canonical.number, canonical.block_hash, stats.block_number AS stats_number,
-           stats_result.state AS stats_state, token_result.state AS token_state,
-           stats.execution_gas_fee_wei, stats.priority_fee_wei,
-           stats.failed_transaction_count, stats.contract_creation_count
-    FROM canonical_blocks AS canonical
-    JOIN blocks AS block
-      ON block.chain_id = canonical.chain_id
-     AND block.number = canonical.number
-     AND block.hash = canonical.block_hash
-    LEFT JOIN block_statistics AS stats
-      ON stats.chain_id = canonical.chain_id
-     AND stats.block_number = canonical.number
-     AND stats.block_hash = canonical.block_hash
-     AND stats.canonical
-    LEFT JOIN published_block_stage_results AS stats_result
-      ON stats_result.chain_id = canonical.chain_id
-     AND stats_result.block_number = canonical.number
-     AND stats_result.block_hash = canonical.block_hash
-     AND stats_result.stage = 'stats'
-     AND stats_result.stage_version = 4
-    LEFT JOIN published_block_stage_results AS token_result
-      ON token_result.chain_id = canonical.chain_id
-     AND token_result.block_number = canonical.number
-     AND token_result.block_hash = canonical.block_hash
-     AND token_result.stage = 'token'
-     AND token_result.stage_version = 2
-    WHERE canonical.chain_id = sqlc.arg('chain_id')::numeric
-      AND block.timestamp >= extract(epoch FROM sqlc.arg('bucket_start')::timestamptz)::numeric
-      AND block.timestamp < extract(epoch FROM (sqlc.arg('bucket_start')::timestamptz + interval '1 hour'))::numeric
-)
-SELECT count(*),
-       count(*) FILTER (
-           WHERE stats_number IS NOT NULL
-             AND stats_state = 'complete'
-             AND token_state = 'complete'
-             AND execution_gas_fee_wei IS NOT NULL
-             AND priority_fee_wei IS NOT NULL
-             AND failed_transaction_count IS NOT NULL
-             AND contract_creation_count IS NOT NULL
-       )
-FROM source;

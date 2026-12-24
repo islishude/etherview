@@ -96,6 +96,8 @@ func (state UsageState) valid() bool {
 func (state UsageState) Valid() bool { return state.valid() }
 
 type UsageCharge struct {
+	RequestID    string
+	PriceWeight  int64
 	ID           string
 	Owner        string
 	UserID       string
@@ -119,8 +121,9 @@ type UsageCharge struct {
 }
 
 type UsageReservation struct {
-	Charge UsageCharge
-	Owner  string
+	Replayed bool
+	Charge   UsageCharge
+	Owner    string
 }
 
 type CreateTopupIntentInput struct {
@@ -132,6 +135,8 @@ type CreateTopupIntentInput struct {
 }
 
 type ReserveUsageInput struct {
+	RequestID    string
+	PriceWeight  int64
 	UserID       string
 	APIKeyPrefix string
 	Method       string
@@ -150,6 +155,8 @@ type CommitUsageInput struct {
 }
 
 type AdjustmentInput struct {
+	ActorID      string
+	RequestID    string
 	UserID       string
 	Direction    string
 	AmountAtomic string

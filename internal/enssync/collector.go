@@ -93,6 +93,7 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 	if progress.State == "unsupported" {
 		return result, ErrUnsupportedDeployment
 	}
+	var selected collectedBlock
 	defer func() {
 		if err == nil || errors.Is(err, chaininput.ErrPending) || errors.Is(err, ErrFenceLost) || ctx.Err() != nil {
 			return
@@ -112,7 +113,19 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 		case errors.Is(err, ErrCollectionLimit):
 			code = "collection_limit"
 		}
-		_, _ = dbgen.New(c.repo.db).FailENSSyncCollection(ctx, dbgen.FailENSSyncCollectionParams{SourceID: source, Revision: progress.Revision, State: state, FailureCode: &code})
+		failure := dbgen.FailENSSyncCollectionParams{
+			SourceID: source, Revision: progress.Revision, State: state, FailureCode: &code,
+			ScannedHash: progress.ScannedHash, TargetAttachment: selected.Attachment, TargetRevision: selected.BundleRevision,
+		}
+		if selected.Header != nil {
+			failure.TargetHash = selected.Header.Hash().Bytes()
+		}
+		n, saveErr := dbgen.New(c.repo.db).FailENSSyncCollection(ctx, failure)
+		if saveErr != nil {
+			err = collectionError(saveErr)
+		} else if n == 0 {
+			err = ErrFenceLost
+		}
 	}()
 	if err = c.discoverAddresses(ctx, source); err != nil {
 		return result, err
@@ -121,9 +134,13 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 	if err != nil || result.Rewound {
 		return result, err
 	}
-	target, err := c.repo.collectionTarget(ctx, c.manifest, progress, c.options.StoredInputs)
+	selected, err = c.repo.collectionTarget(ctx, c.manifest, progress, c.options.StoredInputs)
+	if err != nil {
+		return result, err
+	}
+	target := selected.Header
 	var session rpcSession
-	if err == nil && c.pool != nil {
+	if c.pool != nil {
 		endpoint, e := c.pool.Acquire(ethrpc.PurposeState)
 		if e != nil {
 			return result, ErrRPCUnavailable
@@ -133,15 +150,12 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 			return result, e
 		}
 	}
-	if err != nil {
-		return result, err
-	}
 	if target.Number.Uint64() < c.manifest.Start {
 		return result, ErrCoverageGap
 	}
 	// Publish the current core target independently of historical collection.
 	// Workers authenticate all reviewed entrypoints at their own exact block.
-	if err = c.commit(ctx, source, progress, target, nil, nil); err != nil {
+	if err = c.commit(ctx, source, progress, selected, nil, nil); err != nil {
 		return result, err
 	}
 	deployments := make([]verifiedDeployment, 0, len(c.manifest.Deployments))
@@ -217,7 +231,7 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 			break
 		}
 	}
-	if err = c.commit(ctx, source, progress, target, deployments, blocks); err != nil {
+	if err = c.commit(ctx, source, progress, selected, deployments, blocks); err != nil {
 		return result, err
 	}
 	result.Scanned = len(blocks)

@@ -419,6 +419,15 @@ assert_not_contains "$genesis_url_distributed" "claimName:"
 # It runs only core roles, retains one replica through voluntary disruption,
 # hard-spreads each role across hosts, disables rollout surge, and caps the
 # steady-state desired application DB pool at 240.
+# Three fixed pairs plus API (3–8) and enrich (2–6) give 11–20 Pods.
+assert_contains "$reference_capacity" " max_connections: 12"
+for role in maintenance sync verification; do
+  assert_component_occurrences "$reference_capacity" "$role" "  replicas: 2" 1
+done
+assert_component_occurrences "$reference_capacity" api "minReplicas: 3" 1
+assert_component_occurrences "$reference_capacity" api "maxReplicas: 8" 1
+assert_component_occurrences "$reference_capacity" enrich "minReplicas: 2" 1
+assert_component_occurrences "$reference_capacity" enrich "maxReplicas: 6" 1
 assert_kind_count "$reference_capacity" Deployment 5
 assert_kind_count "$reference_capacity" HorizontalPodAutoscaler 2
 assert_kind_count "$reference_capacity" PodDisruptionBudget 5
@@ -453,7 +462,8 @@ assert_contains "$monolith" 'key: "otlp-trace-headers"'
 assert_contains "$monolith" "url: \"\""
 assert_contains "$monolith" "read_url: \"\""
 assert_contains "$monolith" "api_key_pepper: \"\""
-assert_occurrences "$distributed" "name: ETHERVIEW_API_KEY_PEPPER" 2
+assert_only_recipient "$monolith" all "ETHERVIEW_API_KEY_PEPPER"
+assert_only_recipient "$distributed" api "ETHERVIEW_API_KEY_PEPPER"
 assert_contains "$monolith" "otlp_trace_endpoint: \"\""
 assert_not_contains "$monolith" "checksum/secret"
 assert_contains "$monolith" "user_auth: false"

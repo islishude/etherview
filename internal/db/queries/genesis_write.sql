@@ -102,11 +102,10 @@ INSERT INTO genesis_account_observations (
 -- name: GenesisWriteImportOnceUsingStatement6 :execrows
 INSERT INTO contract_code_observations AS current (
 				    chain_id, address, block_number, block_hash,
-				    code_hash, code, canonical
-				) VALUES (sqlc.arg('chain_id')::numeric, sqlc.arg('address'), 0, sqlc.arg('block_hash'), sqlc.arg('code_hash'), sqlc.arg('code'), TRUE)
+				    code_hash, code
+				) VALUES (sqlc.arg('chain_id')::numeric, sqlc.arg('address'), 0, sqlc.arg('block_hash'), sqlc.arg('code_hash'), sqlc.arg('code'))
 				ON CONFLICT (chain_id, address, block_hash) DO UPDATE SET
-				    code = COALESCE(current.code, EXCLUDED.code),
-				    canonical = TRUE
+				    code = COALESCE(current.code, EXCLUDED.code)
 				WHERE current.code_hash = EXCLUDED.code_hash
 				  AND (current.code IS NULL OR current.code = EXCLUDED.code);
 

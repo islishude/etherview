@@ -21,6 +21,7 @@ type RPCBuild struct {
 	Identity    ethrpc.ChainIdentity
 	Reports     map[string]ethrpc.CapabilityReport
 	WakeURLs    []string
+	HeadNames   []string
 	EndpointNum int
 	Recovery    *rpcRecovery
 }
@@ -76,6 +77,11 @@ func buildRPC(ctx context.Context, cfg config.Config, logger *slog.Logger, obser
 			return RPCBuild{}, fmt.Errorf("configure RPC endpoint %q: %w", item.Name, err)
 		}
 		endpoint := ethrpc.Endpoint{Name: item.Name, Client: client, Purposes: rpcPurposes(item.Purposes)}
+		// A temporarily unavailable head must not silently reduce the set of
+		// authorities required to withdraw a published branch.
+		if endpoint.Supports(ethrpc.PurposeHead) {
+			result.HeadNames = append(result.HeadNames, item.Name)
+		}
 		report, err := ethrpc.ProbeEndpoint(ctx, &endpoint, options)
 		if err != nil {
 			if ctx.Err() == nil && transientRPCProbe(err) {

@@ -14,14 +14,26 @@ import (
 const claimBillingTopupResult = `-- name: ClaimBillingTopupResult :one
 UPDATE billing_payments AS payment
 SET reconciliation_owner=$1::uuid,reconciliation_expires_at=now()+interval '2 minutes'
-WHERE payment.id=$2::uuid AND payment.state='settling'
-  AND COALESCE(payment.verification_owner,payment.reservation_owner)=$3::uuid
+WHERE payment.id=$2::uuid AND payment.state='settling' AND payment.chain_id=$3::numeric
+  AND COALESCE(payment.verification_owner,payment.reservation_owner)=$4::uuid
   AND (payment.reconciliation_expires_at IS NULL OR payment.reconciliation_expires_at<=now())
 RETURNING payment.id, payment.chain_id, payment.fingerprint, payment.reservation_owner, payment.authorization_id, payment.request_digest, payment.verification_owner, payment.verification_expires_at, payment.verification_retryable, payment.reconciliation_owner, payment.reconciliation_expires_at, payment.settlement_transaction_hash, payment.settlement_evidence, payment.method, payment.operation, payment.resource_digest, payment.requirement_digest, payment.protocol_version, payment.scheme, payment.network, payment.asset, payment.amount_atomic, payment.recipient, payment.payer, payment.user_id, payment.api_key_prefix, payment.facilitator_digest, payment.transaction_hash, payment.state, payment.failure_code, payment.reservation_expires_at, payment.handler_started_at, payment.verified_at, payment.settling_at, payment.settled_at, payment.failed_at, payment.expired_at, payment.created_at, payment.updated_at, payment.purpose, payment.asset_transfer_method, payment.payment_flow, payment.fingerprint_version, payment.topup_intent_id
 `
 
-func (q *Queries) ClaimBillingTopupResult(ctx context.Context, owner pgtype.UUID, paymentID pgtype.UUID, attemptOwner pgtype.UUID) (BillingPayment, error) {
-	row := q.db.QueryRow(ctx, claimBillingTopupResult, owner, paymentID, attemptOwner)
+type ClaimBillingTopupResultParams struct {
+	Owner        pgtype.UUID    `db:"owner" json:"owner"`
+	PaymentID    pgtype.UUID    `db:"payment_id" json:"payment_id"`
+	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	AttemptOwner pgtype.UUID    `db:"attempt_owner" json:"attempt_owner"`
+}
+
+func (q *Queries) ClaimBillingTopupResult(ctx context.Context, arg ClaimBillingTopupResultParams) (BillingPayment, error) {
+	row := q.db.QueryRow(ctx, claimBillingTopupResult,
+		arg.Owner,
+		arg.PaymentID,
+		arg.ChainID,
+		arg.AttemptOwner,
+	)
 	var i BillingPayment
 	err := row.Scan(
 		&i.ID,
@@ -79,7 +91,8 @@ WITH candidates AS (
    AND payment.authorization_id IS NOT NULL
    AND (payment.reconciliation_expires_at IS NULL OR payment.reconciliation_expires_at<=now())
    AND (payment.failure_code IS NOT NULL OR payment.settling_at<=now()-interval '2 minutes')
- ORDER BY payment.updated_at,payment.id LIMIT 32 FOR UPDATE SKIP LOCKED
+ -- Rotate unresolved results behind untouched work, even across networks.
+ ORDER BY COALESCE(payment.reconciliation_expires_at,payment.updated_at),payment.id LIMIT 32 FOR UPDATE SKIP LOCKED
 )
 UPDATE billing_payments AS payment
 SET reconciliation_owner=$1::uuid,reconciliation_expires_at=now()+interval '2 minutes'
@@ -280,6 +293,66 @@ func (q *Queries) CreditBillingTopupResult(ctx context.Context, arg CreditBillin
 		&i.ReservedAtomic,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const creditedBillingTopupResult = `-- name: CreditedBillingTopupResult :one
+SELECT p.id, p.chain_id, p.fingerprint, p.reservation_owner, p.authorization_id, p.request_digest, p.verification_owner, p.verification_expires_at, p.verification_retryable, p.reconciliation_owner, p.reconciliation_expires_at, p.settlement_transaction_hash, p.settlement_evidence, p.method, p.operation, p.resource_digest, p.requirement_digest, p.protocol_version, p.scheme, p.network, p.asset, p.amount_atomic, p.recipient, p.payer, p.user_id, p.api_key_prefix, p.facilitator_digest, p.transaction_hash, p.state, p.failure_code, p.reservation_expires_at, p.handler_started_at, p.verified_at, p.settling_at, p.settled_at, p.failed_at, p.expired_at, p.created_at, p.updated_at, p.purpose, p.asset_transfer_method, p.payment_flow, p.fingerprint_version, p.topup_intent_id FROM billing_payments p
+WHERE p.chain_id=$1::numeric AND p.id=$2::uuid
+  AND p.purpose='account_topup' AND p.state='settled' AND p.settlement_evidence IS NOT NULL
+  AND COALESCE(p.verification_owner,p.reservation_owner)=$3::uuid
+`
+
+// A lost commit response can be resolved only for the original attempt.
+func (q *Queries) CreditedBillingTopupResult(ctx context.Context, chainID pgtype.Numeric, paymentID pgtype.UUID, attemptOwner pgtype.UUID) (BillingPayment, error) {
+	row := q.db.QueryRow(ctx, creditedBillingTopupResult, chainID, paymentID, attemptOwner)
+	var i BillingPayment
+	err := row.Scan(
+		&i.ID,
+		&i.ChainID,
+		&i.Fingerprint,
+		&i.ReservationOwner,
+		&i.AuthorizationID,
+		&i.RequestDigest,
+		&i.VerificationOwner,
+		&i.VerificationExpiresAt,
+		&i.VerificationRetryable,
+		&i.ReconciliationOwner,
+		&i.ReconciliationExpiresAt,
+		&i.SettlementTransactionHash,
+		&i.SettlementEvidence,
+		&i.Method,
+		&i.Operation,
+		&i.ResourceDigest,
+		&i.RequirementDigest,
+		&i.ProtocolVersion,
+		&i.Scheme,
+		&i.Network,
+		&i.Asset,
+		&i.AmountAtomic,
+		&i.Recipient,
+		&i.Payer,
+		&i.UserID,
+		&i.ApiKeyPrefix,
+		&i.FacilitatorDigest,
+		&i.TransactionHash,
+		&i.State,
+		&i.FailureCode,
+		&i.ReservationExpiresAt,
+		&i.HandlerStartedAt,
+		&i.VerifiedAt,
+		&i.SettlingAt,
+		&i.SettledAt,
+		&i.FailedAt,
+		&i.ExpiredAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Purpose,
+		&i.AssetTransferMethod,
+		&i.PaymentFlow,
+		&i.FingerprintVersion,
+		&i.TopupIntentID,
 	)
 	return i, err
 }

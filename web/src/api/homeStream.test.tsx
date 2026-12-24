@@ -7,6 +7,8 @@ import { eventWatermark, observeEvent } from "./chainEvents";
 import { parseHomeSnapshot, useHomeSnapshot } from "./homeStream";
 import type { Completeness, HomeSnapshotResponse } from "./types";
 
+const prefix = "f1c13d90-62df-4502-811a-a777f38bce24.";
+
 function Probe() {
   const stream = useHomeSnapshot();
   if (stream.data) {
@@ -48,8 +50,8 @@ describe("home snapshot query", () => {
     expect(await screen.findByText("11:11")).toBeVisible();
     expect(screen.queryByText(/10,9/)).not.toBeInTheDocument();
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(String(fetcher.mock.calls[1]?.[0])).toBe("/api/v1/home?min_event_id=10");
-    expect(eventWatermark(queryClient)).toBe("11");
+    expect(String(fetcher.mock.calls[1]?.[0])).toBe(`/api/v1/home?min_event_id=${prefix}10`);
+    expect(eventWatermark(queryClient)).toBe(prefix + "11");
     expect(eventWatermark(new QueryClient())).toBe("0");
   });
 
@@ -71,12 +73,35 @@ describe("home snapshot query", () => {
     );
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
     await act(async () => {
-      observeEvent(client, "11");
+      observeEvent(client, prefix + "11");
       finishOld(Response.json(snapshot("10", ["10"])));
     });
     expect(screen.queryByText("10:10")).not.toBeInTheDocument();
     expect(await screen.findByText("11:11")).toBeVisible();
-    expect(String(fetcher.mock.calls[1]?.[0])).toBe("/api/v1/home?min_event_id=11");
+    expect(String(fetcher.mock.calls[1]?.[0])).toBe(`/api/v1/home?min_event_id=${prefix}11`);
+  });
+
+  it("restarts at zero when the restored dataset rejects a higher old floor", async () => {
+    const client = new QueryClient();
+    observeEvent(client, "8fa93fb8-639b-43ab-a737-d3d850d27b62.90");
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { code: "invalid_event_id", message: "stale", request_id: "home" } },
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(snapshot("1", ["1"])));
+    vi.stubGlobal("fetch", fetcher);
+    render(
+      <QueryClientProvider client={client}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("1:1")).toBeVisible();
+    expect(String(fetcher.mock.calls[1]?.[0])).toBe("/api/v1/home?min_event_id=0");
+    expect(eventWatermark(client)).toBe(prefix + "1");
   });
 
   it("shows an error when the snapshot is unavailable", async () => {
@@ -294,11 +319,13 @@ function snapshot(latest: string, blockNumbers: string[]): HomeSnapshotResponse 
     user_operations: "unavailable",
   };
   return {
-    event_id: latest,
+    event_id: prefix + latest,
     data: {
       status: {
         chain_id: "1",
         core_ready: true,
+        coverage_start: "0",
+        observed_at: "2026-01-02T04:05:06Z",
         latest_block: latest,
         indexed_block: latest,
         backfill_complete: true,

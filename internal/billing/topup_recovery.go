@@ -16,6 +16,7 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/x402settlement"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -45,19 +46,32 @@ func (ledger *PrepaidLedger) CreditTopupResult(ctx context.Context, paymentID, a
 	if e != nil {
 		return Account{}, e
 	}
-	var row dbgen.BillingPayment
-	err = dbaccess.WithQueries(ctx, ledger.db, func(q *dbgen.Queries) error {
-		var e error
-		row, e = q.ClaimBillingTopupResult(ctx, uuidValue(owner), id, fence)
-		return e
+	// Synchronous publication requires no HTTP after the claim. Roll the
+	// claim back with any rejected evidence so a valid result can still win.
+	var account Account
+	err = dbaccess.WithTransaction(ctx, ledger.db, func(q *dbgen.Queries) error {
+		row, err := q.ClaimBillingTopupResult(ctx, dbgen.ClaimBillingTopupResultParams{
+			Owner: uuidValue(owner), PaymentID: id, AttemptOwner: fence, ChainID: ledger.chainNumeric,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			row, err = q.CreditedBillingTopupResult(ctx, ledger.chainNumeric, id, fence)
+		}
+		if err != nil {
+			return err
+		}
+		account, err = publishTopupResult(ctx, q, row, result, origin, at)
+		return err
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Account{}, ErrStateConflict
+	}
 	if err != nil {
 		return Account{}, err
 	}
-	return ledger.publishTopupResult(ctx, row, result, origin, at)
+	return account, nil
 }
 
-func (ledger *PrepaidLedger) publishTopupResult(ctx context.Context, payment dbgen.BillingPayment, result *x402settlement.Result, origin [32]byte, at time.Time) (Account, error) {
+func publishTopupResult(ctx context.Context, q *dbgen.Queries, payment dbgen.BillingPayment, result *x402settlement.Result, origin [32]byte, at time.Time) (Account, error) {
 	if result == nil || result.State != "succeeded" || result.Evidence == nil || result.Response == nil || !result.Response.Success || payment.AuthorizationID == nil || *payment.AuthorizationID != result.AuthorizationID || hex.EncodeToString(payment.RequestDigest) != result.RequestDigest || !bytes.Equal(payment.FacilitatorDigest, origin[:]) {
 		return Account{}, ErrIntegrity
 	}
@@ -78,6 +92,17 @@ func (ledger *PrepaidLedger) publishTopupResult(ctx context.Context, payment dbg
 	if !ok || zeroTransactionHash(hash) || result.Response.Transaction != e.Transaction {
 		return Account{}, ErrIntegrity
 	}
+	if payment.State == "settled" {
+		var stored x402settlement.Evidence
+		if !bytes.Equal(payment.TransactionHash, original) || json.Unmarshal(payment.SettlementEvidence, &stored) != nil || stored != *e {
+			return Account{}, ErrStateConflict
+		}
+		account, err := q.GetBillingAccount(ctx, payment.UserID, payment.ChainID)
+		if err != nil {
+			return Account{}, err
+		}
+		return accountFromValues(account.UserID, account.ChainID, account.TotalCreditAtomic, account.TotalDebitAtomic, account.ReservedAtomic, account.CreatedAt, account.UpdatedAt)
+	}
 	proof, err := json.Marshal(e)
 	if err != nil {
 		return Account{}, err
@@ -86,11 +111,13 @@ func (ledger *PrepaidLedger) publishTopupResult(ctx context.Context, payment dbg
 	if err != nil {
 		return Account{}, err
 	}
-	var row dbgen.CreditBillingTopupResultRow
-	err = dbaccess.WithQueries(ctx, ledger.db, func(q *dbgen.Queries) error {
-		var queryErr error
-		row, queryErr = q.CreditBillingTopupResult(ctx, dbgen.CreditBillingTopupResultParams{PaymentID: payment.ID, ReservationOwner: payment.ReconciliationOwner, AuthorizationID: payment.AuthorizationID, RequestDigest: payment.RequestDigest, FacilitatorDigest: origin[:], Network: e.Network, Asset: common.HexToAddress(e.Asset).Bytes(), Payer: common.HexToAddress(e.Payer).Bytes(), Recipient: common.HexToAddress(e.Recipient).Bytes(), AmountAtomic: pgtype.Numeric{Int: amount, Valid: true}, OriginalTransaction: original, TransactionHash: hash.Bytes(), Evidence: proof, TransitionedAt: postgresTime(at), EntryID: uuidValue(entry)})
-		return queryErr
+	row, err := q.CreditBillingTopupResult(ctx, dbgen.CreditBillingTopupResultParams{
+		PaymentID: payment.ID, ReservationOwner: payment.ReconciliationOwner,
+		AuthorizationID: payment.AuthorizationID, RequestDigest: payment.RequestDigest, FacilitatorDigest: origin[:],
+		Network: e.Network, Asset: common.HexToAddress(e.Asset).Bytes(), Payer: common.HexToAddress(e.Payer).Bytes(),
+		Recipient: common.HexToAddress(e.Recipient).Bytes(), AmountAtomic: pgtype.Numeric{Int: amount, Valid: true},
+		OriginalTransaction: original, TransactionHash: hash.Bytes(), Evidence: proof,
+		TransitionedAt: postgresTime(at), EntryID: uuidValue(entry),
 	})
 	if err != nil {
 		return Account{}, err
@@ -200,7 +227,7 @@ func (dispatcher *TopupDispatcher) reconcileTopupResult(ctx context.Context, led
 		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
 		result, err := route.facilitator.PaymentResult(attempt, x402settlement.Reference{AuthorizationID: *row.AuthorizationID, RequestDigest: hex.EncodeToString(row.RequestDigest)})
 		if err == nil && result != nil && result.State == "succeeded" {
-			_, err = ledger.publishTopupResult(attempt, row, result, route.facilitator.OriginDigest(), time.Now().UTC())
+			_, err = publishTopupResult(attempt, dbgen.New(ledger.db), row, result, route.facilitator.OriginDigest(), time.Now().UTC())
 		}
 		if err == nil && result != nil && result.State == "failed" {
 			err = ledger.failTopupResult(attempt, row, result, time.Now().UTC())

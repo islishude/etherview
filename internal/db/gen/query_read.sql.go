@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const coreHistoryComplete = `-- name: CoreHistoryComplete :one
+SELECT EXISTS (
+    SELECT FROM core_coverage_ranges r
+    JOIN sync_runtime_status s USING (chain_id)
+    WHERE r.chain_id = $1::numeric AND r.range_start = 0
+      AND r.range_end = s.latest_number
+) AS complete
+`
+
+func (q *Queries) CoreHistoryComplete(ctx context.Context, chainID pgtype.Numeric) (bool, error) {
+	row := q.db.QueryRow(ctx, coreHistoryComplete, chainID)
+	var complete bool
+	err := row.Scan(&complete)
+	return complete, err
+}
+
 const getAddressDelegationHistory = `-- name: GetAddressDelegationHistory :one
 SELECT EXISTS (
            SELECT 1
@@ -26,10 +42,14 @@ SELECT EXISTS (
              ON canonical.chain_id = authz.chain_id
             AND canonical.number = authz.block_number
             AND canonical.block_hash = authz.block_hash
+           JOIN current_block_stage_results AS diff
+             ON diff.chain_id = authz.chain_id
+            AND diff.block_number = authz.block_number
+            AND diff.block_hash = authz.block_hash
+            AND diff.stage = 'state_diff' AND diff.stage_version = 3 AND diff.state = 'complete'
            WHERE authz.chain_id = $1::numeric
              AND authz.authority = $4
              AND authz.application_status = 'applied'
-             AND authz.canonical
              AND authz.block_number <= $2::numeric
        ) AS has_history
 `
@@ -59,39 +79,60 @@ func (q *Queries) GetAddressDelegationHistory(ctx context.Context, arg GetAddres
 }
 
 const getBlockTransactionTargetByHash = `-- name: GetBlockTransactionTargetByHash :one
-SELECT number::text AS block_number, hash AS block_hash
-FROM blocks
-WHERE chain_id = $1::numeric AND hash = $2
+SELECT a.number::text AS block_number, a.block_hash, a.attached_seq AS attachment,
+       s.revision AS bundle_revision, (a.detached_seq IS NULL)::boolean AS canonical
+FROM canonical_attachments a
+JOIN core_bundle_seals s ON s.chain_id = a.chain_id AND s.number = a.number AND s.block_hash = a.block_hash
+WHERE a.chain_id = $1::numeric AND a.block_hash = $2
+ORDER BY a.attached_seq DESC
 LIMIT 1
 `
 
 type GetBlockTransactionTargetByHashRow struct {
-	BlockNumber string `db:"block_number" json:"block_number"`
-	BlockHash   []byte `db:"block_hash" json:"block_hash"`
+	BlockNumber    string `db:"block_number" json:"block_number"`
+	BlockHash      []byte `db:"block_hash" json:"block_hash"`
+	Attachment     int64  `db:"attachment" json:"attachment"`
+	BundleRevision int64  `db:"bundle_revision" json:"bundle_revision"`
+	Canonical      bool   `db:"canonical" json:"canonical"`
 }
 
 func (q *Queries) GetBlockTransactionTargetByHash(ctx context.Context, chainID pgtype.Numeric, hash []byte) (GetBlockTransactionTargetByHashRow, error) {
 	row := q.db.QueryRow(ctx, getBlockTransactionTargetByHash, chainID, hash)
 	var i GetBlockTransactionTargetByHashRow
-	err := row.Scan(&i.BlockNumber, &i.BlockHash)
+	err := row.Scan(
+		&i.BlockNumber,
+		&i.BlockHash,
+		&i.Attachment,
+		&i.BundleRevision,
+		&i.Canonical,
+	)
 	return i, err
 }
 
 const getBlockTransactionTargetByNumber = `-- name: GetBlockTransactionTargetByNumber :one
-SELECT number::text AS block_number, block_hash
+SELECT number::text AS block_number, block_hash, attachment, bundle_revision, true AS canonical
 FROM canonical_blocks
 WHERE chain_id = $1::numeric AND number = $2::numeric
 `
 
 type GetBlockTransactionTargetByNumberRow struct {
-	BlockNumber string `db:"block_number" json:"block_number"`
-	BlockHash   []byte `db:"block_hash" json:"block_hash"`
+	BlockNumber    string `db:"block_number" json:"block_number"`
+	BlockHash      []byte `db:"block_hash" json:"block_hash"`
+	Attachment     int64  `db:"attachment" json:"attachment"`
+	BundleRevision int64  `db:"bundle_revision" json:"bundle_revision"`
+	Canonical      bool   `db:"canonical" json:"canonical"`
 }
 
 func (q *Queries) GetBlockTransactionTargetByNumber(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric) (GetBlockTransactionTargetByNumberRow, error) {
 	row := q.db.QueryRow(ctx, getBlockTransactionTargetByNumber, chainID, number)
 	var i GetBlockTransactionTargetByNumberRow
-	err := row.Scan(&i.BlockNumber, &i.BlockHash)
+	err := row.Scan(
+		&i.BlockNumber,
+		&i.BlockHash,
+		&i.Attachment,
+		&i.BundleRevision,
+		&i.Canonical,
+	)
 	return i, err
 }
 
@@ -115,25 +156,6 @@ func (q *Queries) GetCurrentQueryTip(ctx context.Context, chainID pgtype.Numeric
 	return i, err
 }
 
-const getCurrentSearchGeneration = `-- name: GetCurrentSearchGeneration :one
-SELECT COALESCE(generation, 0)::bigint AS generation,
-       COALESCE(min_generation, 0)::bigint AS min_generation
-FROM (SELECT 1) AS singleton
-LEFT JOIN search_catalog_generations ON chain_id = $1::numeric
-`
-
-type GetCurrentSearchGenerationRow struct {
-	Generation    int64 `db:"generation" json:"generation"`
-	MinGeneration int64 `db:"min_generation" json:"min_generation"`
-}
-
-func (q *Queries) GetCurrentSearchGeneration(ctx context.Context, chainID pgtype.Numeric) (GetCurrentSearchGenerationRow, error) {
-	row := q.db.QueryRow(ctx, getCurrentSearchGeneration, chainID)
-	var i GetCurrentSearchGenerationRow
-	err := row.Scan(&i.Generation, &i.MinGeneration)
-	return i, err
-}
-
 const getHomeRuntimeEventID = `-- name: GetHomeRuntimeEventID :one
 SELECT COALESCE(MAX(id),0)::bigint AS event_id
 FROM runtime_events
@@ -151,18 +173,19 @@ const getHomeRuntimeStatus = `-- name: GetHomeRuntimeStatus :one
 SELECT latest_number,
        indexed_number,
        highest_covered_number,
-       backfill_complete,
-       ready
-FROM sync_runtime_status
+       backfill_complete, last_poll_at,
+       ready::boolean AS ready
+FROM current_sync_status
 WHERE chain_id = $1::numeric
 `
 
 type GetHomeRuntimeStatusRow struct {
-	LatestNumber         pgtype.Numeric `db:"latest_number" json:"latest_number"`
-	IndexedNumber        pgtype.Numeric `db:"indexed_number" json:"indexed_number"`
-	HighestCoveredNumber pgtype.Numeric `db:"highest_covered_number" json:"highest_covered_number"`
-	BackfillComplete     bool           `db:"backfill_complete" json:"backfill_complete"`
-	Ready                bool           `db:"ready" json:"ready"`
+	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
+	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
+	HighestCoveredNumber pgtype.Numeric     `db:"highest_covered_number" json:"highest_covered_number"`
+	BackfillComplete     bool               `db:"backfill_complete" json:"backfill_complete"`
+	LastPollAt           pgtype.Timestamptz `db:"last_poll_at" json:"last_poll_at"`
+	Ready                bool               `db:"ready" json:"ready"`
 }
 
 func (q *Queries) GetHomeRuntimeStatus(ctx context.Context, chainID pgtype.Numeric) (GetHomeRuntimeStatusRow, error) {
@@ -173,6 +196,7 @@ func (q *Queries) GetHomeRuntimeStatus(ctx context.Context, chainID pgtype.Numer
 		&i.IndexedNumber,
 		&i.HighestCoveredNumber,
 		&i.BackfillComplete,
+		&i.LastPollAt,
 		&i.Ready,
 	)
 	return i, err
@@ -199,8 +223,9 @@ WHERE withdrawal.chain_id = $1::numeric
   AND withdrawal.address = $2
   AND withdrawal.block_number <= $3::numeric
   AND withdrawal.withdrawal_index < $4::numeric
+  AND withdrawal.block_number >= $5::numeric
 ORDER BY withdrawal.withdrawal_index DESC
-LIMIT $5
+LIMIT $6
 `
 
 type ListAddressWithdrawalsAfterParams struct {
@@ -208,6 +233,7 @@ type ListAddressWithdrawalsAfterParams struct {
 	Address            []byte         `db:"address" json:"address"`
 	MaxBlockNumber     pgtype.Numeric `db:"max_block_number" json:"max_block_number"`
 	MaxWithdrawalIndex pgtype.Numeric `db:"max_withdrawal_index" json:"max_withdrawal_index"`
+	MinBlockNumber     pgtype.Numeric `db:"min_block_number" json:"min_block_number"`
 	Limit              int32          `db:"limit" json:"limit"`
 }
 
@@ -227,6 +253,7 @@ func (q *Queries) ListAddressWithdrawalsAfter(ctx context.Context, arg ListAddre
 		arg.Address,
 		arg.MaxBlockNumber,
 		arg.MaxWithdrawalIndex,
+		arg.MinBlockNumber,
 		arg.Limit,
 	)
 	if err != nil {
@@ -502,53 +529,6 @@ func (q *Queries) ValidateBlockCursor(ctx context.Context, arg ValidateBlockCurs
 		arg.SnapshotHash,
 		arg.BoundaryNumber,
 		arg.BoundaryHash,
-	)
-	var valid *bool
-	err := row.Scan(&valid)
-	return valid, err
-}
-
-const validateBlockTransactionCursor = `-- name: ValidateBlockTransactionCursor :one
-SELECT EXISTS (
-    SELECT 1
-    FROM blocks
-    WHERE chain_id = $1::numeric AND number = $2::numeric AND hash = $3
-) AS valid
-`
-
-func (q *Queries) ValidateBlockTransactionCursor(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, hash []byte) (bool, error) {
-	row := q.db.QueryRow(ctx, validateBlockTransactionCursor, chainID, number, hash)
-	var valid bool
-	err := row.Scan(&valid)
-	return valid, err
-}
-
-const validateSearchCursor = `-- name: ValidateSearchCursor :one
-SELECT EXISTS (
-           SELECT 1 FROM canonical_blocks AS snapshot
-           WHERE snapshot.chain_id = $1::numeric
-             AND snapshot.number = $2::numeric
-             AND snapshot.block_hash = $3
-       ) AND COALESCE((
-           SELECT min_generation <= $4 AND generation >= $4
-           FROM search_catalog_generations
-           WHERE chain_id = $1::numeric
-       ), $4 = 0) AS valid
-`
-
-type ValidateSearchCursorParams struct {
-	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	Number        pgtype.Numeric `db:"number" json:"number"`
-	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
-	MinGeneration int64          `db:"min_generation" json:"min_generation"`
-}
-
-func (q *Queries) ValidateSearchCursor(ctx context.Context, arg ValidateSearchCursorParams) (*bool, error) {
-	row := q.db.QueryRow(ctx, validateSearchCursor,
-		arg.ChainID,
-		arg.Number,
-		arg.BlockHash,
-		arg.MinGeneration,
 	)
 	var valid *bool
 	err := row.Scan(&valid)

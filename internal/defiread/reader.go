@@ -80,7 +80,7 @@ func (r *Reader) Positions(ctx context.Context, req deficontract.Request) (defic
 	}
 	defer dbaccess.Rollback(ctx, tx)
 	q := dbgen.New(tx)
-	pubs, e := q.ListDeFiPublications(ctx, cur.Runs, ids)
+	pubs, e := q.ListDeFiPublications(ctx, owner[:], cur.Runs, ids)
 	if e != nil {
 		return page, e
 	}

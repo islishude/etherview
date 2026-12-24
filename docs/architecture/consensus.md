@@ -63,8 +63,10 @@ holds a database snapshot. Reorgs retain immutable content and orphan metadata.
 Block models select consensus slots when enabled and published, with explicit
 execution-header fallback and `slot_number_source`. Consensus and blob HTTP
 metadata reads do not contact upstream nodes. Exact-hash content reads decompress and validate the object, then recheck the
-published manifest. V2 `blob.getblob` uses API-key prepaid billing with weight 5.
-Anonymous V1 content access is unavailable; the free browser-only content GET
+published manifest. The [developer API](api.md#developer-reads) returns
+131072 binary bytes using the writer-backed reader, exact hash and uint64
+ordinal. The weight-5 read requires `api:read`.
+The free browser-only content GET
 requires SIWE and CSRF, without Turnstile. Origin may be omitted; when supplied
 it must match. Sec-Fetch-Site, when supplied, must be `same-origin`. The expanded content details
 provide a bottom-right download icon that saves the already loaded bytes.

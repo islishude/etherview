@@ -3,11 +3,13 @@
 package integration_test
 
 import (
+	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgtype"
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/enssync"
@@ -29,6 +31,18 @@ func TestENSEffectivePublicationAtomicSnapshotAndWithdrawal(t *testing.T) {
 	}
 	f.enqueue(t, 3)
 	job := f.claim(t)
+	execFixture(t, ctx, f.db, `CREATE FUNCTION stall_ens() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_sleep_until(OLD.lease_until); RETURN NEW; END $$`)
+	execFixture(t, ctx, f.db, `CREATE CONSTRAINT TRIGGER stall_ens AFTER UPDATE OF state ON ens_sync_jobs
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='complete') EXECUTE FUNCTION stall_ens()`)
+	execFixture(t, ctx, f.db, `UPDATE ens_sync_jobs SET lease_until=clock_timestamp()+interval '500 milliseconds' WHERE id=$1`, job.ID)
+	if _, err := f.repo.Publish(ctx, f.publication(job)); !errors.Is(err, enssync.ErrFenceLost) {
+		t.Fatalf("expired publication: %v", err)
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_effective_publications`, 0)
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_observations`, 0)
+	execFixture(t, ctx, f.db, `DROP TRIGGER stall_ens ON ens_sync_jobs`)
+	job = f.claim(t)
 	if _, e = f.repo.Publish(ctx, f.publication(job)); e != nil {
 		t.Fatal(e)
 	}
@@ -47,7 +61,6 @@ func TestENSEffectivePublicationAtomicSnapshotAndWithdrawal(t *testing.T) {
 		t.Fatalf("effective %+v %v", got, e)
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_effective_publications`, 1)
-	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM search_catalog_documents WHERE name_publication_id=$1 AND ens_effective_publication_current(name_publication_id)`, 1, snapshot)
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM runtime_events WHERE event_type='names' AND jsonb_typeof(payload->'publication')='string'`, 1)
 	lookup.Snapshot = before
 	empty, e := reader.LookupEffective(ctx, lookup)
@@ -62,7 +75,6 @@ func TestENSEffectivePublicationAtomicSnapshotAndWithdrawal(t *testing.T) {
 	if e != nil || got.State != enscontract.Unavailable || got.Name != "" {
 		t.Fatalf("dirty snapshot revived %+v %v", got, e)
 	}
-	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM search_catalog_documents WHERE name_publication_id=$1 AND ens_effective_publication_current(name_publication_id)`, 0, snapshot)
 	// Force outbox failure: source observation, effective row and job completion
 	// must all roll back, retaining the live lease for a safe retry.
 	execFixture(t, ctx, f.db, `CREATE FUNCTION reject_ens_test_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type='names' THEN RAISE EXCEPTION 'fixture'; END IF; RETURN NEW; END $$`)
@@ -104,16 +116,11 @@ func TestENSEffectiveHousekeepingPreservesActiveDependenciesAndSnapshotFloor(t *
 		}
 		snapshots = append(snapshots, snapshot)
 	}
-	// Catalog retention owns removal of closed search documents. ENS cleanup
-	// must not break a still-retained document or active projection dependency.
+	// Expiry can reclaim superseded publications without removing the
+	// latest resolution or the observations it still needs.
 	future := pgtype.Timestamptz{Time: time.Now().Add(48 * time.Hour), Valid: true}
 	chain := pgtype.Numeric{Int: big.NewInt(31337), Valid: true}
 	deleted, e := f.q.DeleteExpiredENSEffectivePublications(ctx, chain, future, 1)
-	if e != nil || deleted != 0 {
-		t.Fatal(deleted, e)
-	}
-	execFixture(t, ctx, f.db, `DELETE FROM search_catalog_documents WHERE valid_to_generation IS NOT NULL`)
-	deleted, e = f.q.DeleteExpiredENSEffectivePublications(ctx, chain, future, 1)
 	if e != nil || deleted != 1 {
 		t.Fatal(deleted, e)
 	}

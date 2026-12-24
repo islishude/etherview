@@ -15,33 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// ReadDetail composes immutable profile and resolution publications inside the
-// caller's read-only snapshot. Explicit IDs never silently select a newer row.
-func ReadDetail(ctx context.Context, q *dbgen.Queries, chain string, policy common.Hash, name string, profileID, forwardID *int64) (enscontract.NameDetail, error) {
-	result := enscontract.NameDetail{Name: name, State: "not_indexed", RegistrationProfile: enscontract.PendingProfile(), ResolvedAddress: enscontract.Field{State: "pending"}}
-	var numeric pgtype.Numeric
-	if e := numeric.Scan(chain); e != nil {
-		return result, e
-	}
-	known, e := q.ReadENSKnownName(ctx, name, numeric, policy.Bytes())
-	if errors.Is(e, pgx.ErrNoRows) {
-		return result, nil
-	}
-	if e != nil {
-		return result, e
-	}
-	if !known {
-		return result, nil
-	}
-	result.State = "indexed"
-	var p, f int64
-	if profileID != nil {
-		p = *profileID
-	}
-	if forwardID != nil {
-		f = *forwardID
-	}
-	rows, e := q.ReadENSProfilePublications(ctx, dbgen.ReadENSProfilePublicationsParams{ChainID: numeric, PolicyDigest: policy.Bytes(), Name: name, ProfileID: p, ForwardID: f})
+// ReadKnownDetail composes the newest profile and resolution independently.
+// The caller checks canonical directory membership in the same snapshot.
+func ReadKnownDetail(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, policy common.Hash, name string) (enscontract.NameDetail, error) {
+	result := enscontract.NameDetail{Name: name, State: "indexed", RegistrationProfile: enscontract.PendingProfile(), ResolvedAddress: enscontract.Field{State: "pending"}}
+	rows, e := q.ReadENSProfilePublications(ctx, chain, policy.Bytes(), name)
 	if e != nil {
 		return result, e
 	}
@@ -65,6 +43,9 @@ func ReadDetail(ctx context.Context, q *dbgen.Queries, chain string, policy comm
 			}
 		} else {
 			result.ResolutionObservation = observation
+			if len(row.Resolver) == common.AddressLength {
+				result.Resolver = common.BytesToAddress(row.Resolver).Hex()
+			}
 			if row.State == "not_found" {
 				result.ResolvedAddress = enscontract.Field{State: "not_set"}
 			} else if len(row.Address) == 20 {
@@ -74,6 +55,7 @@ func ReadDetail(ctx context.Context, q *dbgen.Queries, chain string, policy comm
 	}
 	return result, nil
 }
+
 func (r *Reader) NameDetail(ctx context.Context, name string) (enscontract.NameDetail, error) {
 	normalized, e := normalize(name)
 	if e != nil {
@@ -81,11 +63,15 @@ func (r *Reader) NameDetail(ctx context.Context, name string) (enscontract.NameD
 	}
 	var result enscontract.NameDetail
 	e = dbaccess.WithTransactionOptions(ctx, r.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(q *dbgen.Queries) error {
-		ids, err := q.ReadENSLatestProfileIDs(ctx, r.chain, r.options.Policy.Bytes(), normalized)
-		if err != nil {
+		known, err := q.ReadENSKnownName(ctx, normalized, r.chain, r.options.Policy.Bytes())
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		result, err = ReadDetail(ctx, q, strconv.FormatUint(r.options.ChainID, 10), r.options.Policy, normalized, &ids.ProfileID, &ids.ForwardID)
+		if !known {
+			result = enscontract.NameDetail{Name: normalized, State: "not_indexed", RegistrationProfile: enscontract.PendingProfile(), ResolvedAddress: enscontract.Field{State: "pending"}}
+			return nil
+		}
+		result, err = ReadKnownDetail(ctx, q, r.chain, r.options.Policy, normalized)
 		return err
 	})
 	return result, e

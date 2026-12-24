@@ -7,9 +7,12 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/chaininput"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -17,6 +20,7 @@ import (
 	"github.com/islishude/etherview/internal/deficontract"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -77,9 +81,12 @@ func (w *Worker) Step(ctx context.Context, d Deployment) (resultErr error) {
 		return e
 	}
 	defer func() {
+		if resultErr == nil {
+			return
+		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if resultErr != nil && !errors.Is(resultErr, chaininput.ErrPending) && !errors.Is(ctx.Err(), context.Canceled) {
+		if !errors.Is(resultErr, chaininput.ErrPending) && !errors.Is(ctx.Err(), context.Canceled) {
 			_, _ = q.FailDeFiSource(cleanup, failureCode(resultErr), source, &lease)
 			return
 		}
@@ -87,18 +94,27 @@ func (w *Worker) Step(ctx context.Context, d Deployment) (resultErr error) {
 	}()
 	run, e := q.ActiveDeFiRun(ctx, source)
 	if errors.Is(e, pgx.ErrNoRows) {
-		return w.startRun(ctx, d, source, lease, chain)
+		err := w.startRun(ctx, d, source, lease, chain)
+		// Yield a contested deployment or target to Core. The transaction
+		// rolled back, so release in a fresh statement without a protocol failure.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+			return releaseSource(ctx, q, source, lease, 1)
+		}
+		return err
 	}
 	if e != nil {
 		return e
 	}
 	attachment, e := q.DeFiCanonicalBlock(ctx, chain, run.BlockNumber, run.BlockHash)
-	if errors.Is(e, pgx.ErrNoRows) || e == nil && !attachment.Time.Equal(run.Attachment.Time) {
+	if errors.Is(e, pgx.ErrNoRows) || e == nil && attachment != run.Attachment {
 		return dbaccess.WithTransaction(ctx, w.DB, func(tx *dbgen.Queries) error {
 			if _, e := tx.FenceDeFiSource(ctx, source, &lease); e != nil {
 				return e
 			}
-			return tx.InvalidateDeFiRun(ctx, run.ID)
+			if err := tx.InvalidateDeFiRun(ctx, run.ID); err != nil {
+				return err
+			}
+			return releaseSource(ctx, tx, source, lease, 1)
 		})
 	}
 	if e != nil {
@@ -137,6 +153,7 @@ func (w *Worker) advanceRun(ctx context.Context, d Deployment, source, lease str
 	var instruments []Instrument
 	var candidates []Candidate
 	var positions []deficontract.Position
+	var pending []string
 	switch run.State {
 	case "seed_instruments":
 		after := common.Address{}
@@ -203,7 +220,7 @@ func (w *Worker) advanceRun(ctx context.Context, d Deployment, source, lease str
 			}
 		}
 	case "observations":
-		rows, err := q.ListDeFiCandidates(ctx, run.ID, run.AfterCandidate)
+		rows, err := q.ListDeFiCandidates(ctx, run.ID)
 		e = err
 		text, err := dbaccess.NumericText(run.BlockNumber)
 		if err != nil {
@@ -212,7 +229,7 @@ func (w *Worker) advanceRun(ctx context.Context, d Deployment, source, lease str
 		if e == nil {
 			for _, row := range rows[:min(len(rows), 10)] {
 				if !hasStepBudget(ctx) {
-					if len(positions) == 0 {
+					if len(positions)+len(pending) == 0 {
 						return deficontract.ErrUnavailable
 					}
 					break
@@ -221,30 +238,15 @@ func (w *Worker) advanceRun(ctx context.Context, d Deployment, source, lease str
 				if json.Unmarshal(row.Candidate, &candidate) != nil {
 					return deficontract.ErrIntegrity
 				}
-				sub, cancel := context.WithTimeout(ctx, 3*time.Second)
-				p, err := Observe(sub, &State{RPC: state.RPC, Hash: state.Hash, cache: state.cache}, d, candidate, text.String)
-				cancel()
-				if err != nil {
-					p.Assets = []deficontract.Asset{}
-					p.Debts = []deficontract.Asset{}
-					p.Claimable = []deficontract.Asset{}
-					p.UnsettledFees = []deficontract.Asset{}
-					p.ReceiptAmount = ""
-					p.ReceiptAsset = nil
-					p.Liquidity = ""
-					p.Range = nil
-					p.State = "unavailable"
-					if errors.Is(err, deficontract.ErrUnsupported) {
-						p.State = "unsupported"
-					}
-					p.Limitations = append(p.Limitations, failureCode(err))
-					advance.FailureCode = "partial"
+				p, err := observeCandidate(ctx, state, inputs, d, candidate, row.Settlement, text.String)
+				if errors.Is(err, chaininput.ErrPending) {
+					pending = append(pending, row.Key)
+					continue
 				}
-				if p.State == "unsupported" || p.State == "unavailable" {
-					advance.FailureCode = "partial"
+				if err != nil {
+					return err
 				}
 				positions = append(positions, p)
-				advance.AfterCandidate = row.Key
 			}
 			if len(rows) <= 10 && len(positions) == len(rows) {
 				advance.State = "complete"
@@ -264,7 +266,7 @@ func (w *Worker) advanceRun(ctx context.Context, d Deployment, source, lease str
 	if inputs != nil && inputs.Err() != nil {
 		return inputs.Err()
 	}
-	return w.publishBatch(ctx, d, source, lease, chain, run, workBatch{advance, instruments, candidates, positions})
+	return w.publishBatch(ctx, d, source, lease, chain, run, workBatch{advance, instruments, candidates, positions, pending})
 }
 
 type workBatch struct {
@@ -272,17 +274,18 @@ type workBatch struct {
 	instruments []Instrument
 	candidates  []Candidate
 	positions   []deficontract.Position
+	pending     []string
 }
 
 func (w *Worker) publishBatch(ctx context.Context, d Deployment, source, lease string, chain pgtype.Numeric, run dbgen.DefiRun, batch workBatch) error {
 	advance, instruments, candidates, positions := batch.advance, batch.instruments, batch.candidates, batch.positions
 	return dbaccess.WithTransaction(ctx, w.DB, func(tx *dbgen.Queries) error {
-		if _, e := tx.FenceDeFiSource(ctx, source, &lease); e != nil {
-			return e
-		}
 		current, e := tx.DeFiCanonicalBlock(ctx, chain, run.BlockNumber, run.BlockHash)
-		if e != nil || !current.Time.Equal(run.Attachment.Time) {
+		if e != nil || current != run.Attachment {
 			return deficontract.ErrUnavailable
+		}
+		if _, e = tx.FenceDeFiSource(ctx, source, &lease); e != nil {
+			return e
 		}
 		for _, i := range instruments {
 			if e = tx.InsertDeFiInstrument(ctx, dbgen.InsertDeFiInstrumentParams{RunID: run.ID, Address: i.Address[:], Pool: i.Pool[:], Kind: i.Kind}); e != nil {
@@ -298,7 +301,17 @@ func (w *Worker) publishBatch(ctx context.Context, d Deployment, source, lease s
 				return e
 			}
 		}
+		if len(batch.pending) != 0 {
+			if err := tx.DeferDeFiCandidates(ctx, run.ID, batch.pending); err != nil {
+				return err
+			}
+		}
 		for _, p := range positions {
+			if p.State == "claimed" && p.Protocol == deficontract.Lido {
+				if err := recordWithdrawalClaim(ctx, tx, chain, run, &p); err != nil {
+					return err
+				}
+			}
 			raw, err := json.Marshal(p)
 			if err != nil {
 				return err
@@ -318,7 +331,7 @@ func (w *Worker) publishBatch(ctx context.Context, d Deployment, source, lease s
 		if e = tx.ClearDeFiSourceFailure(ctx, source, &lease); e != nil {
 			return e
 		}
-		if advance.State == "complete" {
+		if advance.State == "complete" || len(positions) > 0 || run.State == "candidates" && advance.State == "observations" {
 			text, err := dbaccess.NumericText(run.BlockNumber)
 			if err != nil {
 				return err
@@ -326,65 +339,160 @@ func (w *Worker) publishBatch(ctx context.Context, d Deployment, source, lease s
 			if err = tx.EmitDeFiPublication(ctx, chain, d.ID, text.String); err != nil {
 				return err
 			}
-			_, e = tx.ReleaseDeFiSource(ctx, 60, source, &lease)
 		}
-		return e
+		if advance.State == "complete" {
+			return releaseSource(ctx, tx, source, lease, 60)
+		}
+		return releaseSource(ctx, tx, source, lease, 1)
 	})
 }
 
-func (w *Worker) startRun(ctx context.Context, d Deployment, source, lease string, chain pgtype.Numeric) error {
-	q := dbgen.New(w.DB)
-	block, e := q.LatestDeFiBlock(ctx, w.Manifest.Genesis[:], chain, dbaccess.NumericFromUint64(d.Start))
-	if errors.Is(e, pgx.ErrNoRows) {
-		// Core history may still be synchronizing. This is not an adapter failure.
-		_, err := q.ReleaseDeFiSource(ctx, 30, source, &lease)
-		return err
-	}
-	if e != nil {
-		return e
-	}
-	if _, e = q.DeFiCanonicalBlock(ctx, chain, dbaccess.NumericFromUint64(d.Start), d.StartHash[:]); e != nil {
-		return deficontract.ErrUnsupported
-	}
-	input := dbgen.InsertDeFiRunParams{ID: uuid.NewString(), SourceID: source, BlockNumber: numeric(block.Number), BlockHash: block.BlockHash, Attachment: block.UpdatedAt, CoverageStart: dbaccess.NumericFromUint64(d.Start), ScanNumber: dbaccess.NumericFromUint64(d.Start), ScanIndex: -1, State: "instruments"}
-	pubs, err := q.ListDeFiPublications(ctx, []string{}, []string{source})
+// Check the still-live claim after all writes, including the publication event.
+// A lease that expired during the transaction rolls back the entire batch.
+func releaseSource(ctx context.Context, tx *dbgen.Queries, source, lease string, delay int32) error {
+	changed, err := tx.ReleaseDeFiSource(ctx, delay, source, &lease)
 	if err != nil {
 		return err
 	}
-	if len(pubs) > 0 && pubs[0].RunID != "" {
-		previous, err := q.GetDeFiRun(ctx, pubs[0].RunID)
+	if changed != 1 {
+		return deficontract.ErrUnavailable
+	}
+	return nil
+}
+
+// A paid request is final. The batch has already verified the queue
+// code at this hash. Recheck metadata and the unique receipt separately.
+func observeCandidate(ctx context.Context, state *State, inputs *chaininput.Session, d Deployment, candidate Candidate, settlement []byte, height string) (deficontract.Position, error) {
+	point := State{RPC: state.RPC, Hash: state.Hash, cache: state.cache}
+	var probe *chaininput.Session
+	if inputs != nil {
+		probe = inputs.ForObservation()
+		point.RPC = probe
+	}
+	sub, cancel := context.WithTimeout(ctx, 3*time.Second)
+	var p deficontract.Position
+	var err error
+	if len(settlement) != 0 {
+		p, err = settledWithdrawal(d, candidate, settlement, state.Hash, height)
 		if err != nil {
-			return err
+			cancel()
+			return p, err
 		}
-		if bytes.Equal(previous.BlockHash, block.BlockHash) {
-			attempts, err := q.CountDeFiBlockPublications(ctx, source, block.BlockHash, block.UpdatedAt)
-			if err != nil {
-				return err
-			}
-			// A temporary per-position RPC failure must recover even when Core's
-			// head is stationary. Each repair is a new immutable publication.
-			if previous.FailureCode == "" || attempts >= 5 {
-				_, err = q.ReleaseDeFiSource(ctx, 60, source, &lease)
-				return err
-			}
+		point.displayMetadata(sub, &p)
+	} else {
+		p, err = Observe(sub, &point, d, candidate, height)
+	}
+	cancel()
+	if probe != nil && probe.Err() != nil {
+		return p, probe.Err()
+	}
+	if err != nil {
+		p.Assets = []deficontract.Asset{}
+		p.Debts = []deficontract.Asset{}
+		p.Claimable = []deficontract.Asset{}
+		p.UnsettledFees = []deficontract.Asset{}
+		p.RequestedAsset = nil
+		p.Claim = nil
+		p.ReceiptAmount = ""
+		p.ReceiptAsset = nil
+		p.Liquidity = ""
+		p.Range = nil
+		p.State = "unavailable"
+		if errors.Is(err, deficontract.ErrUnsupported) {
+			p.State = "unsupported"
 		}
-		input.PreviousRun = &previous.ID
-		input.ScanNumber = previous.BlockNumber
-		input.ScanIndex = math.MaxInt64
-		if d.Protocol == deficontract.Curve {
-			input.ScanNumber = dbaccess.NumericFromUint64(d.Start)
-			input.ScanIndex = -1
-		}
-		if d.Protocol == deficontract.UniswapV2 {
-			input.State = "seed_instruments"
-			input.InstrumentOffset = previous.InstrumentOffset
+		p.Limitations = append(p.Limitations, failureCode(err))
+	}
+
+	return p, nil
+}
+
+func settledWithdrawal(d Deployment, c Candidate, raw []byte, hash common.Hash, height string) (deficontract.Position, error) {
+	var p deficontract.Position
+	if json.Unmarshal(raw, &p) != nil || d.Protocol != deficontract.Lido || p.ID != c.Key() || p.Deployment != d.ID || c.Contract != d.Address("withdrawal_queue") {
+		return deficontract.Position{}, deficontract.ErrIntegrity
+	}
+	p.BlockHash, p.BlockNumber = hash.Hex(), height
+	p.Claim = nil
+	return p, nil
+}
+
+var claimTopic = crypto.Keccak256Hash([]byte("WithdrawalClaimed(uint256,address,address,uint256)"))
+
+func recordWithdrawalClaim(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, run dbgen.DefiRun, p *deficontract.Position) error {
+	id, err := tokenID(p.TokenID)
+	if err != nil {
+		return err
+	}
+	rows, err := q.DeFiWithdrawalClaim(ctx, dbgen.DeFiWithdrawalClaimParams{ChainID: chain, StartBlock: run.CoverageStart, EndBlock: run.BlockNumber, Queue: common.HexToAddress(p.Contract).Bytes(), Signature: claimTopic[:], Request: uintWord(id), Owner: addrWord(common.HexToAddress(p.Owner))})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 1 {
+		r := rows[0]
+		receiver, err := addressWord(r.Topic3, 0)
+		amount, decodeErr := hexutil.Decode(r.Amount)
+		if err == nil && receiver != (common.Address{}) && decodeErr == nil && len(amount) == 32 {
+			p.Claim = &deficontract.WithdrawalClaim{Receiver: receiver.Hex(), AmountWei: common.BytesToHash(amount).Big().String(), TransactionHash: common.BytesToHash(r.TxHash).Hex(), BlockHash: common.BytesToHash(r.BlockHash).Hex(), LogIndex: strconv.FormatInt(r.LogIndex, 10)}
+			return nil
 		}
 	}
-	return dbaccess.WithTransaction(ctx, w.DB, func(tx *dbgen.Queries) error {
-		if _, e := tx.FenceDeFiSource(ctx, source, &lease); e != nil {
+	p.Limitations = append(p.Limitations, "withdrawal_receipt_unavailable")
+	return nil
+}
+
+func (w *Worker) startRun(ctx context.Context, d Deployment, source, lease string, chain pgtype.Numeric) error {
+	return dbaccess.WithTransaction(ctx, w.DB, func(q *dbgen.Queries) error {
+		block, e := q.LatestDeFiBlock(ctx, dbgen.LatestDeFiBlockParams{
+			GenesisHash: w.Manifest.Genesis[:], ChainID: chain, StartBlock: dbaccess.NumericFromUint64(d.Start),
+			SourceID: source, ManifestDigest: w.Manifest.Digest(),
+		})
+		if errors.Is(e, pgx.ErrNoRows) {
+			// Core history may still be synchronizing. This is not an adapter failure.
+			return releaseSource(ctx, q, source, lease, 30)
+		}
+		if e != nil {
 			return e
 		}
-		return tx.InsertDeFiRun(ctx, input)
+		if !bytes.Equal(block.StartHash, d.StartHash[:]) {
+			return deficontract.ErrUnsupported
+		}
+		input := dbgen.InsertDeFiRunParams{ID: uuid.NewString(), SourceID: source, BlockNumber: numeric(block.Number), BlockHash: block.BlockHash, Attachment: block.Attachment, CoverageStart: dbaccess.NumericFromUint64(d.Start), ScanNumber: dbaccess.NumericFromUint64(d.Start), ScanIndex: -1, State: "instruments"}
+		previous, err := q.LastDeFiRun(ctx, source)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if bytes.Equal(previous.BlockHash, block.BlockHash) {
+				attempts, err := q.CountDeFiBlockPublications(ctx, source, block.BlockHash, block.Attachment)
+				if err != nil {
+					return err
+				}
+				// A temporary per-position RPC failure must recover even when Core's
+				// head is stationary. Each repair is a new immutable publication.
+				if !previous.Partial || attempts >= 5 {
+					return releaseSource(ctx, q, source, lease, 60)
+				}
+			}
+			input.PreviousRun = &previous.ID
+			input.ScanNumber = previous.BlockNumber
+			input.ScanIndex = math.MaxInt64
+			if d.Protocol == deficontract.Curve {
+				input.ScanNumber = dbaccess.NumericFromUint64(d.Start)
+				input.ScanIndex = -1
+			}
+			if d.Protocol == deficontract.UniswapV2 {
+				input.State = "seed_instruments"
+				input.InstrumentOffset = previous.InstrumentOffset
+			}
+		}
+		if _, e := q.FenceDeFiSource(ctx, source, &lease); e != nil {
+			return e
+		}
+		if err := q.InsertDeFiRun(ctx, input); err != nil {
+			return err
+		}
+		return releaseSource(ctx, q, source, lease, 1)
 	})
 }
 

@@ -36,18 +36,60 @@ See [operator procedures](../operations/billing.md) and
 
 ## Prepaid credit and top-up identity
 
-- Native `/api/v1` reads are free and reject
-  `PAYMENT-SIGNATURE`; only the Account top-up payment endpoint accepts it.
-  With billing enabled, every supported bounded `/v2/api` query reserves a user
-  account's permanent six-decimal credit after API-key quota and full compatibility
-  validation. Prices derive from explicit catalog complexity weights times
+- Ordinary explorer reads remain free. Only the account top-up payment
+  endpoint accepts `PAYMENT-SIGNATURE`. With billing enabled, the 28
+  [native developer reads](api.md#developer-reads) reserve a user's
+  six-decimal credit after API-key quota and parameter validation.
+  `internal/apiops` owns the stable operation IDs, weights and price table.
+  ABI and source preflight on `/v2/api` reuse the corresponding native
+  operations, dispatcher and account ledger. Submission and polling carry
+  no credit charge. The resource digest retains its
+  original `/v2/api?` encoding for historical comparisons, even when only
+  a native route serves the operation. New prices affect only
+  new reservations. Prices derive from explicit catalog complexity weights times
   `billing.base_price_atomic`; missing query prices fail closed. Personal billing
   converts whole-token decimal input exactly to atomic units and displays the
   complete price schedule. Request-rate quotas remain one token per request.
   Operator keys have no owner and retain a quota-controlled credit bypass.
-  A debit commits only for an HTTP 200 Etherscan envelope with `status:"1"`;
-  every logical/transport/panic/cancellation/capture failure releases the
-  reservation. The committed debit precedes response delivery.
+  A successful HTTP 200 response must contain a V2 success envelope,
+  a native JSON result or exactly 131072 verified blob bytes. A failed
+  lookup, panic, cancellation or capture error releases the reservation.
+  A committed debit precedes response delivery. An uncertain commit
+  requires ledger inspection. HEAD cannot charge for a native read.
+  A charge freezes the operation, complexity weight, atomic price, key and
+  resource digest under the account and request ID. A duplicate from another
+  authorized key of that account can read the prior outcome without receiving
+  reservation ownership. Changed inputs conflict. An administrator adjustment
+  records a separate credit or debit with actor, time, reason and request ID.
+  Repeating the same command returns the current balance.
+  Browser administration also revalidates the acting session before recording
+  a role, status or session-revocation change in `user_admin_actions`.
+
+- The first beneficiary, activity or log page uses the historical resource for
+  page 1 with the same normalized filters, sort direction and page size.
+  Contract evidence uses the same address or ordered address list.
+  Continuations include the frozen cursor in place of a page number. Empty pages (including resumable log scans),
+  failed batches and stale cursors release the hold. A native count lookup succeeds and costs one
+  base unit once Core supplies the transaction count. Trace and Token counts depend on their own
+  publications.
+
+- Current ETH balances cost two base units for a single lookup and 40 for
+  a batch, including a one-item batch. Its digest preserves order and
+  duplicates. Each ERC-20 point read costs two units. The digest retains
+  the default tag. New reads use `account.tokenbalance` or
+  `stats.tokensupply`. Historical `token.tokenbalance` and
+  `token.tokensupply` rows retain their original IDs and prices. A failed batch releases the entire
+  reservation even when some positions have proofs.
+
+- First funding costs ten base units. Each transaction status lookup
+  costs one, including a proven failure. An absent status bit releases
+  the hold. Token information costs two units. Holder pages and counts
+  cost five and one respectively. A supplied release ID is part of the
+  resource digest. Each verified holding or inventory page costs 100
+  units. The first page retains the original page and offset encoding.
+  Subsequent pages use the cursor. Empty pages, withdrawn releases and
+  unverified windows release the reservation. Free explorer inventories
+  and Holder reads retain their original access and cost.
 
 - The superseded `features.x402_billing`, `billing.routes`, coarse request-
   payment limiter settings, native quota wrapper, and HTTP payment dispatcher
@@ -138,6 +180,15 @@ references contain no signature and cannot initiate another settlement. A pendin
 original transaction remains recoverable even when an external transfer paid the
 authorization. Verification retries rotate a separate pre-settlement attempt owner;
 original payment identity and terminal outcomes remain immutable.
+
+The API rotates unresolved claims behind unexamined work. Neither intent
+expiry nor explorer indexing changes a settlement obligation. The original
+attempt can recover an acknowledged credit only with matching origin,
+authorization, request digest, submitted transaction and transfer evidence.
+Both supported direct payment methods settle one authorization per transaction.
+The payment network scopes uniqueness of both the credited transaction and
+authorization. Manual settlement shares the transaction constraint. Credit,
+intent, payment and journal transitions commit together.
 
 The payment POST has a separate finite request deadline selected before
 user authentication, outside the ordinary API budget. HTTP observations enclose

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -116,19 +115,28 @@ func (zeroStatusRecorder) RecordStatus(context.Context, events.SyncStatus) (even
 	return events.Event{}, nil
 }
 
-func (s *notifyingSource) Head(ctx context.Context) (uint64, error) {
+func (s *notifyingSource) ObserveHead(ctx context.Context) (HeadObservation, error) {
 	select {
 	case s.headCalls <- struct{}{}:
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return HeadObservation{}, ctx.Err()
 	}
-	return s.fakeSource.Head(ctx)
+	return s.fakeSource.ObserveHead(ctx)
 }
 
-func (s *fakeSource) Head(context.Context) (uint64, error) {
+func (s *fakeSource) ObserveHead(ctx context.Context) (HeadObservation, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.head, nil
+	head := s.head
+	s.mu.Unlock()
+	return s.observeAt(ctx, head)
+}
+
+func (s *fakeSource) observeAt(ctx context.Context, n uint64) (HeadObservation, error) {
+	b, err := s.BundleByNumber(ctx, ethrpc.PurposeHead, n)
+	if err != nil {
+		return HeadObservation{}, err
+	}
+	return HeadObservation{Reference: mustSyncTestRef(b), At: s.observeAt, Finality: s.Finality, Fetch: func(context.Context) (chainbundle.Bundle, error) { return b, nil }}, nil
 }
 
 func (s *fakeSource) BundleByNumber(
@@ -168,7 +176,7 @@ func TestCycleFillsBoundedGapAndPublishesReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := tracker.Snapshot()
-	if first.Indexed != 0 || !first.IndexedKnown || first.HighestCovered != 2 || !first.HighestKnown || first.Ready {
+	if !first.Ready || !first.IndexedKnown || first.Indexed != 2 || first.HighestCovered != 2 || !first.HighestKnown || first.BackfillComplete {
 		t.Fatalf("first snapshot = %+v", first)
 	}
 	if err := service.Cycle(context.Background()); err != nil {
@@ -187,96 +195,45 @@ func TestCycleFillsBoundedGapAndPublishesReadiness(t *testing.T) {
 	}
 }
 
-func TestBackfillLeaseCommitsByteBoundedRecoverableSubsegments(t *testing.T) {
-	t.Parallel()
+func TestAdjacentBackfillResumesFromGapAndHonoursBudget(t *testing.T) {
 	ctx := t.Context()
-	base := store.NewMemoryRepository()
-	if err := base.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
-	chain := testChain(3)
-	maximumWork := chainbundle.WorkSize{}
-	for _, bundle := range chain {
-		work, err := chainbundle.MeasureWork(bundle)
+	repo := &segmentRecordingRepository{Repository: store.NewMemoryRepository()}
+	chain := testChain(6)
+	var maxWork chainbundle.WorkSize
+	for _, b := range chain {
+		size, err := chainbundle.MeasureWork(b)
 		if err != nil {
 			t.Fatal(err)
 		}
-		maximumWork.RawBytes = max(maximumWork.RawBytes, work.RawBytes)
-		maximumWork.Rows = max(maximumWork.Rows, work.Rows)
+		maxWork.RawBytes = max(maxWork.RawBytes, size.RawBytes)
+		maxWork.Rows = max(maxWork.Rows, size.Rows)
 	}
-	repository := &segmentRecordingRepository{Repository: base}
-	now := time.Now().UTC()
-	lease, claimed, err := repository.ClaimBackfillRange(
-		ctx, "1", store.BlockRange{Start: 0, End: 2}, "worker", now, time.Minute,
-	)
-	if err != nil || !claimed {
-		t.Fatalf("claim = %+v, %v, %v", lease, claimed, err)
+	missing := chain[2]
+	delete(chain, 2)
+	svc := &Service{ChainID: "1", Workers: 3, Source: &fakeSource{head: 5, bundles: chain}, Repository: repo, Tracker: &Tracker{},
+		BackfillBatchRows: 2 * maxWork.Rows, BackfillBatchBytes: 2 * maxWork.RawBytes,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err := svc.Cycle(ctx); err == nil {
+		t.Fatal("missing block was not reported")
 	}
-	wakes := 0
-	service := &Service{
-		ChainID: "1", BackfillBatchBlocks: 3,
-		BackfillBatchBytes: 2 * maximumWork.RawBytes,
-		BackfillBatchRows:  2 * maximumWork.Rows,
-		LeaseDuration:      time.Minute, Now: func() time.Time { return now },
-		Source: &fakeSource{head: 2, bundles: chain}, Repository: repository,
-		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repository},
-		Tracker:       &Tracker{}, EventWake: func() { wakes++ },
+	window, _, err := repo.Coverage(ctx, "1")
+	if err != nil || window.Lowest.Number != 3 || window.Highest.Number != 5 || window.FromStart() {
+		t.Fatalf("partial window=%+v err=%v", window, err)
 	}
-	if err := service.processBackfillLease(ctx, lease); err != nil {
+	if _, ok, err := repo.CanonicalBlock(ctx, "1", 1); err != nil || ok {
+		t.Fatalf("history crossed a gap: %v", err)
+	}
+	chain[2] = missing
+	svc.BackfillBatchBytes = 2
+	if err := svc.Cycle(ctx); !errors.Is(err, ErrBackfillWorkLimit) {
+		t.Fatalf("oversize=%v", err)
+	}
+	svc.BackfillBatchBytes = 2 * maxWork.RawBytes
+	if err := svc.Cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	segments := repository.Segments()
-	if len(segments) != 3 || !slices.Equal(segments, []int{1, 1, 1}) {
-		t.Fatalf("committed segment sizes = %v, want [1 1 1]", segments)
-	}
-	if wakes != 3 {
-		t.Fatalf("event wakes = %d, want 3", wakes)
-	}
-	coverage, exists, err := repository.Coverage(ctx, "1")
-	if err != nil || !exists || coverage.Contiguous == nil || coverage.Contiguous.Number != 2 {
-		t.Fatalf("coverage = %+v, exists=%v error=%v", coverage, exists, err)
-	}
-}
-
-func TestBackfillLeaseRejectsOversizedBlockAndReleasesLease(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	repository := &segmentRecordingRepository{Repository: store.NewMemoryRepository()}
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
-	bundle := testChain(1)[0]
-	work, err := chainbundle.MeasureWork(bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	lease, claimed, err := repository.ClaimBackfillRange(
-		ctx, "1", store.BlockRange{Start: 0, End: 0}, "worker", now, time.Minute,
-	)
-	if err != nil || !claimed {
-		t.Fatalf("claim = %+v, %v, %v", lease, claimed, err)
-	}
-	service := &Service{
-		ChainID: "1", BackfillBatchBlocks: 1,
-		BackfillBatchBytes: 2 * (work.RawBytes - 1),
-		BackfillBatchRows:  2 * work.Rows,
-		LeaseDuration:      time.Minute, Now: func() time.Time { return now },
-		Source:     &fakeSource{head: 0, bundles: map[uint64]chainbundle.Bundle{0: bundle}},
-		Repository: repository, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repository},
-		Tracker: &Tracker{},
-	}
-	if err := service.processBackfillLease(ctx, lease); !errors.Is(err, ErrBackfillWorkLimit) {
-		t.Fatalf("processBackfillLease() error = %v, want ErrBackfillWorkLimit", err)
-	}
-	if len(repository.Segments()) != 0 {
-		t.Fatalf("oversized block committed segments = %v", repository.Segments())
-	}
-	_, reclaimed, err := repository.ClaimBackfillRange(
-		ctx, "1", store.BlockRange{Start: 0, End: 0}, "retry", now, time.Minute,
-	)
-	if err != nil || !reclaimed {
-		t.Fatalf("released range reclaim = %v, %v", reclaimed, err)
+	if !svc.Tracker.Snapshot().BackfillComplete || !slices.Equal(repo.Segments(), []int{1, 1, 1, 1, 1}) {
+		t.Fatalf("history incomplete or over budget: %v", repo.Segments())
 	}
 }
 
@@ -286,15 +243,15 @@ type segmentRecordingRepository struct {
 	segments []int
 }
 
-func (repository *segmentRecordingRepository) CommitCanonicalSegment(
-	ctx context.Context,
-	chainID string,
-	bundles []chainbundle.Bundle,
-) (store.CoreCoverage, error) {
-	repository.mu.Lock()
-	repository.segments = append(repository.segments, len(bundles))
-	repository.mu.Unlock()
-	return repository.Repository.CommitCanonicalSegment(ctx, chainID, bundles)
+func (r *segmentRecordingRepository) WithChainWriter(ctx context.Context, chainID string, ttl time.Duration, f func(context.Context, store.Repository) error) (bool, error) {
+	return r.Repository.WithChainWriter(ctx, chainID, ttl, func(run context.Context, _ store.Repository) error { return f(run, r) })
+}
+
+func (r *segmentRecordingRepository) CommitBackfillSegment(ctx context.Context, lease store.BackfillLease, bundles []chainbundle.Bundle) (store.CoreCoverage, error) {
+	r.mu.Lock()
+	r.segments = append(r.segments, len(bundles))
+	r.mu.Unlock()
+	return r.Repository.CommitBackfillSegment(ctx, lease, bundles)
 }
 
 func (repository *segmentRecordingRepository) Segments() []int {
@@ -333,6 +290,40 @@ func TestCyclePersistsAuthoritativeStatusAndSignalsRelay(t *testing.T) {
 	}
 }
 
+func TestSameHeightReplacementNeedsAnotherHeadObservation(t *testing.T) {
+	ctx := t.Context()
+	repository := store.NewMemoryRepository()
+	chain := testChain(2)
+	service := &Service{
+		ChainID: "1", Source: &fakeSource{head: 1, bundles: chain}, Repository: repository,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repository},
+		Tracker:       &Tracker{},
+	}
+	if err := service.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !service.Tracker.Snapshot().Ready {
+		t.Fatal("first head never became ready")
+	}
+	// A new writer publishes an alternate head before the old lane reports.
+	chain[1] = testBundle(1, mustSyncTestRef(chain[0]).Hash, 123)
+	next := &Service{
+		ChainID: "1", Source: service.Source, Repository: repository,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repository, MaxReorgDepth: 8},
+		Tracker:       &Tracker{},
+	}
+	if err := next.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	session := &syncSession{service, repository}
+	if err := session.recordRuntimeStatus(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := service.Tracker.Snapshot(); snapshot.Ready || snapshot.BackfillComplete {
+		t.Fatalf("ready for an unobserved replacement: %+v", snapshot)
+	}
+}
+
 func TestBackfillWorkersDoNotFloodRuntimeStatusLedger(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -340,21 +331,24 @@ func TestBackfillWorkersDoNotFloodRuntimeStatusLedger(t *testing.T) {
 	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
 		t.Fatal(err)
 	}
+	chain := testChain(2)
+	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{chain[1]}); err != nil {
+		t.Fatal(err)
+	}
 	recorder := &statusRecorder{}
 	service := &Service{
 		ChainID: "1", PollInterval: time.Hour,
-		Source: &fakeSource{head: 0, bundles: testChain(1)}, Repository: repository,
+		Source: &fakeSource{head: 1, bundles: chain}, Repository: repository,
 		Canonicalizer: &indexer.Canonicalizer{
 			ChainID: "1", Repository: repository,
 		},
 		Tracker: &Tracker{}, Status: recorder,
 	}
-	service.latest.Store(0)
-	service.latestKnown.Store(true)
+	service.latest.Store(&headSample{BlockRef: mustSyncTestRef(chain[1]), at: service.now()})
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		done <- service.runBackfill(runCtx, nil, "worker-0")
+		done <- (&syncSession{service, repository}).runBackfill(runCtx, nil, "worker-0")
 	}()
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -363,7 +357,7 @@ func TestBackfillWorkersDoNotFloodRuntimeStatusLedger(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		if coverage.Contiguous != nil {
+		if coverage.FromStart() {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -388,8 +382,8 @@ func TestBackfillWorkersDoNotFloodRuntimeStatusLedger(t *testing.T) {
 
 type failingHeadSource struct{ Source }
 
-func (failingHeadSource) Head(context.Context) (uint64, error) {
-	return 0, errors.New("upstream https://user:secret@example.invalid failed")
+func (failingHeadSource) ObserveHead(context.Context) (HeadObservation, error) {
+	return HeadObservation{}, errors.New("upstream https://user:secret@example.invalid failed")
 }
 
 func TestCyclePersistsOnlySanitizedFailureCode(t *testing.T) {
@@ -429,7 +423,7 @@ func TestFatalBackfillStatusRetainsSafetyHaltIdentity(t *testing.T) {
 	service.noteRuntimeLane("backfill", indexer.ErrFinalizedReorg)
 	service.noteRuntimeLane("backfill", nil)
 	service.noteRuntimeLane("live", nil)
-	if err := service.recordRuntimeStatus(t.Context()); err != nil {
+	if err := (&syncSession{service, repository}).recordRuntimeStatus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	status := recorder.last()
@@ -537,15 +531,14 @@ func TestSyncProgressLogRequiresActiveStatusReporter(t *testing.T) {
 		Status: zeroStatusRecorder{}, Logger: slog.New(logs),
 		Now: func() time.Time { return now },
 	}
-	service.latest.Store(10)
-	service.latestKnown.Store(true)
-	if err := service.recordRuntimeStatus(t.Context()); err != nil {
+	service.latest.Store(&headSample{Number: 10, at: now})
+	if err := (&syncSession{service, repository}).recordRuntimeStatus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	assertNoCapturedLog(t, logs.records)
 
 	service.Status = &statusRecorder{}
-	if err := service.recordRuntimeStatus(t.Context()); err != nil {
+	if err := (&syncSession{service, repository}).recordRuntimeStatus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	entry := <-logs.records
@@ -604,122 +597,39 @@ func TestCycleHandlesAuthoritativeHeadMovingBackward(t *testing.T) {
 	}
 }
 
-func TestLiveHeadRepairsShallowForkBeforeCreatingDisconnectedIsland(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	repository := store.NewMemoryRepository()
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
+func TestLiveReplacesOverlapBeforeCatchingUp(t *testing.T) {
+	ctx := t.Context()
+	repo := store.NewMemoryRepository()
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
 		t.Fatal(err)
 	}
-	oldChain := syncTestChain(101, 1)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", oldChain); err != nil {
+	old := syncTestChain(7, 1)
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", old); err != nil {
 		t.Fatal(err)
 	}
-	ancestor, _ := store.RefFromBundle(oldChain[98])
-	newNinetyNine := testBundle(99, ancestor.Hash, 209)
-	newHundred := testBundle(
-		100,
-		mustSyncTestRef(newNinetyNine).Hash,
-		210,
-	)
-	newHundredOne := testBundle(
-		101,
-		mustSyncTestRef(newHundred).Hash,
-		211,
-	)
-	newHundredTwo := testBundle(
-		102,
-		mustSyncTestRef(newHundredOne).Hash,
-		212,
-	)
-	newHundredTwoRef := mustSyncTestRef(newHundredTwo)
-	source := &fakeSource{
-		head:    102,
-		bundles: map[uint64]chainbundle.Bundle{102: newHundredTwo},
+	chain := testChain(25)
+	parent := old[4].Block.Hash()
+	for n := uint64(5); n <= 24; n++ {
+		chain[n] = testBundle(n, parent, byte(80+n))
+		parent = chain[n].Block.Hash()
 	}
-	canonicalizer := &indexer.Canonicalizer{
-		ChainID: "1", StartBlock: 0, MaxReorgDepth: 128, Repository: repository,
-		HeadSource: newBundleHashSource(newNinetyNine, newHundred, newHundredOne),
+	src := &fakeSource{head: 24, bundles: chain}
+	svc := &Service{ChainID: "1", Repository: repo, Source: src, Tracker: &Tracker{}, Workers: 2, BackfillBatchBlocks: 3,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", MaxReorgDepth: 2, Repository: repo, HeadSource: newBundleHashSource(chain[5])}}
+	for _, height := range []uint64{6, 9, 12, 15, 18, 21, 24} {
+		if err := svc.Cycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tip, _, err := repo.CanonicalTip(ctx, "1")
+		if err != nil || tip.Hash != chain[height].Block.Hash() {
+			t.Fatalf("want %d got %+v %v", height, tip, err)
+		}
+		if height == 6 && !slices.Equal(src.calls, []uint64{24, 6}) {
+			t.Fatalf("downloaded the backlog before replacing the overlap: %v", src.calls)
+		}
 	}
-	service := &Service{
-		ChainID: "1", Source: source, Repository: repository,
-		Canonicalizer: canonicalizer, Tracker: &Tracker{},
-	}
-	if err := service.liveOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	coverage, _, err := repository.Coverage(ctx, "1")
-	if err != nil || len(coverage.Ranges) != 1 || coverage.Ranges[0] != (store.BlockRange{Start: 0, End: 102}) ||
-		coverage.Contiguous == nil ||
-		coverage.Contiguous.Hash != newHundredTwoRef.Hash {
-		t.Fatalf("coverage=%+v error=%v", coverage, err)
-	}
-	if len(source.purposes) != 1 || source.purposes[0] != ethrpc.PurposeHead {
-		t.Fatalf("numbered RPC purposes=%v", source.purposes)
-	}
-}
-
-func TestBackfillBoundaryConflictRepairsExistingLiveIslandFromAuthoritativeAncestry(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	repository := store.NewMemoryRepository()
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
-	oldChain := syncTestChain(101, 1)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", oldChain); err != nil {
-		t.Fatal(err)
-	}
-	ancestor, _ := store.RefFromBundle(oldChain[98])
-	newNinetyNine := testBundle(99, ancestor.Hash, 209)
-	newHundred := testBundle(
-		100,
-		mustSyncTestRef(newNinetyNine).Hash,
-		210,
-	)
-	newHundredOne := testBundle(
-		101,
-		mustSyncTestRef(newHundred).Hash,
-		211,
-	)
-	newHundredTwo := testBundle(
-		102,
-		mustSyncTestRef(newHundredOne).Hash,
-		212,
-	)
-	newHundredTwoRef := mustSyncTestRef(newHundredTwo)
-	if _, err := repository.CommitCanonicalSegment(
-		ctx,
-		"1",
-		[]chainbundle.Bundle{newHundredTwo},
-	); err != nil {
-		t.Fatal(err)
-	}
-	source := &fakeSource{head: 102, bundles: map[uint64]chainbundle.Bundle{
-		101: newHundredOne, 102: newHundredTwo,
-	}}
-	canonicalizer := &indexer.Canonicalizer{
-		ChainID: "1", StartBlock: 0, MaxReorgDepth: 128, Repository: repository,
-		HeadSource: newBundleHashSource(newNinetyNine, newHundred, newHundredOne),
-	}
-	service := &Service{
-		ChainID: "1", BackfillBatchBlocks: 1, Source: source, Repository: repository,
-		Canonicalizer: canonicalizer, Tracker: &Tracker{},
-	}
-	service.latest.Store(102)
-	service.latestKnown.Store(true)
-	didWork, err := service.backfillOnce(ctx, "worker-0")
-	if err != nil || !didWork {
-		t.Fatalf("didWork=%v error=%v", didWork, err)
-	}
-	coverage, _, err := repository.Coverage(ctx, "1")
-	if err != nil || len(coverage.Ranges) != 1 || coverage.Ranges[0] != (store.BlockRange{Start: 0, End: 102}) ||
-		coverage.Contiguous == nil ||
-		coverage.Contiguous.Hash != newHundredTwoRef.Hash {
-		t.Fatalf("coverage=%+v error=%v", coverage, err)
-	}
-	if len(source.purposes) != 2 || source.purposes[0] != ethrpc.PurposeHistory || source.purposes[1] != ethrpc.PurposeHead {
-		t.Fatalf("numbered RPC purposes=%v", source.purposes)
+	if _, ok, err := repo.BundleByHash(ctx, "1", old[6].Block.Hash()); err != nil || !ok {
+		t.Fatalf("old tip missing: %v", err)
 	}
 }
 
@@ -729,15 +639,14 @@ type blockingHistorySource struct {
 	historyStarted chan struct{}
 }
 
-func (s *blockingHistorySource) Head(ctx context.Context) (uint64, error) {
+func (s *blockingHistorySource) ObserveHead(ctx context.Context) (HeadObservation, error) {
 	select {
 	case s.headCalls <- struct{}{}:
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return HeadObservation{}, ctx.Err()
 	}
-	return 2, nil
+	return HeadObservation{Reference: mustSyncTestRef(s.bundle), Fetch: func(context.Context) (chainbundle.Bundle, error) { return s.bundle, nil }, Finality: s.Finality}, nil
 }
-
 func (s *blockingHistorySource) BundleByNumber(
 	ctx context.Context,
 	purpose ethrpc.Purpose,
@@ -793,69 +702,9 @@ func TestBlockedHistoryWorkerDoesNotConsumeWakeOrDelayLiveHeadLane(t *testing.T)
 	}
 }
 
-func TestMissingBackfillRangesHandlesUint64Boundary(t *testing.T) {
-	t.Parallel()
-	start := ^uint64(0) - 10
-	ranges := missingBackfillRanges(store.CoreCoverage{ConfiguredStart: start}, ^uint64(0), 256, 1)
-	if len(ranges) != 1 || ranges[0] != (store.BlockRange{Start: start, End: ^uint64(0)}) {
-		t.Fatalf("ranges=%+v", ranges)
-	}
-}
-
-func TestMissingBackfillRangesStopsAtCandidateWindow(t *testing.T) {
-	t.Parallel()
-	ranges := missingBackfillRanges(
-		store.CoreCoverage{ConfiguredStart: 0},
-		100_000_000,
-		1,
-		maximumBackfillCandidates+100,
-	)
-	if len(ranges) != maximumBackfillCandidates {
-		t.Fatalf("ranges=%d, want %d", len(ranges), maximumBackfillCandidates)
-	}
-	for index, blockRange := range ranges {
-		want := store.BlockRange{Start: uint64(index), End: uint64(index)}
-		if blockRange != want {
-			t.Fatalf("range[%d]=%+v, want %+v", index, blockRange, want)
-		}
-	}
-}
-
-func TestMissingBackfillRangesUsesConfiguredBatchBlocks(t *testing.T) {
-	t.Parallel()
-	ranges := missingBackfillRanges(store.CoreCoverage{ConfiguredStart: 5}, 100, 7, 2)
-	want := []store.BlockRange{
-		{Start: 5, End: 11},
-		{Start: 12, End: 18},
-	}
-	if !reflect.DeepEqual(ranges, want) {
-		t.Fatalf("ranges=%+v, want %+v", ranges, want)
-	}
-}
-
-func TestMissingBackfillRangesBoundsCandidatesAcrossGaps(t *testing.T) {
-	t.Parallel()
-	coverage := store.CoreCoverage{
-		ConfiguredStart: 10,
-		Ranges: []store.BlockRange{
-			{Start: 12, End: 13},
-			{Start: 16, End: 17},
-		},
-	}
-	ranges := missingBackfillRanges(coverage, 20, 1, 3)
-	want := []store.BlockRange{
-		{Start: 10, End: 10},
-		{Start: 11, End: 11},
-		{Start: 14, End: 14},
-	}
-	if !reflect.DeepEqual(ranges, want) {
-		t.Fatalf("ranges=%+v, want %+v", ranges, want)
-	}
-}
-
 func TestFatalClassificationStopsUnsafeReorgs(t *testing.T) {
 	t.Parallel()
-	for _, err := range []error{indexer.ErrFinalizedReorg, indexer.ErrReorgTooDeep, indexer.ErrNoCommonAncestor, indexer.ErrSourceInconsistent} {
+	for _, err := range []error{store.ErrReorgBudget, indexer.ErrFinalizedReorg, indexer.ErrReorgTooDeep, indexer.ErrNoCommonAncestor, indexer.ErrSourceInconsistent} {
 		if !isFatal(err) {
 			t.Fatalf("%v must be fatal", err)
 		}
@@ -881,6 +730,10 @@ func TestRunKeepsFatalSafetyHaltObservableUntilOperatorStopsIt(t *testing.T) {
 	go func() { done <- service.Run(ctx) }()
 	select {
 	case reason := <-observer.halted:
+		if held, err := repository.WithChainWriter(ctx, "1", time.Minute, func(context.Context, store.Repository) error { return nil }); err != nil || held {
+			cancel()
+			t.Fatalf("writer acquired during safety halt: %v", err)
+		}
 		if reason != "finalized_reorg" {
 			t.Fatalf("halt reason=%q", reason)
 		}
@@ -907,8 +760,8 @@ func TestRunKeepsFatalSafetyHaltObservableUntilOperatorStopsIt(t *testing.T) {
 
 type fatalHeadSource struct{ err error }
 
-func (source fatalHeadSource) Head(context.Context) (uint64, error) {
-	return 0, source.err
+func (source fatalHeadSource) ObserveHead(context.Context) (HeadObservation, error) {
+	return HeadObservation{}, source.err
 }
 
 func (fatalHeadSource) BundleByNumber(
@@ -931,34 +784,6 @@ func (*recordingSyncObserver) SetSyncLag(uint64)   {}
 func (*recordingSyncObserver) ObserveReorg(uint64) {}
 func (observer *recordingSyncObserver) RecordSyncHalt(reason string) {
 	observer.halted <- reason
-}
-
-type cancelSource struct{ fakeSource }
-
-func (*cancelSource) BundleByNumber(
-	ctx context.Context,
-	_ ethrpc.Purpose,
-	_ uint64,
-) (chainbundle.Bundle, error) {
-	<-ctx.Done()
-	return chainbundle.Bundle{}, ctx.Err()
-}
-
-func TestSyncRangeCancellationDoesNotDeadlockDispatcher(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	service := &Service{Workers: 1, Source: &cancelSource{}}
-	done := make(chan error, 1)
-	go func() { done <- service.syncRange(ctx, 0, 100, 100) }()
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err=%v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("sync range dispatcher deadlocked after cancellation")
-	}
 }
 
 func TestRunWakeTriggersEarlyAuthoritativePoll(t *testing.T) {
@@ -1096,7 +921,7 @@ func TestSkippedLivePollDoesNotRenewStatusFromOldObservation(t *testing.T) {
 	before := statuses.count()
 	acquired, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		_, err := repository.WithLiveHead(t.Context(), "1", func(store.Repository) error { close(acquired); <-release; return nil })
+		_, err := repository.WithChainWriter(t.Context(), "1", time.Minute, func(context.Context, store.Repository) error { close(acquired); <-release; return nil })
 		done <- err
 	}()
 	<-acquired
@@ -1116,6 +941,7 @@ func TestSkippedLivePollDoesNotRenewStatusFromOldObservation(t *testing.T) {
 type observedHeadSource struct {
 	*fakeSource
 	fullFetches, finalityCalls int
+	safe, finalized            *store.BlockRef
 }
 
 func (source *observedHeadSource) ObserveHead(context.Context) (HeadObservation, error) {
@@ -1124,12 +950,133 @@ func (source *observedHeadSource) ObserveHead(context.Context) (HeadObservation,
 	if err != nil {
 		return HeadObservation{}, err
 	}
-	return HeadObservation{Reference: ref, Fetch: func(context.Context) (chainbundle.Bundle, error) { source.fullFetches++; return bundle, nil }}, nil
+	return HeadObservation{Reference: ref, At: source.observeAt, Finality: source.Finality, Fetch: func(context.Context) (chainbundle.Bundle, error) { source.fullFetches++; return bundle, nil }}, nil
 }
 func (source *observedHeadSource) Finality(context.Context) (*store.BlockRef, *store.BlockRef, error) {
 	source.finalityCalls++
-	return nil, nil, nil
+	return source.safe, source.finalized, nil
 }
+
+func TestAdjacentHeadContradictionRejectsEntireBatch(t *testing.T) {
+	for _, width := range []uint64{2, 8} {
+		chain := testChain(5)
+		repo := store.NewMemoryRepository()
+		source := &observedHeadSource{fakeSource: &fakeSource{head: 1, bundles: chain}}
+		service := &Service{ChainID: "1", BackfillBatchBlocks: width, Source: source, Repository: repo, Tracker: &Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+		ctx := t.Context()
+		if err := service.Cycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		f := mustSyncTestRef(chain[3])
+		fork := testBundle(3, chain[2].Block.Hash(), 92)
+		chain[4] = testBundle(4, fork.Block.Hash(), 93)
+		source.head, source.finalized = 4, &f
+		if width == 8 {
+			safe := mustSyncTestRef(chain[4])
+			source.safe = &safe
+		}
+		if err := service.Cycle(ctx); !errors.Is(err, indexer.ErrFinalizedReorg) {
+			t.Errorf("width %d: %v", width, err)
+		}
+		tip, _, _ := repo.CanonicalTip(ctx, "1")
+		fin, _, _ := repo.Finality(ctx, "1")
+		if tip.Number != 1 || fin.Finalized != nil || fin.Safe != nil {
+			t.Errorf("width %d published H=%d markers=%+v", width, tip.Number, fin)
+		}
+	}
+}
+
+func TestAdjacentMarkersRejectBeforeDistantHeadPrefix(t *testing.T) {
+	chain := testChain(8)
+	repo := store.NewMemoryRepository()
+	source := &observedHeadSource{fakeSource: &fakeSource{head: 1, bundles: chain}}
+	service := &Service{ChainID: "1", BackfillBatchBlocks: 2, Source: source, Repository: repo, Tracker: &Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err := service.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	finalized := mustSyncTestRef(chain[3])
+	fork := testBundle(3, chain[2].Block.Hash(), 92)
+	safe := mustSyncTestRef(testBundle(4, fork.Block.Hash(), 93))
+	source.head, source.safe, source.finalized = 7, &safe, &finalized
+	if err := service.Cycle(t.Context()); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Errorf("adjacent markers: %v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(t.Context(), "1"); err != nil || tip.Number != 1 {
+		t.Fatalf("prefix published: %v %v", tip, err)
+	}
+}
+
+func TestFinalityContradictionDoesNotPublishPrefix(t *testing.T) {
+	chain := testChain(5)
+	repo := store.NewMemoryRepository()
+	source := &observedHeadSource{fakeSource: &fakeSource{head: 1, bundles: chain}}
+	service := &Service{ChainID: "1", Source: source, Repository: repo, Tracker: &Tracker{}, Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	if err := service.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fork := testBundle(2, chain[1].Block.Hash(), 93)
+	chain[3] = testBundle(3, fork.Block.Hash(), 94)
+	chain[4] = testBundle(4, chain[3].Block.Hash(), 95)
+	f := mustSyncTestRef(chain[3])
+	first := mustSyncTestRef(chain[2])
+	source.head, source.safe, source.finalized = 4, &f, &first
+	if err := service.Cycle(t.Context()); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Fatalf("second marker contradiction: %v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(t.Context(), "1"); err != nil || tip.Number != 1 {
+		t.Fatalf("first marker published: %v %v", tip, err)
+	}
+	source.head, source.finalized = 4, &f
+	if err := service.liveOnceOwned(t.Context(), repo, service.Canonicalizer); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Fatalf("contradiction: %v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(t.Context(), "1"); err != nil || tip.Number != 1 {
+		t.Fatalf("prefix published: %v %v", tip, err)
+	}
+}
+
+func TestLiveFinalityWaitsForHistoryAndRejectsConflictingAdvance(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := store.NewMemoryRepository()
+	chain := testChain(5)
+	finalized, safe := mustSyncTestRef(chain[1]), mustSyncTestRef(chain[2])
+	source := &observedHeadSource{fakeSource: &fakeSource{head: 3, bundles: chain}, safe: &safe, finalized: &finalized}
+	service := &Service{ChainID: "1", Source: source, Repository: repo, Tracker: &Tracker{}, BackfillBatchBlocks: 1,
+		Canonicalizer: &indexer.Canonicalizer{ChainID: "1", Repository: repo}}
+	for i := range 3 {
+		if err := service.Cycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		f, _, err := repo.Finality(ctx, "1")
+		if err != nil || (f.Safe != nil) != (i >= 1) || (f.Finalized != nil) != (i >= 2) {
+			t.Fatalf("cycle %d markers=%+v err=%v", i, f, err)
+		}
+	}
+	fork2 := testBundle(2, chain[1].Block.Hash(), 42)
+	fork3 := testBundle(3, fork2.Block.Hash(), 43)
+	source.head = 4
+	conflicting := safe
+	conflicting.Hash = fork2.Block.Hash()
+	source.safe = nil
+	source.finalized = &conflicting
+	if err := service.Cycle(ctx); !errors.Is(err, indexer.ErrFinalizedReorg) {
+		t.Fatalf("conflicting finalized marker error=%v", err)
+	}
+	if tip, _, err := repo.CanonicalTip(ctx, "1"); err != nil || tip.Number != 3 || service.Tracker.Snapshot().Ready {
+		t.Fatalf("published past contradictory finality: tip=%+v err=%v", tip, err)
+	}
+	source.head = 3
+	chain[2], chain[3] = fork2, fork3
+	service.Canonicalizer.Source = newBundleHashSource(fork2, fork3, chain[1])
+	if err := service.liveOnceOwned(ctx, repo, service.Canonicalizer); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := repo.Finality(ctx, "1"); err != nil || got.Finalized.Hash != conflicting.Hash {
+		t.Fatalf("replacement finality %+v %v", got, err)
+	}
+}
+
 func TestLiveHeadSkipsUnchangedBundleButContinuesFinality(t *testing.T) {
 	t.Parallel()
 	repository := store.NewMemoryRepository()

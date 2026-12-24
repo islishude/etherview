@@ -50,7 +50,7 @@ const bindENSSyncJobDependency = `-- name: BindENSSyncJobDependency :execrows
 WITH source_lock AS (
     SELECT p.source_id FROM ens_sync_progress p WHERE p.source_id = $4 FOR UPDATE
 ), job AS (
-    SELECT j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_canonical_at, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code FROM ens_sync_jobs j JOIN source_lock l ON l.source_id = j.source_id
+    SELECT j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_attachment, j.core_bundle_revision, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code FROM ens_sync_jobs j JOIN source_lock l ON l.source_id = j.source_id
     WHERE j.id = $5 AND
       (j.state = 'queued' OR (j.state = 'leased' AND j.lease_token = $6 AND j.lease_until > clock_timestamp()))
     FOR UPDATE OF j
@@ -87,14 +87,20 @@ func (q *Queries) BindENSSyncJobDependency(ctx context.Context, arg BindENSSyncJ
 }
 
 const checkENSSyncJobCurrent = `-- name: CheckENSSyncJobCurrent :one
-SELECT ens_sync_job_current($1)::boolean
+SELECT ens_sync_job_current($1)::boolean AS current_job,
+       clock_timestamp()::timestamptz AS observed_at
 `
 
-func (q *Queries) CheckENSSyncJobCurrent(ctx context.Context, jobID int64) (bool, error) {
+type CheckENSSyncJobCurrentRow struct {
+	CurrentJob bool               `db:"current_job" json:"current_job"`
+	ObservedAt pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
+}
+
+func (q *Queries) CheckENSSyncJobCurrent(ctx context.Context, jobID int64) (CheckENSSyncJobCurrentRow, error) {
 	row := q.db.QueryRow(ctx, checkENSSyncJobCurrent, jobID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i CheckENSSyncJobCurrentRow
+	err := row.Scan(&i.CurrentJob, &i.ObservedAt)
+	return i, err
 }
 
 const claimENSSyncJob = `-- name: ClaimENSSyncJob :one
@@ -117,7 +123,7 @@ UPDATE ens_sync_jobs j SET state = 'leased', attempts = attempts + 1,
     deadline = next.execution_deadline,
     lease_token = $1, lease_until = LEAST(next.execution_deadline, clock_timestamp() + $2::integer * interval '1 second')
 FROM next WHERE j.id = next.id AND $2::integer BETWEEN 1 AND 300
-RETURNING j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_canonical_at, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code
+RETURNING j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_attachment, j.core_bundle_revision, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code
 `
 
 func (q *Queries) ClaimENSSyncJob(ctx context.Context, leaseToken pgtype.UUID, leaseSeconds int32, sourceID int64) (EnsSyncJob, error) {
@@ -130,7 +136,8 @@ func (q *Queries) ClaimENSSyncJob(ctx context.Context, leaseToken pgtype.UUID, l
 		&i.Generation,
 		&i.SourceRevision,
 		&i.TargetHash,
-		&i.CoreCanonicalAt,
+		&i.CoreAttachment,
+		&i.CoreBundleRevision,
 		&i.State,
 		&i.Attempts,
 		&i.MaxAttempts,
@@ -209,9 +216,21 @@ func (q *Queries) CreateENSSyncSource(ctx context.Context, arg CreateENSSyncSour
 	return id, err
 }
 
+const eNSPublicationDeadline = `-- name: ENSPublicationDeadline :one
+SELECT least(lease_until,deadline)::timestamptz AS expires_at
+FROM ens_sync_jobs WHERE id = $1 AND state='leased' AND lease_token = $2 FOR UPDATE
+`
+
+func (q *Queries) ENSPublicationDeadline(ctx context.Context, jobID int64, leaseToken pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, eNSPublicationDeadline, jobID, leaseToken)
+	var expires_at pgtype.Timestamptz
+	err := row.Scan(&expires_at)
+	return expires_at, err
+}
+
 const enqueueENSSyncJob = `-- name: EnqueueENSSyncJob :execrows
-INSERT INTO ens_sync_jobs(source_id, candidate_id, generation, source_revision, target_hash, core_canonical_at, max_attempts, deadline)
-SELECT c.source_id, c.id, c.requested_generation, p.revision, p.target_hash, cb.updated_at, $1, $2
+INSERT INTO ens_sync_jobs(source_id, candidate_id, generation, source_revision, target_hash, core_attachment, core_bundle_revision, max_attempts, deadline)
+SELECT c.source_id, c.id, c.requested_generation, p.revision, p.target_hash, cb.attachment, cb.bundle_revision, $1, $2
 FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id = c.source_id
 JOIN ens_sync_sources s ON s.id = c.source_id
 LEFT JOIN canonical_blocks cb ON cb.chain_id = s.target_chain_id AND cb.block_hash = p.target_hash
@@ -358,6 +377,20 @@ func (q *Queries) InvalidateENSSyncSource(ctx context.Context, sourceID int64, e
 	return revision, err
 }
 
+const lockENSJobTarget = `-- name: LockENSJobTarget :one
+SELECT c.attachment FROM ens_sync_jobs j JOIN ens_sync_sources s ON s.id=j.source_id
+JOIN canonical_blocks c ON c.chain_id=s.source_chain_id AND c.block_hash=j.target_hash
+WHERE j.id= $1 AND j.source_id= $2 AND c.attachment=j.core_attachment
+ AND c.bundle_revision=j.core_bundle_revision FOR SHARE OF c
+`
+
+func (q *Queries) LockENSJobTarget(ctx context.Context, jobID int64, sourceID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockENSJobTarget, jobID, sourceID)
+	var attachment int64
+	err := row.Scan(&attachment)
+	return attachment, err
+}
+
 const lockENSSyncCandidate = `-- name: LockENSSyncCandidate :one
 SELECT id, source_id, direction, lookup_key, coin_type, requested_generation, discovery_revision, minimum_generation, discovered_at, refresh_at FROM ens_sync_candidates WHERE source_id = $1 AND id = $2 FOR UPDATE
 `
@@ -381,7 +414,7 @@ func (q *Queries) LockENSSyncCandidate(ctx context.Context, sourceID int64, cand
 }
 
 const lockENSSyncSource = `-- name: LockENSSyncSource :one
-SELECT source_id, revision, projection_revision, target_number, target_hash, scanned_number, scanned_hash, healthy_until, state, failure_code FROM ens_sync_progress WHERE source_id = $1 FOR UPDATE
+SELECT source_id, revision, projection_revision, history_revision, target_number, target_hash, scanned_number, scanned_hash, healthy_until, state, failure_code FROM ens_sync_progress WHERE source_id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyncProgress, error) {
@@ -391,6 +424,7 @@ func (q *Queries) LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyn
 		&i.SourceID,
 		&i.Revision,
 		&i.ProjectionRevision,
+		&i.HistoryRevision,
 		&i.TargetNumber,
 		&i.TargetHash,
 		&i.ScannedNumber,
@@ -405,11 +439,10 @@ func (q *Queries) LockENSSyncSource(ctx context.Context, sourceID int64) (EnsSyn
 const publishENSSyncObservation = `-- name: PublishENSSyncObservation :one
 WITH finished AS (
     UPDATE ens_sync_jobs j SET state = 'complete', lease_token = NULL, lease_until = NULL, failure_code = NULL
-    FROM ens_sync_candidates c, ens_sync_progress p, ens_sync_sources s, ens_sync_blocks b
+    FROM ens_sync_candidates c, ens_sync_progress p
     WHERE j.id = $2 AND j.source_id = $3 AND j.candidate_id = $4
       AND c.source_id = j.source_id AND c.id = j.candidate_id
-      AND p.source_id = j.source_id AND s.id = j.source_id
-      AND b.source_id = j.source_id AND b.hash = j.target_hash AND b.canonical
+      AND p.source_id = j.source_id
       AND j.state = 'leased' AND j.lease_token = $5 AND j.lease_until > clock_timestamp()
       AND j.deadline > clock_timestamp() AND j.generation = $6
       AND j.generation = c.requested_generation AND j.source_revision = p.revision
@@ -427,9 +460,7 @@ WITH finished AS (
       AND ((c.direction = 'profile' AND $11::jsonb IS NOT NULL AND $14::text=c.lookup_key AND $13::bytea IS NULL AND $15::bytea IS NULL) OR (c.direction = 'forward' AND $14::text = c.lookup_key AND $16::bytea IS NULL)
         OR (c.direction = 'primary' AND '0x' || encode($13::bytea, 'hex') = c.lookup_key
             AND ($12::text = 'not_found' OR $16::bytea IS NOT NULL)))
-      AND (EXISTS (
-          SELECT 1 FROM canonical_blocks cb JOIN chains core ON core.chain_id = cb.chain_id AND core.genesis_hash = s.genesis_hash WHERE cb.chain_id = s.target_chain_id AND cb.number = b.number AND cb.block_hash = b.hash AND cb.updated_at = j.core_canonical_at))
-    RETURNING j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_canonical_at, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code
+    RETURNING j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_attachment, j.core_bundle_revision, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code
 ), observation AS (
     INSERT INTO ens_sync_observations(source_id, candidate_id, job_id, lease_token, generation, source_revision,
         block_hash, deployment, endpoint, evidence, outcome, name, address, resolver, reverse_resolver, profile_data, observed_at, valid_until)
@@ -493,13 +524,13 @@ func (q *Queries) PublishENSSyncObservation(ctx context.Context, arg PublishENSS
 }
 
 const putENSSyncBlock = `-- name: PutENSSyncBlock :execrows
-INSERT INTO ens_sync_block_refs(source_id,chain_id,hash,core_canonical_at)
-SELECT s.id,b.chain_id,b.hash,c.updated_at
+INSERT INTO ens_sync_block_refs(source_id,chain_id,hash,core_attachment,core_bundle_revision)
+SELECT s.id,b.chain_id,b.hash,c.attachment,c.bundle_revision
 FROM ens_sync_sources s JOIN blocks b ON b.chain_id=s.source_chain_id
 JOIN canonical_blocks c ON c.chain_id=b.chain_id AND c.number=b.number AND c.block_hash=b.hash
 WHERE s.id= $1 AND b.number= $2 AND b.hash= $3 AND b.parent_hash= $4
  AND to_timestamp(b.timestamp::double precision)= $5::timestamptz AND $6::boolean
-ON CONFLICT(source_id,hash) DO UPDATE SET core_canonical_at=EXCLUDED.core_canonical_at
+ON CONFLICT(source_id,hash) DO UPDATE SET core_attachment=EXCLUDED.core_attachment,core_bundle_revision=EXCLUDED.core_bundle_revision
 `
 
 type PutENSSyncBlockParams struct {

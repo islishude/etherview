@@ -245,11 +245,10 @@ func (q *Queries) GenesisWriteImportOnceUsingStatement5(ctx context.Context, arg
 const genesisWriteImportOnceUsingStatement6 = `-- name: GenesisWriteImportOnceUsingStatement6 :execrows
 INSERT INTO contract_code_observations AS current (
 				    chain_id, address, block_number, block_hash,
-				    code_hash, code, canonical
-				) VALUES ($1::numeric, $2, 0, $3, $4, $5, TRUE)
+				    code_hash, code
+				) VALUES ($1::numeric, $2, 0, $3, $4, $5)
 				ON CONFLICT (chain_id, address, block_hash) DO UPDATE SET
-				    code = COALESCE(current.code, EXCLUDED.code),
-				    canonical = TRUE
+				    code = COALESCE(current.code, EXCLUDED.code)
 				WHERE current.code_hash = EXCLUDED.code_hash
 				  AND (current.code IS NULL OR current.code = EXCLUDED.code)
 `

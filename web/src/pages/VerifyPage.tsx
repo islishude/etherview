@@ -8,7 +8,7 @@ import { Message } from "@/components/Message";
 import { SelectControl } from "@/components/SelectControl";
 import { type SubmitEvent, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isAddress } from "viem";
+import { isAddress, isHash } from "viem";
 
 import { usePublicConfig } from "@/api/publicConfig";
 import { useCompilerCatalog } from "@/api/hooks";
@@ -58,6 +58,7 @@ export function VerifyPage({
   };
   const accepted = (job: BrowserVerificationJob) => selectJob(job.id);
   const [address, setAddress] = useState(initialAddress);
+  const [creationHash, setCreationHash] = useState("");
   const [language, setLanguage] = useState<VerificationSubmission["language"]>("solidity");
   const [inputKind, setInputKind] = useState<VerificationSubmission["input_kind"]>("standard_json");
   const [compilerVersion, setCompilerVersion] = useState("");
@@ -82,6 +83,7 @@ export function VerifyPage({
 
   useEffect(() => {
     setAddress(initialAddress);
+    setCreationHash("");
   }, [initialAddress]);
 
   useEffect(() => {
@@ -164,6 +166,14 @@ export function VerifyPage({
       input_kind: isGeas ? "geas_sources" : inputKind,
       language,
     };
+    const creation = creationHash.trim();
+    if (creation) {
+      if (!isHash(creation)) {
+        setFormError(t("verification.invalidCreationHash"));
+        return;
+      }
+      request.creation_transaction_hash = creation;
+    }
     if (isGeas) {
       request.sources = parsed as Record<string, string>;
       request.runtime_entrypoint = runtimeEntrypoint.trim();
@@ -355,6 +365,13 @@ export function VerifyPage({
                       />
                     </>
                   ) : null}
+                  <FormField
+                    id="verification-creation-hash"
+                    label={t("verification.creationHash")}
+                    value={creationHash}
+                    onChange={setCreationHash}
+                    wide
+                  />
                   <div className="wide">
                     <VerificationFileUpload
                       id="verification-input"

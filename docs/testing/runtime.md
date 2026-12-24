@@ -50,6 +50,11 @@
   fresh PostgreSQL volume. The runtime and x402 packages run serially with
   a 20-minute timeout per package. The runtime budget includes browser
   verification, topology parity, the Trace/State Diff matrix and teardown.
+  An independent Holder case uses a fixed initial allocation without Transfer
+  logs. Both layouts must publish from the finalized prefix behind the tip,
+  execute an audited same-height refresh and serve both versions by ID.
+  With the registry empty, the main fixture requires an explicit unavailable
+  response and zero per-block Holder jobs.
   The Go harness derives deterministic temporary
   keys, funds them with `anvil_setBalance`, signs authorization tuples and raw
   type-4 transactions with go-ethereum, and deploys two delegate contracts; it
@@ -59,13 +64,32 @@
   `pending`, then mines and verifies the new hash as included `success`. It
   also verifies contract creation and a failed call, all nine enabled stage
   publications, a distinct competing-hash reorg with orphan/journal retention
-  and changed hourly analytics, an orphaned delegation followed by canonical
+  and an orphaned delegation followed by canonical
   delegation, redelegation, ordinary delegated execution, and clearing, plus
   an applied and a signed `nonce_mismatch` tuple in one type-4 transaction.
+  The reorg crosses a UTC hour. Anvil uses one slot per epoch. All 18 metrics
+  must wait for a finalized successor and bind to replacement block 2 at
+  tip 4 without a partial day or a premature 24h value. The offline Trace
+  replay at block 1 uses the audited finalized-range override.
   After the required Core/Trace/Token publications, the same production API
-  verifies the Etherscan V2 advanced transaction filter, current-EOA
-  `fundedby`, and exact-block transaction counts and includes them in the
-  normalized monolith/split parity snapshot.
+  uses an operator key scoped to `api:read` for native filtered transactions,
+  first funding, execution and receipt status, block counts, NFT metadata
+  and verified holdings. Compare funding and failure against Anvil receipts
+  and transaction counts against the same Anvil block hash. Include the
+  results in normalized parity checks. The reviewed Holder fixture compares
+  public and keyed membership, count and supply at both release IDs.
+  Only the API service and the monolith receive the ephemeral API key
+  pepper for these scenarios.
+  Compare height 2 and both block hashes after replacement. Check the
+  ERC-721 deployment receipt against its block, token directory, transaction
+  events, recipient history and token timeline. Compare the single mint and
+  zero fungible transfers with both statistics endpoints over blocks 2–4,
+  excluding the ENS setup in block 1. Verify that a missing allocation fails
+  explicitly, that first funding and creation name their source transactions
+  and that deleting one of two identical operator labels leaves the other
+  address searchable.
+  The home snapshot must follow the same-height replacement, satisfy a
+  committed event floor after restart and leave `/api/v1/home/stream` absent.
   It checks exact authorization signatures/outcomes, transaction-time calldata
   execution identity, cleared EOA history/current binding, hidden skipped and
   orphan authorizations, retained orphan PostgreSQL evidence, API/SSE/SPA
@@ -125,7 +149,7 @@
   hash. Its funded addresses have a post-Genesis setup, so independent
   comparisons begin at block 1. [Reth Preview](chain-data.md#amsterdam-acceptance)
   exercises the verified Genesis baseline as well.
-  Verification, Sourcify, and pricing stay disabled because they require
+  Verification and Sourcify stay disabled because they require
   separately approved compiler or external-service boundaries.
   Preview metadata has a [separate acceptance gate](../../preview/docs/testing.md#metadata-gate).
 

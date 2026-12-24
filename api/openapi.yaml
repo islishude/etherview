@@ -469,6 +469,7 @@ paths:
       security:
         - UserSession: []
       parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
         - $ref: "#/components/parameters/UserID"
         - $ref: "#/components/parameters/CSRFToken"
       requestBody:
@@ -568,7 +569,11 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Canonical blocks ordered newest first.
+          description: |-
+            Canonical blocks ordered newest first.
+            meta.browsing pins the connected interval across pages. Partial
+            coverage cannot establish absence before its lower bound.
+            Refresh from page one to include newly backfilled history.
           content:
             application/json:
               schema:
@@ -724,6 +729,780 @@ paths:
                 format: "binary"
         default:
           $ref: "#/components/responses/Error"
+  /developer/transactions:
+    get:
+      operationId: listDeveloperTransactions
+      tags: [transactions]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.txlist price (weight 5).
+        Use address for either side, or from and/or to with an explicit operator. Omit both modes to scan the range.
+        Supply an inclusive block interval of up to 10000 blocks (default genesis through tip). The cursor pins the filters, upper hash and publication revision. Missing coverage returns 503. Restart on invalid_cursor.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/DeveloperFromBlock"
+        - $ref: "#/components/parameters/DeveloperToBlock"
+        - $ref: "#/components/parameters/DeveloperAddress"
+        - $ref: "#/components/parameters/DeveloperFrom"
+        - $ref: "#/components/parameters/DeveloperTo"
+        - $ref: "#/components/parameters/DeveloperOperator"
+        - $ref: "#/components/parameters/DeveloperSort"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionListResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/internal-transactions:
+    get:
+      operationId: listDeveloperInternalTransactions
+      tags: [transactions]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.txlistinternal price (weight 10).
+        Use address for either side, or from and/or to with an explicit operator. Omit both modes to scan the range.
+        Alternatively use transaction_hash alone. Returns non-root frames, including created addresses.
+        Supply an inclusive block interval of up to 10000 blocks (default genesis through tip). The cursor pins the filters, upper hash and publication revision. Missing coverage returns 503. Restart on invalid_cursor.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/DeveloperFromBlock"
+        - $ref: "#/components/parameters/DeveloperToBlock"
+        - $ref: "#/components/parameters/DeveloperAddress"
+        - $ref: "#/components/parameters/DeveloperFrom"
+        - $ref: "#/components/parameters/DeveloperTo"
+        - $ref: "#/components/parameters/DeveloperOperator"
+        - $ref: "#/components/parameters/DeveloperTransactionHash"
+        - $ref: "#/components/parameters/DeveloperSort"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddressInternalTransactionListResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/erc20-transfers:
+    get:
+      operationId: listDeveloperERC20Transfers
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.tokentx price (weight 10).
+        Use address for either side, or from and/or to with an explicit operator. Omit both modes to scan the range. Contract further restricts either mode.
+        Supply an inclusive block interval of up to 10000 blocks (default genesis through tip). The cursor pins the filters, upper hash and publication revision. Missing coverage returns 503. Restart on invalid_cursor.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/DeveloperFromBlock"
+        - $ref: "#/components/parameters/DeveloperToBlock"
+        - $ref: "#/components/parameters/DeveloperAddress"
+        - $ref: "#/components/parameters/DeveloperFrom"
+        - $ref: "#/components/parameters/DeveloperTo"
+        - $ref: "#/components/parameters/DeveloperOperator"
+        - $ref: "#/components/parameters/DeveloperContract"
+        - $ref: "#/components/parameters/DeveloperSort"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperTransfersResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/erc721-transfers:
+    get:
+      operationId: listDeveloperERC721Transfers
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.tokennfttx price (weight 10).
+        Use address for either side, or from and/or to with an explicit operator. Omit both modes to scan the range. Contract further restricts either mode.
+        Supply an inclusive block interval of up to 10000 blocks (default genesis through tip). The cursor pins the filters, upper hash and publication revision. Missing coverage returns 503. Restart on invalid_cursor.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/DeveloperFromBlock"
+        - $ref: "#/components/parameters/DeveloperToBlock"
+        - $ref: "#/components/parameters/DeveloperAddress"
+        - $ref: "#/components/parameters/DeveloperFrom"
+        - $ref: "#/components/parameters/DeveloperTo"
+        - $ref: "#/components/parameters/DeveloperOperator"
+        - $ref: "#/components/parameters/DeveloperContract"
+        - $ref: "#/components/parameters/DeveloperSort"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperTransfersResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/erc1155-transfers:
+    get:
+      operationId: listDeveloperERC1155Transfers
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.token1155tx price (weight 10).
+        Use address for either side, or from and/or to with an explicit operator. Omit both modes to scan the range. Contract further restricts either mode.
+        Supply an inclusive block interval of up to 10000 blocks (default genesis through tip). The cursor pins the filters, upper hash and publication revision. Missing coverage returns 503. Restart on invalid_cursor.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/DeveloperFromBlock"
+        - $ref: "#/components/parameters/DeveloperToBlock"
+        - $ref: "#/components/parameters/DeveloperAddress"
+        - $ref: "#/components/parameters/DeveloperFrom"
+        - $ref: "#/components/parameters/DeveloperTo"
+        - $ref: "#/components/parameters/DeveloperOperator"
+        - $ref: "#/components/parameters/DeveloperContract"
+        - $ref: "#/components/parameters/DeveloperSort"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperTransfersResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/withdrawals:
+    get:
+      operationId: listDeveloperWithdrawals
+      tags: [blocks]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.txsBeaconWithdrawal price (weight 5).
+        Filter by recipient or scan all withdrawals. Amounts are in gwei.
+        Supply an inclusive block interval of up to 10000 blocks (default genesis through tip). The cursor pins the filters, upper hash and publication revision. Missing coverage returns 503. Restart on invalid_cursor.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/DeveloperFromBlock"
+        - $ref: "#/components/parameters/DeveloperToBlock"
+        - $ref: "#/components/parameters/DeveloperAddress"
+        - $ref: "#/components/parameters/DeveloperSort"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddressWithdrawalListResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/logs:
+    get:
+      operationId: listDeveloperLogs
+      tags: [transactions]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.logs.getLogs price (weight 50).
+        Address is optional. Combine adjacent supplied topics in index order, folding left with default and.
+        At most 100000 inclusive blocks (default genesis through tip). Missing coverage returns 503.
+        A scan examines up to 2048 candidates per page. Follow next_cursor even on an empty page.
+        Repeat the same filters and sort. Restart on invalid_cursor.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/DeveloperFromBlock"
+        - $ref: "#/components/parameters/DeveloperToBlock"
+        - $ref: "#/components/parameters/DeveloperAddress"
+        - $ref: "#/components/parameters/DeveloperTopic0"
+        - $ref: "#/components/parameters/DeveloperTopic01Opr"
+        - $ref: "#/components/parameters/DeveloperTopic02Opr"
+        - $ref: "#/components/parameters/DeveloperTopic03Opr"
+        - $ref: "#/components/parameters/DeveloperTopic1"
+        - $ref: "#/components/parameters/DeveloperTopic12Opr"
+        - $ref: "#/components/parameters/DeveloperTopic13Opr"
+        - $ref: "#/components/parameters/DeveloperTopic2"
+        - $ref: "#/components/parameters/DeveloperTopic23Opr"
+        - $ref: "#/components/parameters/DeveloperTopic3"
+        - $ref: "#/components/parameters/DeveloperSort"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperLogsResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/contracts/{address}/abi:
+    get:
+      operationId: getDeveloperContractABI
+      tags: [contracts]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.contract.getabi price (weight 1).
+        Returns only the exact verified deployment. No borrowed code or implementation fallback. Missing code evidence returns 503. Unverified deployments or missing ABI on the ABI route return 404.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperABIResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/contracts/{address}/source:
+    get:
+      operationId: getDeveloperContractSource
+      tags: [contracts]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.contract.getsourcecode price (weight 5).
+        Returns only the exact verified deployment. No borrowed code or implementation fallback. Missing code evidence returns 503. Unverified deployments or missing ABI on the ABI route return 404.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperSourceResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/contracts/creations:
+    get:
+      operationId: getDeveloperContractCreations
+      tags: [contracts]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.contract.getcontractcreation price (weight 10).
+        One to five unique comma-separated addresses in request order. An authenticated Genesis deployment has no creation transaction, creator or initialization bytecode.
+        history_complete covers successful creation transactions and frames through the snapshot. When genesis_complete is false, not_found only excludes those transactions and frames. Missing transaction history returns 503 with error.details.batch when an address cannot be resolved.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - name: addresses
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 42
+            maxLength: 214
+      responses:
+        "200":
+          description: Published result for the selected chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperCreationsResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/addresses/{address}/first-funding:
+    get:
+      operationId: getDeveloperFirstFunding
+      tags: [addresses]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.fundedby price.
+        First positive, successful transfer to a current EOA, in execution order.
+        Requires Core and Trace from genesis through the account observation.
+        Excludes self-transfers and protocol income. A covered miss returns 404,
+        a contract returns 422 and missing evidence returns 503.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+      responses:
+        "200":
+          description: First positive, successful transfer to a current EOA, in execution order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirstFundingResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/transactions/{hash}/status:
+    get:
+      operationId: getDeveloperTransactionStatus
+      tags: [transactions]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.transaction.getstatus price.
+        Canonical execution outcome, with an optional independently decoded revert reason.
+        A covered miss returns 404, incomplete history on a miss returns 503,
+        and a receipt without a status bit returns 422 receipt_status_unavailable.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/TransactionHash"
+      responses:
+        "200":
+          description: Canonical execution outcome, with an optional independently decoded revert reason.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperTransactionStatusResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/transactions/{hash}/receipt-status:
+    get:
+      operationId: getDeveloperReceiptStatus
+      tags: [transactions]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.transaction.gettxreceiptstatus price.
+        Canonical receipt status bit as a decimal string.
+        A covered miss returns 404, incomplete history on a miss returns 503,
+        and a receipt without a status bit returns 422 receipt_status_unavailable.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/TransactionHash"
+      responses:
+        "200":
+          description: Canonical receipt status bit as a decimal string.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperReceiptStatusResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/tokens/{address}:
+    get:
+      operationId: getDeveloperTokenInfo
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.token.tokeninfo price.
+        Latest published token classification and metadata with their observation.
+        For ERC-20, total_supply is present only when proven at the canonical
+        snapshot in meta.browsing. Zero is a valid observation.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+      responses:
+        "200":
+          description: Latest published token classification and metadata with their observation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/tokens/{address}/holders:
+    get:
+      operationId: listDeveloperTokenHolders
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.token.tokenholderlist price.
+        Positive balances in address order at one reconciled finalized release.
+        Use release_id for historical reads. Withdrawn cursors require a restart.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - $ref: "#/components/parameters/HolderRelease"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/HolderLimit"
+      responses:
+        "200":
+          description: Positive balances in address order at one reconciled finalized release.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenHolderListResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/tokens/{address}/holders/count:
+    get:
+      operationId: getDeveloperTokenHolderCount
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.token.tokenholdercount price.
+        Positive member count and supply from the requested or latest valid release.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - $ref: "#/components/parameters/HolderRelease"
+      responses:
+        "200":
+          description: Positive member count and supply from the requested or latest valid release.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenHolderCountResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/addresses/{address}/erc20-holdings:
+    get:
+      operationId: listDeveloperERC20Holdings
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.addresstokenbalance price.
+        Verified positive ERC-20 balances in contract order.
+        Cursors pin a genesis-covered directory and exact state block.
+        More than 1000 candidates or missing state returns 503. A stale
+        continuation returns 400. Empty pages do not debit credit.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Verified positive ERC-20 balances in contract order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperHoldingResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/addresses/{address}/erc721-holdings:
+    get:
+      operationId: listDeveloperERC721Holdings
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.addresstokennftbalance price.
+        Verified ERC-721 counts by contract, excluding ERC-1155.
+        Cursors pin a genesis-covered directory and exact state block.
+        More than 1000 candidates or missing state returns 503. A stale
+        continuation returns 400. Empty pages do not debit credit.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Verified ERC-721 counts by contract, excluding ERC-1155.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperHoldingResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/addresses/{address}/erc721-holdings/{contract}/inventory:
+    get:
+      operationId: listDeveloperERC721Inventory
+      tags: [tokens]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.addresstokennftinventory price.
+        Verified ERC-721 inventory for one contract in numeric token ID order.
+        Cursors pin a genesis-covered directory and exact state block.
+        More than 1000 candidates or missing state returns 503. A stale
+        continuation returns 400. Empty pages do not debit credit.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - name: contract
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Address"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Verified ERC-721 inventory for one contract in numeric token ID order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeveloperInventoryItemResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/addresses/{address}/balance:
+    get:
+      operationId: getDeveloperBalance
+      tags: [state]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.balance price.
+        One ETH balance in wei from the native balance index. Omission and
+        latest select the current local tip. All other selections require
+        local historical proof and never fall back to the tip or RPC.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - in: query
+          name: tag
+          description: latest, earliest (Genesis), safe, finalized, a canonical decimal or 0x hexadecimal block number, or a 32-byte 0x block hash.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 66
+      responses:
+        "200":
+          description: Exact values at the selected canonical block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentBalancesResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/balances:
+    get:
+      operationId: getDeveloperBalances
+      tags: [state]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.balancemulti price.
+        Up to 20 current ETH balances in wei from one native balance index snapshot.
+        Input order and duplicates are preserved. On missing proof the batch fails
+        with 503. When the target is still canonical, error.details.batch reports
+        each proof status without values. Failed batches release the reservation.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - name: addresses
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^0x[0-9a-fA-F]{40}(,0x[0-9a-fA-F]{40}){0,19}$"
+            maxLength: 859
+      responses:
+        "200":
+          description: Exact values at the selected canonical block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentBalancesResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/tokens/{address}/balances/{owner}:
+    get:
+      operationId: getDeveloperTokenBalance
+      tags: [state]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.account.tokenbalance price.
+        Exact ERC-20 balanceOf in raw units, including zero. No transfer or Holder registration is required.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - name: owner
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Address"
+      responses:
+        "200":
+          description: Exact values at the selected canonical block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenAmountResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/tokens/{address}/supply:
+    get:
+      operationId: getDeveloperTokenSupply
+      tags: [state]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Uses the etherview.stats.tokensupply price.
+        Exact ERC-20 totalSupply in raw units, including zero.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+      responses:
+        "200":
+          description: Exact values at the selected canonical block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenAmountResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/blocks/{hash}/blobs/{index}/content:
+    get:
+      operationId: getDeveloperBlobContent
+      tags: [blocks]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Returns one verified archive object by exact block hash
+        and zero-based uint64 index. Uses the etherview.blob.getblob price
+        (weight 5) when API billing is enabled. Sessions cannot authorize this read.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - name: hash
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Hash"
+        - name: index
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Quantity"
+      responses:
+        "200":
+          description: Exactly 131072 verified bytes.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/blocks/by-time:
+    get:
+      operationId: getDeveloperBlockByTime
+      tags: [blocks]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read and continuous Core coverage from genesis to the tip.
+        Match the closest canonical timestamp at or before, or at or after,
+        the requested Unix second. Uses the etherview.block.getblocknobytime
+        price (weight 2) when API billing is enabled.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - name: timestamp
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/Quantity"
+        - name: closest
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [before, after]
+      responses:
+        "200":
+          description: Canonical block at the inclusive time boundary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockByTimeResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/addresses/{address}/blocks:
+    get:
+      operationId: listDeveloperBeneficiaryBlocks
+      tags: [blocks]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Lists canonical blocks by execution header beneficiary,
+        independent of consensus proposer identity. The first page fixes the
+        connected interval in meta.browsing. Restart on invalid_cursor.
+        No match returns 404 with complete history or 503 with missing history.
+        Uses the etherview.account.getminedblocks price (weight 5).
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - $ref: "#/components/parameters/Address"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        "200":
+          description: Matching blocks in the frozen interval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeneficiaryBlocksResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/stats/blocks/{number}/counts:
+    get:
+      operationId: getDeveloperBlockCounts
+      tags: [blocks]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Returns the canonical Core transaction count at
+        this height. Internal calls and token transfers appear only for
+        complete Trace and Token publications respectively. A successful
+        Core read costs etherview.block.getblocktxnscount (weight 1) even
+        when either enrichment is pending, unavailable or failed.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - name: number
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Quantity"
+      responses:
+        "200":
+          description: Counts and publication states for one block hash.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockCountsResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /developer/stats/blocks/{target}/countdown:
+    get:
+      operationId: getDeveloperBlockCountdown
+      tags: [blocks]
+      security:
+        - APIKey: []
+      description: |-
+        Requires api:read. Estimates seconds from the tip to a future height
+        using the mean interval of up to 128 contiguous canonical blocks.
+        The result rounds up and may change with block timing or a reorg.
+        Insufficient samples are unavailable. Uses the
+        etherview.block.getblockcountdown price (weight 2) when billing is enabled.
+      parameters:
+        - $ref: "#/components/parameters/BillingRequestID"
+        - name: target
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Quantity"
+      responses:
+        "200":
+          description: Estimate and observed endpoints of the sample.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockCountdownResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /genesis/accounts:
     get:
       operationId: listGenesisAccounts
@@ -750,7 +1529,11 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Canonical transactions ordered by block and transaction index, newest first.
+          description: |-
+            Canonical transactions ordered by block and transaction index, newest first.
+            meta.browsing pins the connected interval across pages. Partial
+            coverage cannot establish absence before its lower bound.
+            Refresh from page one to include newly backfilled history.
           content:
             application/json:
               schema:
@@ -766,7 +1549,7 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Canonical UserOperations at one continuous userop@1 snapshot, newest first.
+          description: Canonical UserOperations, newest first. The browsing metadata identifies partial or pending coverage.
           content:
             application/json:
               schema:
@@ -845,7 +1628,7 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Canonical UserOperations in this direct EntryPoint bundle, in execution order.
+          description: Canonical UserOperations in this direct EntryPoint bundle, in execution order. Coverage and revision refer only to the transaction block.
           content:
             application/json:
               schema:
@@ -1129,6 +1912,10 @@ paths:
   /addresses/{address}/delegations:
     get:
       operationId: listAddressDelegations
+      description: |
+        Only applied authorizations with published State Diff evidence appear.
+        Each page reports the original interval and coverage in meta.browsing.
+        Partial or pending results cannot establish absence. Restart on invalid_cursor.
       tags: [addresses, state]
       parameters:
         - $ref: "#/components/parameters/Address"
@@ -1168,7 +1955,11 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Canonical top-level transactions involving the address, newest first.
+          description: |-
+            Canonical top-level transactions involving the address, newest first.
+            meta.browsing pins the connected interval across pages. Partial
+            coverage cannot establish absence before its lower bound.
+            Refresh from page one to include newly backfilled history.
           content:
             application/json:
               schema:
@@ -1202,7 +1993,11 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Canonical withdrawals credited to the address, newest first by numeric withdrawal index.
+          description: |-
+            Canonical withdrawals credited to the address, newest first by numeric withdrawal index.
+            meta.browsing pins the connected interval across pages. Partial
+            coverage cannot establish absence before its lower bound.
+            Refresh from page one to include newly backfilled history.
           content:
             application/json:
               schema:
@@ -1481,10 +2276,11 @@ paths:
   /tokens/{address}/holders:
     get:
       operationId: listTokenHolders
-      description: Selects the latest completed canonical holder snapshot on each first-page request, including refresh. Continuation cursors retain their snapshot. Newer pending blocks do not block reads.
+      description: Reads one reconciled release of a reviewed ERC-20 at a finalized block. Defaults to the newest valid release. Cursors keep the selected release until withdrawal.
       tags: [tokens]
       parameters:
         - $ref: "#/components/parameters/Address"
+        - $ref: "#/components/parameters/HolderRelease"
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/HolderLimit"
       responses:
@@ -1499,13 +2295,14 @@ paths:
   /tokens/{address}/holders/count:
     get:
       operationId: getTokenHolderCount
-      description: Selects the latest completed canonical holder snapshot on every request, independently of newer pending blocks.
+      description: Reads the count from the same release as the address-ordered list. Defaults to the newest valid release.
       tags: [tokens]
       parameters:
         - $ref: "#/components/parameters/Address"
+        - $ref: "#/components/parameters/HolderRelease"
       responses:
         "200":
-          description: Exact reconciled ERC-20 holder count at the latest completed canonical snapshot.
+          description: Exact reconciled ERC-20 holder count for the selected release.
           content:
             application/json:
               schema:
@@ -1644,7 +2441,7 @@ paths:
           $ref: "#/components/responses/Error"
   /stats/blocks:
     get:
-      description: Returns the contiguous completed stats and token range starting at from_block, capped at to_block. A pending suffix is omitted; response coverage identifies the actual range. Every request selects the newest completed range.
+      description: Returns the contiguous published statistics range from from_block through at most to_block. Token counts are omitted for blocks without a complete token publication.
       operationId: getBlockStats
       tags: [stats]
       parameters:
@@ -1669,7 +2466,7 @@ paths:
           $ref: "#/components/responses/Error"
   /stats/summary:
     get:
-      description: Returns the contiguous completed stats and token range starting at from_block, capped at to_block. A pending suffix is omitted; response coverage identifies the actual range. Every request selects the newest completed range.
+      description: Returns the contiguous published statistics range from from_block through at most to_block. Token counts are omitted and completeness.token is false unless token coverage spans the entire returned range.
       operationId: getAggregateStats
       tags: [stats]
       parameters:
@@ -1694,7 +2491,7 @@ paths:
           $ref: "#/components/responses/Error"
   /stats/charts/overview:
     get:
-      description: Reads the newest completed canonical hourly rollups, retaining completed prefixes while newer blocks in the same or later hour are processed. Each request selects the latest completed data; returned ranges and snapshot identify the data used.
+      description: Returns finalized UTC history. Each preview uses its own exclusive cutoff for the preceding 24 hours and the prior 24 hours. A missing source can delay or omit its previews independently. The snapshot identifies the newest published input block.
       operationId: getChartOverview
       tags: [stats]
       responses:
@@ -1710,7 +2507,7 @@ paths:
           $ref: "#/components/responses/Error"
   /stats/charts/{metric}:
     get:
-      description: Reads the newest completed canonical hourly rollups, retaining completed prefixes while newer blocks in the same or later hour are processed. Each request selects the latest completed data; returned ranges and snapshot identify the data used.
+      description: Returns whole UTC buckets within the requested range. The finalized successor must have crossed the hour boundary. A gap inside the returned range is pending. ERC-20 and NFT counts include recognized transfers, mints and burns, counting each ERC-1155 batch element once. They have independent coverage from execution statistics.
       operationId: getChartMetric
       tags: [stats]
       parameters:
@@ -1767,10 +2564,13 @@ paths:
             minLength: 1
             maxLength: 256
         - $ref: "#/components/parameters/SearchLimit"
-        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
-          description: Ranked, non-auto-redirecting search results.
+          description: >-
+            All matching entity types for an exact height, hash or address, or
+            ranked prefix suggestions from the available directory. No cursor
+            is issued. An empty list does not establish absence outside the
+            indexed data.
           content:
             application/json:
               schema:
@@ -1782,12 +2582,13 @@ paths:
       operationId: streamHeadEvents
       tags: [system]
       description: >-
-        Server-sent head, reorganization, sync status, and names publication events with bounded
-        replay from the durable PostgreSQL event ledger. Last-Event-ID resumes
-        within the retained durable range; malformed, expired, and future cursor
-        values return a typed 400 error, while replay backend failures return a
-        typed 503 error. Both SSE routes share per-client and per-process active
-        subscription limits; admission failure returns 429 with Retry-After.
+        Server-sent refresh hints for heads, reorganizations, sync status and names.
+        Refresh current data on every reconnect. Ordinary hints can be coalesced.
+        Withdraw invalidated names and reorganized data before rereading.
+        Last-Event-ID can resume within the same dataset and retained range. Malformed, foreign, expired or
+        future cursors return a typed 400. Reconnect without the cursor to recover.
+        Replay backend failures return 503. Per-client and per-process admission
+        limits return 429 with Retry-After.
         A names event carries a decimal-string publication or directory identity for
         background rereading, history=true with invalidated=false for a history refresh,
         or a source identity and invalidated=true for withdrawal
@@ -1799,7 +2600,7 @@ paths:
         - name: Last-Event-ID
           in: header
           schema:
-            type: string
+            $ref: "#/components/schemas/RuntimeEventID"
       responses:
         "200":
           description: SSE event stream.
@@ -1823,12 +2624,14 @@ paths:
         - name: min_event_id
           in: query
           required: false
-          description: Minimum durable event version; waits at most two seconds for the local snapshot.
+          description: Minimum committed event ID. Use 0 for the first read. A different dataset returns 400 invalid_event_id. Waits up to two seconds for a qualifying snapshot.
           schema:
             $ref: "#/components/schemas/RuntimeEventID"
       description: >-
-        Return the current writer-authoritative home-page snapshot. The Web UI
-        invalidates this bounded snapshot from the durable event stream.
+        Read status, recent blocks, transactions and event ID from one snapshot
+        on the writer. Concurrent callers can share a read. Each caller receives
+        its own request ID and a version at or above its minimum. Retry a
+        home_snapshot_unavailable response with the same or a newer minimum.
       responses:
         "200":
           description: Current atomic home-page snapshot.
@@ -1836,32 +2639,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HomeSnapshotResponse"
-        "503":
-          $ref: "#/components/responses/Error"
-        default:
-          $ref: "#/components/responses/Error"
-  /home/stream:
-    get:
-      operationId: streamHomeSnapshots
-      tags: [system]
-      description: >-
-        Server-sent complete home-page snapshots. A subscriber receives the
-        current writer-authoritative snapshot immediately and a replacement
-        snapshot after committed head, reorganization, or sync-status events.
-        Each snapshot event uses the durable runtime-event ID as its SSE id;
-        reconnects receive the current snapshot rather than intermediate
-        historical snapshots. Both SSE routes share per-client and per-process
-        active subscription limits; admission failure returns 429 with Retry-After.
-      responses:
-        "200":
-          description: >-
-            SSE snapshot stream. Each `snapshot` event's data field is one
-            HomeSnapshotResponse JSON object.
-          content:
-            text/event-stream:
-              schema:
-                $ref: "#/components/schemas/HomeSnapshotResponse"
-        "429":
+        "400":
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
@@ -2144,6 +2922,52 @@ paths:
                 $ref: "#/components/schemas/VerificationJobResponse"
         default:
           $ref: "#/components/responses/Error"
+  /contracts/{address}/proxy/verification:
+    post:
+      operationId: submitProxyVerification
+      tags: [contracts, verification]
+      description: >-
+        Requires contract:verify. Bind the current canonical proxy to its resolved
+        implementation. Supply an empty object to accept the resolved address or
+        pin expected_implementation to reject an unexpected mapping. Limit the
+        JSON body to 1024 bytes. Repeated submissions reuse an active job or a
+        still-current binding. Poll getVerifierJob with the returned ID, including
+        historical IDs issued through V2.
+        A different implementation or missing required source returns 409.
+        A missing canonical mapping returns 503.
+      security:
+        - APIKey: []
+      parameters:
+        - $ref: "#/components/parameters/Address"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expected_implementation:
+                  $ref: "#/components/schemas/Address"
+      responses:
+        "200":
+          description: The binding remains current. Returns the original successful job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationJobResponse"
+        "202":
+          description: The verification worker will recheck the exact mapping before publication.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationJobResponse"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
   /contracts/{address}/proxy:
     get:
       operationId: getContractProxy
@@ -2234,6 +3058,10 @@ paths:
     get:
       operationId: getVerifierJob
       tags: [verification]
+      description: >-
+        Accepts native job IDs and V2 verification GUIDs. A successful proxy
+        outcome describes the confirmed mapping at its historical block.
+        Read getContractProxy for the current binding after an upgrade or reorg.
       security:
         - APIKey: []
       parameters:
@@ -2634,7 +3462,7 @@ paths:
       security: [{ UserSession: [] }]
       responses:
         "200":
-          description: Current session subscriptions and browser push capability. No notification history is retained.
+          description: Current session subscriptions and browser push capability. Private delivery records and provider credentials are omitted.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PushSubscriptionsResponse" }
@@ -2674,6 +3502,12 @@ paths:
   /users/me/exports/address-activity:
     "post":
       "operationId": "exportCurrentUserAddressActivity"
+      description: |-
+        Only complete finalized activity in the exact half-open UTC interval [from,to).
+        No finality or withdrawn inputs return 503. Outside the finalized Core window,
+        422 export_range_unavailable gives available_from and available_to (exclusive)
+        in UTC and finalized_block in error.details. A Token gap returns 503
+        export_coverage_gap with the missing block and its UTC timestamp.
       "tags":
         - "users"
       "security":
@@ -2683,12 +3517,15 @@ paths:
         - $ref: "#/components/parameters/TurnstileToken"
       "responses":
         "200":
-          "description": "Complete UTF-8 CSV; at most 31 days, 10000 rows and 16 MiB. Exact canonical snapshot columns are repeated on every data row; empty exports expose snapshot response headers."
+          "description": "Complete finalized UTF-8 CSV for at most 31 days, 10000 rows and 16 MiB. Exact finalized snapshot columns are repeated on every data row. Empty exports expose snapshot response headers."
           "headers":
             "Content-Disposition":
               "description": "Attachment filename is <address>-<start>-<end>-<type>.csv, using the lowercase address, UTC timestamps formatted YYYY-MM-DDTHH-mm-ssZ and the requested activity kind."
               "schema":
                 "type": "string"
+            X-Finalized-Through:
+              description: UTC timestamp of the pinned finalized block (inclusive).
+              schema: { type: string, format: date-time }
             "X-Snapshot-Block-Number":
               "schema":
                 "$ref": "#/components/schemas/Quantity"
@@ -2720,6 +3557,110 @@ components:
       in: cookie
       name: etherview_session
   parameters:
+    DeveloperFromBlock:
+      name: from_block
+      in: query
+      schema:
+        $ref: "#/components/schemas/Quantity"
+    DeveloperToBlock:
+      name: to_block
+      in: query
+      schema:
+        $ref: "#/components/schemas/Quantity"
+    DeveloperAddress:
+      name: address
+      in: query
+      schema:
+        $ref: "#/components/schemas/Address"
+    DeveloperFrom:
+      name: from
+      in: query
+      schema:
+        $ref: "#/components/schemas/Address"
+    DeveloperTo:
+      name: to
+      in: query
+      schema:
+        $ref: "#/components/schemas/Address"
+    DeveloperContract:
+      name: contract
+      in: query
+      schema:
+        $ref: "#/components/schemas/Address"
+    DeveloperTransactionHash:
+      name: transaction_hash
+      in: query
+      schema:
+        $ref: "#/components/schemas/Hash"
+    DeveloperOperator:
+      name: operator
+      in: query
+      schema:
+        type: string
+        enum: [and, or]
+    DeveloperSort:
+      name: sort
+      in: query
+      schema:
+        type: string
+        enum: [asc, desc]
+        default: desc
+    DeveloperTopic0:
+      name: topic0
+      in: query
+      schema:
+        $ref: "#/components/schemas/Hash"
+    DeveloperTopic01Opr:
+      name: topic0_1_opr
+      in: query
+      schema:
+        type: string
+        enum: [and, or]
+    DeveloperTopic02Opr:
+      name: topic0_2_opr
+      in: query
+      schema:
+        type: string
+        enum: [and, or]
+    DeveloperTopic03Opr:
+      name: topic0_3_opr
+      in: query
+      schema:
+        type: string
+        enum: [and, or]
+    DeveloperTopic1:
+      name: topic1
+      in: query
+      schema:
+        $ref: "#/components/schemas/Hash"
+    DeveloperTopic12Opr:
+      name: topic1_2_opr
+      in: query
+      schema:
+        type: string
+        enum: [and, or]
+    DeveloperTopic13Opr:
+      name: topic1_3_opr
+      in: query
+      schema:
+        type: string
+        enum: [and, or]
+    DeveloperTopic2:
+      name: topic2
+      in: query
+      schema:
+        $ref: "#/components/schemas/Hash"
+    DeveloperTopic23Opr:
+      name: topic2_3_opr
+      in: query
+      schema:
+        type: string
+        enum: [and, or]
+    DeveloperTopic3:
+      name: topic3
+      in: query
+      schema:
+        $ref: "#/components/schemas/Hash"
     Cursor:
       name: cursor
       in: query
@@ -2733,6 +3674,12 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    HolderRelease:
+      name: release_id
+      in: query
+      description: Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+      schema:
+        $ref: "#/components/schemas/HolderReleaseId"
     HolderLimit:
       name: limit
       in: query
@@ -2752,10 +3699,11 @@ components:
     SearchLimit:
       name: limit
       in: query
+      description: Maximum suggestions for text queries. Exact identifiers retain all matching types.
       schema:
         type: integer
         minimum: 1
-        maximum: 100
+        maximum: 20
         default: 20
     TransactionHash:
       name: hash
@@ -2809,6 +3757,16 @@ components:
         type: string
         minLength: 1
         maxLength: 2048
+    BillingRequestID:
+      name: X-Request-ID
+      in: header
+      description: |-
+        Unique client request ID for safe retries. Omit to allocate a fresh ID.
+        Retrying a priced read returns 409 with the existing charge ID, state
+        and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+        without executing another query. Changed inputs return 409 conflict.
+        An identical administrator adjustment returns the current account.
+      schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,128}$" }
     CSRFToken:
       name: X-CSRF-Token
       in: header
@@ -2936,6 +3894,7 @@ components:
         "enabled":
           "type": "boolean"
     AddressWatch:
+      description: The exclusive enrollment block and hash are absent while waiting for a reliable live tip.
       "type": "object"
       "additionalProperties": false
       "required":
@@ -2945,8 +3904,6 @@ components:
         - "kinds"
         - "direction"
         - "enabled"
-        - "start_number"
-        - "start_hash"
       "properties":
         "id":
           "type": "string"
@@ -2995,6 +3952,9 @@ components:
       properties:
         id: { type: string }
         endpoint_hash: { type: string }
+        start_number:
+          description: Exclusive device enrollment height. Absent until the live tip is reliable.
+          $ref: "#/components/schemas/Quantity"
         language: { type: string }
         expires_at: { type: string, format: date-time }
     PushSubscriptions:
@@ -3124,7 +4084,7 @@ components:
       type: string
       minLength: 1
       maxLength: 1024
-      description: A bounded server-issued traversal token that clients must not decode or construct.
+      description: A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
     UserRole:
       type: string
       enum: [user, admin]
@@ -3480,7 +4440,7 @@ components:
           maximum: 3600
         operations:
           type: array
-          maxItems: 31
+          maxItems: 28
           items:
             $ref: "#/components/schemas/BillingOperationPrice"
     BillingAccount:
@@ -3620,6 +4580,7 @@ components:
       additionalProperties: false
       required:
         - id
+        - request_id
         - user_id
         - api_key_prefix
         - method
@@ -3632,6 +4593,7 @@ components:
         id:
           type: string
           format: uuid
+        request_id: { type: string }
         user_id:
           type: string
           format: uuid
@@ -3853,7 +4815,7 @@ components:
         state:
           type: string
           enum: [complete, partial, pending]
-          description: Completeness of the requested range, independent of matching row count. Pending means no published blocks in the range.
+          description: Completeness of the requested history, independent of matching row count. Pending means no published blocks in the range. Unfiltered activity stays partial when the frozen range omits earlier configured history.
         snapshot:
           $ref: "#/components/schemas/CatalogSnapshot"
         from_block:
@@ -3931,16 +4893,23 @@ components:
           $ref: "#/components/schemas/ConsensusOverview"
         chain_id:
           $ref: "#/components/schemas/Quantity"
+        coverage_start:
+          $ref: "#/components/schemas/Quantity"
+        observed_at:
+          type: string
+          format: date-time
+          description: Last successful head observation, which may predate a sync halt.
         core_ready:
           type: boolean
+          description: The published window has caught up to the observed head and live synchronization is healthy. Older history may still be loading.
         latest_block:
           $ref: "#/components/schemas/Quantity"
         indexed_block:
           $ref: "#/components/schemas/Quantity"
-          description: Highest canonical block contiguous from the configured start block.
+          description: Right edge of the published canonical window. Zero before first publication.
         highest_covered_block:
           $ref: "#/components/schemas/Quantity"
-          description: Highest canonical block stored in any coverage range; absent before the first block is stored.
+          description: Right edge of the published canonical window. Absent before first publication.
         backfill_complete:
           type: boolean
           description: Whether canonical coverage is contiguous from the configured start through the latest known head.
@@ -4676,12 +5645,16 @@ components:
           $ref: "#/components/schemas/DelegationBinding"
         has_delegation_history:
           type: boolean
-          description: Whether canonical applied EIP-7702 delegation history exists at this address snapshot.
+          description: Whether any applied EIP-7702 authorization is published at or before this canonical snapshot. False does not exclude unpublished history.
     DelegationBinding:
       type: object
       additionalProperties: false
       required: [authority, status, chain_id, block_number, block_hash]
       properties:
+        interaction_id:
+          type: string
+          maxLength: 256
+          description: Live canonical attachment and revision for wallet submission.
         authority:
           $ref: "#/components/schemas/Address"
         status:
@@ -4732,7 +5705,9 @@ components:
         delegate:
           $ref: "#/components/schemas/Address"
         previous_delegate:
-          $ref: "#/components/schemas/Address"
+          description: Delegate immediately before a redelegation, as established by ordered execution.
+          allOf:
+            - $ref: "#/components/schemas/Address"
         block_number:
           $ref: "#/components/schemas/Quantity"
         block_hash:
@@ -4987,11 +5962,17 @@ components:
           $ref: "#/components/schemas/Address"
         holder_count:
           $ref: "#/components/schemas/Quantity"
+    HolderReleaseId:
+      type: string
+      pattern: "^[1-9][0-9]{0,18}$"
+      maxLength: 19
+      description: Positive signed 64-bit release identifier in decimal.
     TokenHolderMeta:
       type: object
       additionalProperties: false
       required:
         - request_id
+        - release_id
         - chain_id
         - snapshot_block_number
         - snapshot_block_hash
@@ -5001,6 +5982,8 @@ components:
         - total_supply
         - reconciled_balance_sum
       properties:
+        release_id:
+          $ref: "#/components/schemas/HolderReleaseId"
         request_id:
           type: string
         chain_id:
@@ -5269,13 +6252,29 @@ components:
           $ref: "#/components/schemas/DeFiAsset"
         receipt_amount:
           $ref: "#/components/schemas/Quantity"
+        claim:
+          description: Unique canonical WithdrawalClaimed receipt for this Lido queue, owner and request within the published range.
+          type: object
+          additionalProperties: false
+          required: [receiver, amount_wei, transaction_hash, block_hash, log_index]
+          properties:
+            receiver:
+              $ref: "#/components/schemas/Address"
+            amount_wei:
+              $ref: "#/components/schemas/Quantity"
+            transaction_hash:
+              $ref: "#/components/schemas/Hash"
+            block_hash:
+              $ref: "#/components/schemas/Hash"
+            log_index:
+              $ref: "#/components/schemas/Quantity"
         range:
           $ref: "#/components/schemas/DeFiRange"
         collateral:
           type: boolean
         state:
           type: string
-          enum: [available, pending, claimable, unsupported, unavailable]
+          enum: [available, pending, claimable, claimed, transferred, unsupported, unavailable]
         limitations:
           type: array
           maxItems: 16
@@ -5435,9 +6434,6 @@ components:
         - gas_used
         - gas_limit
         - block_timestamp
-        - token_event_count
-        - token_transfer_count
-        - nft_transfer_count
         - computed_at
       properties:
         chain_id:
@@ -5501,9 +6497,6 @@ components:
         - gas_used
         - burned_wei
         - blob_burned_wei
-        - token_event_count
-        - token_transfer_count
-        - nft_transfer_count
         - completeness
       properties:
         chain_id:
@@ -5580,7 +6573,7 @@ components:
         backfill_progress:
           allOf:
             - $ref: "#/components/schemas/Decimal"
-          description: Exact percentage of canonical blocks whose stats@3 and token@1 sources are published.
+          description: Exact percentage of selected blocks with both stats@4 and token@2 published. This tracks source backfill independently of finalized chart cutoffs.
     ChartPoint:
       type: object
       additionalProperties: false
@@ -5619,6 +6612,8 @@ components:
       additionalProperties: false
       required: [metric, interval, from_time, to_time, points, summary, snapshot, coverage]
       properties:
+        rule_version:
+          $ref: "#/components/schemas/Quantity"
         metric:
           $ref: "#/components/schemas/ChartMetric"
         interval:
@@ -5643,8 +6638,14 @@ components:
     ChartPreview:
       type: object
       additionalProperties: false
-      required: [metric, points]
+      required: [metric, points, to_time]
       properties:
+        rule_version:
+          $ref: "#/components/schemas/Quantity"
+        to_time:
+          type: string
+          format: date-time
+          description: Exclusive UTC cutoff for this metric, including proven hours without blocks.
         metric:
           $ref: "#/components/schemas/ChartMetric"
         current_value:
@@ -6680,6 +7681,8 @@ components:
           $ref: "#/components/schemas/NameField"
         expiration_time:
           $ref: "#/components/schemas/NameField"
+        resolver:
+          $ref: "#/components/schemas/Address"
         resolved_address:
           $ref: "#/components/schemas/NameField"
         profile_observation:
@@ -6696,13 +7699,19 @@ components:
           $ref: "#/components/schemas/Meta"
     SearchResult:
       type: object
-      required: [kind, key, label, rank]
+      required: [kind, key, label, source, rank]
       properties:
         kind:
           type: string
-          enum: [block, transaction, user_operation, address, contract, token, nft, label, name]
+          enum: [block, transaction, user_operation, address, contract, token, nft, name]
+        source:
+          type: string
+          description: Origin of the displayed label. An operator label is independent of verification.
+          enum:
+            [core, address, user_operation, operator_label, ens, token_metadata, verified_contract]
         key:
           type: string
+          description: Address for accounts, tokens, NFT collections and contracts. Other results use a hash, height or ENS name.
         label:
           type: string
         rank:
@@ -6950,6 +7959,8 @@ components:
       additionalProperties: false
       required: [language, compiler_version, input_kind]
       properties:
+        creation_transaction_hash:
+          $ref: "#/components/schemas/CreationTransactionHint"
         target_file:
           type: string
           minLength: 1
@@ -7023,6 +8034,7 @@ components:
           additionalProperties:
             type: string
     SourcifyFromEtherscanSubmission:
+      description: Request publication using the configured Sourcify service without a caller-supplied upstream key.
       type: object
       additionalProperties: false
       required: [chain_id, address]
@@ -7031,16 +8043,6 @@ components:
           $ref: "#/components/schemas/Quantity"
         address:
           $ref: "#/components/schemas/Address"
-        etherscan_api_key:
-          type: string
-          minLength: 1
-          maxLength: 256
-          pattern: "^[!-~]+$"
-          writeOnly: true
-          description: >-
-            Optional Etherscan API key, separate from the Etherview X-API-Key.
-            Sent to the configured Sourcify service only for this import.
-            Encrypted before durable enqueue and never returned in job responses.
     VerificationMatchType:
       type: string
       enum: [full, partial]
@@ -7200,6 +8202,43 @@ components:
         verification_id:
           type: string
           format: uuid
+    ProxyVerificationSuccess:
+      type: object
+      additionalProperties: false
+      description: Immutable verification evidence at the observation and publication blocks.
+      required:
+        - kind
+        - proxy_address
+        - proxy_code_hash
+        - proxy_kind
+        - proxy_pattern
+        - implementation_address
+        - implementation_code_hash
+        - observation_block_hash
+        - context_block_number
+        - context_block_hash
+      properties:
+        kind:
+          type: string
+          enum: [proxy_verification_success]
+        proxy_address:
+          $ref: "#/components/schemas/Address"
+        proxy_code_hash:
+          $ref: "#/components/schemas/Hash"
+        proxy_kind:
+          $ref: "#/components/schemas/ProxyMechanism"
+        proxy_pattern:
+          $ref: "#/components/schemas/ProxyPattern"
+        implementation_address:
+          $ref: "#/components/schemas/Address"
+        implementation_code_hash:
+          $ref: "#/components/schemas/Hash"
+        observation_block_hash:
+          $ref: "#/components/schemas/Hash"
+        context_block_number:
+          $ref: "#/components/schemas/Quantity"
+        context_block_hash:
+          $ref: "#/components/schemas/Hash"
     VerificationOutcome:
       oneOf:
         - $ref: "#/components/schemas/CompilationFailureOutcome"
@@ -7207,6 +8246,7 @@ components:
         - $ref: "#/components/schemas/VerificationSuccessOutcome"
         - $ref: "#/components/schemas/BatchResultsOutcome"
         - $ref: "#/components/schemas/SourcifySuccessOutcome"
+        - $ref: "#/components/schemas/ProxyVerificationSuccess"
     VerificationJob:
       type: object
       required: [id, kind, status, created_at, updated_at]
@@ -7218,6 +8258,7 @@ components:
           type: string
           enum:
             - address
+            - proxy
             - solidity_multipart
             - solidity_standard_json
             - vyper_standard_json
@@ -7237,8 +8278,10 @@ components:
           description: >-
             Stable terminal failure code. Source import can report sourcify_not_found,
             sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable
-            after bounded retries. Local compiler, match and canonicality failures
-            retain their existing verification codes; upstream error details and
+            after bounded retries. For external submissions, sourcify_outcome_unknown
+            means the remote may have accepted the operation. The same principal
+            and input cannot trigger another submission. Local compiler, match
+            and canonicality failures retain their verification codes. Upstream details and
             credentials are never returned.
         created_at:
           type: string
@@ -8018,6 +9061,12 @@ components:
       additionalProperties: false
       required: [address, status, snapshot, evidence]
       properties:
+        interaction_id:
+          type: string
+          maxLength: 256
+          description: Present only for the current live Core attachment and proxy publication. Compare again before signing.
+        interaction_code_hash:
+          $ref: "#/components/schemas/Hash"
         address:
           $ref: "#/components/schemas/Address"
         status:
@@ -8331,9 +9380,9 @@ components:
             $ref: "#/components/schemas/Transaction"
     RuntimeEventID:
       type: string
-      pattern: "^(0|[1-9][0-9]{0,18})$"
-      maxLength: 19
-      description: Canonical decimal durable event ID from 0 through 9223372036854775807.
+      pattern: "^(0|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](0|[1-9][0-9]{0,18}))$"
+      maxLength: 56
+      description: Dataset UUID and decimal event number through 9223372036854775807 separated by a dot. Compare numbers only within a dataset. The bare value 0 requests an initial read.
     HomeSnapshotResponse:
       type: object
       additionalProperties: false
@@ -8565,6 +9614,74 @@ components:
             $ref: "#/components/schemas/PendingTransaction"
         meta:
           $ref: "#/components/schemas/PendingMeta"
+    CurrentBalanceItem:
+      type: object
+      additionalProperties: false
+      required: [address, status]
+      properties:
+        address:
+          $ref: "#/components/schemas/Address"
+        status:
+          type: string
+          enum: [available, unavailable, balance_integrity_conflict]
+        balance:
+          description: Wei. Present for every item on success and omitted for all items on batch failure.
+          allOf:
+            - $ref: "#/components/schemas/Quantity"
+    CurrentBalances:
+      type: object
+      additionalProperties: false
+      required: [block_number, block_hash, source, items]
+      properties:
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        source:
+          type: string
+          enum: [native_balance]
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/CurrentBalanceItem"
+    TokenAmount:
+      type: object
+      additionalProperties: false
+      required: [block_number, block_hash, source, token_address, value]
+      properties:
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        source:
+          type: string
+          enum: [eth_call]
+        token_address:
+          $ref: "#/components/schemas/Address"
+        owner:
+          $ref: "#/components/schemas/Address"
+        value:
+          $ref: "#/components/schemas/Quantity"
+    CurrentBalancesResponse:
+      type: object
+      additionalProperties: false
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/CurrentBalances"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    TokenAmountResponse:
+      type: object
+      additionalProperties: false
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/TokenAmount"
+        meta:
+          $ref: "#/components/schemas/Meta"
     HistoricalBalance:
       type: object
       additionalProperties: false
@@ -8637,10 +9754,23 @@ components:
             $ref: "#/components/schemas/AddressTokenTransfer"
         meta:
           $ref: "#/components/schemas/Meta"
+    UnverifiedAsset:
+      type: object
+      required: [token_address]
+      properties:
+        token_address:
+          $ref: "#/components/schemas/Address"
+        token_id:
+          $ref: "#/components/schemas/Quantity"
     ERC20BalanceListResponse:
       type: object
-      required: [data, meta]
+      required: [data, meta, unverified]
       properties:
+        unverified:
+          type: array
+          description: Candidates on this page without a verified balance. Exact zeroes are omitted from both arrays.
+          items:
+            $ref: "#/components/schemas/UnverifiedAsset"
         data:
           type: array
           items:
@@ -8724,12 +9854,436 @@ components:
           $ref: "#/components/schemas/Meta"
     NFTBalanceListResponse:
       type: object
+      required: [data, meta, unverified]
+      properties:
+        unverified:
+          type: array
+          description: Candidates on this page without a verified balance. Exact zeroes are omitted from both arrays.
+          items:
+            $ref: "#/components/schemas/UnverifiedAsset"
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/NFTBalance"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    TimedBlock:
+      type: object
+      required: [number, hash, timestamp]
+      properties:
+        number:
+          $ref: "#/components/schemas/Quantity"
+        hash:
+          $ref: "#/components/schemas/Hash"
+        timestamp:
+          $ref: "#/components/schemas/Quantity"
+    FirstFunding:
+      type: object
+      required:
+        [
+          address,
+          account_type,
+          observed_block_number,
+          observed_block_hash,
+          source_address,
+          value_wei,
+          timestamp,
+          transaction_hash,
+          block_number,
+          block_hash,
+          transaction_index,
+          trace_path,
+        ]
+      properties:
+        address:
+          $ref: "#/components/schemas/Address"
+        account_type:
+          type: string
+          enum: [eoa, delegated_eoa]
+        observed_block_number:
+          $ref: "#/components/schemas/Quantity"
+        observed_block_hash:
+          $ref: "#/components/schemas/Hash"
+        source_address:
+          $ref: "#/components/schemas/Address"
+        value_wei:
+          $ref: "#/components/schemas/Quantity"
+        timestamp:
+          $ref: "#/components/schemas/Quantity"
+        transaction_hash:
+          $ref: "#/components/schemas/Hash"
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        transaction_index:
+          $ref: "#/components/schemas/Quantity"
+        trace_path:
+          type: string
+          description: Dot-separated child indices. Empty for the top-level transfer.
+    FirstFundingResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/FirstFunding"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperTransactionStatus:
+      type: object
+      required: [transaction_hash, block_number, block_hash, transaction_index, status]
+      properties:
+        transaction_hash:
+          $ref: "#/components/schemas/Hash"
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        transaction_index:
+          $ref: "#/components/schemas/Quantity"
+        status:
+          type: string
+          enum: [success, failure]
+        failure_reason:
+          type: string
+          description: Decoded from a published reverted root frame on the same inclusion.
+    DeveloperTransactionStatusResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/DeveloperTransactionStatus"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperReceiptStatus:
+      type: object
+      required: [transaction_hash, block_number, block_hash, transaction_index, status]
+      properties:
+        transaction_hash:
+          $ref: "#/components/schemas/Hash"
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        transaction_index:
+          $ref: "#/components/schemas/Quantity"
+        status:
+          type: string
+          enum: ["0", "1"]
+    DeveloperReceiptStatusResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/DeveloperReceiptStatus"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperHolding:
+      type: object
+      required: [token_address, balance]
+      properties:
+        token_address:
+          $ref: "#/components/schemas/Address"
+        balance:
+          $ref: "#/components/schemas/Quantity"
+        name:
+          type: string
+        symbol:
+          type: string
+        decimals:
+          type: integer
+          minimum: 0
+          maximum: 255
+    DeveloperHoldingResponse:
+      type: object
       required: [data, meta]
       properties:
         data:
           type: array
           items:
-            $ref: "#/components/schemas/NFTBalance"
+            $ref: "#/components/schemas/DeveloperHolding"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperInventoryItem:
+      type: object
+      required: [token_address, token_id]
+      properties:
+        token_address:
+          $ref: "#/components/schemas/Address"
+        token_id:
+          $ref: "#/components/schemas/Quantity"
+    DeveloperInventoryItemResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeveloperInventoryItem"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperTransfer:
+      type: object
+      required: [transfer, receipt_status]
+      properties:
+        transfer:
+          $ref: "#/components/schemas/AddressTokenTransfer"
+        receipt_status:
+          type: string
+          enum: [success, failure, pre_status]
+    DeveloperTransfersResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeveloperTransfer"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperLog:
+      type: object
+      required:
+        [
+          block_number,
+          block_hash,
+          timestamp,
+          transaction_hash,
+          transaction_index,
+          log_index,
+          address,
+          topics,
+          data,
+        ]
+      properties:
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        timestamp:
+          $ref: "#/components/schemas/Quantity"
+        transaction_hash:
+          $ref: "#/components/schemas/Hash"
+        transaction_index:
+          $ref: "#/components/schemas/Quantity"
+        log_index:
+          $ref: "#/components/schemas/Quantity"
+        address:
+          $ref: "#/components/schemas/Address"
+        topics:
+          type: array
+          items:
+            $ref: "#/components/schemas/Hash"
+        data:
+          type: string
+    DeveloperLogsResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeveloperLog"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperDeployment:
+      type: object
+      required: [target, verified_from, match_type]
+      properties:
+        target:
+          $ref: "#/components/schemas/ContractArtifactTarget"
+        verified_from:
+          $ref: "#/components/schemas/Quantity"
+        match_type:
+          type: string
+          enum: [full, partial]
+        creation_block_hash:
+          $ref: "#/components/schemas/Hash"
+        transaction_index:
+          $ref: "#/components/schemas/Quantity"
+        trace_path:
+          type: string
+        implementation:
+          $ref: "#/components/schemas/Address"
+    DeveloperABI:
+      type: object
+      required: [deployment, abi]
+      properties:
+        deployment:
+          $ref: "#/components/schemas/DeveloperDeployment"
+        abi:
+          type: string
+          description: JSON encoded ABI.
+    DeveloperABIResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/DeveloperABI"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperSource:
+      type: object
+      required:
+        [deployment, language, compiler_version, file_name, contract_name, sources, settings]
+      properties:
+        deployment:
+          $ref: "#/components/schemas/DeveloperDeployment"
+        language:
+          $ref: "#/components/schemas/VerifierLanguage"
+        compiler_version:
+          type: string
+        file_name:
+          type: string
+        contract_name:
+          type: string
+        sources:
+          type: string
+          description: JSON encoded source files.
+        settings:
+          type: string
+          description: JSON encoded compiler settings.
+        abi:
+          type: string
+          description: JSON encoded ABI when published.
+    DeveloperSourceResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/DeveloperSource"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    DeveloperCreation:
+      type: object
+      required: [address, status]
+      properties:
+        address:
+          $ref: "#/components/schemas/Address"
+        status:
+          type: string
+          enum: [found, not_found, unavailable]
+        kind:
+          type: string
+          enum: [genesis, top_level, CREATE, CREATE2]
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        timestamp:
+          $ref: "#/components/schemas/Quantity"
+        transaction_hash:
+          $ref: "#/components/schemas/Hash"
+        transaction_index:
+          $ref: "#/components/schemas/Quantity"
+        creator:
+          $ref: "#/components/schemas/Address"
+        factory:
+          $ref: "#/components/schemas/Address"
+        trace_path:
+          type: string
+        creation_bytecode:
+          type: string
+    DeveloperCreations:
+      type: object
+      required: [block_number, block_hash, history_complete, genesis_complete, items]
+      properties:
+        block_number:
+          $ref: "#/components/schemas/Quantity"
+        block_hash:
+          $ref: "#/components/schemas/Hash"
+        history_complete:
+          type: boolean
+        genesis_complete:
+          type: boolean
+          description: An authenticated allocation for canonical block zero is available.
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeveloperCreation"
+    DeveloperCreationsResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/DeveloperCreations"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    BeneficiaryBlocksResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimedBlock"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    BlockCounts:
+      type: object
+      required: [number, hash, transactions, trace_state, token_state]
+      properties:
+        number:
+          $ref: "#/components/schemas/Quantity"
+        hash:
+          $ref: "#/components/schemas/Hash"
+        transactions:
+          $ref: "#/components/schemas/Quantity"
+        trace_state:
+          $ref: "#/components/schemas/StageState"
+        internal_transactions:
+          $ref: "#/components/schemas/Quantity"
+        token_state:
+          $ref: "#/components/schemas/StageState"
+        erc20_transfers:
+          $ref: "#/components/schemas/Quantity"
+        erc721_transfers:
+          $ref: "#/components/schemas/Quantity"
+        erc1155_transfers:
+          $ref: "#/components/schemas/Quantity"
+    BlockCountsResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/BlockCounts"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    BlockByTimeResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/TimedBlock"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    BlockCountdown:
+      type: object
+      required: [target, remaining_blocks, estimated_seconds, sample_count, anchor, tip]
+      properties:
+        target:
+          $ref: "#/components/schemas/Quantity"
+        remaining_blocks:
+          $ref: "#/components/schemas/Quantity"
+        estimated_seconds:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+          maxLength: 155
+          description: Rounded up from the observed mean cadence. Future cadence may differ.
+        sample_count:
+          type: integer
+          minimum: 2
+          maximum: 128
+        anchor:
+          $ref: "#/components/schemas/TimedBlock"
+        tip:
+          $ref: "#/components/schemas/TimedBlock"
+    BlockCountdownResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/BlockCountdown"
         meta:
           $ref: "#/components/schemas/Meta"
     BlockStatListResponse:
@@ -8836,10 +10390,19 @@ components:
       properties:
         data:
           type: array
+          maxItems: 20
           items:
             $ref: "#/components/schemas/SearchResult"
         meta:
           $ref: "#/components/schemas/Meta"
+    CreationTransactionHint:
+      allOf:
+        - $ref: "#/components/schemas/Hash"
+      description: >-
+        Optional transaction that created the target, directly or through a factory.
+        The server checks its inclusion at the current deployment's exact block
+        and transaction position. Missing or conflicting evidence returns 503
+        verification_target_unavailable. Omit for Genesis accounts.
     BrowserAddressVerificationSubmission:
       type: object
       additionalProperties: false
@@ -8847,6 +10410,8 @@ components:
       properties:
         address:
           $ref: "#/components/schemas/Address"
+        creation_transaction_hash:
+          $ref: "#/components/schemas/CreationTransactionHint"
         target_file:
           type: string
           minLength: 1
@@ -8929,6 +10494,7 @@ components:
           type: string
           enum:
             - address
+            - proxy
             - solidity_multipart
             - solidity_standard_json
             - vyper_standard_json
@@ -8948,8 +10514,10 @@ components:
           description: >-
             Stable terminal failure code. Source import can report sourcify_not_found,
             sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable
-            after bounded retries. Local compiler, match and canonicality failures
-            retain their existing verification codes; upstream error details and
+            after bounded retries. For external submissions, sourcify_outcome_unknown
+            means the remote may have accepted the operation. The same principal
+            and input cannot trigger another submission. Local compiler, match
+            and canonicality failures retain their verification codes. Upstream details and
             credentials are never returned.
         created_at:
           type: string
@@ -8977,6 +10545,7 @@ components:
               verification_success,
               batch_results,
               sourcify_success,
+              proxy_verification_success,
             ]
         verification_id:
           type: string

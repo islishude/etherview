@@ -67,7 +67,7 @@ func (w *Worker) tryProjection(ctx context.Context, job dbgen.EnsSyncJob, blockT
 	if len(dependencies) == 0 {
 		return false, nil
 	}
-	now := time.Now()
+	now := previous.SampledAt.Time
 	expiration := dependencyExpiry(dependencies)
 	if !expiration.IsZero() && (!now.Before(expiration) || !blockTime.Before(expiration)) {
 		return false, nil
@@ -79,6 +79,9 @@ func (w *Worker) tryProjection(ctx context.Context, job dbgen.EnsSyncJob, blockT
 		}
 		if progress.Revision != job.SourceRevision || !bytes.Equal(progress.TargetHash, job.TargetHash) || !bytes.Equal(progress.ScannedHash, job.TargetHash) {
 			return ErrFenceLost
+		}
+		if e = w.watchExactResult(ctx, q, job, &dbgen.PublishENSSyncObservationParams{Resolver: previous.Resolver, ReverseResolver: previous.ReverseResolver}); e != nil {
+			return e
 		}
 		for _, dep := range dependencies {
 			n, e := q.BindENSSyncJobDependency(ctx, dbgen.BindENSSyncJobDependencyParams{SourceID: job.SourceID, JobID: job.ID, LeaseToken: job.LeaseToken, Kind: dep.Kind, Key: dep.Key, Revision: dep.Revision})

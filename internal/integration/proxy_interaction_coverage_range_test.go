@@ -375,6 +375,21 @@ func TestDeferredBrowsingAndProxyCoverageShareLockOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = other.Rollback(context.Background()) }()
+	// A pending ABI job has no public transition. Holding the publication
+	// lock cannot stall its admission or lease.
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	word, err := enrich.ParseWord(second.Block.Hash().Hex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	if _, err = queue.Enqueue(admission, enrich.EnqueueRequest{Stage: enrich.ABIStage, ChainID: "1", BlockHash: word, BlockNumber: 1}); err != nil {
+		t.Fatalf("unrelated job blocked: %v", err)
+	}
 	// An earlier stage change queues browsing before an outbox mutation queues
 	// proxy coverage. The competing coverage publisher must still be able to
 	// refresh browsing while the outbox transaction waits for its coverage lock.

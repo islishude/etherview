@@ -394,3 +394,54 @@ it("preserves the confirmed watch state on failure and allows an explicit retry"
   expect(trigger).toHaveAttribute("aria-pressed", "true");
   expect(writes).toBe(2);
 });
+
+it("offers the exact finalized end and explains an interior token gap without changing the filters", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const end = "2026-10-02T00:00:13Z";
+  setup("export", async (_path, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    const range = requests.length === 1;
+    if (requests.length === 3)
+      return new Response("amount\r\n123\r\n", {
+        headers: {
+          "Content-Type": "text/csv",
+          "X-Snapshot-Block-Number": "106",
+          "X-Finalized-Through": "2026-10-02T00:00:12Z",
+        },
+      });
+    return Response.json(
+      {
+        error: {
+          code: range ? "export_range_unavailable" : "export_coverage_gap",
+          message: "Unavailable",
+          request_id: "test",
+          details: {
+            available_from: "2026-10-01T00:00:00Z",
+            available_to: end,
+            missing_block: "103",
+            missing_time: "2026-10-02T00:00:01Z",
+          },
+        },
+      },
+      { status: range ? 422 : 503 },
+    );
+  });
+  const button = await screen.findByRole("button", { name: "Download CSV" });
+  const to = screen.getByLabelText("To (UTC, exclusive)");
+  fireEvent.change(screen.getByLabelText("From (UTC, inclusive)"), {
+    target: { value: "2026-10-01T00:00" },
+  });
+  fireEvent.change(to, { target: { value: "2026-10-03T00:00" } });
+  await userEvent.click(button);
+  const useEnd = await screen.findByRole("button", { name: "Use latest finalized end time" });
+  expect(to).toHaveValue("2026-10-03T00:00");
+  await userEvent.click(useEnd);
+  expect(requests).toHaveLength(1);
+  await userEvent.click(button);
+  await screen.findByText(/incomplete at block 103/);
+  expect(requests[1]).toMatchObject({ to: end, kind: "all" });
+  await userEvent.selectOptions(screen.getByLabelText("Activity types"), "transaction");
+  await userEvent.click(button);
+  await screen.findByText(/Finalized through block 106/);
+  expect(requests[2]).toMatchObject({ to: end, kind: "transaction" });
+});

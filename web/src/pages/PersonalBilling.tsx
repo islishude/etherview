@@ -35,6 +35,8 @@ import {
   getCurrentBillingAccount,
   listCurrentBillingTopupIntents,
   listCurrentUserBillingPayments,
+  listCurrentUserBillingUsage,
+  type BillingUsage,
   type BillingAccount,
   type BillingConfig,
   type BillingPaymentConfig,
@@ -66,7 +68,7 @@ import {
 import { BillingPrices } from "./BillingPrices";
 
 const PAGE_SIZE = 10;
-type HistoryKind = "topups" | "payments";
+type HistoryKind = "topups" | "payments" | "usage";
 
 // The account route keys this workspace by session identity. Switching its views
 // keeps payment state alive; replacing the session cancels further wallet work.
@@ -976,21 +978,23 @@ function PersonalHistory({ visible, config }: { visible: boolean; config?: Billi
   const { t, i18n } = useTranslation();
   const identity = usePrivateIdentity();
   const [kind, setKind] = useState<HistoryKind>("topups");
-  const [topupCursors, setTopupCursors] = useState([""]);
-  const [paymentCursors, setPaymentCursors] = useState([""]);
-  const topups = useQuery({
-    queryKey: ["private-account", identity, "billing", "topups", topupCursors.at(-1)],
-    queryFn: () => listCurrentBillingTopupIntents(PAGE_SIZE, topupCursors.at(-1) || undefined),
-    enabled: visible && kind === "topups",
+  const pages = {
+    topups: useState([""]),
+    payments: useState([""]),
+    usage: useState([""]),
+  };
+  const [cursors, setCursors] = pages[kind];
+  const cursor = cursors.at(-1) || undefined;
+  const query = useQuery({
+    queryKey: ["private-account", identity, "billing", kind, cursor],
+    queryFn: async ({ signal }) => {
+      if (kind === "usage") return listCurrentUserBillingUsage(PAGE_SIZE, cursor, signal);
+      if (kind === "payments") return listCurrentUserBillingPayments(PAGE_SIZE, cursor);
+      return listCurrentBillingTopupIntents(PAGE_SIZE, cursor);
+    },
+    enabled: visible,
     retry: false,
   });
-  const payments = useQuery({
-    queryKey: ["private-account", identity, "billing", "payments", paymentCursors.at(-1)],
-    queryFn: () => listCurrentUserBillingPayments(PAGE_SIZE, paymentCursors.at(-1) || undefined),
-    enabled: visible && kind === "payments",
-    retry: false,
-  });
-  const query = kind === "topups" ? topups : payments;
   if (!visible) return null;
   return (
     <Card asChild>
@@ -1009,6 +1013,7 @@ function PersonalHistory({ visible, config }: { visible: boolean; config?: Billi
               >
                 <option value="topups">{t("billing.topup.history")}</option>
                 <option value="payments">{t("billing.personal.title")}</option>
+                <option value="usage">{t("billing.workspace.usage")}</option>
               </SelectControl>
             </Label>
             <Button
@@ -1039,24 +1044,36 @@ function PersonalHistory({ visible, config }: { visible: boolean; config?: Billi
               <ul
                 className="billing-records"
                 aria-label={
-                  kind === "topups" ? t("billing.topup.history") : t("billing.personal.tableLabel")
+                  kind === "usage"
+                    ? t("billing.workspace.usage")
+                    : kind === "topups"
+                      ? t("billing.topup.history")
+                      : t("billing.personal.tableLabel")
                 }
               >
-                {query.data.data.map((record) => (
-                  <HistoryRecord
-                    key={`${kind}:${record.id}`}
-                    record={record}
-                    config={matchingAssetConfig(record, config)}
-                    locale={i18n.resolvedLanguage ?? "en"}
-                  />
-                ))}
+                {query.data.data.map((record) =>
+                  "request_id" in record ? (
+                    <UsageRecord
+                      key={record.id}
+                      record={record}
+                      locale={i18n.resolvedLanguage ?? "en"}
+                    />
+                  ) : (
+                    <HistoryRecord
+                      key={`${kind}:${record.id}`}
+                      record={record}
+                      config={matchingAssetConfig(record, config)}
+                      locale={i18n.resolvedLanguage ?? "en"}
+                    />
+                  ),
+                )}
               </ul>
             )}
             <BillingPagination
               itemCount={query.data.data.length}
               busy={query.isFetching}
-              cursors={kind === "topups" ? topupCursors : paymentCursors}
-              onChange={kind === "topups" ? setTopupCursors : setPaymentCursors}
+              cursors={cursors}
+              onChange={setCursors}
               nextCursor={query.data.meta.next_cursor}
               label={t("billing.personal.pagination")}
             />
@@ -1064,6 +1081,49 @@ function PersonalHistory({ visible, config }: { visible: boolean; config?: Billi
         )}
       </section>
     </Card>
+  );
+}
+
+function UsageRecord({ record, locale }: { record: BillingUsage; locale: string }) {
+  const { t } = useTranslation();
+  return (
+    <li>
+      <div className="billing-record-summary">
+        <time dateTime={record.created_at}>{formatTimestamp(record.created_at, locale)}</time>
+        <span className="billing-record-amount numeric">
+          {formatTokenAmount(record.amount_atomic, 6)}
+          <small>{t("billing.workspace.creditUnit")}</small>
+        </span>
+        <Badge variant="status" className={`billing-state ${record.state}`}>
+          {t(`billing.states.${record.state}`)}
+        </Badge>
+      </div>
+      <details className="billing-record-details">
+        <summary>{record.operation}</summary>
+        <dl>
+          <div>
+            <dt>{t("billing.fields.requestID")}</dt>
+            <dd>
+              <code>{record.request_id}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{t("billing.fields.apiKeyPrefix")}</dt>
+            <dd>
+              <code>{record.api_key_prefix}</code>
+            </dd>
+          </div>
+          {record.failure_code && (
+            <div>
+              <dt>{t("billing.fields.reason")}</dt>
+              <dd>
+                <code>{record.failure_code}</code>
+              </dd>
+            </div>
+          )}
+        </dl>
+      </details>
+    </li>
   );
 }
 

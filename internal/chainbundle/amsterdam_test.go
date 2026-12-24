@@ -86,3 +86,24 @@ func TestAmsterdamRealGethTwoDimensionBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestAmsterdamActivationRequiresExactSchedule(t *testing.T) {
+	activation := uint64(100)
+	for _, tt := range []struct {
+		stamp  uint64
+		fields bool
+		valid  bool
+	}{{99, false, true}, {99, true, false}, {100, false, false}, {100, true, true}, {101, true, true}} {
+		h := &types.Header{Time: tt.stamp}
+		if tt.fields {
+			h.SlotNumber = new(uint64)
+			h.BlockAccessListHash = new(common.Hash)
+		}
+		if (ValidateAmsterdam(h, &activation) == nil) != tt.valid {
+			t.Fatalf("activation %+v", tt)
+		}
+		if tt.fields && ValidateAmsterdam(h, nil) == nil {
+			t.Fatal("Amsterdam fields without activation")
+		}
+	}
+}

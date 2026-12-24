@@ -17,12 +17,10 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/config"
-	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/testpgx"
 
 	"github.com/islishude/etherview/internal/erc4337"
 	"github.com/islishude/etherview/internal/httpapi"
-	"github.com/islishude/etherview/internal/publicquery"
 )
 
 func TestPublicQueriesDoNotTransferFullBlockRaw(t *testing.T) {
@@ -48,8 +46,8 @@ func TestStatusReportsGapFreeCheckpointAndUpstreamHead(t *testing.T) {
 	t.Parallel()
 	tipHash := testHashBytes(3)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
-			"0", "2", tipHash, "2", tipHash, "2", tipHash, "1", "0", nil, nil, false, "", "", false, "", "0",
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
+			"0", "0", "2", tipHash, "1", "0", nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
@@ -73,23 +71,23 @@ func TestStatusReportsGapFreeCheckpointAndUpstreamHead(t *testing.T) {
 	}
 }
 
-func TestStatusDoesNotClaimReadyAcrossCanonicalGap(t *testing.T) {
+func TestStatusDoesNotClaimReadyOnShorterUpstream(t *testing.T) {
 	t.Parallel()
-	genesisHash, tipHash := testHashBytes(1), testHashBytes(3)
+	tipHash := testHashBytes(3)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
-			"0", "0", genesisHash, "0", genesisHash, "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
+			"0", "0", "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
 		ChainID:     1,
-		LatestBlock: func(context.Context) (uint64, error) { return 2, nil },
+		LatestBlock: func(context.Context) (uint64, error) { return 1, nil },
 	})
 	snapshot, err := reader.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.CoreReady || snapshot.BackfillComplete || snapshot.IndexedBlock != 0 ||
+	if snapshot.CoreReady || snapshot.BackfillComplete || snapshot.IndexedBlock != 2 ||
 		snapshot.HighestCoveredBlock != 2 || snapshot.Completeness.Core != gen.StageStatePending {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
@@ -99,8 +97,8 @@ func TestStatusUsesDurableSplitRoleHeadAndReadiness(t *testing.T) {
 	t.Parallel()
 	tipHash := testHashBytes(9)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
-			"0", "8", tipHash, "8", tipHash, "8", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
+			"0", "0", "8", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
@@ -125,8 +123,8 @@ func TestStatusDoesNotSubstituteCanonicalTipWhenRuntimeStatusIsMissing(t *testin
 	t.Parallel()
 	tipHash := testHashBytes(3)
 	db := testDatabase(t,
-		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(17), rows: [][]any{{
-			"0", "2", tipHash, "2", tipHash, "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
+		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
+			"0", "0", "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
 	)
 	reader := testReader(t, db, Options{
@@ -144,18 +142,18 @@ func TestStatusDoesNotSubstituteCanonicalTipWhenRuntimeStatusIsMissing(t *testin
 	}
 }
 
-func TestStatusDoesNotTreatIsolatedLiveCoverageAsIndexedOrReady(t *testing.T) {
+func TestStatusReadyFromRecentWindowDuringBackfill(t *testing.T) {
 	t.Parallel()
 	tipHash := testHashBytes(10)
 	db := testDatabase(t, queryExpectation{
-		contains: "configuration.configured_start AS configured_start", columns: columns(17),
-		rows: [][]any{{"0", nil, nil, nil, nil, "10", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0"}},
+		contains: "configuration.configured_start AS configured_start", columns: columns(14),
+		rows: [][]any{{"0", "9", "10", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0"}},
 	})
 	reader := testReader(t, db, Options{
 		ChainID: 1,
 		RuntimeStatus: func(context.Context) (RuntimeStatus, bool, error) {
 			return RuntimeStatus{
-				Latest: 10, HighestCovered: 10,
+				Latest: 10, HighestCovered: 10, Indexed: 10, Ready: true, IndexedKnown: true,
 				LatestKnown: true, HighestCoveredKnown: true,
 			}, true, nil
 		},
@@ -164,9 +162,9 @@ func TestStatusDoesNotTreatIsolatedLiveCoverageAsIndexedOrReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.IndexedBlock != 0 || snapshot.BackfillComplete || snapshot.CoreReady ||
+	if snapshot.IndexedBlock != 10 || snapshot.CoverageStart != 9 || snapshot.BackfillComplete || !snapshot.CoreReady ||
 		!snapshot.HighestCoveredKnown || snapshot.HighestCoveredBlock != 10 ||
-		snapshot.Completeness.Core != gen.StageStatePending {
+		snapshot.Completeness.Core != gen.StageStateComplete {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }
@@ -189,19 +187,17 @@ func TestStatusReportsCurrentTracePublication(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			var contiguousEnd any
+			var windowStart, contiguousEnd any
 			var contiguousHash any
 			if test.indexed {
-				contiguousEnd = "169"
+				windowStart, contiguousEnd = "0", "169"
 				contiguousHash = testHashBytes(169)
 			}
 			db := testDatabase(t, queryExpectation{
-				contains: "trace_result.block_hash = contiguous_block.block_hash",
-				columns:  columns(17),
+				contains: "trace_result.block_hash = tip.block_hash",
+				columns:  columns(14),
 				rows: [][]any{{
-					"0", contiguousEnd, contiguousHash,
-					contiguousEnd, contiguousHash,
-					contiguousEnd, contiguousHash,
+					"0", windowStart, contiguousEnd, contiguousHash,
 					nil, nil, test.stored, "complete", false, "", "", false, "", "0",
 				}},
 			})
@@ -240,10 +236,15 @@ func TestStatusReportsCurrentTracePublication(t *testing.T) {
 	}
 }
 
+func positionRangeExpectation() queryExpectation {
+	return queryExpectation{contains: "BrowsingStatus", columns: columns(3), rows: [][]any{{"0", "3", "complete"}}}
+}
+
 func TestBlocksUseSnapshotBoundOpaqueCursor(t *testing.T) {
 	t.Parallel()
 	db := testDatabase(t,
 		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
+		positionRangeExpectation(),
 		queryExpectation{
 			contains: "canonical.number <= $2::numeric",
 			columns:  columns(18),
@@ -254,6 +255,7 @@ func TestBlocksUseSnapshotBoundOpaqueCursor(t *testing.T) {
 			},
 		},
 		queryExpectation{contains: "SELECT EXISTS", columns: columns(1), rows: [][]any{{true}}},
+		positionRangeExpectation(),
 		queryExpectation{contains: "canonical.number < $2::numeric", columns: columns(18), rows: [][]any{
 			testBlockProjectionRow(0, 1, 0, 0, true, "1", "0"),
 		}},
@@ -263,8 +265,8 @@ func TestBlocksUseSnapshotBoundOpaqueCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first) != 2 || cursor == "" || first[0].Number != "2" || first[1].Number != "1" {
-		t.Fatalf("first page = %+v, cursor = %q", first, cursor)
+	if len(first) != 2 || cursor.NextCursor == "" || first[0].Number != "2" || first[1].Number != "1" {
+		t.Fatalf("first page = %+v, cursor = %q", first, cursor.NextCursor)
 	}
 	if first[0].Finality != gen.FinalityLatest || first[1].Finality != gen.FinalitySafe {
 		t.Fatalf("first-page finality = %s, %s", first[0].Finality, first[1].Finality)
@@ -275,12 +277,12 @@ func TestBlocksUseSnapshotBoundOpaqueCursor(t *testing.T) {
 	if first[0].GasLimit == nil || *first[0].GasLimit != "30000000" || first[0].BaseFeePerGas == nil || *first[0].BaseFeePerGas != "1000000000" {
 		t.Fatalf("decimal block quantities = %+v", first[0])
 	}
-	second, next, err := reader.Blocks(context.Background(), cursor, 2)
+	second, next, err := reader.Blocks(context.Background(), cursor.NextCursor, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second) != 1 || next != "" || second[0].Number != "0" || second[0].Finality != gen.FinalityFinalized {
-		t.Fatalf("second page = %+v, next = %q", second, next)
+	if len(second) != 1 || next.NextCursor != "" || second[0].Number != "0" || second[0].Finality != gen.FinalityFinalized {
+		t.Fatalf("second page = %+v, next = %q", second, next.NextCursor)
 	}
 }
 
@@ -307,6 +309,7 @@ func TestTransactionsUseSnapshotBoundCompositeCursor(t *testing.T) {
 	t.Parallel()
 	db := testDatabase(t,
 		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
+		positionRangeExpectation(),
 		queryExpectation{
 			contains: "inclusion.block_number <= $2::numeric",
 			columns:  columns(18),
@@ -317,6 +320,7 @@ func TestTransactionsUseSnapshotBoundCompositeCursor(t *testing.T) {
 			},
 		},
 		queryExpectation{contains: "SELECT EXISTS", columns: columns(1), rows: [][]any{{true}}},
+		positionRangeExpectation(),
 		queryExpectation{
 			contains: "inclusion.tx_index < $3",
 			columns:  columns(18),
@@ -330,20 +334,20 @@ func TestTransactionsUseSnapshotBoundCompositeCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first) != 2 || cursor == "" || first[0].TransactionIndex == nil || *first[0].TransactionIndex != 1 || first[1].TransactionIndex == nil || *first[1].TransactionIndex != 0 {
-		t.Fatalf("first=%+v cursor=%q", first, cursor)
+	if len(first) != 2 || cursor.NextCursor == "" || first[0].TransactionIndex == nil || *first[0].TransactionIndex != 1 || first[1].TransactionIndex == nil || *first[1].TransactionIndex != 0 {
+		t.Fatalf("first=%+v cursor=%q", first, cursor.NextCursor)
 	}
 	if first[0].Method == nil || *first[0].Method != "transfer" ||
 		first[0].MethodSignature == nil || *first[0].MethodSignature != "transfer(address,uint256)" ||
 		first[1].Method == nil || *first[1].Method != "0xdeadbeef" || first[1].MethodSignature != nil {
 		t.Fatalf("first transaction methods = %+v", first)
 	}
-	second, next, err := reader.Transactions(context.Background(), cursor, 2)
+	second, next, err := reader.Transactions(context.Background(), cursor.NextCursor, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second) != 1 || next != "" || second[0].BlockNumber == nil || *second[0].BlockNumber != "1" || second[0].Finality != gen.FinalitySafe {
-		t.Fatalf("second=%+v next=%q", second, next)
+	if len(second) != 1 || next.NextCursor != "" || second[0].BlockNumber == nil || *second[0].BlockNumber != "1" || second[0].Finality != gen.FinalitySafe {
+		t.Fatalf("second=%+v next=%q", second, next.NextCursor)
 	}
 	if second[0].Method == nil || *second[0].Method != "setValue" ||
 		second[0].MethodSignature == nil || *second[0].MethodSignature != "setValue(uint256)" {
@@ -441,14 +445,13 @@ func TestBlockTransactionsUseExactBlockIdentityAndStableIndexCursor(t *testing.T
 	blockHash := testHash(3)
 	db := testDatabase(t,
 		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"9", testHashBytes(10)}}},
-		queryExpectation{contains: "FROM blocks WHERE chain_id", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
+		queryExpectation{contains: "FROM canonical_attachments a", columns: columns(5), rows: [][]any{{"2", testHashBytes(3), int64(2), int64(5), false}}},
 		queryExpectation{contains: "inclusion.block_hash = $3", columns: columns(11), rows: [][]any{
 			{testTransactionRawAt(2, 3, 7, 0), testReceiptRawAt(2, 3, 7, 0, "0x1"), "2", testHashBytes(3), int64(0), testTransactionHashBytes(7), false, "8", "7", "100", "0x3b9aca00"},
 			{testTransactionRawAt(2, 3, 8, 1), testReceiptRawAt(2, 3, 8, 1, "0x1"), "2", testHashBytes(3), int64(1), testTransactionHashBytes(8), false, "8", "7", "100", "0x3b9aca00"},
 		}},
 		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"9", testHashBytes(10)}}},
-		queryExpectation{contains: "FROM blocks WHERE chain_id", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "SELECT EXISTS ( SELECT 1 FROM blocks", columns: columns(1), rows: [][]any{{true}}},
+		queryExpectation{contains: "FROM canonical_attachments a", columns: columns(5), rows: [][]any{{"2", testHashBytes(3), int64(2), int64(5), false}}},
 		queryExpectation{contains: "inclusion.block_hash = $3", columns: columns(11), rows: [][]any{
 			{testTransactionRawAt(2, 3, 8, 1), testReceiptRawAt(2, 3, 8, 1, "0x1"), "2", testHashBytes(3), int64(1), testTransactionHashBytes(8), false, "8", "7", "100", "0x3b9aca00"},
 		}},
@@ -569,6 +572,7 @@ func TestTransactionReturnsOnlySuccessfulReceiptContractAddress(t *testing.T) {
 	}{
 		{name: "successful creation", status: "0x1", wantContract: true, transactionSeed: 21},
 		{name: "failed creation", status: "0x0", transactionSeed: 22},
+		{name: "pre-Byzantium creation attempt", transactionSeed: 23},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			transaction := testContractCreationTransaction(testCase.transactionSeed)
@@ -577,10 +581,10 @@ func TestTransactionReturnsOnlySuccessfulReceiptContractAddress(t *testing.T) {
 			}, queryExpectation{
 				contains: "FROM transaction_inclusions AS inclusion", columns: columns(11),
 				rows: [][]any{{
-					testContractCreationTransactionRaw(2, 3, testCase.transactionSeed, 0),
+					testTransactionRawFor(transaction, 2, 3, 0),
 					testContractCreationReceiptRaw(2, 3, transaction, 0, testCase.status),
 					"2", testHashBytes(3), int64(0), transaction.Hash().Bytes(), true, "2", "1",
-					"100", "0x3b9aca00",
+					"100", nil,
 				}},
 			})
 			reader := testReader(t, db, Options{ChainID: 1})
@@ -590,6 +594,9 @@ func TestTransactionReturnsOnlySuccessfulReceiptContractAddress(t *testing.T) {
 			}
 			if model.To != nil {
 				t.Fatalf("to = %v, want nil for contract creation", model.To)
+			}
+			if testCase.status == "" && (model.Status == nil || *model.Status != "unknown") {
+				t.Fatalf("receipt without status reported %v", model.Status)
 			}
 			if !testCase.wantContract {
 				if model.ContractAddress != nil {
@@ -669,225 +676,48 @@ func TestAddressIsHonestlyUnavailable(t *testing.T) {
 	}
 }
 
-func TestCoreSearchCoversAddressBlockNumberAndHash(t *testing.T) {
+func TestExactSearchKeepsHashCollisionsAndLowAddresses(t *testing.T) {
 	t.Parallel()
-	db := testDatabase(t,
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{contains: "FROM search_catalog_documents AS document", columns: columns(7)},
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{contains: "canonical.number = $2::numeric", columns: columns(4), rows: [][]any{{
-			"2", testHashBytes(3), "Canonical block two", int64(110),
-		}}},
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{contains: "SELECT kind, key::text AS key, label::text AS label, rank, canonical::boolean AS canonical", columns: columns(5), rows: [][]any{
-			{"block", testHash(3), "Block hash label", int64(110), false},
-			{"transaction", testHash(3), "Transaction hash label", int64(110), true},
-		}},
-	)
-	reader := testReader(t, db, Options{ChainID: 1})
-	addressResults, _, err := reader.Search(context.Background(), "0x52908400098527886e0f7030069857d2e4169ee7", "", 20)
-	if err != nil || len(addressResults) != 1 || addressResults[0].Kind != gen.SearchResultKindAddress {
-		t.Fatalf("address search = %+v, error = %v", addressResults, err)
-	}
-	blockResults, _, err := reader.Search(context.Background(), "2", "", 20)
-	if err != nil || len(blockResults) != 1 || blockResults[0].Key != testHash(3) ||
-		blockResults[0].Label != "Canonical block two" || blockResults[0].Rank != 110 {
-		t.Fatalf("block search = %+v, error = %v", blockResults, err)
-	}
-	hashResults, _, err := reader.Search(context.Background(), testHash(3), "", 20)
-	if err != nil || len(hashResults) != 2 || hashResults[0].Label != "Block hash label" ||
-		hashResults[1].Label != "Transaction hash label" || hashResults[0].Canonical == nil || *hashResults[0].Canonical {
-		t.Fatalf("hash search = %+v, error = %v", hashResults, err)
-	}
-}
-
-func TestUserOperationHashSearchCursorBindsContinuousCoverage(t *testing.T) {
-	t.Parallel()
-	userOperationHash := testHashBytes(76)
-	snapshotHash := testHashBytes(3)
-	entryPoint := "0x433709009B8330FDa32311DF1C2AFA402eD8D009"
 	registry, err := erc4337.NewRegistry(config.ERC4337Config{EntryPoints: []config.ERC4337EntryPointConfig{{
-		Address: entryPoint, Version: "0.9",
+		Address: "0x433709009B8330FDa32311DF1C2AFA402eD8D009", Version: "0.9",
 	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	searchRows := [][]any{{
-		"transaction", common.BytesToHash(userOperationHash).Hex(), "Bundle transaction", int64(110), true,
-	}}
-	userOperationRows := [][]any{{userOperationHash, testAddressBytes(9)}}
-	db := testDatabase(t,
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", snapshotHash}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{contains: "SELECT coverage.end_block::text AS snapshot_number", columns: columns(2), rows: [][]any{{"2", snapshotHash}}},
-		queryExpectation{contains: "SELECT kind, key::text AS key, label::text AS label, rank, canonical::boolean AS canonical", columns: columns(5), rows: searchRows},
-		queryExpectation{
-			contains: "operation.block_number <= $4::numeric", columns: columns(2), rows: userOperationRows,
-			check: func(arguments []any) error {
-				if len(arguments) != 4 || !testpgx.NumericEquals(arguments[3], "2") {
-					return fmt.Errorf("UserOperation search snapshot arguments = %#v", arguments)
-				}
-				return nil
-			},
-		},
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", snapshotHash}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{contains: "SELECT 1 FROM canonical_blocks AS snapshot", columns: columns(1), rows: [][]any{{true}}},
-		queryExpectation{contains: "JOIN erc4337_covered_blocks AS required_start", columns: columns(1), rows: [][]any{{true}}},
-		queryExpectation{contains: "SELECT kind, key::text AS key, label::text AS label, rank, canonical::boolean AS canonical", columns: columns(5), rows: searchRows},
-		queryExpectation{contains: "operation.block_number <= $4::numeric", columns: columns(2), rows: userOperationRows},
+	tip := queryExpectation{contains: "GetCurrentQueryTip", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}}
+	db := testDatabase(t, tip,
+		queryExpectation{contains: "QuerySearchHash", columns: columns(4), rows: [][]any{
+			{"block", "1", "", false}, {"transaction", "", "Bundle transaction", true},
+		}},
+		queryExpectation{contains: "ERC4337SearchUserOperation", columns: columns(2), rows: [][]any{{testHashBytes(76), testAddressBytes(9)}}},
+		tip, queryExpectation{contains: "QuerySearchDirectory", columns: columns(5)},
 	)
 	reader := testReader(t, db, Options{ChainID: 1, UserOperationRegistry: &registry})
-	first, cursor, err := reader.Search(t.Context(), common.BytesToHash(userOperationHash).Hex(), "", 1)
-	if err != nil || len(first) != 1 || first[0].Kind != gen.SearchResultKindTransaction || cursor == "" {
-		t.Fatalf("first UserOperation search page=%+v cursor=%q err=%v", first, cursor, err)
+	results, err := reader.Search(t.Context(), testHash(76), 1)
+	if err != nil || len(results) != 3 || results[0].Kind != gen.SearchResultKindTransaction ||
+		results[0].Source != gen.SearchResultSourceOperatorLabel || results[1].Kind != gen.SearchResultKindBlock ||
+		results[1].Canonical == nil || *results[1].Canonical || results[2].Kind != gen.SearchResultKindUserOperation {
+		t.Fatalf("ambiguous exact identity = %+v, error = %v", results, err)
 	}
-	var decoded searchCursor
-	if err := publicquery.DecodeCursor(cursor, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if !decoded.UserOperationSnapshot || decoded.UserOperationSnapshotEnd != 2 ||
-		!strings.EqualFold(decoded.UserOperationSnapshotHash, common.BytesToHash(snapshotHash).Hex()) {
-		t.Fatalf("UserOperation search cursor = %+v", decoded)
-	}
-	second, next, err := reader.Search(t.Context(), common.BytesToHash(userOperationHash).Hex(), cursor, 1)
-	if err != nil || len(second) != 1 || second[0].Kind != gen.SearchResultKindUserOperation || next != "" {
-		t.Fatalf("second UserOperation search page=%+v cursor=%q err=%v", second, next, err)
-	}
-}
-
-func TestSearchTreatsLowNumericAddressAsAddressBeforeBlockNumber(t *testing.T) {
-	t.Parallel()
 	address := "0x00000000000000000000000000000000000026c0"
-	db := testDatabase(t,
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{
-			contains: "FROM search_catalog_documents AS document", columns: columns(8),
-			rows: [][]any{{"contract", address, "Artifact", int64(104), false, nil, nil, false}},
-		},
-	)
-	reader := testReader(t, db, Options{ChainID: 1})
-	results, _, err := reader.Search(context.Background(), address, "", 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(results) != 1 || results[0].Kind != gen.SearchResultKindContract ||
-		results[0].Label != "Artifact" || results[0].Rank != 104 {
-		t.Fatalf("low numeric address search = %+v", results)
-	}
-}
-
-func TestSearchCoversCanonicalNamesTokensContractsAndLabels(t *testing.T) {
-	t.Parallel()
-	tokenAddress := "0x5aAe" + "b6053F3E94C9b9A09f33669435E7Ef1BeAed"
-	db := testDatabase(t,
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{
-			contains: "FROM search_catalog_documents AS document", columns: columns(8),
-			rows: [][]any{
-				{"contract", "0x52908400098527886e0f7030069857d2e4169ee7", "Treasury", int64(110), false, nil, nil, false},
-				{"name", "alice.eth", "alice.eth", int64(100), true, int64(1), nil, true},
-				{"token", tokenAddress, "Example Token", int64(65), true, nil, nil, true},
-			},
-		},
-		queryExpectation{contains: "ReadENSKnownName", columns: columns(1), rows: [][]any{{true}}},
-		queryExpectation{contains: "ReadENSProfilePublications", columns: columns(9)},
-	)
-	reader := testReader(t, db, Options{ChainID: 1})
-	results, _, err := reader.Search(context.Background(), "Treasury", "", 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(results) != 3 || results[0].Kind != gen.SearchResultKindContract || results[0].Key != "0x52908400098527886E0F7030069857D2E4169EE7" ||
-		results[1].Kind != gen.SearchResultKindName || results[1].Canonical == nil || !*results[1].Canonical ||
-		results[2].Kind != gen.SearchResultKindToken || results[2].Key != tokenAddress {
-		t.Fatalf("results=%+v", results)
+	results, err = reader.Search(t.Context(), address, 1)
+	if err != nil || len(results) != 1 || results[0].Source != gen.SearchResultSourceAddress || !strings.EqualFold(results[0].Key, address) {
+		t.Fatalf("low address = %+v, error = %v", results, err)
 	}
 }
 
 func TestSearchRejectsMalformedPersistedEntityKey(t *testing.T) {
 	t.Parallel()
 	db := testDatabase(t,
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{
-			contains: "FROM search_catalog_documents AS document", columns: columns(8),
-			rows: [][]any{{"transaction", "not-a-hash", "bad", int64(80), false, nil, nil, false}},
-		},
+		queryExpectation{contains: "GetCurrentQueryTip", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
+		queryExpectation{contains: "QuerySearchDirectory", columns: columns(5), rows: [][]any{
+			{"transaction", "not-a-hash", "bad", "operator_label", int32(80)},
+		}},
 	)
 	reader := testReader(t, db, Options{ChainID: 1})
-	_, _, err := reader.Search(context.Background(), "bad", "", 20)
-	if err == nil || !strings.Contains(err.Error(), "invalid transaction") {
+	if _, err := reader.Search(t.Context(), "bad", 20); err == nil || !strings.Contains(err.Error(), "invalid transaction") {
 		t.Fatalf("error=%v", err)
 	}
-}
-
-func TestSearchTextRejectsMalformedPersistedEntityKey(t *testing.T) {
-	t.Parallel()
-	db := testDatabase(t, queryExpectation{
-		contains: "FROM search_catalog_documents AS document", columns: columns(8),
-		rows: [][]any{{"transaction", "not-a-hash", "bad", int64(80), false, nil, nil, false}},
-	})
-	reader := testReader(t, db, Options{ChainID: 1})
-	results, err := reader.searchText(context.Background(), db, "bad", 2, 7, nil, 20)
-	if err == nil || !strings.Contains(err.Error(), "invalid transaction") {
-		t.Fatalf("results=%+v error=%v", results, err)
-	}
-}
-
-func TestSearchReadsUnknownNameFromCatalog(t *testing.T) {
-	db := testDatabase(t,
-		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"2", testHashBytes(3)}}},
-		queryExpectation{contains: "search_catalog_generations", columns: columns(2), rows: [][]any{{int64(7), int64(1)}}},
-		queryExpectation{contains: "FROM search_catalog_documents AS document", columns: columns(8)},
-	)
-	reader := testReader(t, db, Options{ChainID: 1})
-	results, _, err := reader.Search(t.Context(), "unknown.eth", "", 20)
-	if err != nil || results == nil || len(results) != 0 {
-		t.Fatalf("results=%v err=%v", results, err)
-	}
-}
-
-func TestSearchBoundaryUsesNormalizedIdentityInsteadOfChecksumOrdering(t *testing.T) {
-	t.Parallel()
-	first, second := checksumOrderInversion(t)
-	if (strings.ToLower(first) >= strings.ToLower(second)) || (first <= second) {
-		t.Fatalf("test addresses do not invert ordering: first=%s second=%s", first, second)
-	}
-	cursor := searchCursor{AfterRank: 100, AfterKind: string(gen.SearchResultKindAddress), AfterKey: first}
-	result := gen.SearchResult{Rank: 100, Kind: gen.SearchResultKindAddress, Key: second}
-	if !afterSearchBoundary(result, cursor) {
-		t.Fatalf("normalized address %s was skipped after %s", second, first)
-	}
-}
-
-func checksumOrderInversion(t *testing.T) (string, string) {
-	t.Helper()
-	type candidate struct {
-		normalized string
-		checksum   string
-	}
-	candidates := make([]candidate, 0, 512)
-	for value := uint64(1); value <= 512; value++ {
-		normalized := fmt.Sprintf("0x%040x", value)
-		checksum, err := ethrpc.ChecksumAddress(normalized)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, previous := range candidates {
-			if previous.normalized < normalized && previous.checksum > checksum {
-				return previous.checksum, checksum
-			}
-		}
-		candidates = append(candidates, candidate{normalized: normalized, checksum: checksum})
-	}
-	t.Fatal("failed to find EIP-55 checksum ordering inversion")
-	return "", ""
 }
 
 func testReader(t *testing.T, db *fakeSQLConn, options Options) *PostgresReader {
@@ -938,15 +768,6 @@ func testTransactionRawAt(blockNumber uint64, blockHash, transactionHash byte, t
 	return testTransactionRawFor(transaction, blockNumber, blockHash, transactionIndex)
 }
 
-func testContractCreationTransactionRaw(blockNumber uint64, blockHash, transactionSeed byte, transactionIndex uint64) []byte {
-	return testTransactionRawFor(
-		testContractCreationTransaction(transactionSeed),
-		blockNumber,
-		blockHash,
-		transactionIndex,
-	)
-}
-
 func testTransactionRawFor(transaction *types.Transaction, blockNumber uint64, blockHash byte, transactionIndex uint64) []byte {
 	encoded, err := transaction.MarshalJSON()
 	if err != nil {
@@ -992,6 +813,10 @@ func testReceiptRawAtHash(blockNumber uint64, blockHash byte, transactionHash st
 		"logsBloom":         "0x" + strings.Repeat("00", types.BloomByteLength),
 		"status":            status,
 		"type":              transactionType,
+		"effectiveGasPrice": "0x77359400",
+	}
+	if transactionType == "0x0" {
+		value["effectiveGasPrice"] = "0x3b9aca00"
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -1011,13 +836,17 @@ func testContractCreationReceiptRaw(
 		blockNumber,
 		blockHash,
 		transaction.Hash().Hex(),
-		"0x2",
+		"0x0",
 		transactionIndex,
 		status,
 	)
 	var value map[string]any
 	if err := json.Unmarshal(data, &value); err != nil {
 		panic(err)
+	}
+	if status == "" {
+		delete(value, "status")
+		value["root"] = testHash(31)
 	}
 	value["contractAddress"] = crypto.CreateAddress(
 		testTransactionSender(),
@@ -1058,14 +887,9 @@ func testContractCreationTransaction(seed byte) *types.Transaction {
 	if err != nil {
 		panic(err)
 	}
-	transaction := types.NewTx(&types.DynamicFeeTx{
-		ChainID:   big.NewInt(1),
-		Nonce:     uint64(seed) + 8,
-		GasTipCap: big.NewInt(1_000_000_000),
-		GasFeeCap: big.NewInt(2_000_000_000),
-		Gas:       21_000,
-		Value:     big.NewInt(0),
-		Data:      []byte{0x60, 0x00},
+	transaction := types.NewTx(&types.LegacyTx{
+		Nonce: uint64(seed) + 8, GasPrice: big.NewInt(1_000_000_000),
+		Gas: 60_000, Data: []byte{0x60, 0x00},
 	})
 	signed, err := types.SignTx(transaction, types.LatestSignerForChainID(big.NewInt(1)), key)
 	if err != nil {

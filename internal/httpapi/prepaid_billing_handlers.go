@@ -283,7 +283,7 @@ func (h *Handler) adjustAdminBillingAccount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	direction := string(input.Direction)
-	if !input.Direction.Valid() || !canonicalPositiveUint256(string(input.AmountAtomic)) {
+	if !input.Direction.Valid() || !canonicalPositiveUint256(string(input.AmountAtomic)) || len(r.Header.Values("X-Request-ID")) > 1 || len(r.Header.Get("X-Request-ID")) > 128 {
 		writeError(w, r, http.StatusBadRequest, "billing_adjustment_invalid", "billing adjustment is invalid", nil)
 		return
 	}
@@ -291,7 +291,7 @@ func (h *Handler) adjustAdminBillingAccount(w http.ResponseWriter, r *http.Reque
 		h.handlePrepaidBillingError(w, r, err)
 		return
 	}
-	account, err := h.prepaidBilling.Adjust(r.Context(), billing.AdjustmentInput{
+	account, err := h.prepaidBilling.Adjust(r.Context(), billing.AdjustmentInput{ActorID: authentication.Session.User.ID, RequestID: requestIDFrom(r.Context()),
 		UserID: userID.String(), Direction: direction,
 		AmountAtomic: string(input.AmountAtomic), Reason: input.Reason,
 		ObservedAt: h.now().UTC(),
@@ -427,7 +427,7 @@ func (h *Handler) writeBillingTopupPage(
 			h.handlePrepaidBillingError(w, r, err)
 			return
 		}
-		meta.NextCursor = &cursor
+		meta.NextCursor = h.nextCursor(cursor)
 	}
 	writeJSON(w, http.StatusOK, gen.BillingTopupIntentListResponse{Data: models, Meta: meta})
 }
@@ -470,7 +470,7 @@ func (h *Handler) writeBillingUsagePage(
 			h.handlePrepaidBillingError(w, r, err)
 			return
 		}
-		meta.NextCursor = &cursor
+		meta.NextCursor = h.nextCursor(cursor)
 	}
 	writeJSON(w, http.StatusOK, gen.BillingUsageListResponse{Data: models, Meta: meta})
 }
@@ -509,7 +509,7 @@ func (h *Handler) writeBillingAccountPage(
 			h.handlePrepaidBillingError(w, r, err)
 			return
 		}
-		meta.NextCursor = &cursor
+		meta.NextCursor = h.nextCursor(cursor)
 	}
 	writeJSON(w, http.StatusOK, gen.BillingAccountListResponse{Data: models, Meta: meta})
 }
@@ -586,7 +586,7 @@ func billingUsageModel(charge billing.UsageCharge) (gen.BillingUsage, error) {
 		userID.Version() != 4 || !charge.State.Valid() {
 		return gen.BillingUsage{}, billing.ErrIntegrity
 	}
-	return gen.BillingUsage{
+	return gen.BillingUsage{RequestId: charge.RequestID,
 		Id: identifier, UserId: userID, ApiKeyPrefix: charge.APIKeyPrefix,
 		Method: gen.BillingUsageMethod(charge.Method), Operation: charge.Operation,
 		AmountAtomic: gen.Quantity(charge.AmountAtomic), State: gen.BillingUsageState(charge.State),
@@ -609,6 +609,8 @@ func (h *Handler) handlePrepaidBillingError(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, http.StatusNotFound, "billing_not_found", "billing resource was not found", nil)
 	case errors.Is(err, billing.ErrInsufficientCredit):
 		writeError(w, r, http.StatusPaymentRequired, "billing_credit_required", "prepaid API credit is required", nil)
+	case errors.Is(err, billing.ErrStateConflict):
+		writeError(w, r, http.StatusConflict, "billing_request_conflict", "request ID already used for different input", nil)
 	case errors.Is(err, billing.ErrInvalidInput):
 		writeError(w, r, http.StatusBadRequest, "billing_input_invalid", "billing input is invalid", nil)
 	default:

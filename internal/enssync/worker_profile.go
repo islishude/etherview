@@ -377,8 +377,7 @@ func (w *Worker) publishProfile(ctx context.Context, ep ensresolver.RPCCaller, e
 	if e != nil {
 		return ErrInvalidInput
 	}
-	now := time.Now()
-	observation := dbgen.PublishENSSyncObservationParams{SourceID: job.SourceID, CandidateID: job.CandidateID, JobID: job.ID, Generation: job.Generation, LeaseToken: job.LeaseToken, Deployment: w.options.Registry.Bytes(), Endpoint: endpointName, Evidence: "resolver", Outcome: "resolved", Name: &data.LookupKey, ProfileData: raw, ObservedAt: stamp(now), ValidUntil: stamp(now.Add(w.options.Freshness)), RefreshAt: stamp(now.Add(w.options.Freshness / 2)), RetainUntil: stamp(now.Add(w.options.Retention))}
+	observation := dbgen.PublishENSSyncObservationParams{SourceID: job.SourceID, CandidateID: job.CandidateID, JobID: job.ID, Generation: job.Generation, LeaseToken: job.LeaseToken, Deployment: w.options.Registry.Bytes(), Endpoint: endpointName, Evidence: "resolver", Outcome: "resolved", Name: &data.LookupKey, ProfileData: raw}
 	// Dependency watches are committed before the final fenced publication. A
 	// rejected old target remains visible to the scheduler for replacement.
 	addresses := make([][]byte, 0, len(watches))

@@ -127,6 +127,7 @@ export function ContractPage({ address }: { address: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const validAddress = isAddress(address);
+  const [submitted, setSubmitted] = useState<{ address: string; hash: string }>();
   const requestedTab = contractTabFromHash(location.hash);
   const activeTab = requestedTab ?? "code";
   const proxy = useContractProxy(address, validAddress);
@@ -146,11 +147,11 @@ export function ContractPage({ address }: { address: string }) {
   const interactionTargets = useMemo<readonly ContractInteractionTarget[]>(() => {
     if (!validAddress) return [];
     try {
-      return buildContractInteractionTargets(address, proxy.data?.detail);
+      return buildContractInteractionTargets(address, proxy.data?.detail, artifact.data);
     } catch {
       return [];
     }
-  }, [address, proxy.data?.detail, validAddress]);
+  }, [address, proxy.data?.detail, validAddress, artifact.data]);
   const contractTargets = interactionTargets.filter((target) => target.kind === "contract");
   const implementationTargets = interactionTargets.filter(
     (target) =>
@@ -406,7 +407,13 @@ export function ContractPage({ address }: { address: string }) {
                         <AbiFunctionExplorer
                           abi={artifact.data?.abi ?? []}
                           mode={activeTab === "read-contract" ? "read" : "write"}
+                          lastWrite={submitted?.address === address ? submitted.hash : undefined}
+                          onSubmitted={(hash) => setSubmitted({ address, hash })}
                           targets={contractTargets}
+                          onBindingChanged={() => {
+                            void proxy.refetch();
+                            void artifact.refetch();
+                          }}
                         />
                       )}
                       {implementationArtifactMatches &&

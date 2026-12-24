@@ -48,6 +48,8 @@ type AddressLogEventPage struct {
 	Snapshot   Snapshot
 }
 
+const addressLogCursorVersion = 4
+
 type addressLogCursor struct {
 	Version      int    `json:"v"`
 	Kind         string `json:"k"`
@@ -56,8 +58,8 @@ type addressLogCursor struct {
 	Filter       string `json:"f"`
 	Number       string `json:"n"`
 	Hash         string `json:"h"`
-	CoreRevision string `json:"r"`
-	ABIRevision  string `json:"d,omitempty"`
+	Revision     string `json:"r"`
+	From         string `json:"from"`
 	BeforeNumber string `json:"b"`
 	BeforeTx     int64  `json:"t"`
 	BeforeLog    int64  `json:"l"`
@@ -113,16 +115,31 @@ func (catalog *Postgres) addressLogSnapshot(ctx context.Context, tx pgx.Tx, requ
 	}
 	digest := sha256.Sum256([]byte(request.EventSignature + "\x00" + strings.ToLower(request.EventID) + "\x00" + strings.ToLower(strings.Join(request.Topics[:], "\x00")) + "\x00" + strings.ToLower(request.Name) + "\x00" + request.FromBlock + "\x00" + request.ToBlock))
 	filter := hex.EncodeToString(digest[:])
-	cursor := addressLogCursor{Version: 3, Kind: kind, Chain: request.ChainID, Address: address, Filter: filter, BeforeTx: math.MaxInt64, BeforeLog: math.MaxInt64}
+	var cursor addressLogCursor
 	var snapshot Snapshot
 	if request.Cursor == "" {
+		cursor = addressLogCursor{Version: addressLogCursorVersion, Kind: kind, Chain: request.ChainID, Address: address,
+			Filter: filter, BeforeTx: math.MaxInt64, BeforeLog: math.MaxInt64}
 		snapshot, err = readCanonicalSnapshot(ctx, tx, request.ChainID)
 		if err != nil {
 			return snapshot, cursor, err
 		}
+		// A suffix change above a historical filter does not affect its rows.
+		if request.ToBlock != "" && compareUnsignedDecimal(request.ToBlock, snapshot.BlockNumber) < 0 {
+			anchor, lookupErr := dbgen.New(tx).GetCanonicalBlock(ctx, logNumeric(request.ChainID), logNumeric(request.ToBlock))
+			if lookupErr == nil {
+				snapshot.BlockNumber = anchor.Number
+				snapshot.BlockHash, err = lowerHex(anchor.BlockHash)
+				if err != nil {
+					return snapshot, cursor, err
+				}
+			} else if !errors.Is(lookupErr, pgx.ErrNoRows) {
+				return snapshot, cursor, lookupErr
+			}
+		}
 		cursor.Number, cursor.Hash, cursor.BeforeNumber = snapshot.BlockNumber, snapshot.BlockHash, snapshot.BlockNumber
 	} else {
-		if decodeCursor(request.Cursor, &cursor) != nil || cursor.Version != 3 || cursor.Kind != kind || cursor.Chain != request.ChainID || cursor.Address != address || cursor.Filter != filter || !decimal.ValidUint256(cursor.BeforeNumber) || cursor.BeforeTx < 0 || cursor.BeforeLog < 0 || cursor.AfterID < 0 {
+		if decodeCursor(request.Cursor, &cursor) != nil || cursor.Version != addressLogCursorVersion || !decimal.ValidUint256(cursor.From) || cursor.Kind != kind || cursor.Chain != request.ChainID || cursor.Address != address || cursor.Filter != filter || !decimal.ValidUint256(cursor.BeforeNumber) || cursor.BeforeTx < 0 || cursor.BeforeLog < 0 || cursor.AfterID < 0 {
 			return snapshot, cursor, ErrInvalidCursor
 		}
 		snapshot = Snapshot{ChainID: request.ChainID, BlockNumber: cursor.Number, BlockHash: cursor.Hash}
@@ -133,18 +150,21 @@ func (catalog *Postgres) addressLogSnapshot(ctx context.Context, tx pgx.Tx, requ
 			return snapshot, cursor, ErrInvalidCursor
 		}
 	}
-	snapshot.Revision = cursor.CoreRevision
-	if err = readAddressLogBrowsing(ctx, tx, &snapshot, request, StageCore); err != nil {
+	stage := stagecontract.ID{Name: string(StageCore), Version: uint32(StageCore.Version())}
+	if directory || request.EventSignature != "" || request.EventID != "" {
+		stage = stagecontract.ABI
+	}
+	from, to := request.bounds(snapshot.BlockNumber)
+	status, err := browsing.ReadPositions(ctx, tx, snapshot.ChainID, snapshot.BlockNumber, snapshot.BlockHash, stage,
+		browsing.Window{RequestedFrom: from, FrozenFrom: cursor.From, To: to})
+	if err != nil {
 		return snapshot, cursor, err
 	}
-	cursor.CoreRevision = snapshot.Revision
-	if directory || request.EventSignature != "" || request.EventID != "" {
-		snapshot.Revision = cursor.ABIRevision
-		if err = readAddressLogBrowsing(ctx, tx, &snapshot, request, StageABI); err != nil {
-			return snapshot, cursor, err
-		}
-		cursor.ABIRevision = snapshot.Revision
+	if request.Cursor != "" && (cursor.Number != to || cursor.From != status.FromBlock || cursor.Revision != status.Revision || compareUnsignedDecimal(cursor.BeforeNumber, cursor.From) < 0) {
+		return snapshot, cursor, ErrInvalidCursor
 	}
+	cursor.From, cursor.Revision = status.FromBlock, status.Revision
+	snapshot.Revision, snapshot.Browsing = status.Revision, status
 	return snapshot, cursor, nil
 }
 
@@ -157,23 +177,6 @@ func (r AddressLogRequest) bounds(snapshot string) (string, string) {
 		to = r.ToBlock
 	}
 	return from, to
-}
-
-func readAddressLogBrowsing(ctx context.Context, tx pgx.Tx, snapshot *Snapshot, request AddressLogRequest, stage Stage) error {
-	from, to := request.bounds(snapshot.BlockNumber)
-	status, err := browsing.ReadRange(ctx, tx, snapshot.ChainID, snapshot.BlockNumber, snapshot.BlockHash, stagecontract.ID{Name: string(stage), Version: uint32(stage.Version())}, from, to, "")
-	if err != nil {
-		return err
-	}
-	if compareUnsignedDecimal(from, to) > 0 {
-		status.State = "pending"
-	}
-	revision := from + ":" + to + ":" + status.Revision
-	if request.Cursor != "" && snapshot.Revision != revision {
-		return ErrInvalidCursor
-	}
-	snapshot.Revision, snapshot.Browsing = revision, status
-	return nil
 }
 
 func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequest) (AddressLogPage, error) {
@@ -189,7 +192,7 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 	if limit == 0 {
 		limit = 25
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return page, err
 	}
@@ -225,7 +228,7 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 			}
 		}
 	}
-	from, to := request.bounds(snapshot.BlockNumber)
+	from, to := snapshot.Browsing.FromBlock, snapshot.Browsing.ToBlock
 	selection := dbgen.AddressLogsAllParams{ChainID: logNumeric(request.ChainID), Address: address, SnapshotNumber: logNumeric(to), FromBlock: logNumeric(from), BeforeNumber: logNumeric(cursor.BeforeNumber), BeforeTx: cursor.BeforeTx, BeforeLog: cursor.BeforeLog, PageLimit: int32(limit + 1)}
 	rows, err := addressLogRows(ctx, q, selection, request)
 	if err != nil {
@@ -235,10 +238,7 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 	if more {
 		rows = rows[:limit]
 	}
-	projector := logProjector{
-		remaining: int64(catalog.options.MaxTraceDataBytes),
-		abiBudget: &logReadBudget{bytes: catalog.options.MaxTraceDataBytes, candidates: 256},
-	}
+	projector := newLogProjector(catalog.options.MaxTraceDataBytes)
 	// The filtered identity page is ordered by block, transaction and log.
 	for len(rows) > 0 {
 		row := rows[0]
@@ -293,7 +293,7 @@ func (catalog *Postgres) AddressLogEvents(ctx context.Context, request AddressLo
 	if limit == 0 {
 		limit = 25
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return page, err
 	}
@@ -303,7 +303,7 @@ func (catalog *Postgres) AddressLogEvents(ctx context.Context, request AddressLo
 		return page, err
 	}
 	page.Snapshot = snapshot
-	from, to := request.bounds(snapshot.BlockNumber)
+	from, to := snapshot.Browsing.FromBlock, snapshot.Browsing.ToBlock
 	prefix := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(strings.ToLower(request.Name)) + "%"
 	rows, err := dbgen.New(tx).AddressLogEvents(ctx, dbgen.AddressLogEventsParams{ChainID: logNumeric(request.ChainID), Address: address, SnapshotNumber: logNumeric(to), FromBlock: logNumeric(from), EventID: logHex(request.EventID), NamePrefix: prefix, AfterID: cursor.AfterID, PageLimit: int32(limit + 1)})
 	if err != nil {

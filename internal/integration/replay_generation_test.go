@@ -13,6 +13,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -410,7 +411,7 @@ func TestExpiredABILeaseReclaimAtomicallyClearsPersistedPreviousGeneration(t *te
 		t.Fatalf("persist crash fixture ABI generation one: result=%+v err=%v", abiResult, err)
 	}
 	for table, count := range map[string]int{
-		"contract_abis": 3, "abi_decodings": 7,
+		"contract_abis": 3, "abi_decodings": 2,
 		"transaction_effective_execution_identities": 1,
 	} {
 		assertRowCount(t, ctx, db,
@@ -482,6 +483,16 @@ func TestExpiredABILeaseReclaimAtomicallyClearsPersistedPreviousGeneration(t *te
 	assertReplayGeneration(t, ctx, db, abiJob.Job.ID, replayGenerationState{
 		Status: "succeeded", Requested: 2, Claimed: 2, Completed: 2,
 	})
+	reader, err := catalog.NewPostgres(db, catalog.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace, err := reader.TransactionTrace(ctx, "1", block.Block.Transactions()[0].Hash().Hex())
+	if err != nil || len(trace.Frames) != 3 || trace.Frames[0].Decoding == nil ||
+		trace.Frames[0].Decoding.Signature != "transfer(address,uint256)" ||
+		len(trace.Frames[0].Decoding.Inputs) != 2 {
+		t.Fatalf("reclaimed ABI did not restore public trace: frames=%+v err=%v", trace.Frames, err)
+	}
 	_ = proxyJob
 }
 

@@ -34,6 +34,17 @@ func TestPreviewToolsFull(t *testing.T) {
 	}
 }
 
+// Exercise native binding admission, upgrade and read-only verification after restart.
+func TestPreviewProxyVerification(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Minute)
+	defer cancel()
+	for _, phase := range []string{"all", "split"} {
+		if !t.Run(phase, func(t *testing.T) { testPreviewToolScenarioLayout(t, ctx, phase, true, "proxy.uups") }) {
+			return
+		}
+	}
+}
+
 // Focused request acceptance uses the same real network, both role layouts,
 // browser assertions and read-only resume checks as the full catalog.
 func TestPreviewRequests(t *testing.T) {

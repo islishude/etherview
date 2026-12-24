@@ -65,6 +65,37 @@ func TestBuildSnapshotRejectsTxpoolEntryThatIsHashOnlyOrMined(t *testing.T) {
 	}
 }
 
+func TestPendingUnprotectedLegacySender(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := crypto.PubkeyToAddress(key.PublicKey)
+	to := common.HexToAddress("0x2")
+	tx, err := types.SignTx(types.NewTx(&types.LegacyTx{GasPrice: big.NewInt(1), Gas: 21000, To: &to}), types.HomesteadSigner{}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := tx.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["from"] = sender.Hex()
+	raw, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	pending, err := pendingTransaction(raw, 1, "node", now, now.Add(time.Minute))
+	if err != nil || pending.Hash != tx.Hash().Hex() || !strings.EqualFold(pending.From, sender.Hex()) {
+		t.Fatalf("legacy pending: %v %v", pending, err)
+	}
+}
+
 func TestBuildSnapshotRejectsWrongChainAndDuplicateHashes(t *testing.T) {
 	t.Parallel()
 	options := PollerOptions{ChainID: 1, Retention: time.Minute, MaxTransactions: 10, MaxResponseBytes: 1 << 20}

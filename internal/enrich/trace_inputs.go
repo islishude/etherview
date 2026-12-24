@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -20,6 +21,7 @@ import (
 // TraceInputCollector acquires bounded raw responses for one immutable block.
 // Supplementary prestate uses the endpoint recorded with the original diff.
 type TraceInputCollector struct {
+	oldest                bool // Alternate the newest height with the oldest due request.
 	DB                    dbaccess.Database
 	Pool                  *ethrpc.Pool
 	ChainID               string
@@ -90,6 +92,23 @@ func (input *traceInput) CallContext(_ context.Context, result any, method strin
 }
 func (*TraceInputCollector) Name() string { return "trace-inputs" }
 func (c *TraceInputCollector) Run(ctx context.Context) error {
+	// A slow call tracer cannot occupy the State Diff worker or vice versa.
+	var workers sync.WaitGroup
+	if c.Trace {
+		trace := *c
+		trace.StateDiff = false
+		workers.Go(func() { trace.run(ctx) })
+	}
+	if c.StateDiff {
+		diff := *c
+		diff.Trace = false
+		workers.Go(func() { diff.run(ctx) })
+	}
+	workers.Wait()
+	return nil
+}
+
+func (c *TraceInputCollector) run(ctx context.Context) {
 	ticker := time.NewTicker(c.PollInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -105,8 +124,8 @@ func (c *TraceInputCollector) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
-	return nil
 }
+
 func (c *TraceInputCollector) CollectOne(ctx context.Context) (bool, error) {
 	var chain pgtype.Numeric
 	if err := chain.Scan(c.ChainID); err != nil {
@@ -120,17 +139,19 @@ func (c *TraceInputCollector) CollectOne(ctx context.Context) (bool, error) {
 	if c.StateDiff {
 		kinds = append(kinds, StateDiffStage.String(), fullPrestateKind)
 	}
-	row, err := q.BlockInputClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain, kinds)
+	row, err := q.BlockInputClaim(ctx, dbgen.BlockInputClaimParams{LeaseMs: (c.Timeout + time.Second).Milliseconds(), ChainID: chain, Kinds: kinds, PreferRecent: !c.oldest})
 	if errors.Is(err, pgx.ErrNoRows) {
+		c.oldest = false
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	c.oldest = !c.oldest
 	fetchCtx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	input, fetchErr := c.collectBlock(fetchCtx, chain, row)
-	finish := dbgen.BlockInputFinishParams{ChainID: chain, BlockNumber: row.BlockNumber, BlockHash: row.BlockHash, Kind: row.Kind, Generation: row.Generation, Attempts: row.Attempts}
+	finish := dbgen.BlockInputFinishParams{ChainID: chain, BlockNumber: row.BlockNumber, BlockHash: row.BlockHash, Kind: row.Kind, Generation: row.Generation, Attempts: row.Attempts, ClaimToken: row.ClaimToken}
 	if fetchErr != nil {
 		classified, _ := errors.AsType[stageError](fetchErr)
 		switch {

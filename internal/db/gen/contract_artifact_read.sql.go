@@ -15,6 +15,7 @@ const contractArtifactArtifactSource = `-- name: ContractArtifactArtifactSource 
 SELECT
 (verified.address = $1
         AND verified.valid_from_block <= $2::numeric
+        AND verification_deployment_at(verified.verification_job_id, $2::numeric)
         AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= $2::numeric)) AS exact,
 verified.address,
 verified.code_hash,
@@ -39,7 +40,7 @@ verified.constructor_arguments,
 verified.libraries,
 verified.is_blueprint,
 verified.created_at
-FROM verified_contracts AS verified
+FROM verified_contract_documents AS verified
 JOIN verification_results AS result
   ON result.job_id = verified.verification_job_id
  AND result.request_digest = verified.request_digest
@@ -47,10 +48,8 @@ JOIN verification_results AS result
 WHERE verified.chain_id = $3::numeric
   AND verified.code_hash = $4
 ORDER BY
-    (verified.address = $1
-     AND verified.valid_from_block <= $2::numeric
-     AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= $2::numeric)) DESC,
-    (verified.abi IS NOT NULL) DESC,
+    exact DESC,
+    verified.has_abi DESC,
     (verified.match_type = 'full') DESC,
     verified.request_digest ASC,
     verified.verification_job_id ASC,
@@ -150,7 +149,6 @@ JOIN LATERAL (
      AND canonical.block_hash = candidate.block_hash
     WHERE candidate.chain_id = $1::numeric
       AND candidate.address = $2
-      AND candidate.canonical
       AND candidate.block_number <= tip.number
     ORDER BY candidate.block_number DESC,
              candidate.observed_at DESC,
@@ -198,7 +196,6 @@ JOIN LATERAL (
      AND canonical.block_hash = candidate.block_hash
     WHERE candidate.chain_id = $1::numeric
       AND candidate.address = $2
-      AND candidate.canonical
       AND candidate.block_number <= context.number
     ORDER BY candidate.block_number DESC,
              candidate.observed_at DESC,

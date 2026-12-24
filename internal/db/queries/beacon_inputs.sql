@@ -16,25 +16,41 @@ WITH retired AS (
 INSERT INTO block_inputs(chain_id,block_number,block_hash,kind,version,generation)
 VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(kind),1,sqlc.arg(generation)::bigint)
 ON CONFLICT(chain_id,block_number,block_hash,kind,version) DO UPDATE
-SET generation=EXCLUDED.generation,attempts=0,error_code='',evidence=NULL,lease_until='-infinity'
+SET generation=EXCLUDED.generation,claim_token=NULL,attempts=0,error_code='',evidence=NULL,lease_until=clock_timestamp()
 WHERE (block_inputs.error_code<>'' OR block_inputs.kind IN ('blob','state_diff@3','full_prestate@1'))
  AND block_inputs.generation<EXCLUDED.generation;
 
 -- name: BlockInputClaim :one
-WITH next AS (
- SELECT b.block_number,b.block_hash,b.kind FROM block_inputs b
- WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.version=1 AND b.kind=ANY(sqlc.arg(kinds)::text[]) AND b.evidence IS NULL AND b.error_code=''
- AND b.lease_until<=clock_timestamp() ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
+-- Pick at most one row per enabled kind before comparing them. A disabled
+-- or backed-up collector must not make an idle sibling scan its queue.
+WITH recent AS (
+ SELECT c.* FROM unnest(sqlc.arg(kinds)::text[]) AS k(kind)
+ CROSS JOIN LATERAL (
+    SELECT b.block_number,b.block_hash,b.kind FROM block_inputs b
+    WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.version=1 AND b.kind=k.kind
+      AND b.evidence IS NULL AND b.error_code='' AND b.lease_until<=statement_timestamp()
+    ORDER BY b.block_number DESC LIMIT 1 FOR UPDATE SKIP LOCKED
+ ) c WHERE sqlc.arg(prefer_recent)::boolean ORDER BY c.block_number DESC LIMIT 1
+), oldest AS (
+ SELECT c.block_number,c.block_hash,c.kind FROM unnest(sqlc.arg(kinds)::text[]) AS k(kind)
+ CROSS JOIN LATERAL (
+    SELECT b.block_number,b.block_hash,b.kind,b.lease_until FROM block_inputs b
+    WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.version=1 AND b.kind=k.kind
+      AND b.evidence IS NULL AND b.error_code='' AND b.lease_until<=statement_timestamp()
+    ORDER BY b.lease_until,b.block_number LIMIT 1 FOR UPDATE SKIP LOCKED
+ ) c WHERE NOT sqlc.arg(prefer_recent)::boolean ORDER BY c.lease_until,c.block_number LIMIT 1
+), next AS (
+ SELECT * FROM recent UNION ALL SELECT * FROM oldest
 )
-UPDATE block_inputs b SET attempts=attempts+1,lease_until=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
+UPDATE block_inputs b SET claim_token=gen_random_uuid(),attempts=attempts+1,lease_until=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
 FROM next n WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.version=1 AND b.block_number=n.block_number AND b.block_hash=n.block_hash AND b.kind=n.kind
-RETURNING b.block_number,b.block_hash,b.kind,b.generation,b.attempts;
+RETURNING b.block_number,b.block_hash,b.kind,b.generation,b.attempts,b.claim_token;
 
 -- name: BlockInputFinish :execrows
-UPDATE block_inputs SET evidence=sqlc.narg(evidence)::jsonb,error_code=sqlc.arg(error_code),lease_until='-infinity'
+UPDATE block_inputs SET claim_token=NULL,evidence=sqlc.narg(evidence)::jsonb,error_code=sqlc.arg(error_code),lease_until='-infinity'
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)
 AND kind=sqlc.arg(kind) AND version=1 AND generation=sqlc.arg(generation) AND attempts=sqlc.arg(attempts)
-AND evidence IS NULL AND error_code='' AND lease_until>clock_timestamp();
+AND claim_token=sqlc.arg(claim_token) AND evidence IS NULL AND error_code='' AND lease_until>clock_timestamp();
 
 -- name: BeaconNetworkConflict :one
 SELECT EXISTS(SELECT 1 FROM consensus_overviews WHERE chain_id=sqlc.arg(chain_id)::numeric AND last_error='beacon_network_mismatch');

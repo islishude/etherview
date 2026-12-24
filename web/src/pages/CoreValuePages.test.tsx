@@ -759,18 +759,22 @@ describe("core value and address pages", () => {
           return envelope([]);
         }
         if (url.pathname === `/api/v1/addresses/${address}/erc20-balances`) {
-          return envelope([
-            {
-              chain_id: "1",
-              owner: address,
-              token_address: createdAddress,
-              balance: "1234500",
-              confidence: "rpc_exact",
-              name: "Asset Token",
-              symbol: "AST",
-              decimals: 4,
-            },
-          ]);
+          return Response.json({
+            meta: { request_id: "asset", chain_id: "1" },
+            unverified: [{ token_address: delegatedAddress }],
+            data: [
+              {
+                chain_id: "1",
+                owner: address,
+                token_address: createdAddress,
+                balance: "1234500",
+                confidence: "rpc_exact",
+                name: "Asset Token",
+                symbol: "AST",
+                decimals: 4,
+              },
+            ],
+          });
         }
         return notFound();
       }),
@@ -929,6 +933,8 @@ describe("core value and address pages", () => {
 
     await user.click(screen.getByRole("link", { name: "Assets" }));
     expect(await screen.findByText("Asset Token")).toBeVisible();
+    await user.click(screen.getByText("Balances unavailable (1)"));
+    expect(screen.getByTitle(delegatedAddress)).toBeVisible();
     expect(screen.queryByRole("columnheader", { name: "Finality" })).not.toBeInTheDocument();
     expect(screen.getByText("123.45")).toBeVisible();
     expect(requestedPaths).not.toContain(`/api/v1/addresses/${address}/nfts`);

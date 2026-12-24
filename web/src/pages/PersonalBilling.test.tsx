@@ -68,6 +68,7 @@ vi.mock("@/api/billing", () => ({
   getCurrentBillingAccount: vi.fn(),
   listCurrentBillingTopupIntents: vi.fn(),
   listCurrentUserBillingPayments: vi.fn(),
+  listCurrentUserBillingUsage: vi.fn(),
 }));
 vi.mock("@/billing/topup", () => ({
   payBillingTopup: vi.fn(),
@@ -853,6 +854,41 @@ describe("personal billing workspace", () => {
     await user.click(screen.getByRole("tab", { name: "Payment" }));
     expect(screen.getByRole("textbox")).toHaveValue("120");
     expect(screen.getByRole("combobox", { name: "Payment method" })).toHaveValue("permit2");
+  });
+
+  it("traces the original charge by request number and distinguishes released holds", async () => {
+    vi.mocked(billing.listCurrentUserBillingUsage).mockImplementation(async (_limit, cursor) =>
+      list(
+        [
+          {
+            id: "charge",
+            request_id: cursor ? "second" : "original",
+            user_id: "user-a",
+            api_key_prefix: "testprefix",
+            method: "GET" as const,
+            operation: "etherview.logs.getLogs",
+            amount_atomic: "987",
+            state: cursor ? ("released" as const) : ("committed" as const),
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:01Z",
+          },
+        ],
+        cursor ? undefined : "page2",
+      ),
+    );
+    const { user } = setup();
+    await ready();
+    await openHistory(user);
+    expect(billing.listCurrentUserBillingUsage).not.toHaveBeenCalled();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Record type" }), "usage");
+    expect(await screen.findByText("Charged")).toBeVisible();
+    expect(screen.getByText("0.000987")).toBeVisible();
+    await user.click(screen.getByText("etherview.logs.getLogs"));
+    expect(screen.getByText("original")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByText("Released")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Previous page" }));
+    expect(await screen.findByText("Charged")).toBeVisible();
   });
 
   it("keeps balance and histories available when funding is disabled", async () => {

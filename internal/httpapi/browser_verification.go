@@ -52,6 +52,28 @@ func (h *Handler) browserVerification(next http.HandlerFunc) http.HandlerFunc {
 func (h *Handler) writeVerificationJob(w http.ResponseWriter, r *http.Request, status int, job verify.VerificationJob) {
 	model := verificationJobModel(job)
 	if r.Context().Value(browserVerificationResponseKey{}) != true {
+		if job.Kind == verify.JobProxy && job.Status == verify.JobSucceeded {
+			// Durable proxy evidence includes private generation IDs. Only
+			// project the historical mapping, never the raw outcome union.
+			var proof gen.ProxyVerificationSuccess
+			if err := json.Unmarshal(job.Outcome, &proof); err != nil || !proof.Kind.Valid() {
+				writeError(w, r, http.StatusInternalServerError, "verification_failed", "proxy result is unavailable", nil)
+				return
+			}
+			proxy, proxyErr := ethrpc.ChecksumAddress(proof.ProxyAddress)
+			implementation, implementationErr := ethrpc.ChecksumAddress(proof.ImplementationAddress)
+			proof.ProxyAddress, proof.ImplementationAddress = proxy, implementation
+			model.Outcome = &gen.VerificationOutcome{}
+			if proxyErr != nil || implementationErr != nil || model.Outcome.FromProxyVerificationSuccess(proof) != nil {
+				writeError(w, r, http.StatusInternalServerError, "verification_failed", "proxy result is unavailable", nil)
+				return
+			}
+		} else if len(job.Outcome) > 0 {
+			var outcome gen.VerificationOutcome
+			if json.Unmarshal(job.Outcome, &outcome) == nil {
+				model.Outcome = &outcome
+			}
+		}
 		writeJSON(w, status, gen.VerificationJobResponse{Data: model, Meta: h.meta(r)})
 		return
 	}
@@ -97,7 +119,7 @@ func (h *Handler) submitBrowserAddressVerification(w http.ResponseWriter, r *htt
 	}
 	var body struct {
 		Address string `json:"address"`
-		verifierSubmission
+		addressVerificationSubmission
 	}
 	if !h.decodeBoundedJSON(w, r, &body, "invalid_verification_request", "address verification request is invalid") {
 		return
@@ -107,7 +129,7 @@ func (h *Handler) submitBrowserAddressVerification(w http.ResponseWriter, r *htt
 		writeError(w, r, http.StatusBadRequest, "invalid_verification_request", "contract address is invalid", nil)
 		return
 	}
-	h.submitAddressVerificationInput(w, r, address, body.verifierSubmission)
+	h.submitAddressVerificationInput(w, r, address, body.addressVerificationSubmission)
 }
 
 func (h *Handler) importBrowserSourcifyContract(w http.ResponseWriter, r *http.Request) {

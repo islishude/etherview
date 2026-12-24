@@ -151,7 +151,6 @@ const paginatedQueries: { name: string; useResource: (page: CursorRequest) => un
   { name: "tokens", useResource: (page) => queries.useTokens(page) },
   { name: "token transfers", useResource: (page) => queries.useTokenTransfers(address, page) },
   { name: "token holders", useResource: (page) => queries.useTokenHolders(address, page) },
-  { name: "search", useResource: (page) => queries.useSearchResults("query", page) },
   { name: "proxy upgrades", useResource: (page) => useContractProxyUpgrades(address, page) },
   {
     name: "proxy initializations",

@@ -16,6 +16,7 @@ import (
 )
 
 type delegationCursor struct {
+	Revision           string `json:"revision"`
 	Version            int    `json:"v"`
 	Kind               string `json:"kind"`
 	ChainID            string `json:"chain_id"`
@@ -124,95 +125,68 @@ func (catalog *Postgres) AddressDelegations(
 	if err != nil {
 		return DelegationHistoryPage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return DelegationHistoryPage{}, err
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	snapshot, err := readCanonicalSnapshot(ctx, tx, request.ChainID)
-	if err != nil {
-		return DelegationHistoryPage{}, err
+	var snapshot Snapshot
+	params := dbgen.CatalogAddressDelegationsParams{
+		ChainID: request.ChainID, Authority: authority, Limit: int32(limit + 1),
+		HasCursor: request.Cursor != "", CursorBlockNumber: "0",
 	}
-	boundary := delegationCursor{}
-	hasBoundary := false
-	if request.Cursor != "" {
+	if params.HasCursor {
+		var boundary delegationCursor
 		if decodeCursor(request.Cursor, &boundary) != nil || boundary.Version != cursorVersion ||
 			boundary.Kind != "delegations" || boundary.ChainID != request.ChainID ||
-			boundary.Address != normalized || boundary.SnapshotNumber != snapshot.BlockNumber ||
-			boundary.SnapshotHash != snapshot.BlockHash || !decimal.ValidUint256(boundary.BlockNumber) ||
+			boundary.Address != normalized || !decimal.ValidUint256(boundary.BlockNumber) ||
 			!decimal.ValidUint256(boundary.TransactionIndex) || !decimal.ValidUint256(boundary.AuthorizationIndex) {
 			return DelegationHistoryPage{}, ErrInvalidCursor
 		}
-		hasBoundary = true
+		snapshot = Snapshot{ChainID: boundary.ChainID, BlockNumber: boundary.SnapshotNumber,
+			BlockHash: boundary.SnapshotHash, Revision: boundary.Revision}
+		if err := validateCanonicalSnapshot(ctx, tx, snapshot); err != nil {
+			return DelegationHistoryPage{}, err
+		}
+		params.CursorBlockNumber = boundary.BlockNumber
+		txIndex, txErr := strconv.ParseInt(boundary.TransactionIndex, 10, 64)
+		authIndex, authErr := strconv.ParseInt(boundary.AuthorizationIndex, 10, 64)
+		if txErr != nil || authErr != nil || compareUnsignedDecimal(boundary.BlockNumber, snapshot.BlockNumber) > 0 {
+			return DelegationHistoryPage{}, ErrInvalidCursor
+		}
+		params.CursorTransactionIndex, params.CursorAuthorizationIndex = txIndex, authIndex
+	} else {
+		snapshot, err = readCanonicalSnapshot(ctx, tx, request.ChainID)
+		if err != nil {
+			return DelegationHistoryPage{}, err
+		}
 	}
-	blockBoundary, transactionBoundary, authorizationBoundary :=
-		boundary.BlockNumber, boundary.TransactionIndex, boundary.AuthorizationIndex
-	if !hasBoundary {
-		// PostgreSQL casts all tuple parameters even when the preceding NOT
-		// $4 branch makes the comparison logically unnecessary.
-		blockBoundary, transactionBoundary, authorizationBoundary = "0", "0", "0"
+	if err := readPositionBrowsing(ctx, tx, &snapshot, StageStateDiff, params.CursorBlockNumber, params.HasCursor); err != nil {
+		return DelegationHistoryPage{}, err
 	}
-	rows, err := func() ([]dbgen.CatalogAddressDelegationsRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(request.ChainID); err != nil {
-			return nil, err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(snapshot.BlockNumber); err != nil {
-			return nil, err
-		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(blockBoundary); err != nil {
-			return nil, err
-		}
-		var queryValue3 pgtype.Numeric
-		if err := queryValue3.Scan(transactionBoundary); err != nil {
-			return nil, err
-		}
-		var queryValue4 pgtype.Numeric
-		if err := queryValue4.Scan(authorizationBoundary); err != nil {
-			return nil, err
-		}
-		if limit+1 < -2147483648 || limit+1 > 2147483647 {
-			return nil, errors.New("invalid stored query value")
-		}
-		return dbgen.New(tx).CatalogAddressDelegations(ctx, dbgen.CatalogAddressDelegationsParams{ChainID: queryValue0, Authority: authority, MaxBlockNumber: queryValue1, HasCursor: hasBoundary, CursorBlockNumber: queryValue2, CursorTransactionIndex: queryValue3, CursorAuthorizationIndex: queryValue4, Limit: int32(limit + 1)})
-	}()
+	params.MinBlockNumber, params.MaxBlockNumber = snapshot.Browsing.FromBlock, snapshot.BlockNumber
+	rows, err := dbgen.New(tx).CatalogAddressDelegations(ctx, params)
 	if err != nil {
 		return DelegationHistoryPage{}, fmt.Errorf("list address delegations: %w", err)
 	}
 
 	page := DelegationHistoryPage{Items: []DelegationHistoryItem{}, Snapshot: snapshot}
-	for _, storedRow := range rows {
-		var item DelegationHistoryItem
-		var blockHash, transactionHash, delegate, previous []byte
-		{
-			item.BlockNumber = storedRow.BlockNumber
-			blockHash = storedRow.BlockHash
-			transactionHash = storedRow.TransactionHash
-			item.TransactionIndex = storedRow.TransactionIndex
-			item.AuthorizationIndex = storedRow.AuthorizationIndex
-			delegate = storedRow.DelegateAddress
-			previous = storedRow.PreviousDelegate
+	for _, row := range rows {
+		delegate := common.BytesToAddress(row.DelegateAddress)
+		item := DelegationHistoryItem{
+			Authority: normalized, Delegate: delegate.Hex(),
+			BlockNumber: row.AuthzBlockNumber, BlockHash: common.BytesToHash(row.BlockHash).Hex(),
+			TransactionHash:  common.BytesToHash(row.TransactionHash).Hex(),
+			TransactionIndex: row.AuthzTransactionIndex, AuthorizationIndex: row.AuthzAuthorizationIndex,
 		}
-		if !decimal.ValidUint256(item.BlockNumber) || !decimal.ValidUint256(item.TransactionIndex) ||
-			!decimal.ValidUint256(item.AuthorizationIndex) || len(blockHash) != common.HashLength ||
-			len(transactionHash) != common.HashLength || len(delegate) != common.AddressLength ||
-			(len(previous) != 0 && len(previous) != common.AddressLength) {
-			return DelegationHistoryPage{}, ErrCorruptData
-		}
-		item.Authority = common.BytesToAddress(authority).Hex()
-		item.Delegate = common.BytesToAddress(delegate).Hex()
-		item.BlockHash = common.BytesToHash(blockHash).Hex()
-		item.TransactionHash = common.BytesToHash(transactionHash).Hex()
-		if common.BytesToAddress(delegate) == (common.Address{}) {
+		switch {
+		case delegate == (common.Address{}):
 			item.Kind = "cleared"
-		} else if len(previous) == 0 || common.BytesToAddress(previous) == (common.Address{}) {
-			item.Kind = "delegated"
-		} else {
+		case row.PreviousDelegate != nil:
 			item.Kind = "redelegated"
-			value := common.BytesToAddress(previous).Hex()
-			item.PreviousDelegate = &value
+			item.PreviousDelegate = new(common.BytesToAddress(row.PreviousDelegate).Hex())
+		default:
+			item.Kind = "delegated"
 		}
 		page.Items = append(page.Items, item)
 	}
@@ -222,7 +196,7 @@ func (catalog *Postgres) AddressDelegations(
 		last := page.Items[len(page.Items)-1]
 		page.NextCursor, err = encodeCursor(delegationCursor{
 			Version: cursorVersion, Kind: "delegations", ChainID: request.ChainID,
-			Address: normalized, SnapshotNumber: snapshot.BlockNumber, SnapshotHash: snapshot.BlockHash,
+			Address: normalized, Revision: snapshot.Revision, SnapshotNumber: snapshot.BlockNumber, SnapshotHash: snapshot.BlockHash,
 			BlockNumber: last.BlockNumber, TransactionIndex: last.TransactionIndex,
 			AuthorizationIndex: last.AuthorizationIndex,
 		})

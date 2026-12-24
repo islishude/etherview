@@ -10,9 +10,11 @@ DELETE FROM bal_acquisitions b WHERE b.chain_id=sqlc.arg(chain_id)::numeric
 
 
 -- name: NativeBalanceLockPublication :one
-SELECT c.block_hash FROM canonical_blocks c
+SELECT 1::bigint AS locked FROM canonical_blocks c
 WHERE c.chain_id=sqlc.arg(chain_id)::numeric AND c.number=sqlc.arg(block_number)::numeric
   AND c.block_hash=sqlc.arg(block_hash)
+  AND (sqlc.narg(expected_attachment)::bigint IS NULL OR
+       (c.attachment=sqlc.narg(expected_attachment) AND c.bundle_revision=sqlc.narg(expected_revision)::bigint))
   AND NOT EXISTS (SELECT 1 FROM transactional_outbox a WHERE a.chain_id=c.chain_id
     AND a.topic='core.block.canonical' AND a.message_key='0x'||encode(c.block_hash,'hex') AND a.published_at IS NULL)
 FOR UPDATE OF c;
@@ -30,17 +32,17 @@ AND (indexed_generation=sqlc.arg(generation) OR address=ANY(sqlc.arg(addresses):
 ORDER BY address FOR UPDATE;
 
 -- name: NativeBalanceWriteMembers :execrows
-INSERT INTO native_balance_observations AS o(chain_id,block_number,block_hash,address,balance,indexed_generation,rpc_exact,canonical,acquisition_endpoint)
+INSERT INTO native_balance_observations AS o(chain_id,block_number,block_hash,address,balance,indexed_generation,rpc_exact,acquisition_endpoint)
 SELECT sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),
        decode(item.address,'hex'),item.balance::numeric,
-       CASE WHEN item.member THEN sqlc.narg(generation)::bigint END,item.exact,true,
+       CASE WHEN item.member THEN sqlc.narg(generation)::bigint END,item.exact,
        CASE WHEN item.exact THEN sqlc.arg(endpoint)::text END
 FROM jsonb_to_recordset(sqlc.arg(members)::jsonb) AS item(address text,balance text,exact boolean,member boolean)
 ORDER BY item.address
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE SET
     -- An exact-only write on failure cannot change a serving membership.
     indexed_generation=CASE WHEN sqlc.narg(generation)::bigint IS NULL THEN o.indexed_generation ELSE EXCLUDED.indexed_generation END,
-    canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
+    rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
     acquisition_endpoint=CASE WHEN o.rpc_exact THEN o.acquisition_endpoint ELSE EXCLUDED.acquisition_endpoint END
 WHERE o.balance=EXCLUDED.balance;
 

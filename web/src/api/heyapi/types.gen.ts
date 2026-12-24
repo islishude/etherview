@@ -12,6 +12,9 @@ export type WatchInput = {
     enabled: boolean;
 };
 
+/**
+ * The exclusive enrollment block and hash are absent while waiting for a reliable live tip.
+ */
 export type AddressWatch = {
     id: string;
     address: Address;
@@ -19,8 +22,8 @@ export type AddressWatch = {
     kinds: Array<'transaction' | 'erc20' | 'erc721' | 'erc1155'>;
     direction: 'in' | 'out' | 'both';
     enabled: boolean;
-    start_number: Quantity;
-    start_hash: Hash;
+    start_number?: Quantity;
+    start_hash?: Hash;
 };
 
 export type PushSubscriptionInput = {
@@ -33,6 +36,7 @@ export type PushSubscriptionInput = {
 export type BrowserPushSubscription = {
     id: string;
     endpoint_hash: string;
+    start_number?: Quantity;
     language: string;
     expires_at: string;
 };
@@ -112,7 +116,7 @@ export type Decimal = string;
 export type SignedDecimal = string;
 
 /**
- * A bounded server-issued traversal token that clients must not decode or construct.
+ * A bounded server-issued traversal token valid only in its issuing dataset. Restart pagination after invalid_cursor.
  */
 export type OpaqueCursor = string;
 
@@ -312,6 +316,7 @@ export type BillingUsageState = 'reserved' | 'committed' | 'released' | 'expired
 
 export type BillingUsage = {
     id: string;
+    request_id: string;
     user_id: string;
     api_key_prefix: string;
     method: 'GET' | 'POST';
@@ -399,7 +404,7 @@ export type Finality = 'pending' | 'latest' | 'safe' | 'finalized' | 'orphan';
 
 export type BrowsingStatus = {
     /**
-     * Completeness of the requested range, independent of matching row count. Pending means no published blocks in the range.
+     * Completeness of the requested history, independent of matching row count. Pending means no published blocks in the range. Unfiltered activity stays partial when the frozen range omits earlier configured history.
      */
     state: 'complete' | 'partial' | 'pending';
     snapshot: CatalogSnapshot;
@@ -441,6 +446,14 @@ export type NativeBalanceCoverage = {
 export type Status = {
     consensus?: ConsensusOverview;
     chain_id: Quantity;
+    coverage_start?: Quantity;
+    /**
+     * Last successful head observation, which may predate a sync halt.
+     */
+    observed_at?: string;
+    /**
+     * The published window has caught up to the observed head and live synchronization is healthy. Older history may still be loading.
+     */
     core_ready: boolean;
     latest_block: Quantity;
     indexed_block: Quantity;
@@ -750,12 +763,16 @@ export type AddressSummary = {
     completeness: Completeness;
     delegation?: DelegationBinding;
     /**
-     * Whether canonical applied EIP-7702 delegation history exists at this address snapshot.
+     * Whether any applied EIP-7702 authorization is published at or before this canonical snapshot. False does not exclude unpublished history.
      */
     has_delegation_history: boolean;
 };
 
 export type DelegationBinding = {
+    /**
+     * Live canonical attachment and revision for wallet submission.
+     */
+    interaction_id?: string;
     authority: Address;
     status: 'delegated' | 'not_delegated' | 'unavailable';
     delegate?: Address;
@@ -775,6 +792,9 @@ export type DelegationHistoryItem = {
     authority: Address;
     kind: 'delegated' | 'redelegated' | 'cleared';
     delegate: Address;
+    /**
+     * Delegate immediately before a redelegation, as established by ordered execution.
+     */
     previous_delegate?: Address;
     block_number: Quantity;
     block_hash: Hash;
@@ -890,7 +910,13 @@ export type TokenHolderCount = {
     holder_count: Quantity;
 };
 
+/**
+ * Positive signed 64-bit release identifier in decimal.
+ */
+export type HolderReleaseId = string;
+
 export type TokenHolderMeta = {
+    release_id: HolderReleaseId;
     request_id: string;
     chain_id: Quantity;
     next_cursor?: OpaqueCursor;
@@ -1007,9 +1033,19 @@ export type DeFiPosition = {
     requested_asset?: DeFiAsset;
     receipt_asset?: DeFiAsset;
     receipt_amount?: Quantity;
+    /**
+     * Unique canonical WithdrawalClaimed receipt for this Lido queue, owner and request within the published range.
+     */
+    claim?: {
+        receiver: Address;
+        amount_wei: Quantity;
+        transaction_hash: Hash;
+        block_hash: Hash;
+        log_index: Quantity;
+    };
     range?: DeFiRange;
     collateral?: boolean;
-    state: 'available' | 'pending' | 'claimable' | 'unsupported' | 'unavailable';
+    state: 'available' | 'pending' | 'claimable' | 'claimed' | 'transferred' | 'unsupported' | 'unavailable';
     limitations: Array<string>;
     block_number: Quantity;
     block_hash: Hash;
@@ -1086,9 +1122,9 @@ export type BlockStat = {
     block_timestamp: Quantity;
     block_interval_seconds?: Quantity;
     transactions_per_second?: Decimal;
-    token_event_count: Quantity;
-    token_transfer_count: Quantity;
-    nft_transfer_count: Quantity;
+    token_event_count?: Quantity;
+    token_transfer_count?: Quantity;
+    nft_transfer_count?: Quantity;
     computed_at: string;
 };
 
@@ -1108,9 +1144,9 @@ export type AggregateStats = {
     gas_used: Quantity;
     burned_wei: Quantity;
     blob_burned_wei: Quantity;
-    token_event_count: Quantity;
-    token_transfer_count: Quantity;
-    nft_transfer_count: Quantity;
+    token_event_count?: Quantity;
+    token_transfer_count?: Quantity;
+    nft_transfer_count?: Quantity;
     average_tps?: Decimal;
     completeness: AggregateStatsCompleteness;
 };
@@ -1126,7 +1162,7 @@ export type ChartCoverage = {
     dirty_hours: Quantity;
     backfill_state: 'empty' | 'partial' | 'complete';
     /**
-     * Exact percentage of canonical blocks whose stats@3 and token@1 sources are published.
+     * Exact percentage of selected blocks with both stats@4 and token@2 published. This tracks source backfill independently of finalized chart cutoffs.
      */
     backfill_progress: Decimal;
 };
@@ -1149,6 +1185,7 @@ export type ChartSummary = {
 };
 
 export type ChartMetricSeries = {
+    rule_version?: Quantity;
     metric: ChartMetric;
     interval: ChartInterval;
     from_time: string;
@@ -1160,6 +1197,11 @@ export type ChartMetricSeries = {
 };
 
 export type ChartPreview = {
+    rule_version?: Quantity;
+    /**
+     * Exclusive UTC cutoff for this metric, including proven hours without blocks.
+     */
+    to_time: string;
     metric: ChartMetric;
     current_value?: Decimal;
     previous_value?: Decimal;
@@ -1579,6 +1621,7 @@ export type NameDetail = {
     registrant: NameField;
     controller: NameField;
     expiration_time: NameField;
+    resolver?: Address;
     resolved_address: NameField;
     profile_observation?: NameObservation;
     resolution_observation?: NameObservation;
@@ -1590,7 +1633,14 @@ export type NameDetailResponse = {
 };
 
 export type SearchResult = {
-    kind: 'block' | 'transaction' | 'user_operation' | 'address' | 'contract' | 'token' | 'nft' | 'label' | 'name';
+    kind: 'block' | 'transaction' | 'user_operation' | 'address' | 'contract' | 'token' | 'nft' | 'name';
+    /**
+     * Origin of the displayed label. An operator label is independent of verification.
+     */
+    source: 'core' | 'address' | 'user_operation' | 'operator_label' | 'ens' | 'token_metadata' | 'verified_contract';
+    /**
+     * Address for accounts, tokens, NFT collections and contracts. Other results use a hash, height or ENS name.
+     */
     key: string;
     label: string;
     rank: number;
@@ -1725,6 +1775,7 @@ export type VerifierBatchMultipartRequest = {
 };
 
 export type AddressVerificationSubmission = {
+    creation_transaction_hash?: CreationTransactionHint;
     /**
      * Required Vyper target .vy file in the inline source bundle.
      */
@@ -1768,6 +1819,9 @@ export type SourcifySubmission = {
     };
 };
 
+/**
+ * Request publication using the configured Sourcify service without a caller-supplied upstream key.
+ */
 export type SourcifyFromEtherscanSubmission = {
     chain_id: Quantity;
     address: Address;
@@ -1857,15 +1911,31 @@ export type SourcifySuccessOutcome = {
     verification_id: string;
 };
 
-export type VerificationOutcome = CompilationFailureOutcome | VerificationFailureOutcome | VerificationSuccessOutcome | BatchResultsOutcome | SourcifySuccessOutcome;
+/**
+ * Immutable verification evidence at the observation and publication blocks.
+ */
+export type ProxyVerificationSuccess = {
+    kind: 'proxy_verification_success';
+    proxy_address: Address;
+    proxy_code_hash: Hash;
+    proxy_kind: ProxyMechanism;
+    proxy_pattern: ProxyPattern;
+    implementation_address: Address;
+    implementation_code_hash: Hash;
+    observation_block_hash: Hash;
+    context_block_number: Quantity;
+    context_block_hash: Hash;
+};
+
+export type VerificationOutcome = CompilationFailureOutcome | VerificationFailureOutcome | VerificationSuccessOutcome | BatchResultsOutcome | SourcifySuccessOutcome | ProxyVerificationSuccess;
 
 export type VerificationJob = {
     id: string;
-    kind: 'address' | 'solidity_multipart' | 'solidity_standard_json' | 'vyper_standard_json' | 'vyper_multipart' | 'solidity_batch_multipart' | 'solidity_batch_standard_json' | 'sourcify_import' | 'sourcify' | 'sourcify_from_etherscan';
+    kind: 'address' | 'proxy' | 'solidity_multipart' | 'solidity_standard_json' | 'vyper_standard_json' | 'vyper_multipart' | 'solidity_batch_multipart' | 'solidity_batch_standard_json' | 'sourcify_import' | 'sourcify' | 'sourcify_from_etherscan';
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
     outcome?: VerificationOutcome;
     /**
-     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. Local compiler, match and canonicality failures retain their existing verification codes; upstream error details and credentials are never returned.
+     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. For external submissions, sourcify_outcome_unknown means the remote may have accepted the operation. The same principal and input cannot trigger another submission. Local compiler, match and canonicality failures retain their verification codes. Upstream details and credentials are never returned.
      */
     error_code?: string;
     created_at: string;
@@ -2176,6 +2246,11 @@ export type ProxyDetection = {
 };
 
 export type ProxyDetails = {
+    /**
+     * Present only for the current live Core attachment and proxy publication. Compare again before signing.
+     */
+    interaction_id?: string;
+    interaction_code_hash?: Hash;
     address: Address;
     status: ProxyDetailStatus;
     snapshot: CatalogSnapshot;
@@ -2321,7 +2396,7 @@ export type HomeSnapshot = {
 };
 
 /**
- * Canonical decimal durable event ID from 0 through 9223372036854775807.
+ * Dataset UUID and decimal event number through 9223372036854775807 separated by a dot. Compare numbers only within a dataset. The bare value 0 requests an initial read.
  */
 export type RuntimeEventId = string;
 
@@ -2456,6 +2531,41 @@ export type PendingTransactionListResponse = {
     meta: PendingMeta;
 };
 
+export type CurrentBalanceItem = {
+    address: Address;
+    status: 'available' | 'unavailable' | 'balance_integrity_conflict';
+    /**
+     * Wei. Present for every item on success and omitted for all items on batch failure.
+     */
+    balance?: Quantity;
+};
+
+export type CurrentBalances = {
+    block_number: Quantity;
+    block_hash: Hash;
+    source: 'native_balance';
+    items: Array<CurrentBalanceItem>;
+};
+
+export type TokenAmount = {
+    block_number: Quantity;
+    block_hash: Hash;
+    source: 'eth_call';
+    token_address: Address;
+    owner?: Address;
+    value: Quantity;
+};
+
+export type CurrentBalancesResponse = {
+    data: CurrentBalances;
+    meta: Meta;
+};
+
+export type TokenAmountResponse = {
+    data: TokenAmount;
+    meta: Meta;
+};
+
 export type HistoricalBalance = {
     chain_id: Quantity;
     address: Address;
@@ -2494,7 +2604,16 @@ export type AddressTokenTransferListResponse = {
     meta: Meta;
 };
 
+export type UnverifiedAsset = {
+    token_address: Address;
+    token_id?: Quantity;
+};
+
 export type Erc20BalanceListResponse = {
+    /**
+     * Candidates on this page without a verified balance. Exact zeroes are omitted from both arrays.
+     */
+    unverified: Array<UnverifiedAsset>;
     data: Array<Erc20Balance>;
     meta: Meta;
 };
@@ -2540,7 +2659,243 @@ export type NftMetadataResponse = {
 };
 
 export type NftBalanceListResponse = {
+    /**
+     * Candidates on this page without a verified balance. Exact zeroes are omitted from both arrays.
+     */
+    unverified: Array<UnverifiedAsset>;
     data: Array<NftBalance>;
+    meta: Meta;
+};
+
+export type TimedBlock = {
+    number: Quantity;
+    hash: Hash;
+    timestamp: Quantity;
+};
+
+export type FirstFunding = {
+    address: Address;
+    account_type: 'eoa' | 'delegated_eoa';
+    observed_block_number: Quantity;
+    observed_block_hash: Hash;
+    source_address: Address;
+    value_wei: Quantity;
+    timestamp: Quantity;
+    transaction_hash: Hash;
+    block_number: Quantity;
+    block_hash: Hash;
+    transaction_index: Quantity;
+    /**
+     * Dot-separated child indices. Empty for the top-level transfer.
+     */
+    trace_path: string;
+};
+
+export type FirstFundingResponse = {
+    data: FirstFunding;
+    meta: Meta;
+};
+
+export type DeveloperTransactionStatus = {
+    transaction_hash: Hash;
+    block_number: Quantity;
+    block_hash: Hash;
+    transaction_index: Quantity;
+    status: 'success' | 'failure';
+    /**
+     * Decoded from a published reverted root frame on the same inclusion.
+     */
+    failure_reason?: string;
+};
+
+export type DeveloperTransactionStatusResponse = {
+    data: DeveloperTransactionStatus;
+    meta: Meta;
+};
+
+export type DeveloperReceiptStatus = {
+    transaction_hash: Hash;
+    block_number: Quantity;
+    block_hash: Hash;
+    transaction_index: Quantity;
+    status: '0' | '1';
+};
+
+export type DeveloperReceiptStatusResponse = {
+    data: DeveloperReceiptStatus;
+    meta: Meta;
+};
+
+export type DeveloperHolding = {
+    token_address: Address;
+    balance: Quantity;
+    name?: string;
+    symbol?: string;
+    decimals?: number;
+};
+
+export type DeveloperHoldingResponse = {
+    data: Array<DeveloperHolding>;
+    meta: Meta;
+};
+
+export type DeveloperInventoryItem = {
+    token_address: Address;
+    token_id: Quantity;
+};
+
+export type DeveloperInventoryItemResponse = {
+    data: Array<DeveloperInventoryItem>;
+    meta: Meta;
+};
+
+export type DeveloperTransfer = {
+    transfer: AddressTokenTransfer;
+    receipt_status: 'success' | 'failure' | 'pre_status';
+};
+
+export type DeveloperTransfersResponse = {
+    data: Array<DeveloperTransfer>;
+    meta: Meta;
+};
+
+export type DeveloperLog = {
+    block_number: Quantity;
+    block_hash: Hash;
+    timestamp: Quantity;
+    transaction_hash: Hash;
+    transaction_index: Quantity;
+    log_index: Quantity;
+    address: Address;
+    topics: Array<Hash>;
+    data: string;
+};
+
+export type DeveloperLogsResponse = {
+    data: Array<DeveloperLog>;
+    meta: Meta;
+};
+
+export type DeveloperDeployment = {
+    target: ContractArtifactTarget;
+    verified_from: Quantity;
+    match_type: 'full' | 'partial';
+    creation_block_hash?: Hash;
+    transaction_index?: Quantity;
+    trace_path?: string;
+    implementation?: Address;
+};
+
+export type DeveloperAbi = {
+    deployment: DeveloperDeployment;
+    /**
+     * JSON encoded ABI.
+     */
+    abi: string;
+};
+
+export type DeveloperAbiResponse = {
+    data: DeveloperAbi;
+    meta: Meta;
+};
+
+export type DeveloperSource = {
+    deployment: DeveloperDeployment;
+    language: VerifierLanguage;
+    compiler_version: string;
+    file_name: string;
+    contract_name: string;
+    /**
+     * JSON encoded source files.
+     */
+    sources: string;
+    /**
+     * JSON encoded compiler settings.
+     */
+    settings: string;
+    /**
+     * JSON encoded ABI when published.
+     */
+    abi?: string;
+};
+
+export type DeveloperSourceResponse = {
+    data: DeveloperSource;
+    meta: Meta;
+};
+
+export type DeveloperCreation = {
+    address: Address;
+    status: 'found' | 'not_found' | 'unavailable';
+    kind?: 'genesis' | 'top_level' | 'CREATE' | 'CREATE2';
+    block_number?: Quantity;
+    block_hash?: Hash;
+    timestamp?: Quantity;
+    transaction_hash?: Hash;
+    transaction_index?: Quantity;
+    creator?: Address;
+    factory?: Address;
+    trace_path?: string;
+    creation_bytecode?: string;
+};
+
+export type DeveloperCreations = {
+    block_number: Quantity;
+    block_hash: Hash;
+    history_complete: boolean;
+    /**
+     * An authenticated allocation for canonical block zero is available.
+     */
+    genesis_complete: boolean;
+    items: Array<DeveloperCreation>;
+};
+
+export type DeveloperCreationsResponse = {
+    data: DeveloperCreations;
+    meta: Meta;
+};
+
+export type BeneficiaryBlocksResponse = {
+    data: Array<TimedBlock>;
+    meta: Meta;
+};
+
+export type BlockCounts = {
+    number: Quantity;
+    hash: Hash;
+    transactions: Quantity;
+    trace_state: StageState;
+    internal_transactions?: Quantity;
+    token_state: StageState;
+    erc20_transfers?: Quantity;
+    erc721_transfers?: Quantity;
+    erc1155_transfers?: Quantity;
+};
+
+export type BlockCountsResponse = {
+    data: BlockCounts;
+    meta: Meta;
+};
+
+export type BlockByTimeResponse = {
+    data: TimedBlock;
+    meta: Meta;
+};
+
+export type BlockCountdown = {
+    target: Quantity;
+    remaining_blocks: Quantity;
+    /**
+     * Rounded up from the observed mean cadence. Future cadence may differ.
+     */
+    estimated_seconds: string;
+    sample_count: number;
+    anchor: TimedBlock;
+    tip: TimedBlock;
+};
+
+export type BlockCountdownResponse = {
+    data: BlockCountdown;
     meta: Meta;
 };
 
@@ -2609,8 +2964,14 @@ export type SearchResponse = {
     meta: Meta;
 };
 
+/**
+ * Optional transaction that created the target, directly or through a factory. The server checks its inclusion at the current deployment's exact block and transaction position. Missing or conflicting evidence returns 503 verification_target_unavailable. Omit for Genesis accounts.
+ */
+export type CreationTransactionHint = Hash;
+
 export type BrowserAddressVerificationSubmission = {
     address: Address;
+    creation_transaction_hash?: CreationTransactionHint;
     /**
      * Required Vyper target .vy file in the inline source bundle.
      */
@@ -2656,11 +3017,11 @@ export type BrowserSourcifySourceImportRequest = {
 
 export type BrowserVerificationJob = {
     id: string;
-    kind: 'address' | 'solidity_multipart' | 'solidity_standard_json' | 'vyper_standard_json' | 'vyper_multipart' | 'solidity_batch_multipart' | 'solidity_batch_standard_json' | 'sourcify_import' | 'sourcify' | 'sourcify_from_etherscan';
+    kind: 'address' | 'proxy' | 'solidity_multipart' | 'solidity_standard_json' | 'vyper_standard_json' | 'vyper_multipart' | 'solidity_batch_multipart' | 'solidity_batch_standard_json' | 'sourcify_import' | 'sourcify' | 'sourcify_from_etherscan';
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
     outcome?: BrowserVerificationOutcome;
     /**
-     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. Local compiler, match and canonicality failures retain their existing verification codes; upstream error details and credentials are never returned.
+     * Stable terminal failure code. Source import can report sourcify_not_found, sourcify_target_mismatch, sourcify_invalid_source or sourcify_unavailable after bounded retries. For external submissions, sourcify_outcome_unknown means the remote may have accepted the operation. The same principal and input cannot trigger another submission. Local compiler, match and canonicality failures retain their verification codes. Upstream details and credentials are never returned.
      */
     error_code?: string;
     created_at: string;
@@ -2676,7 +3037,7 @@ export type BrowserVerificationJob = {
  * Status and match evidence only; source and compiler artifacts are excluded.
  */
 export type BrowserVerificationOutcome = {
-    kind: 'compilation_failure' | 'verification_failure' | 'verification_success' | 'batch_results' | 'sourcify_success';
+    kind: 'compilation_failure' | 'verification_failure' | 'verification_success' | 'batch_results' | 'sourcify_success' | 'proxy_verification_success';
     verification_id?: string;
     runtime_match?: VerificationMatchDetails;
     creation_match?: VerificationMatchDetails;
@@ -2869,23 +3230,60 @@ export type BlockBlobsResponse = {
     meta: Meta;
 };
 
-export type SourcifyFromEtherscanSubmissionWritable = {
-    chain_id: Quantity;
-    address: Address;
-    /**
-     * Optional Etherscan API key, separate from the Etherview X-API-Key. Sent to the configured Sourcify service only for this import. Encrypted before durable enqueue and never returned in job responses.
-     */
-    etherscan_api_key?: string;
-};
+export type DeveloperFromBlock = Quantity;
+
+export type DeveloperToBlock = Quantity;
+
+export type DeveloperAddress = Address;
+
+export type DeveloperFrom = Address;
+
+export type DeveloperTo = Address;
+
+export type DeveloperContract = Address;
+
+export type DeveloperTransactionHash = Hash;
+
+export type DeveloperOperator = 'and' | 'or';
+
+export type DeveloperSort = 'asc' | 'desc';
+
+export type DeveloperTopic0 = Hash;
+
+export type DeveloperTopic01Opr = 'and' | 'or';
+
+export type DeveloperTopic02Opr = 'and' | 'or';
+
+export type DeveloperTopic03Opr = 'and' | 'or';
+
+export type DeveloperTopic1 = Hash;
+
+export type DeveloperTopic12Opr = 'and' | 'or';
+
+export type DeveloperTopic13Opr = 'and' | 'or';
+
+export type DeveloperTopic2 = Hash;
+
+export type DeveloperTopic23Opr = 'and' | 'or';
+
+export type DeveloperTopic3 = Hash;
 
 export type Cursor = OpaqueCursor;
 
 export type Limit = number;
 
+/**
+ * Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+ */
+export type HolderRelease = HolderReleaseId;
+
 export type HolderLimit = number;
 
 export type ProxyHistoryLimit = number;
 
+/**
+ * Maximum suggestions for text queries. Exact identifiers retain all matching types.
+ */
 export type SearchLimit = number;
 
 export type TransactionHash = Hash;
@@ -2904,6 +3302,15 @@ export type BillingTopupIntentId = string;
  * Required when the shared runtime Turnstile switch is enabled. Single-use token; action must be verification for browser verification or csv_export for CSV. Missing/invalid tokens return 403 turnstile_invalid; verification service failures return 503 turnstile_unavailable.
  */
 export type TurnstileToken = string;
+
+/**
+ * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+ * Retrying a priced read returns 409 with the existing charge ID, state
+ * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+ * without executing another query. Changed inputs return 409 conflict.
+ * An identical administrator adjustment returns the current account.
+ */
+export type BillingRequestId = string;
 
 export type CsrfToken = string;
 
@@ -3644,6 +4051,14 @@ export type ListAdminBillingAccountsResponse = ListAdminBillingAccountsResponses
 export type AdjustAdminBillingAccountData = {
     body: BillingAdjustmentRequest;
     headers: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
         'X-CSRF-Token': string;
     };
     path: {
@@ -3812,6 +4227,9 @@ export type ListBlocksError = ListBlocksErrors[keyof ListBlocksErrors];
 export type ListBlocksResponses = {
     /**
      * Canonical blocks ordered newest first.
+     * meta.browsing pins the connected interval across pages. Partial
+     * coverage cannot establish absence before its lower bound.
+     * Refresh from page one to include newly backfilled history.
      */
     200: BlockListResponse;
 };
@@ -3997,6 +4415,1140 @@ export type GetBrowserBlobContentResponses = {
 
 export type GetBrowserBlobContentResponse = GetBrowserBlobContentResponses[keyof GetBrowserBlobContentResponses];
 
+export type ListDeveloperTransactionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query?: {
+        from_block?: Quantity;
+        to_block?: Quantity;
+        address?: Address;
+        from?: Address;
+        to?: Address;
+        operator?: 'and' | 'or';
+        sort?: 'asc' | 'desc';
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/transactions';
+};
+
+export type ListDeveloperTransactionsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperTransactionsError = ListDeveloperTransactionsErrors[keyof ListDeveloperTransactionsErrors];
+
+export type ListDeveloperTransactionsResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: TransactionListResponse;
+};
+
+export type ListDeveloperTransactionsResponse = ListDeveloperTransactionsResponses[keyof ListDeveloperTransactionsResponses];
+
+export type ListDeveloperInternalTransactionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query?: {
+        from_block?: Quantity;
+        to_block?: Quantity;
+        address?: Address;
+        from?: Address;
+        to?: Address;
+        operator?: 'and' | 'or';
+        transaction_hash?: Hash;
+        sort?: 'asc' | 'desc';
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/internal-transactions';
+};
+
+export type ListDeveloperInternalTransactionsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperInternalTransactionsError = ListDeveloperInternalTransactionsErrors[keyof ListDeveloperInternalTransactionsErrors];
+
+export type ListDeveloperInternalTransactionsResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: AddressInternalTransactionListResponse;
+};
+
+export type ListDeveloperInternalTransactionsResponse = ListDeveloperInternalTransactionsResponses[keyof ListDeveloperInternalTransactionsResponses];
+
+export type ListDeveloperErc20TransfersData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query?: {
+        from_block?: Quantity;
+        to_block?: Quantity;
+        address?: Address;
+        from?: Address;
+        to?: Address;
+        operator?: 'and' | 'or';
+        contract?: Address;
+        sort?: 'asc' | 'desc';
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/erc20-transfers';
+};
+
+export type ListDeveloperErc20TransfersErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperErc20TransfersError = ListDeveloperErc20TransfersErrors[keyof ListDeveloperErc20TransfersErrors];
+
+export type ListDeveloperErc20TransfersResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: DeveloperTransfersResponse;
+};
+
+export type ListDeveloperErc20TransfersResponse = ListDeveloperErc20TransfersResponses[keyof ListDeveloperErc20TransfersResponses];
+
+export type ListDeveloperErc721TransfersData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query?: {
+        from_block?: Quantity;
+        to_block?: Quantity;
+        address?: Address;
+        from?: Address;
+        to?: Address;
+        operator?: 'and' | 'or';
+        contract?: Address;
+        sort?: 'asc' | 'desc';
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/erc721-transfers';
+};
+
+export type ListDeveloperErc721TransfersErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperErc721TransfersError = ListDeveloperErc721TransfersErrors[keyof ListDeveloperErc721TransfersErrors];
+
+export type ListDeveloperErc721TransfersResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: DeveloperTransfersResponse;
+};
+
+export type ListDeveloperErc721TransfersResponse = ListDeveloperErc721TransfersResponses[keyof ListDeveloperErc721TransfersResponses];
+
+export type ListDeveloperErc1155TransfersData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query?: {
+        from_block?: Quantity;
+        to_block?: Quantity;
+        address?: Address;
+        from?: Address;
+        to?: Address;
+        operator?: 'and' | 'or';
+        contract?: Address;
+        sort?: 'asc' | 'desc';
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/erc1155-transfers';
+};
+
+export type ListDeveloperErc1155TransfersErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperErc1155TransfersError = ListDeveloperErc1155TransfersErrors[keyof ListDeveloperErc1155TransfersErrors];
+
+export type ListDeveloperErc1155TransfersResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: DeveloperTransfersResponse;
+};
+
+export type ListDeveloperErc1155TransfersResponse = ListDeveloperErc1155TransfersResponses[keyof ListDeveloperErc1155TransfersResponses];
+
+export type ListDeveloperWithdrawalsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query?: {
+        from_block?: Quantity;
+        to_block?: Quantity;
+        address?: Address;
+        sort?: 'asc' | 'desc';
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/withdrawals';
+};
+
+export type ListDeveloperWithdrawalsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperWithdrawalsError = ListDeveloperWithdrawalsErrors[keyof ListDeveloperWithdrawalsErrors];
+
+export type ListDeveloperWithdrawalsResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: AddressWithdrawalListResponse;
+};
+
+export type ListDeveloperWithdrawalsResponse = ListDeveloperWithdrawalsResponses[keyof ListDeveloperWithdrawalsResponses];
+
+export type ListDeveloperLogsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query?: {
+        from_block?: Quantity;
+        to_block?: Quantity;
+        address?: Address;
+        topic0?: Hash;
+        topic0_1_opr?: 'and' | 'or';
+        topic0_2_opr?: 'and' | 'or';
+        topic0_3_opr?: 'and' | 'or';
+        topic1?: Hash;
+        topic1_2_opr?: 'and' | 'or';
+        topic1_3_opr?: 'and' | 'or';
+        topic2?: Hash;
+        topic2_3_opr?: 'and' | 'or';
+        topic3?: Hash;
+        sort?: 'asc' | 'desc';
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/logs';
+};
+
+export type ListDeveloperLogsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperLogsError = ListDeveloperLogsErrors[keyof ListDeveloperLogsErrors];
+
+export type ListDeveloperLogsResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: DeveloperLogsResponse;
+};
+
+export type ListDeveloperLogsResponse = ListDeveloperLogsResponses[keyof ListDeveloperLogsResponses];
+
+export type GetDeveloperContractAbiData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: never;
+    url: '/developer/contracts/{address}/abi';
+};
+
+export type GetDeveloperContractAbiErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperContractAbiError = GetDeveloperContractAbiErrors[keyof GetDeveloperContractAbiErrors];
+
+export type GetDeveloperContractAbiResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: DeveloperAbiResponse;
+};
+
+export type GetDeveloperContractAbiResponse = GetDeveloperContractAbiResponses[keyof GetDeveloperContractAbiResponses];
+
+export type GetDeveloperContractSourceData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: never;
+    url: '/developer/contracts/{address}/source';
+};
+
+export type GetDeveloperContractSourceErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperContractSourceError = GetDeveloperContractSourceErrors[keyof GetDeveloperContractSourceErrors];
+
+export type GetDeveloperContractSourceResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: DeveloperSourceResponse;
+};
+
+export type GetDeveloperContractSourceResponse = GetDeveloperContractSourceResponses[keyof GetDeveloperContractSourceResponses];
+
+export type GetDeveloperContractCreationsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query: {
+        addresses: string;
+    };
+    url: '/developer/contracts/creations';
+};
+
+export type GetDeveloperContractCreationsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperContractCreationsError = GetDeveloperContractCreationsErrors[keyof GetDeveloperContractCreationsErrors];
+
+export type GetDeveloperContractCreationsResponses = {
+    /**
+     * Published result for the selected chain.
+     */
+    200: DeveloperCreationsResponse;
+};
+
+export type GetDeveloperContractCreationsResponse = GetDeveloperContractCreationsResponses[keyof GetDeveloperContractCreationsResponses];
+
+export type GetDeveloperFirstFundingData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: never;
+    url: '/developer/addresses/{address}/first-funding';
+};
+
+export type GetDeveloperFirstFundingErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperFirstFundingError = GetDeveloperFirstFundingErrors[keyof GetDeveloperFirstFundingErrors];
+
+export type GetDeveloperFirstFundingResponses = {
+    /**
+     * First positive, successful transfer to a current EOA, in execution order.
+     */
+    200: FirstFundingResponse;
+};
+
+export type GetDeveloperFirstFundingResponse = GetDeveloperFirstFundingResponses[keyof GetDeveloperFirstFundingResponses];
+
+export type GetDeveloperTransactionStatusData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        hash: Hash;
+    };
+    query?: never;
+    url: '/developer/transactions/{hash}/status';
+};
+
+export type GetDeveloperTransactionStatusErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperTransactionStatusError = GetDeveloperTransactionStatusErrors[keyof GetDeveloperTransactionStatusErrors];
+
+export type GetDeveloperTransactionStatusResponses = {
+    /**
+     * Canonical execution outcome, with an optional independently decoded revert reason.
+     */
+    200: DeveloperTransactionStatusResponse;
+};
+
+export type GetDeveloperTransactionStatusResponse = GetDeveloperTransactionStatusResponses[keyof GetDeveloperTransactionStatusResponses];
+
+export type GetDeveloperReceiptStatusData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        hash: Hash;
+    };
+    query?: never;
+    url: '/developer/transactions/{hash}/receipt-status';
+};
+
+export type GetDeveloperReceiptStatusErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperReceiptStatusError = GetDeveloperReceiptStatusErrors[keyof GetDeveloperReceiptStatusErrors];
+
+export type GetDeveloperReceiptStatusResponses = {
+    /**
+     * Canonical receipt status bit as a decimal string.
+     */
+    200: DeveloperReceiptStatusResponse;
+};
+
+export type GetDeveloperReceiptStatusResponse = GetDeveloperReceiptStatusResponses[keyof GetDeveloperReceiptStatusResponses];
+
+export type GetDeveloperTokenInfoData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: never;
+    url: '/developer/tokens/{address}';
+};
+
+export type GetDeveloperTokenInfoErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperTokenInfoError = GetDeveloperTokenInfoErrors[keyof GetDeveloperTokenInfoErrors];
+
+export type GetDeveloperTokenInfoResponses = {
+    /**
+     * Latest published token classification and metadata with their observation.
+     */
+    200: TokenResponse;
+};
+
+export type GetDeveloperTokenInfoResponse = GetDeveloperTokenInfoResponses[keyof GetDeveloperTokenInfoResponses];
+
+export type ListDeveloperTokenHoldersData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: {
+        /**
+         * Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+         */
+        release_id?: HolderReleaseId;
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/tokens/{address}/holders';
+};
+
+export type ListDeveloperTokenHoldersErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperTokenHoldersError = ListDeveloperTokenHoldersErrors[keyof ListDeveloperTokenHoldersErrors];
+
+export type ListDeveloperTokenHoldersResponses = {
+    /**
+     * Positive balances in address order at one reconciled finalized release.
+     */
+    200: TokenHolderListResponse;
+};
+
+export type ListDeveloperTokenHoldersResponse = ListDeveloperTokenHoldersResponses[keyof ListDeveloperTokenHoldersResponses];
+
+export type GetDeveloperTokenHolderCountData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: {
+        /**
+         * Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+         */
+        release_id?: HolderReleaseId;
+    };
+    url: '/developer/tokens/{address}/holders/count';
+};
+
+export type GetDeveloperTokenHolderCountErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperTokenHolderCountError = GetDeveloperTokenHolderCountErrors[keyof GetDeveloperTokenHolderCountErrors];
+
+export type GetDeveloperTokenHolderCountResponses = {
+    /**
+     * Positive member count and supply from the requested or latest valid release.
+     */
+    200: TokenHolderCountResponse;
+};
+
+export type GetDeveloperTokenHolderCountResponse = GetDeveloperTokenHolderCountResponses[keyof GetDeveloperTokenHolderCountResponses];
+
+export type ListDeveloperErc20HoldingsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: {
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/addresses/{address}/erc20-holdings';
+};
+
+export type ListDeveloperErc20HoldingsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperErc20HoldingsError = ListDeveloperErc20HoldingsErrors[keyof ListDeveloperErc20HoldingsErrors];
+
+export type ListDeveloperErc20HoldingsResponses = {
+    /**
+     * Verified positive ERC-20 balances in contract order.
+     */
+    200: DeveloperHoldingResponse;
+};
+
+export type ListDeveloperErc20HoldingsResponse = ListDeveloperErc20HoldingsResponses[keyof ListDeveloperErc20HoldingsResponses];
+
+export type ListDeveloperErc721HoldingsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: {
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/addresses/{address}/erc721-holdings';
+};
+
+export type ListDeveloperErc721HoldingsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperErc721HoldingsError = ListDeveloperErc721HoldingsErrors[keyof ListDeveloperErc721HoldingsErrors];
+
+export type ListDeveloperErc721HoldingsResponses = {
+    /**
+     * Verified ERC-721 counts by contract, excluding ERC-1155.
+     */
+    200: DeveloperHoldingResponse;
+};
+
+export type ListDeveloperErc721HoldingsResponse = ListDeveloperErc721HoldingsResponses[keyof ListDeveloperErc721HoldingsResponses];
+
+export type ListDeveloperErc721InventoryData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+        contract: Address;
+    };
+    query?: {
+        cursor?: OpaqueCursor;
+        limit?: number;
+    };
+    url: '/developer/addresses/{address}/erc721-holdings/{contract}/inventory';
+};
+
+export type ListDeveloperErc721InventoryErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperErc721InventoryError = ListDeveloperErc721InventoryErrors[keyof ListDeveloperErc721InventoryErrors];
+
+export type ListDeveloperErc721InventoryResponses = {
+    /**
+     * Verified ERC-721 inventory for one contract in numeric token ID order.
+     */
+    200: DeveloperInventoryItemResponse;
+};
+
+export type ListDeveloperErc721InventoryResponse = ListDeveloperErc721InventoryResponses[keyof ListDeveloperErc721InventoryResponses];
+
+export type GetDeveloperBalanceData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: {
+        /**
+         * latest, earliest (Genesis), safe, finalized, a canonical decimal or 0x hexadecimal block number, or a 32-byte 0x block hash.
+         */
+        tag?: string;
+    };
+    url: '/developer/addresses/{address}/balance';
+};
+
+export type GetDeveloperBalanceErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperBalanceError = GetDeveloperBalanceErrors[keyof GetDeveloperBalanceErrors];
+
+export type GetDeveloperBalanceResponses = {
+    /**
+     * Exact values at the selected canonical block.
+     */
+    200: CurrentBalancesResponse;
+};
+
+export type GetDeveloperBalanceResponse = GetDeveloperBalanceResponses[keyof GetDeveloperBalanceResponses];
+
+export type GetDeveloperBalancesData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query: {
+        addresses: string;
+    };
+    url: '/developer/balances';
+};
+
+export type GetDeveloperBalancesErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperBalancesError = GetDeveloperBalancesErrors[keyof GetDeveloperBalancesErrors];
+
+export type GetDeveloperBalancesResponses = {
+    /**
+     * Exact values at the selected canonical block.
+     */
+    200: CurrentBalancesResponse;
+};
+
+export type GetDeveloperBalancesResponse = GetDeveloperBalancesResponses[keyof GetDeveloperBalancesResponses];
+
+export type GetDeveloperTokenBalanceData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+        owner: Address;
+    };
+    query?: never;
+    url: '/developer/tokens/{address}/balances/{owner}';
+};
+
+export type GetDeveloperTokenBalanceErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperTokenBalanceError = GetDeveloperTokenBalanceErrors[keyof GetDeveloperTokenBalanceErrors];
+
+export type GetDeveloperTokenBalanceResponses = {
+    /**
+     * Exact values at the selected canonical block.
+     */
+    200: TokenAmountResponse;
+};
+
+export type GetDeveloperTokenBalanceResponse = GetDeveloperTokenBalanceResponses[keyof GetDeveloperTokenBalanceResponses];
+
+export type GetDeveloperTokenSupplyData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: never;
+    url: '/developer/tokens/{address}/supply';
+};
+
+export type GetDeveloperTokenSupplyErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperTokenSupplyError = GetDeveloperTokenSupplyErrors[keyof GetDeveloperTokenSupplyErrors];
+
+export type GetDeveloperTokenSupplyResponses = {
+    /**
+     * Exact values at the selected canonical block.
+     */
+    200: TokenAmountResponse;
+};
+
+export type GetDeveloperTokenSupplyResponse = GetDeveloperTokenSupplyResponses[keyof GetDeveloperTokenSupplyResponses];
+
+export type GetDeveloperBlobContentData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        hash: Hash;
+        index: Quantity;
+    };
+    query?: never;
+    url: '/developer/blocks/{hash}/blobs/{index}/content';
+};
+
+export type GetDeveloperBlobContentErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperBlobContentError = GetDeveloperBlobContentErrors[keyof GetDeveloperBlobContentErrors];
+
+export type GetDeveloperBlobContentResponses = {
+    /**
+     * Exactly 131072 verified bytes.
+     */
+    200: Blob | File;
+};
+
+export type GetDeveloperBlobContentResponse = GetDeveloperBlobContentResponses[keyof GetDeveloperBlobContentResponses];
+
+export type GetDeveloperBlockByTimeData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path?: never;
+    query: {
+        timestamp: Quantity;
+        closest: 'before' | 'after';
+    };
+    url: '/developer/blocks/by-time';
+};
+
+export type GetDeveloperBlockByTimeErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperBlockByTimeError = GetDeveloperBlockByTimeErrors[keyof GetDeveloperBlockByTimeErrors];
+
+export type GetDeveloperBlockByTimeResponses = {
+    /**
+     * Canonical block at the inclusive time boundary.
+     */
+    200: BlockByTimeResponse;
+};
+
+export type GetDeveloperBlockByTimeResponse = GetDeveloperBlockByTimeResponses[keyof GetDeveloperBlockByTimeResponses];
+
+export type ListDeveloperBeneficiaryBlocksData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        address: Address;
+    };
+    query?: {
+        cursor?: OpaqueCursor;
+        limit?: number;
+        sort?: 'asc' | 'desc';
+    };
+    url: '/developer/addresses/{address}/blocks';
+};
+
+export type ListDeveloperBeneficiaryBlocksErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type ListDeveloperBeneficiaryBlocksError = ListDeveloperBeneficiaryBlocksErrors[keyof ListDeveloperBeneficiaryBlocksErrors];
+
+export type ListDeveloperBeneficiaryBlocksResponses = {
+    /**
+     * Matching blocks in the frozen interval.
+     */
+    200: BeneficiaryBlocksResponse;
+};
+
+export type ListDeveloperBeneficiaryBlocksResponse = ListDeveloperBeneficiaryBlocksResponses[keyof ListDeveloperBeneficiaryBlocksResponses];
+
+export type GetDeveloperBlockCountsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        number: Quantity;
+    };
+    query?: never;
+    url: '/developer/stats/blocks/{number}/counts';
+};
+
+export type GetDeveloperBlockCountsErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperBlockCountsError = GetDeveloperBlockCountsErrors[keyof GetDeveloperBlockCountsErrors];
+
+export type GetDeveloperBlockCountsResponses = {
+    /**
+     * Counts and publication states for one block hash.
+     */
+    200: BlockCountsResponse;
+};
+
+export type GetDeveloperBlockCountsResponse = GetDeveloperBlockCountsResponses[keyof GetDeveloperBlockCountsResponses];
+
+export type GetDeveloperBlockCountdownData = {
+    body?: never;
+    headers?: {
+        /**
+         * Unique client request ID for safe retries. Omit to allocate a fresh ID.
+         * Retrying a priced read returns 409 with the existing charge ID, state
+         * and original amount in X-Usage-Charge, X-Usage-State and X-Usage-Amount
+         * without executing another query. Changed inputs return 409 conflict.
+         * An identical administrator adjustment returns the current account.
+         */
+        'X-Request-ID'?: string;
+    };
+    path: {
+        target: Quantity;
+    };
+    query?: never;
+    url: '/developer/stats/blocks/{target}/countdown';
+};
+
+export type GetDeveloperBlockCountdownErrors = {
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type GetDeveloperBlockCountdownError = GetDeveloperBlockCountdownErrors[keyof GetDeveloperBlockCountdownErrors];
+
+export type GetDeveloperBlockCountdownResponses = {
+    /**
+     * Estimate and observed endpoints of the sample.
+     */
+    200: BlockCountdownResponse;
+};
+
+export type GetDeveloperBlockCountdownResponse = GetDeveloperBlockCountdownResponses[keyof GetDeveloperBlockCountdownResponses];
+
 export type ListGenesisAccountsData = {
     body?: never;
     path?: never;
@@ -4047,6 +5599,9 @@ export type ListTransactionsError = ListTransactionsErrors[keyof ListTransaction
 export type ListTransactionsResponses = {
     /**
      * Canonical transactions ordered by block and transaction index, newest first.
+     * meta.browsing pins the connected interval across pages. Partial
+     * coverage cannot establish absence before its lower bound.
+     * Refresh from page one to include newly backfilled history.
      */
     200: TransactionListResponse;
 };
@@ -4074,7 +5629,7 @@ export type ListUserOperationsError = ListUserOperationsErrors[keyof ListUserOpe
 
 export type ListUserOperationsResponses = {
     /**
-     * Canonical UserOperations at one continuous userop@1 snapshot, newest first.
+     * Canonical UserOperations, newest first. The browsing metadata identifies partial or pending coverage.
      */
     200: UserOperationListResponse;
 };
@@ -4213,7 +5768,7 @@ export type ListTransactionUserOperationsError = ListTransactionUserOperationsEr
 
 export type ListTransactionUserOperationsResponses = {
     /**
-     * Canonical UserOperations in this direct EntryPoint bundle, in execution order.
+     * Canonical UserOperations in this direct EntryPoint bundle, in execution order. Coverage and revision refer only to the transaction block.
      */
     200: UserOperationListResponse;
 };
@@ -4687,6 +6242,9 @@ export type ListAddressTransactionsError = ListAddressTransactionsErrors[keyof L
 export type ListAddressTransactionsResponses = {
     /**
      * Canonical top-level transactions involving the address, newest first.
+     * meta.browsing pins the connected interval across pages. Partial
+     * coverage cannot establish absence before its lower bound.
+     * Refresh from page one to include newly backfilled history.
      */
     200: TransactionListResponse;
 };
@@ -4747,6 +6305,9 @@ export type ListAddressWithdrawalsError = ListAddressWithdrawalsErrors[keyof Lis
 export type ListAddressWithdrawalsResponses = {
     /**
      * Canonical withdrawals credited to the address, newest first by numeric withdrawal index.
+     * meta.browsing pins the connected interval across pages. Partial
+     * coverage cannot establish absence before its lower bound.
+     * Refresh from page one to include newly backfilled history.
      */
     200: AddressWithdrawalListResponse;
 };
@@ -5137,6 +6698,10 @@ export type ListTokenHoldersData = {
         address: Address;
     };
     query?: {
+        /**
+         * Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+         */
+        release_id?: HolderReleaseId;
         cursor?: OpaqueCursor;
         limit?: number;
     };
@@ -5166,7 +6731,12 @@ export type GetTokenHolderCountData = {
     path: {
         address: Address;
     };
-    query?: never;
+    query?: {
+        /**
+         * Select a previously published release for this token. Must match any cursor. Restart without a selector if the release was withdrawn.
+         */
+        release_id?: HolderReleaseId;
+    };
     url: '/tokens/{address}/holders/count';
 };
 
@@ -5181,7 +6751,7 @@ export type GetTokenHolderCountError = GetTokenHolderCountErrors[keyof GetTokenH
 
 export type GetTokenHolderCountResponses = {
     /**
-     * Exact reconciled ERC-20 holder count at the latest completed canonical snapshot.
+     * Exact reconciled ERC-20 holder count for the selected release.
      */
     200: TokenHolderCountResponse;
 };
@@ -5429,8 +6999,10 @@ export type SearchData = {
     path?: never;
     query: {
         q: string;
+        /**
+         * Maximum suggestions for text queries. Exact identifiers retain all matching types.
+         */
         limit?: number;
-        cursor?: OpaqueCursor;
     };
     url: '/search';
 };
@@ -5446,7 +7018,7 @@ export type SearchError = SearchErrors[keyof SearchErrors];
 
 export type SearchResponses = {
     /**
-     * Ranked, non-auto-redirecting search results.
+     * All matching entity types for an exact height, hash or address, or ranked prefix suggestions from the available directory. No cursor is issued. An empty list does not establish absence outside the indexed data.
      */
     200: SearchResponse;
 };
@@ -5456,7 +7028,7 @@ export type SearchResponse2 = SearchResponses[keyof SearchResponses];
 export type StreamHeadEventsData = {
     body?: never;
     headers?: {
-        'Last-Event-ID'?: string;
+        'Last-Event-ID'?: RuntimeEventId;
     };
     path?: never;
     query?: never;
@@ -5498,7 +7070,7 @@ export type GetHomeSnapshotData = {
     path?: never;
     query?: {
         /**
-         * Minimum durable event version; waits at most two seconds for the local snapshot.
+         * Minimum committed event ID. Use 0 for the first read. A different dataset returns 400 invalid_event_id. Waits up to two seconds for a qualifying snapshot.
          */
         min_event_id?: RuntimeEventId;
     };
@@ -5506,6 +7078,10 @@ export type GetHomeSnapshotData = {
 };
 
 export type GetHomeSnapshotErrors = {
+    /**
+     * Machine-readable error.
+     */
+    400: ErrorResponse;
     /**
      * Machine-readable error.
      */
@@ -5526,39 +7102,6 @@ export type GetHomeSnapshotResponses = {
 };
 
 export type GetHomeSnapshotResponse = GetHomeSnapshotResponses[keyof GetHomeSnapshotResponses];
-
-export type StreamHomeSnapshotsData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/home/stream';
-};
-
-export type StreamHomeSnapshotsErrors = {
-    /**
-     * Machine-readable error.
-     */
-    429: ErrorResponse;
-    /**
-     * Machine-readable error.
-     */
-    503: ErrorResponse;
-    /**
-     * Machine-readable error.
-     */
-    default: ErrorResponse;
-};
-
-export type StreamHomeSnapshotsError = StreamHomeSnapshotsErrors[keyof StreamHomeSnapshotsErrors];
-
-export type StreamHomeSnapshotsResponses = {
-    /**
-     * SSE snapshot stream. Each `snapshot` event's data field is one HomeSnapshotResponse JSON object.
-     */
-    200: HomeSnapshotResponse;
-};
-
-export type StreamHomeSnapshotsResponse = StreamHomeSnapshotsResponses[keyof StreamHomeSnapshotsResponses];
 
 export type SubmitBrowserAddressVerificationData = {
     body: BrowserAddressVerificationSubmission;
@@ -5681,7 +7224,7 @@ export type SubmitBrowserSourcifyVerificationResponses = {
 export type SubmitBrowserSourcifyVerificationResponse = SubmitBrowserSourcifyVerificationResponses[keyof SubmitBrowserSourcifyVerificationResponses];
 
 export type SubmitBrowserSourcifyFromEtherscanData = {
-    body: SourcifyFromEtherscanSubmissionWritable;
+    body: SourcifyFromEtherscanSubmission;
     headers: {
         'X-CSRF-Token': string;
         /**
@@ -5827,6 +7370,47 @@ export type ImportSourcifyContractResponses = {
 };
 
 export type ImportSourcifyContractResponse = ImportSourcifyContractResponses[keyof ImportSourcifyContractResponses];
+
+export type SubmitProxyVerificationData = {
+    body: {
+        expected_implementation?: Address;
+    };
+    path: {
+        address: Address;
+    };
+    query?: never;
+    url: '/contracts/{address}/proxy/verification';
+};
+
+export type SubmitProxyVerificationErrors = {
+    /**
+     * Machine-readable error.
+     */
+    409: ErrorResponse;
+    /**
+     * Machine-readable error.
+     */
+    503: ErrorResponse;
+    /**
+     * Machine-readable error.
+     */
+    default: ErrorResponse;
+};
+
+export type SubmitProxyVerificationError = SubmitProxyVerificationErrors[keyof SubmitProxyVerificationErrors];
+
+export type SubmitProxyVerificationResponses = {
+    /**
+     * The binding remains current. Returns the original successful job.
+     */
+    200: VerificationJobResponse;
+    /**
+     * The verification worker will recheck the exact mapping before publication.
+     */
+    202: VerificationJobResponse;
+};
+
+export type SubmitProxyVerificationResponse = SubmitProxyVerificationResponses[keyof SubmitProxyVerificationResponses];
 
 export type GetContractProxyData = {
     body?: never;
@@ -6248,7 +7832,7 @@ export type SubmitSourcifyVerificationResponses = {
 export type SubmitSourcifyVerificationResponse = SubmitSourcifyVerificationResponses[keyof SubmitSourcifyVerificationResponses];
 
 export type SubmitSourcifyFromEtherscanData = {
-    body: SourcifyFromEtherscanSubmissionWritable;
+    body: SourcifyFromEtherscanSubmission;
     path?: never;
     query?: never;
     url: '/verifier/sourcify/from-etherscan';
@@ -6403,7 +7987,7 @@ export type ListCurrentUserPushSubscriptionsError = ListCurrentUserPushSubscript
 
 export type ListCurrentUserPushSubscriptionsResponses = {
     /**
-     * Current session subscriptions and browser push capability. No notification history is retained.
+     * Current session subscriptions and browser push capability. Private delivery records and provider credentials are omitted.
      */
     200: PushSubscriptionsResponse;
 };
@@ -6493,7 +8077,7 @@ export type ExportCurrentUserAddressActivityError = ExportCurrentUserAddressActi
 
 export type ExportCurrentUserAddressActivityResponses = {
     /**
-     * Complete UTF-8 CSV; at most 31 days, 10000 rows and 16 MiB. Exact canonical snapshot columns are repeated on every data row; empty exports expose snapshot response headers.
+     * Complete finalized UTF-8 CSV for at most 31 days, 10000 rows and 16 MiB. Exact finalized snapshot columns are repeated on every data row. Empty exports expose snapshot response headers.
      */
     200: Blob | File;
 };

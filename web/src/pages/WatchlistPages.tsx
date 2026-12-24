@@ -185,7 +185,11 @@ export function WatchlistPanel() {
                       )
                       .join(", ")}{" "}
                     · {t(`watchlist.${item.direction}`)} ·{" "}
-                    {t(item.enabled ? "watchlist.enabled" : "watchlist.paused")}
+                    {item.enabled
+                      ? item.start_number
+                        ? t("watchlist.afterBlock", { block: item.start_number })
+                        : t("watchlist.waiting")
+                      : t("watchlist.paused")}
                   </span>
                   <div>
                     <Button

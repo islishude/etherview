@@ -69,3 +69,28 @@ func TestLookupMethodsOmitsUnknownOrUnmappedMethods(t *testing.T) {
 		t.Fatalf("unexpected methods: %#v", methods)
 	}
 }
+
+func TestLookupMethodsSeparatesMappedCodeFromCompilerData(t *testing.T) {
+	t.Parallel()
+	var selector [4]byte
+	copy(selector[:], crypto.Keccak256([]byte("create()")))
+	code := selectorDispatcherFixture(selector, 10)
+	code = append(code, byte(vm.JUMPDEST), byte(vm.STOP))
+	// The factory runtime ends with unmapped child bytecode and metadata.
+	// The CBOR byte string can look like a PUSH extending beyond the footer.
+	code = append(code, solidityAuxdata(t, map[string]any{"ipfs": []byte{0x7f}})...)
+	request := MethodLookupRequest{
+		Bytecode:  "0x" + hex.EncodeToString(code),
+		ABI:       json.RawMessage(`[{"type":"function","name":"create","inputs":[],"outputs":[]}]`),
+		SourceMap: "0:1:0;;;;10:5:0;",
+		FileIDs:   map[string]string{"0": "Factory.sol"},
+	}
+	methods, err := LookupMethods(request)
+	if err != nil || len(methods) != 1 || methods[0].Offset != 10 {
+		t.Fatalf("lookup with compiler data = %+v, %v", methods, err)
+	}
+	request.Bytecode = "0x" + hex.EncodeToString(append(code[:11:11], byte(vm.PUSH32)))
+	if _, err := LookupMethods(request); err == nil {
+		t.Fatal("accepted truncated mapped instruction")
+	}
+}

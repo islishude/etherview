@@ -87,12 +87,12 @@ func TestVyperDurablePublicationAndReorgFence(t *testing.T) {
 			codeHash := keccak256(runtime)
 			address := mustBytes(t, testAddress(770))
 			blockHash := mustBytes(t, testHash(77001))
-			execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code,canonical) VALUES(1,$1,1,$2,$3,$4,TRUE)`, address, blockHash, codeHash, runtime)
+			execFixture(t, ctx, db, `INSERT INTO contract_code_observations(chain_id,address,block_number,block_hash,code_hash,code) VALUES(1,$1,1,$2,$3,$4)`, address, blockHash, codeHash, runtime)
 			repository, err := verify.NewPostgresRepository(db, verify.RepositoryOptions{MaxRequestBytes: 1 << 20, MaxResultBytes: 1 << 20})
 			if err != nil {
 				t.Fatal(err)
 			}
-			service, err := verify.NewService(repository, 1<<20, nil)
+			service, err := verify.NewService(repository, 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,7 +107,7 @@ func TestVyperDurablePublicationAndReorgFence(t *testing.T) {
 			compiler := &vyperFixtureCompiler{first: first, second: second, generation: seedVyperRuntime(t, db)}
 			if stale {
 				compiler.after = func() {
-					execFixture(t, ctx, db, `UPDATE contract_code_observations SET canonical=FALSE WHERE address=$1`, address)
+					execFixture(t, ctx, db, `DELETE FROM canonical_blocks WHERE chain_id=1 AND block_hash=$1`, blockHash)
 				}
 			}
 			worker, err := verify.NewWorker(repository, compiler, verify.WorkerOptions{WorkerID: "vyper-integration"})

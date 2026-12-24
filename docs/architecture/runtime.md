@@ -109,13 +109,24 @@ boundaries.
 
 ## Multi-instance ownership
 
-Live sync (including backfill conflict recovery), mempool polling, NFT source
-discovery and compiler catalog refresh each reserve a PostgreSQL session before
-external work. Publications use the same connection as the advisory lock;
-connection loss cannot redirect stale results through a healthy pool session.
-Maintenance repair/reindex executors likewise use their existing claim session.
-Contenders skip polling and retry normally. Locks do not retain transactions
-across external requests; ordinary durable worker queues remain independent.
+One renewable PostgreSQL term covers live fork choice, both window edges
+and finality. A contender waits without polling the nodes. The owner uses
+short transactions and can prepare history while the live edge advances.
+Loss of the term cancels both lanes. The final database guard rejects
+late commits even if the caller has not yet observed cancellation.
+
+The Enrich role registers reviewed Holder rules on startup. All Enrich
+replicas must use the same rules. A short chain lock serializes registry
+changes and target admission with Core repair. Each subsequent scan or
+balance page holds a separate expiring database claim. Sync supplies
+fixed-hash state inputs and the API reads published releases. This split
+also applies within `serve --roles=all`.
+
+Mempool polling, NFT source discovery and compiler catalog refresh each
+reserve a PostgreSQL session before external work. Their publications use
+the connection that holds the advisory lock. Maintenance repair and reindex
+executors likewise use their claim session. These components release their
+transaction snapshots before external requests. Ordinary durable worker queues remain independent.
 
 ## RPC recovery and API deadlines
 
@@ -130,6 +141,6 @@ fatal component error. Shutdown cancels probes through the shared context.
 The public listener wraps authentication and business handlers in a configurable
 20-second execution context. Pool acquisition, SQL and RPC inherit cancellation.
 An uncommitted timeout returns `504 request_timeout`; an already committed response
-receives no additional error document. Only exact GET event/home SSE routes are
-exempt and retain their individual write deadlines. Compiler execution budgets
+receives no additional error document. Only `GET /api/v1/events` is exempt
+and retains its per-write deadline. Compiler execution budgets
 are independent.

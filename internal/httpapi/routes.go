@@ -85,12 +85,17 @@ func (h *Handler) validateNativeCapability() error {
 		return nil
 	}
 	return missingCapabilityDependencies(map[string]bool{
-		"transaction reader":   h.transactionReader == nil,
-		"address activity":     h.addressActivities == nil,
-		"balance history":      h.balanceHistory == nil,
-		"genesis reader":       h.genesis == nil,
-		"readiness projection": !h.readinessExplicit,
-		"mempool reader":       h.cfg.Features.Mempool && h.mempool == nil,
+		"transaction reader":     h.transactionReader == nil,
+		"address activity":       h.addressActivities == nil,
+		"balance history":        h.balanceHistory == nil,
+		"current state reader":   h.currentState == nil,
+		"developer reader":       h.developerReader == nil,
+		"developer block reader": h.blockReader == nil,
+		"usage dispatcher":       h.cfg.Features.APIBilling && h.usage == nil,
+		"blob reader":            h.cfg.Consensus.Blobs.Enabled && h.consensusReader == nil,
+		"genesis reader":         h.genesis == nil,
+		"readiness projection":   !h.readinessExplicit,
+		"mempool reader":         h.cfg.Features.Mempool && h.mempool == nil,
 	})
 }
 
@@ -147,7 +152,7 @@ func (h *Handler) validateExternalSurfaceCapability() error {
 	return missingCapabilityDependencies(map[string]bool{
 		"Etherscan compatibility handler": h.requirements.Compatibility && h.etherscan == nil,
 		"event broker":                    h.requirements.Events && h.events == nil,
-		"home snapshot source":            h.requirements.HomeSnapshots && h.homeSnapshots == nil,
+		"home snapshot source":            h.requirements.HomeSnapshots && h.homeSnapshots.reader == nil,
 		"web handler":                     h.requirements.Web && h.web == nil,
 	})
 }

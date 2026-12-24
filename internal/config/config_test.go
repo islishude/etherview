@@ -329,7 +329,6 @@ func TestLoadEnvironmentAndSecretFile(t *testing.T) {
 	t.Setenv("ETHERVIEW_MEMPOOL_MAX_TRANSACTIONS", "1234")
 	t.Setenv("ETHERVIEW_MEMPOOL_MAX_RESPONSE_BYTES", "8388608")
 	t.Setenv("ETHERVIEW_MAINTENANCE_INTERVAL", "5m")
-	t.Setenv("ETHERVIEW_MAINTENANCE_SEARCH_RETENTION_GENERATIONS", "2500")
 	t.Setenv("ETHERVIEW_MAINTENANCE_ADAPTER_DELETE_BATCH", "55")
 	cfg, err := Load("")
 	if err != nil {
@@ -354,7 +353,7 @@ func TestLoadEnvironmentAndSecretFile(t *testing.T) {
 		cfg.Mempool.MaxTransactions != 1234 || cfg.Mempool.MaxResponseBytes != 8<<20 {
 		t.Fatalf("unexpected mempool override: %#v", cfg.Mempool)
 	}
-	if cfg.Maintenance.Interval != 5*time.Minute || cfg.Maintenance.SearchRetentionGenerations != 2500 ||
+	if cfg.Maintenance.Interval != 5*time.Minute ||
 		cfg.Maintenance.AdapterDeleteBatch != 55 {
 		t.Fatalf("unexpected maintenance override: %#v", cfg.Maintenance)
 	}
@@ -559,8 +558,6 @@ func TestMaintenanceConfigurationIsStrictlyBounded(t *testing.T) {
 	for _, mutate := range []func(*Config){
 		func(cfg *Config) { cfg.Maintenance.Interval = time.Second - 1 },
 		func(cfg *Config) { cfg.Maintenance.Interval = 24*time.Hour + 1 },
-		func(cfg *Config) { cfg.Maintenance.SearchRetentionGenerations = 999 },
-		func(cfg *Config) { cfg.Maintenance.SearchRetentionGenerations = 10_000_001 },
 		func(cfg *Config) { cfg.Maintenance.AdapterDeleteBatch = 0 },
 		func(cfg *Config) { cfg.Maintenance.AdapterDeleteBatch = 10_001 },
 	} {
@@ -707,29 +704,7 @@ func TestLoadWithOverridesAppliesLoggingBeforeValidation(t *testing.T) {
 	}
 }
 
-func TestExternalAdapterConfigurationIsHTTPSAndBounded(t *testing.T) {
-	t.Parallel()
-	for _, mutate := range []func(*Config){
-		func(cfg *Config) { cfg.Features.Pricing = true },
-		func(cfg *Config) { cfg.Adapters.PriceBaseURL = "http://price.example/v1" },
-		func(cfg *Config) { cfg.Adapters.FetchTimeout = 0 },
-		func(cfg *Config) { cfg.Adapters.MaxResponseBytes = 8<<20 + 1 },
-		func(cfg *Config) { cfg.Adapters.MaxRedirects = 6 },
-		func(cfg *Config) { cfg.Adapters.PriceFreshness = 25 * time.Hour },
-		func(cfg *Config) { cfg.Adapters.FailureTTL = 2 * time.Hour },
-	} {
-		cfg := Default()
-		mutate(&cfg)
-		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "adapters.") {
-			t.Fatalf("invalid adapter config passed: %#v error=%v", cfg.Adapters, err)
-		}
-	}
-	cfg := Default()
-	cfg.Features.Pricing = true
-	cfg.Adapters.PriceBaseURL = "https://price.example/v1"
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
-	}
+func TestNumericS3BucketName(t *testing.T) {
 	if !validS3Bucket("123") {
 		t.Fatal("purely numeric, non-IP S3 bucket was rejected")
 	}

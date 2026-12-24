@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strconv"
 	"time"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -68,51 +67,62 @@ func (reader *Reader) Detail(ctx context.Context, request DetailRequest) (Series
 	err = dbaccess.WithTransactionOptions(ctx, reader.db, pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
 	}, func(queries *dbgen.Queries) error {
-		var queryErr error
-		snapshot, queryErr = readSnapshot(ctx, queries, chainNumeric, request.ChainID)
+		snapshots, queryErr := readSnapshots(ctx, queries, chainNumeric, request.ChainID, []Metric{request.Metric})
 		if queryErr != nil {
 			return queryErr
 		}
-		if request.To.After(snapshot.completedTo) {
-			request.To = snapshot.completedTo
-		}
-		if !request.From.Before(request.To) {
+		var ok bool
+		if snapshot, ok = snapshots[request.Metric]; !ok {
 			return ErrPending
 		}
 		coverage, queryErr = readCoverage(ctx, queries, chainNumeric)
 		if queryErr != nil {
 			return queryErr
 		}
-		if coverage.AvailableFrom == nil || coverage.AvailableTo == nil ||
-			request.From.Before(*coverage.AvailableFrom) && !coverage.Complete {
+		coverage.AvailableFrom = &snapshot.availableFrom
+		coverage.AvailableTo = &snapshot.completedTo
+		if request.From.Before(snapshot.availableFrom) {
+			request.From = snapshot.availableFrom
+		}
+		if request.To.After(snapshot.completedTo) {
+			request.To = snapshot.completedTo
+		}
+		// Only complete UTC buckets can be returned for any granularity.
+		if first := bucketStart(request.From, interval); first.Before(request.From) {
+			request.From = bucketEnd(first, interval)
+		}
+		request.To = bucketStart(request.To, interval)
+		if !request.From.Before(request.To) {
 			return PendingError{Coverage: coverage}
 		}
-		if queryErr = requireCleanAnalyticsRange(ctx, queries, chainNumeric, snapshot.BlockNumber, request.From, request.To); queryErr != nil {
-			if errors.Is(queryErr, ErrPending) {
-				return PendingError{Coverage: coverage}
-			}
-			return queryErr
+		series, err := readHours(ctx, queries, chainNumeric, interval, []metricWindow{{request.Metric, request.From, request.To}})
+		if err != nil {
+			return err
 		}
-		rows, queryErr := queries.ListAnalyticsHours(ctx, dbgen.ListAnalyticsHoursParams{
-			BucketInterval: string(interval), ChainID: chainNumeric,
-			ToTime: analyticsTime(request.To), FromTime: analyticsTime(request.From),
-		})
-		if queryErr != nil {
-			return fmt.Errorf("query analytics hours: %w", queryErr)
+		hours = series[request.Metric]
+		if len(hours) == 0 {
+			return PendingError{Coverage: coverage}
 		}
-		hours, queryErr = analyticsHoursFromRows(rows)
-		return queryErr
+		return nil
 	})
 	if err != nil {
 		return Series{}, err
 	}
-	points := aggregateHours(hours, request.Metric, interval, request.Now)
+	points := aggregateHours(hours, request.Metric, interval, request.To)
+	summary := summarize(points)
+	if request.Metric.IsAverage() {
+		total := new(accumulator)
+		for _, row := range hours {
+			total.add(row)
+		}
+		summary.Total, summary.Average = nil, total.value(request.Metric)
+	}
 	if len(points) > maxPoints {
 		return Series{}, ErrCorruptData
 	}
 	return Series{
 		Metric: request.Metric, Interval: interval, FromTime: request.From,
-		ToTime: request.To, Points: points, Summary: summarize(points),
+		ToTime: request.To, Points: points, Summary: summary,
 		Snapshot: snapshot, Coverage: coverage,
 	}, nil
 }
@@ -122,221 +132,139 @@ func (reader *Reader) Overview(ctx context.Context, chainID string, now time.Tim
 		return Overview{}, ErrInvalidInput
 	}
 	if now.IsZero() {
-		now = time.Now().UTC()
-	} else {
-		now = now.UTC()
+		now = time.Now()
 	}
-	chainNumeric := analyticsNumeric(chainID)
-	var overview Overview
-	var hours []hourRow
-	var skipMetrics bool
-	asOf := now
+	chain := analyticsNumeric(chainID)
+	overview := Overview{GeneratedAt: now.UTC()}
 	err := dbaccess.WithTransactionOptions(ctx, reader.db, pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
-	}, func(queries *dbgen.Queries) error {
-		snapshot, queryErr := readSnapshot(ctx, queries, chainNumeric, chainID)
-		if queryErr != nil {
-			return queryErr
+	}, func(q *dbgen.Queries) error {
+		coverage, err := readCoverage(ctx, q, chain)
+		if err != nil {
+			return err
 		}
-		if asOf.After(snapshot.completedTo) {
-			asOf = snapshot.completedTo
+		overview.Coverage = coverage
+		overview.Pending = !coverage.Complete
+		snapshots, err := readSnapshots(ctx, q, chain, chainID, metricOrder)
+		if err != nil {
+			return err
 		}
-		coverage, queryErr := readCoverage(ctx, queries, chainNumeric)
-		if queryErr != nil {
-			return queryErr
-		}
-		overview = Overview{
-			GeneratedAt: now, Snapshot: snapshot, Coverage: coverage,
-			Pending: !coverage.Complete,
-		}
-		from := asOf.Add(-7 * 24 * time.Hour)
-		if coverage.AvailableFrom == nil || coverage.AvailableTo == nil {
-			overview.Pending = true
-			skipMetrics = true
-			return nil
-		}
-		if from.Before(*coverage.AvailableFrom) {
-			from = *coverage.AvailableFrom
-		}
-		if queryErr = requireCleanAnalyticsRange(ctx, queries, chainNumeric, snapshot.BlockNumber, from, asOf); queryErr != nil {
-			if errors.Is(queryErr, ErrPending) {
+		windows := make([]metricWindow, 0, len(metricOrder))
+		for _, metric := range metricOrder {
+			snapshot, ok := snapshots[metric]
+			if !ok {
 				overview.Pending = true
-				skipMetrics = true
-				return nil
+				continue
 			}
-			return queryErr
+			if snapshot.completedTo.After(overview.Snapshot.completedTo) {
+				overview.Snapshot = snapshot
+			}
+			from := bucketStart(snapshot.completedTo, IntervalDay).AddDate(0, 0, -7)
+			if from.Before(snapshot.availableFrom) {
+				from = snapshot.availableFrom
+			}
+			windows = append(windows, metricWindow{metric, from, snapshot.completedTo})
 		}
-		rows, queryErr := queries.ListAnalyticsHours(ctx, dbgen.ListAnalyticsHoursParams{
-			BucketInterval: string(IntervalHour), ChainID: chainNumeric,
-			ToTime: analyticsTime(asOf), FromTime: analyticsTime(from),
-		})
-		if queryErr != nil {
-			return fmt.Errorf("query overview hours: %w", queryErr)
+		series, err := readHours(ctx, q, chain, IntervalHour, windows)
+		if err != nil {
+			return err
 		}
-		hours, queryErr = analyticsHoursFromRows(rows)
-		return queryErr
+		for _, window := range windows {
+			metric, from, until := window.metric, window.from, window.to
+			hours := series[metric]
+			if len(hours) == 0 {
+				overview.Pending = true
+				continue
+			}
+			currentFrom, previousFrom := until.Add(-24*time.Hour), until.Add(-48*time.Hour)
+			preview := Preview{Metric: metric, ToTime: until, RuleVersion: snapshots[metric].RuleVersion}
+			if !from.After(currentFrom) {
+				preview.CurrentValue = aggregateWindow(hours, metric, currentFrom, until)
+			}
+			if !from.After(previousFrom) {
+				preview.PreviousValue = aggregateWindow(hours, metric, previousFrom, currentFrom)
+			}
+			if preview.CurrentValue != nil && preview.PreviousValue != nil {
+				preview.ChangePercent = percentChange(*preview.CurrentValue, *preview.PreviousValue)
+			}
+			preview.Points = aggregateHours(hours, metric, IntervalDay, until)
+			overview.Metrics = append(overview.Metrics, preview)
+		}
+		if overview.Snapshot.completedTo.IsZero() {
+			return ErrPending
+		}
+		return nil
 	})
+	return overview, err
+}
+
+type metricWindow struct {
+	metric   Metric
+	from, to time.Time
+}
+
+// readHours batches the selected series. Never fill a missing hour between
+// two publications, even when every other metric has continuous coverage.
+func readHours(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, interval Interval, windows []metricWindow) (map[Metric][]hourRow, error) {
+	params := dbgen.ListAnalyticsHoursParams{BucketInterval: string(interval), ChainID: chain}
+	for _, w := range windows {
+		params.Metrics = append(params.Metrics, string(w.metric))
+		params.Starts = append(params.Starts, analyticsTime(w.from))
+		params.Ends = append(params.Ends, analyticsTime(w.to))
+	}
+	rows, err := q.ListAnalyticsHours(ctx, params)
 	if err != nil {
-		return Overview{}, err
+		return nil, fmt.Errorf("query analytics hours: %w", err)
 	}
-	if skipMetrics {
-		return overview, nil
-	}
-	currentFrom, previousFrom := asOf.Add(-24*time.Hour), asOf.Add(-48*time.Hour)
-	for _, metric := range metricOrder {
-		previewPoints := aggregateHours(hours, metric, IntervalDay, now)
-		previewPoints = latestPoints(previewPoints, 7)
-		current := aggregateWindow(hours, metric, currentFrom, asOf)
-		previous := aggregateWindow(hours, metric, previousFrom, currentFrom)
-		var change *string
-		if current != nil && previous != nil {
-			change = percentChange(*current, *previous)
+	series := make(map[Metric][]hourRow, len(windows))
+	counts := make(map[Metric]int64, len(windows))
+	for _, r := range rows {
+		numerator, nOK := new(big.Int).SetString(r.Numerator, 10)
+		denominator, dOK := new(big.Int).SetString(r.Denominator, 10)
+		if !r.BucketStart.Valid || !nOK || !dOK || numerator.Sign() < 0 || denominator.Sign() < 0 ||
+			!canonicalPositiveIntegerOrZero(r.FromBlock) || !canonicalPositiveIntegerOrZero(r.ToBlock) {
+			return nil, ErrCorruptData
 		}
-		overview.Metrics = append(overview.Metrics, Preview{
-			Metric: metric, CurrentValue: current, PreviousValue: previous,
-			ChangePercent: change, Points: previewPoints,
-		})
+		m := Metric(r.Metric)
+		series[m] = append(series[m], hourRow{r.BucketStart.Time.UTC(), r.FromBlock, r.ToBlock, numerator, denominator})
+		counts[m] += r.SourceHours
 	}
-	return overview, nil
+	for _, w := range windows {
+		if counts[w.metric] != int64(w.to.Sub(w.from)/time.Hour) {
+			delete(series, w.metric)
+		}
+	}
+	return series, nil
 }
 
 type hourRow struct {
-	Start                                                         time.Time
-	FromBlock, ToBlock                                            string
-	BlockCount, BlockIntervalSamples, BaseFeeSamples, BlobSamples int64
-	TransactionCount, FailedCount, CreationCount                  *big.Int
-	GasUsed, GasLimit, BlockInterval                              *big.Int
-	BaseFeeSum, ExecutionFees, PriorityFees, BurnedFees           *big.Int
-	BlobGasUsed, BlobBaseFeeSum, BlobBurnedFees                   *big.Int
-	ERC20Transfers, NFTTransfers                                  *big.Int
-}
-
-func analyticsHoursFromRows(rows []dbgen.ListAnalyticsHoursRow) ([]hourRow, error) {
-	result := make([]hourRow, 0, len(rows))
-	for _, source := range rows {
-		if !source.BucketStart.Valid {
-			return nil, ErrCorruptData
-		}
-		var row hourRow
-		row.Start, row.FromBlock, row.ToBlock = source.BucketStart.Time.UTC(), source.FromBlock, source.ToBlock
-		row.BlockCount = source.BlockCount
-		row.BlockIntervalSamples, row.BaseFeeSamples = source.BlockIntervalSamples, source.BaseFeeSamples
-		row.BlobSamples = source.BlobBaseFeeSamples
-		values := [...]string{
-			source.TransactionCount, source.FailedTransactionCount, source.ContractCreationCount,
-			source.GasUsed, source.GasLimit, source.BlockIntervalSeconds,
-			source.BaseFeePerGasSum, source.ExecutionGasFeeWei, source.PriorityFeeWei,
-			source.BurnedWei, source.BlobGasUsed, source.BlobBaseFeePerGasSum,
-			source.BlobBurnedWei, source.Erc20TransferCount, source.NftTransferCount,
-		}
-		destinations := []**big.Int{
-			&row.TransactionCount, &row.FailedCount, &row.CreationCount,
-			&row.GasUsed, &row.GasLimit, &row.BlockInterval, &row.BaseFeeSum,
-			&row.ExecutionFees, &row.PriorityFees, &row.BurnedFees,
-			&row.BlobGasUsed, &row.BlobBaseFeeSum, &row.BlobBurnedFees,
-			&row.ERC20Transfers, &row.NFTTransfers,
-		}
-		for index, value := range values {
-			parsed, ok := new(big.Int).SetString(value, 10)
-			if !ok || parsed.Sign() < 0 {
-				return nil, ErrCorruptData
-			}
-			*destinations[index] = parsed
-		}
-		if !canonicalPositiveIntegerOrZero(row.FromBlock) || !canonicalPositiveIntegerOrZero(row.ToBlock) ||
-			row.BlockCount <= 0 || row.BlockIntervalSamples < 0 || row.BaseFeeSamples < 0 || row.BlobSamples < 0 {
-			return nil, ErrCorruptData
-		}
-		result = append(result, row)
-	}
-	return result, nil
+	Start                  time.Time
+	FromBlock, ToBlock     string
+	Numerator, Denominator *big.Int
 }
 
 type accumulator struct {
-	from, to                                            string
-	count, intervalSamples, baseSamples, blobSamples    int64
-	tx, failed, creations, gasUsed, gasLimit, intervals *big.Int
-	baseFees, execution, priority, burned               *big.Int
-	blobGas, blobBase, blobBurned, erc20, nft           *big.Int
+	from, to               string
+	numerator, denominator big.Int
 }
 
-func newAccumulator() *accumulator {
-	return &accumulator{
-		tx: new(big.Int), failed: new(big.Int), creations: new(big.Int),
-		gasUsed: new(big.Int), gasLimit: new(big.Int), intervals: new(big.Int),
-		baseFees: new(big.Int), execution: new(big.Int), priority: new(big.Int),
-		burned: new(big.Int), blobGas: new(big.Int), blobBase: new(big.Int),
-		blobBurned: new(big.Int), erc20: new(big.Int), nft: new(big.Int),
+func (a *accumulator) add(hour hourRow) {
+	if a.from == "" {
+		a.from = hour.FromBlock
 	}
+	a.to = hour.ToBlock
+	a.numerator.Add(&a.numerator, hour.Numerator)
+	a.denominator.Add(&a.denominator, hour.Denominator)
 }
 
-func (aggregate *accumulator) add(hour hourRow) {
-	if aggregate.count == 0 {
-		aggregate.from = hour.FromBlock
+func (a *accumulator) value(metric Metric) *string {
+	if metric.IsAverage() {
+		return fixedRatio(&a.numerator, &a.denominator)
 	}
-	aggregate.to = hour.ToBlock
-	aggregate.count += hour.BlockCount
-	aggregate.intervalSamples += hour.BlockIntervalSamples
-	aggregate.baseSamples += hour.BaseFeeSamples
-	aggregate.blobSamples += hour.BlobSamples
-	for _, pair := range [][2]*big.Int{
-		{aggregate.tx, hour.TransactionCount}, {aggregate.failed, hour.FailedCount},
-		{aggregate.creations, hour.CreationCount}, {aggregate.gasUsed, hour.GasUsed},
-		{aggregate.gasLimit, hour.GasLimit}, {aggregate.intervals, hour.BlockInterval},
-		{aggregate.baseFees, hour.BaseFeeSum}, {aggregate.execution, hour.ExecutionFees},
-		{aggregate.priority, hour.PriorityFees}, {aggregate.burned, hour.BurnedFees},
-		{aggregate.blobGas, hour.BlobGasUsed}, {aggregate.blobBase, hour.BlobBaseFeeSum},
-		{aggregate.blobBurned, hour.BlobBurnedFees}, {aggregate.erc20, hour.ERC20Transfers},
-		{aggregate.nft, hour.NFTTransfers},
-	} {
-		pair[0].Add(pair[0], pair[1])
-	}
+	return new(a.numerator.String())
 }
 
-func (aggregate *accumulator) value(metric Metric) *string {
-	switch metric {
-	case MetricTransactions:
-		return new(aggregate.tx.String())
-	case MetricFailedTransactions:
-		return new(aggregate.failed.String())
-	case MetricAverageTPS:
-		return fixedRatio(aggregate.tx, aggregate.intervals)
-	case MetricERC20Transfers:
-		return new(aggregate.erc20.String())
-	case MetricNFTTransfers:
-		return new(aggregate.nft.String())
-	case MetricContractCreations:
-		return new(aggregate.creations.String())
-	case MetricBlocks:
-		return new(strconv.FormatInt(aggregate.count, 10))
-	case MetricAverageBlockTime:
-		return fixedRatio(aggregate.intervals, big.NewInt(aggregate.intervalSamples))
-	case MetricGasUsed:
-		return new(aggregate.gasUsed.String())
-	case MetricGasUtilization:
-		return fixedRatio(new(big.Int).Mul(aggregate.gasUsed, big.NewInt(100)), aggregate.gasLimit)
-	case MetricAverageBaseFee:
-		return fixedRatio(aggregate.baseFees, big.NewInt(aggregate.baseSamples))
-	case MetricExecutionFees:
-		return new(aggregate.execution.String())
-	case MetricAverageTransactionFee:
-		return fixedRatio(aggregate.execution, aggregate.tx)
-	case MetricPriorityFees:
-		return new(aggregate.priority.String())
-	case MetricBurnedFees:
-		return new(aggregate.burned.String())
-	case MetricBlobGasUsed:
-		return new(aggregate.blobGas.String())
-	case MetricAverageBlobBaseFee:
-		return fixedRatio(aggregate.blobBase, big.NewInt(aggregate.blobSamples))
-	case MetricBlobBurnedFees:
-		return new(aggregate.blobBurned.String())
-	default:
-		return nil
-	}
-}
-
-func aggregateHours(hours []hourRow, metric Metric, interval Interval, now time.Time) []Point {
+func aggregateHours(hours []hourRow, metric Metric, interval Interval, until time.Time) []Point {
 	type grouped struct {
 		start time.Time
 		value *accumulator
@@ -345,46 +273,39 @@ func aggregateHours(hours []hourRow, metric Metric, interval Interval, now time.
 	for _, hour := range hours {
 		start := bucketStart(hour.Start, interval)
 		if len(groups) == 0 || !groups[len(groups)-1].start.Equal(start) {
-			groups = append(groups, grouped{start: start, value: newAccumulator()})
+			groups = append(groups, grouped{start: start, value: new(accumulator)})
 		}
 		groups[len(groups)-1].value.add(hour)
 	}
 	points := make([]Point, 0, len(groups))
 	for _, group := range groups {
+		end := bucketEnd(group.start, interval)
+		if group.start.Before(hours[0].Start) || end.After(until) {
+			continue
+		}
 		value := group.value.value(metric)
 		if value == nil {
 			continue
 		}
-		end := bucketEnd(group.start, interval)
 		points = append(points, Point{
 			BucketStart: group.start, BucketEnd: end, Value: *value,
-			Partial: now.Before(end), FromBlock: group.value.from, ToBlock: group.value.to,
+			FromBlock: group.value.from, ToBlock: group.value.to,
 		})
 	}
 	return points
 }
 
 func aggregateWindow(hours []hourRow, metric Metric, from, to time.Time) *string {
-	aggregate := newAccumulator()
+	aggregate := new(accumulator)
 	for _, hour := range hours {
 		if !hour.Start.Before(from) && hour.Start.Before(to) {
 			aggregate.add(hour)
 		}
 	}
-	if aggregate.count == 0 {
+	if aggregate.from == "" {
 		return nil
 	}
 	return aggregate.value(metric)
-}
-
-func latestPoints(points []Point, limit int) []Point {
-	if limit <= 0 {
-		return nil
-	}
-	if len(points) <= limit {
-		return points
-	}
-	return points[len(points)-limit:]
 }
 
 func summarize(points []Point) Summary {
@@ -493,27 +414,23 @@ func bucketEnd(value time.Time, interval Interval) time.Time {
 	}
 }
 
-func readSnapshot(
-	ctx context.Context,
-	queries *dbgen.Queries,
-	chainNumeric pgtype.Numeric,
-	chainID string,
-) (Snapshot, error) {
-	row, err := queries.GetAnalyticsSnapshot(ctx, chainNumeric)
+func readSnapshots(ctx context.Context, q *dbgen.Queries, chain pgtype.Numeric, chainID string, metrics []Metric) (map[Metric]Snapshot, error) {
+	names := make([]string, len(metrics))
+	for i, m := range metrics {
+		names[i] = string(m)
+	}
+	rows, err := q.ListAnalyticsSnapshots(ctx, chain, names)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Snapshot{}, ErrPending
+		return nil, fmt.Errorf("read analytics snapshots: %w", err)
+	}
+	snapshots := make(map[Metric]Snapshot, len(rows))
+	for _, r := range rows {
+		if len(r.BlockHash) != 32 || !canonicalPositiveIntegerOrZero(r.BlockNumber) || !r.CompletedTo.Valid || !r.AvailableFrom.Valid {
+			return nil, ErrCorruptData
 		}
-		return Snapshot{}, fmt.Errorf("read analytics snapshot: %w", err)
+		snapshots[Metric(r.Metric)] = Snapshot{RuleVersion: r.RuleVersion, ChainID: chainID, BlockNumber: r.BlockNumber, BlockHash: "0x" + hex.EncodeToString(r.BlockHash), completedTo: r.CompletedTo.Time.UTC(), availableFrom: r.AvailableFrom.Time.UTC()}
 	}
-	if len(row.BlockHash) != 32 || !canonicalPositiveIntegerOrZero(row.BlockNumber) || !row.CompletedTo.Valid {
-		return Snapshot{}, ErrCorruptData
-	}
-	return Snapshot{
-		ChainID: chainID, BlockNumber: row.BlockNumber,
-		BlockHash:   "0x" + hex.EncodeToString(row.BlockHash),
-		completedTo: row.CompletedTo.Time.UTC(),
-	}, nil
+	return snapshots, nil
 }
 
 func readCoverage(ctx context.Context, queries *dbgen.Queries, chainNumeric pgtype.Numeric) (Coverage, error) {
@@ -531,37 +448,6 @@ func readCoverage(ctx context.Context, queries *dbgen.Queries, chainNumeric pgty
 		coverage.AvailableTo = &value
 	}
 	return coverage, nil
-}
-
-func requireCleanAnalyticsRange(
-	ctx context.Context,
-	queries *dbgen.Queries,
-	chainNumeric pgtype.Numeric,
-	maxBlock string,
-	from, to time.Time,
-) error {
-	dirty, err := queries.CountDirtyAnalyticsHours(ctx, dbgen.CountDirtyAnalyticsHoursParams{ChainID: chainNumeric, ToTime: analyticsTime(to), FromTime: analyticsTime(from), MaxBlockNumber: analyticsNumeric(maxBlock)})
-	if err != nil {
-		return fmt.Errorf("read analytics dirty range: %w", err)
-	}
-	if dirty != "0" {
-		return ErrPending
-	}
-	missing, err := queries.CountMissingAnalyticsRollups(ctx, dbgen.CountMissingAnalyticsRollupsParams{ChainID: chainNumeric, ToTime: analyticsTime(to), FromTime: analyticsTime(from), MaxBlockNumber: analyticsNumeric(maxBlock)})
-	if err != nil {
-		return fmt.Errorf("read analytics rollup range: %w", err)
-	}
-	if missing != "0" {
-		return ErrPending
-	}
-	pending, err := queries.CountPendingAnalyticsSources(ctx, dbgen.CountPendingAnalyticsSourcesParams{ChainID: chainNumeric, ToTime: analyticsTime(to), FromTime: analyticsTime(from), MaxBlockNumber: analyticsNumeric(maxBlock)})
-	if err != nil {
-		return fmt.Errorf("read analytics source range: %w", err)
-	}
-	if pending != "0" {
-		return ErrPending
-	}
-	return nil
 }
 
 func analyticsNumeric(value string) pgtype.Numeric {

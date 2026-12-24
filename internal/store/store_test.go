@@ -10,13 +10,42 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/islishude/etherview/internal/testpgx"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/chainbundle/testfixture"
 )
+
+func TestReorgPreparationLimits(t *testing.T) {
+	block := storeTestBundle(0, common.Hash{}, 1)
+	size, err := chainbundle.MeasureWork(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := chainbundle.WorkSize{RawBytes: MaxReorgRawBytes - size.RawBytes, Rows: 0}
+	if err := AccountReorgWork(&total, block); err != nil {
+		t.Fatal(err)
+	}
+	if err := AccountReorgWork(&total, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("path limit: %v", err)
+	}
+	// Both independent limits fit, but the combined working set does not.
+	total = chainbundle.WorkSize{RawBytes: MaxReorgRawBytes - size.RawBytes, Rows: MaxReorgRows - size.Rows}
+	if err := AccountReorgWork(&total, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("combined budget: %v", err)
+	}
+	total = chainbundle.WorkSize{Rows: MaxReorgRows - size.Rows}
+	if err := AccountReorgWork(&total, block); err != nil {
+		t.Fatal(err)
+	}
+	if err := AccountReorgWork(&total, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("row limit: %v", err)
+	}
+	block.RawBlock = append(block.RawBlock, bytes.Repeat([]byte{' '}, preparationBytes)...)
+	if err := AccountReorgWork(&chainbundle.WorkSize{}, block); !errors.Is(err, ErrReorgBudget) {
+		t.Fatalf("oversize preparation: %v", err)
+	}
+}
 
 func TestRepositoryOwnsRootNormalizedBundleBeforePersistence(t *testing.T) {
 	t.Parallel()
@@ -32,9 +61,7 @@ func TestRepositoryOwnsRootNormalizedBundleBeforePersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.CommitCanonical(ctx, "1", bundle, NewCoreCheckpoint(reference)); err != nil {
-		t.Fatal(err)
-	}
+	commitTestBundle(t, repository, bundle)
 	for index := range bundle.RawBlock {
 		bundle.RawBlock[index] = 'x'
 	}
@@ -44,23 +71,6 @@ func TestRepositoryOwnsRootNormalizedBundleBeforePersistence(t *testing.T) {
 	}
 	if err := chainbundle.Validate(stored); err != nil || stored.Block.Hash() != reference.Hash {
 		t.Fatalf("stored owned bundle = %#v, error=%v", stored, err)
-	}
-}
-
-func TestDerivedCanonicalRelationsIncludeUUPSImplementationObservations(t *testing.T) {
-	t.Parallel()
-	for _, relation := range []string{
-		"uups_implementation_observations",
-		"diamond_loupe_snapshots",
-		"diamond_cut_events",
-		"transaction_effective_execution_identities",
-		"erc20_holder_balances",
-		"erc20_holder_snapshots",
-	} {
-		if strings.Contains(testpgx.Statement("StoreSetDerivedCanonicalBatch"), "UPDATE "+relation+" AS target SET canonical") {
-			continue
-		}
-		t.Fatalf("derived canonical query lacks %s", relation)
 	}
 }
 
@@ -93,8 +103,7 @@ func TestMemoryRepositoryRejectsNonExtendingCommit(t *testing.T) {
 	genesis := storeTestBundle(0, common.Hash{}, 1)
 	commitTestBundle(t, repository, genesis)
 	fork := storeTestBundle(1, storeTestHash(99), 3)
-	reference, _ := RefFromBundle(fork)
-	err := repository.CommitCanonical(context.Background(), "1", fork, NewCoreCheckpoint(reference))
+	_, err := repository.CommitCanonicalSegment(t.Context(), "1", []chainbundle.Bundle{fork})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("error = %v, want ErrConflict", err)
 	}
@@ -184,7 +193,7 @@ func TestMemoryRepositoryRejectsReorgBelowFinalized(t *testing.T) {
 	}
 }
 
-func TestMemoryRepositoryRejectsCheckpointRegression(t *testing.T) {
+func TestReplayingEarlierBlockPreservesWindowCheckpoint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	repository := NewMemoryRepository()
@@ -193,10 +202,10 @@ func TestMemoryRepositoryRejectsCheckpointRegression(t *testing.T) {
 	blockOne := storeTestBundle(1, genesisRef.Hash, 2)
 	commitTestBundle(t, repository, genesis)
 	commitTestBundle(t, repository, blockOne)
-	reference, _ := RefFromBundle(genesis)
-	err := repository.CommitCanonical(ctx, "1", genesis, NewCoreCheckpoint(reference))
-	if !errors.Is(err, ErrCheckpointRegress) {
-		t.Fatalf("error = %v, want ErrCheckpointRegress", err)
+	commitTestBundle(t, repository, genesis)
+	checkpoint, ok, err := repository.Checkpoint(ctx, "1", CoreCheckpoint)
+	if err != nil || !ok || checkpoint.ContiguousThrough != 1 || checkpoint.BlockHash != blockOne.Block.Hash() {
+		t.Fatalf("replayed block moved checkpoint: %+v ok=%v err=%v", checkpoint, ok, err)
 	}
 }
 
@@ -352,11 +361,10 @@ func storeTestHash(value byte) common.Hash {
 
 func commitTestBundle(t *testing.T, repository Repository, bundle chainbundle.Bundle) {
 	t.Helper()
-	reference, err := RefFromBundle(bundle)
-	if err != nil {
+	if err := repository.ConfigureIndex(t.Context(), "1", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.CommitCanonical(context.Background(), "1", bundle, NewCoreCheckpoint(reference)); err != nil {
+	if _, err := repository.CommitCanonicalSegment(t.Context(), "1", []chainbundle.Bundle{bundle}); err != nil {
 		t.Fatal(err)
 	}
 }

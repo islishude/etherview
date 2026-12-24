@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -21,14 +20,15 @@ import (
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
-	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/httpapi"
+	"github.com/islishude/etherview/internal/publicquery"
+	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 )
 
-func TestEtherscanERC20HoldingsUseExactPostgresCache(t *testing.T) {
+func TestDeveloperERC20HoldingsUseExactPostgresCache(t *testing.T) {
 	db := newMigratedPostgres(t)
 	repository, err := store.NewPostgresRepository(db)
 	if err != nil {
@@ -40,13 +40,13 @@ func TestEtherscanERC20HoldingsUseExactPostgresCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	genesis := testBundle(0, testHash(150_000), testHash(0), testHash(151_000), "etherscan-holding-genesis")
+	genesis := testBundle(0, testHash(150_000), testHash(0), testHash(151_000), "developer-holding-genesis")
 	// Cross the decimal-width boundary so a text-sorted snapshot would select
 	// block 9 instead of the numerically latest block 10.
 	segment := []chainbundle.Bundle{genesis}
 	for number := uint64(1); number <= 10; number++ {
 		segment = append(segment, testBundle(number, testHash(150_000+number),
-			testHash(150_000+number-1), testHash(151_000+number), "etherscan-holding-tip"))
+			testHash(150_000+number-1), testHash(151_000+number), "developer-holding-tip"))
 	}
 	tip := segment[len(segment)-1]
 	if _, err := repository.CommitCanonicalSegment(ctx, "1", segment); err != nil {
@@ -64,17 +64,17 @@ func TestEtherscanERC20HoldingsUseExactPostgresCache(t *testing.T) {
 		INSERT INTO token_events (
 			chain_id, block_number, block_hash, log_index, sub_index,
 			transaction_hash, token_address, standard, event_kind,
-			from_address, to_address, amount, canonical, confidence, raw
+			from_address, to_address, amount, confidence, raw
 		) VALUES (1, 10, $1, 0, 0, $2, $3, 'erc20', 'mint',
-			$4, $5, 7, TRUE, 'high', '{}'::jsonb)`,
+			$4, $5, 7, 'high', '{}'::jsonb)`,
 		mustBytes(t, reference.Hash), mustBytes(t, transactionHash), mustBytes(t, contract),
 		make([]byte, common.AddressLength), mustBytes(t, owner),
 	)
 	execFixture(t, ctx, db, `
 		INSERT INTO token_balance_deltas (
 			chain_id, block_number, block_hash, log_index, sub_index,
-			token_address, owner_address, token_id, delta, canonical
-		) VALUES (1, 10, $1, 0, 0, $2, $3, NULL, 7, TRUE)`,
+			token_address, owner_address, token_id, delta
+		) VALUES (1, 10, $1, 0, 0, $2, $3, NULL, 7)`,
 		mustBytes(t, reference.Hash), mustBytes(t, contract), mustBytes(t, owner),
 	)
 
@@ -84,41 +84,36 @@ func TestEtherscanERC20HoldingsUseExactPostgresCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend, err := etherscan.NewPostgresBackend(db, etherscan.PostgresOptions{
-		ChainID: 1, ERC20State: reconciler,
-	})
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	transfers, err := backend.Execute(ctx, etherscan.Request{
-		Module: "account", Action: "tokentx",
-		Values: url.Values{
-			"contractaddress": {contract.String()}, "to": {owner.String()},
-			"fromto_opr": {"and"}, "startblock": {"0"}, "endblock": {"latest"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("query advanced ERC-20 transfers: %v", err)
+	page, err := reader.Activity(ctx, publicquery.ActivityFilter{Kind: publicquery.ERC20, Contract: contract.Hex(), To: owner.Hex()}, "", 10)
+	if err != nil || len(page.Transfers) != 1 {
+		t.Fatalf("ERC-20 transfers=%+v err=%v", page.Transfers, err)
 	}
-	transferRows := etherscanResultRows(t, transfers)
-	if len(transferRows) != 1 || transferRows[0]["contractAddress"] != contract.String() ||
-		transferRows[0]["to"] != owner.String() || transferRows[0]["value"] != "7" {
-		t.Fatalf("advanced ERC-20 transfers=%#v", transferRows)
+	transfer := page.Transfers[0].Transfer
+	if transfer.TokenAddress != contract.Hex() || *transfer.To != owner.Hex() || *transfer.Amount != "7" {
+		t.Fatalf("ERC-20 transfer=%+v", transfer)
 	}
-	result, err := backend.Execute(ctx, etherscan.Request{
-		Module: "account", Action: "addresstokenbalance",
-		Values: url.Values{"address": {owner.String()}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	holdings := func(source catalog.ERC20StateReconciler) []catalog.Holding {
+		t.Helper()
+		tokens, err := catalog.NewPostgres(db, catalog.Options{ERC20State: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := tokens.Holdings(ctx, catalog.HoldingRequest{ChainID: "1", Owner: owner.Hex(), Kind: catalog.ERC20Holdings, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Items
 	}
-	rows := etherscanResultRows(t, result)
-	if len(rows) != 1 || rows[0]["TokenAddress"] != contract.String() ||
-		rows[0]["TokenQuantity"] != "7" || rows[0]["TokenName"] != "Holding Token" {
-		t.Fatalf("exact compatibility holdings=%#v", rows)
+	rows := holdings(reconciler)
+	if len(rows) != 1 || rows[0].TokenAddress != contract.Hex() || rows[0].Balance != "7" || *rows[0].Name != "Holding Token" {
+		t.Fatalf("exact holdings=%+v", rows)
 	}
 	if caller.calls != 1 {
-		t.Fatalf("exact compatibility holding RPC calls=%d, want 1", caller.calls)
+		t.Fatalf("exact holding RPC calls=%d, want 1", caller.calls)
 	}
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM erc20_balance_reconciliations
@@ -126,28 +121,19 @@ func TestEtherscanERC20HoldingsUseExactPostgresCache(t *testing.T) {
 		1, mustBytes(t, contract), mustBytes(t, owner), mustBytes(t, reference.Hash),
 	)
 
-	failing := &exactERC20Caller{err: errors.New("cached compatibility holding must not call RPC")}
+	failing := &exactERC20Caller{err: errors.New("cached holding must not call RPC")}
 	cached, err := state.NewTokenReconciler(db, newExactStatePool(t, failing), canonical)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cachedBackend, err := etherscan.NewPostgresBackend(db, etherscan.PostgresOptions{
-		ChainID: 1, ERC20State: cached,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cachedBackend.Execute(ctx, etherscan.Request{
-		Module: "account", Action: "addresstokenbalance",
-		Values: url.Values{"address": {owner.String()}},
-	}); err != nil {
-		t.Fatalf("read cached compatibility holding: %v", err)
+	if cachedRows := holdings(cached); len(cachedRows) != 1 || cachedRows[0].Balance != "7" {
+		t.Fatalf("cached holdings=%+v", cachedRows)
 	}
 	if failing.calls != 0 {
-		t.Fatalf("cached compatibility holding made %d RPC calls", failing.calls)
+		t.Fatalf("cached holding made %d RPC calls", failing.calls)
 	}
 
-	next := testBundle(11, testHash(160_002), reference.Hash, testHash(161_002), "etherscan-holding-reclassified")
+	next := testBundle(11, testHash(160_002), reference.Hash, testHash(161_002), "developer-holding-reclassified")
 	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{next}); err != nil {
 		t.Fatal(err)
 	}
@@ -162,11 +148,8 @@ func TestEtherscanERC20HoldingsUseExactPostgresCache(t *testing.T) {
 			NULL, NULL, NULL, NULL, 'complete', 11, $3)`,
 		mustBytes(t, contract), mustBytes(t, testHash(160_200)), mustBytes(t, nextReference.Hash),
 	)
-	if _, err := cachedBackend.Execute(ctx, etherscan.Request{
-		Module: "account", Action: "addresstokenbalance",
-		Values: url.Values{"address": {owner.String()}},
-	}); !errors.Is(err, etherscan.ErrNotFound) {
-		t.Fatalf("reclassified compatibility holding error=%v, want no records", err)
+	if other := holdings(cached); len(other) != 0 {
+		t.Fatalf("reclassified holdings=%+v", other)
 	}
 	if failing.calls != 0 {
 		t.Fatalf("reclassified token reused stale ERC-20 classification; RPC calls=%d", failing.calls)
@@ -482,13 +465,13 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_balance_reconciliations WHERE block_hash = $1`, 2, mustBytes(t, oldReference.Hash))
 
-	compatibilityCaller := &exactERC20Caller{balance: "9"}
-	compatibilityReader := &state.Reader{
-		Pool: newExactStatePool(t, compatibilityCaller), Canonical: canonical,
+	directCaller := &exactERC20Caller{balance: "9"}
+	directReader := &state.Reader{
+		Pool: newExactStatePool(t, directCaller), Canonical: canonical,
 	}
-	compatibilityBalance, err := compatibilityReader.ERC20Balance(ctx, contracts[0].String(), owner.String())
-	if err != nil || compatibilityBalance != "9" || compatibilityCaller.calls != 1 {
-		t.Fatalf("compatibility ERC-20 balance=%q calls=%d error=%v", compatibilityBalance, compatibilityCaller.calls, err)
+	amount, err := directReader.TokenAmount(ctx, contracts[0], &owner)
+	if err != nil || amount.Value != "9" || amount.BlockHash != oldSnapshot.BlockHash || directCaller.calls != 1 {
+		t.Fatalf("direct ERC-20 balance=%+v calls=%d error=%v", amount, directCaller.calls, err)
 	}
 
 	failing := &exactERC20Caller{err: errors.New("RPC must not be called for cached exact ERC-20 state")}
@@ -518,7 +501,7 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_balance_reconciliations WHERE block_hash = $1`, 2, mustBytes(t, oldReference.Hash))
 
 	replacementCaller := &exactERC20Caller{balances: map[common.Address]string{
-		contracts[0]: "8", contracts[1]: "1",
+		contracts[0]: "8",
 	}}
 	replacementReconciler, err := state.NewTokenReconciler(
 		db, newExactStatePool(t, replacementCaller), canonical,
@@ -526,7 +509,16 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	partial, err := replacementReconciler.ERC20Balances(ctx, newSnapshot, owner.String(), candidates)
+	if err != nil || len(partial) != 2 || partial[0].Balance != "8" || partial[1].Confidence != catalog.BalanceUnverified || partial[1].Balance != "" {
+		t.Fatalf("partial results %+v %v", partial, err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_balance_reconciliations WHERE block_hash=$1`, 1, mustBytes(t, newReference.Hash))
+	replacementCaller.balances[contracts[1]] = "1"
 	replacementBalances, err := replacementReconciler.ERC20Balances(ctx, newSnapshot, owner.String(), candidates)
+	if replacementCaller.calls != 3 {
+		t.Fatalf("retried verified balance: %d calls", replacementCaller.calls)
+	}
 	if err != nil || len(replacementBalances) != 2 || replacementBalances[0].Balance != "8" || replacementBalances[1].Balance != "1" {
 		t.Fatalf("replacement exact ERC-20 balances=%+v error=%v", replacementBalances, err)
 	}
@@ -926,5 +918,92 @@ func TestLatestCompletedNFTOwnerSnapshot(t *testing.T) {
 	retained, err = reader.NFTOwner(ctx, "1", token.Hex(), "42")
 	if err != nil || retained.Snapshot.BlockNumber != "0" {
 		t.Fatalf("reorg owner=%+v err=%v", retained, err)
+	}
+}
+
+func TestAssetDirectoryRejectsReplayDuringExactRead(t *testing.T) {
+	t.Run("first page", func(t *testing.T) { assetDirectoryReplay(t, false, false) })
+	t.Run("continuation", func(t *testing.T) { assetDirectoryReplay(t, true, false) })
+	t.Run("verified holdings", func(t *testing.T) { assetDirectoryReplay(t, false, true) })
+}
+
+func assetDirectoryReplay(t *testing.T, continuation, holdings bool) {
+	db := newMigratedPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	core, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, from := testAddress(401), testAddress(402)
+	first, second := testAddress(403), testAddress(404)
+	left := derivedTokenBundle(t, 0, testHash(210400), testHash(0), testHash(210401), "left", first, from, owner, 5)
+	right := derivedTokenBundle(t, 1, testHash(210402), left.Block.Hash(), testHash(210403), "right", second, from, owner, 7)
+	for _, block := range []chainbundle.Bundle{left, right} {
+		commitCanonical(t, ctx, core, block)
+		markTokenStageComplete(t, ctx, db, block)
+	}
+	insertTokenObservation(t, ctx, db, left, first, testHash(405), "first")
+	insertTokenObservation(t, ctx, db, right, second, testHash(406), "second")
+	replica := newMigratedPostgres(t)
+	catalogFor := func(caller exactStateCaller) *catalog.Postgres {
+		t.Helper()
+		reconciler, err := state.NewTokenReconciler(db, newExactStatePool(t, caller), state.PostgresCanonicalSource{DB: db, ChainID: "1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := catalog.NewPostgres(replica, catalog.Options{PositionDB: db, ERC20State: reconciler})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reader
+	}
+	request := catalog.ERC20BalanceRequest{ChainID: "1", Owner: owner.Hex(), Limit: 1}
+	if continuation {
+		firstPage, err := catalogFor(&exactERC20Caller{balance: "5"}).ERC20Balances(ctx, request)
+		if err != nil || firstPage.NextCursor == "" {
+			t.Fatalf("first page=%+v err=%v", firstPage, err)
+		}
+		request.Cursor = firstPage.NextCursor
+	}
+	// The canonical hash is unchanged. Withdrawing the second candidate
+	// changes the first page's continuation and the second page's contents.
+	gate := newGatedExactStateCaller(&exactERC20Caller{balance: "7"})
+	reader := catalogFor(gate)
+	done := make(chan error, 1)
+	go func() {
+		if holdings {
+			_, readErr := reader.Holdings(ctx, catalog.HoldingRequest{Kind: catalog.ERC20Holdings, ChainID: request.ChainID, Owner: request.Owner, Limit: request.Limit})
+			done <- readErr
+			return
+		}
+		_, readErr := reader.ERC20Balances(ctx, request)
+		done <- readErr
+	}()
+	gate.waitUntilStarted(t, ctx)
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	word, _ := enrich.ParseWord(right.Block.Hash().Hex())
+	_, err = queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.TokenStage, ChainID: "1", BlockHash: word, BlockNumber: 1, Replay: enrich.ReplaySource{Kind: "asset-test", Key: "replay"}})
+	gate.releaseCall()
+	readErr := <-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	if continuation {
+		if !errors.Is(readErr, catalog.ErrInvalidCursor) {
+			t.Fatalf("stale continuation err=%v", readErr)
+		}
+		return
+	}
+	var stale catalog.StageUnavailableError
+	if !errors.As(readErr, &stale) || stale.Stage != catalog.StageToken {
+		t.Fatalf("stale first page err=%v", readErr)
+	}
+	page, err := reader.ERC20Balances(ctx, request)
+	if err != nil || page.NextCursor != "" || len(page.Items) != 1 || page.Items[0].TokenAddress != first.Hex() || page.Snapshot.Browsing.State != "partial" {
+		t.Fatalf("refreshed page=%+v err=%v", page, err)
 	}
 }

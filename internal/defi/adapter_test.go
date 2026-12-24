@@ -215,9 +215,19 @@ func TestLidoWithdrawalPendingAndClaimableAreDistinct(t *testing.T) {
 	if e != nil || p.State != "claimable" || p.RequestedAsset == nil || p.RequestedAsset.Amount != "10" || p.RequestedAsset.Address != steth.Hex() || len(p.Assets) != 0 || p.Claimable[0].Amount != "8" || p.ReceiptAsset != nil {
 		t.Fatal(p, e)
 	}
+	f.answers[key(queue, "findCheckpointHints(uint256[],uint256,uint256)")] = words(32, 0)
+	p, e = observeCandidate(t.Context(), &State{RPC: f, Hash: hash}, nil, d, c, nil, "1")
+	if e != nil || p.State != "unavailable" || p.RequestedAsset != nil || len(p.Claimable) != 0 || len(p.Assets) != 0 {
+		t.Errorf("invalid checkpoint leaked withdrawal: %+v %v", p, e)
+	}
 	copy(status[7*32:], words(1))
 	p, e = Observe(t.Context(), &State{RPC: f, Hash: hash}, d, c, "1")
-	if e != nil || p.State != "closed" {
+	if e != nil || p.State != "claimed" || len(p.Claimable) != 0 || len(p.Assets) != 0 || p.RequestedAsset == nil || p.RequestedAsset.Amount != "10" {
+		t.Fatal(p, e)
+	}
+	copy(status[4*32:], addrWord(steth))
+	p, e = Observe(t.Context(), &State{RPC: f, Hash: hash}, d, c, "1")
+	if e != nil || p.State != "transferred" {
 		t.Fatal(p, e)
 	}
 }

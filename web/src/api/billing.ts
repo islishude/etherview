@@ -5,6 +5,7 @@ import { apiClient, requireEnvelope } from "./client";
 export type BillingPayment = schemas.BillingPayment;
 export type BillingPaymentState = schemas.BillingPaymentState;
 export type BillingSummary = schemas.BillingSummary;
+export type BillingUsage = schemas.BillingUsage;
 export type BillingAccount = schemas.BillingAccount;
 export type BillingConfig = schemas.BillingConfig;
 export type BillingPaymentOption = schemas.BillingPaymentOption;
@@ -58,9 +59,13 @@ export async function listCurrentBillingTopupIntents(limit = 10, cursor?: string
   );
 }
 
-export async function listCurrentUserBillingUsage(limit = 25) {
+export async function listCurrentUserBillingUsage(
+  limit = 25,
+  cursor?: string,
+  signal?: AbortSignal,
+) {
   return requireEnvelope(
-    await sdk.listCurrentUserBillingUsage({ client: apiClient, query: { limit } }),
+    await sdk.listCurrentUserBillingUsage({ client: apiClient, signal, query: { limit, cursor } }),
   );
 }
 

@@ -52,6 +52,49 @@ function fixture(t) {
   run.save();
   return { base, run };
 }
+test("proxy verification resumes the saved native job and checks the current binding", async (t) => {
+  const { base, run } = fixture(t);
+  const proxy = "0x" + "ab".repeat(20);
+  const implementation = "0x" + "cd".repeat(20);
+  const route = "/api/v1/contracts/" + proxy + "/proxy";
+  const id = "a30934c4-7c23-4476-9d72-54e749727ecc";
+  let attempts = 0;
+  let polls = 0;
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  globalThis.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === route)
+      return Response.json({
+        data: {
+          implementation: { address: implementation },
+          binding_id: polls >= 2 ? "published" : undefined,
+        },
+      });
+    assert.equal(options.headers["X-API-Key"], "fixture-token");
+    if (options.method === "POST") {
+      attempts++;
+      assert.equal(path, route + "/verification");
+      assert.equal(options.headers["Content-Type"], "application/json");
+      assert.deepEqual(JSON.parse(options.body), { expected_implementation: implementation });
+      return Response.json({ data: { id, kind: "proxy", status: "queued" } }, { status: 202 });
+    }
+    assert.equal(path, "/api/v1/verifier/jobs/" + id);
+    if (++polls === 1) throw Error("connection interrupted");
+    return Response.json({ data: { id, kind: "proxy", status: "succeeded" } });
+  };
+  const verify = (run) => {
+    const engine = new Engine(run, { timeout: 5 }, {});
+    engine.apiKeyAdmin = () => ({ prefix: "fixture-prefix", token: "fixture-token" });
+    return engine.verify(run.state.scenarios.transactions, [], [[proxy, implementation]]);
+  };
+  await assert.rejects(verify(run), /connection interrupted/);
+  await verify(openRun(base, run.state.id));
+  assert.equal(attempts, 1);
+  assert.equal(polls, 2);
+});
 test("blob recheck retains verified downloads when a later blob is rate limited", async (t) => {
   const { run } = fixture(t);
   const s = run.state.scenarios.transactions;
@@ -83,14 +126,15 @@ test("blob recheck retains verified downloads when a later blob is rate limited"
   const downloads = [0, 0];
   globalThis.fetch = async (url, options) => {
     const parsed = new URL(url);
-    if (parsed.pathname === "/v2/api") {
+    const native = parsed.pathname.match(
+      /^\/api\/v1\/developer\/blocks\/0xdef\/blobs\/([01])\/content$/,
+    );
+    if (native) {
       assert.equal(options.headers["X-API-Key"], "fixture-token");
-      assert.equal(parsed.searchParams.get("action"), "getblob");
-      assert.equal(parsed.searchParams.get("blockhash"), "0xdef");
-      const i = Number(parsed.searchParams.get("index"));
+      const i = Number(native[1]);
       downloads[i]++;
       if (i === 1 && downloads[i] === 1) return new Response("{}", { status: 429 });
-      return Response.json({ status: "1", result: "0x" + bodies[i].toString("hex") });
+      return new Response(bodies[i]);
     }
     const data = url.endsWith("/blobs")
       ? {

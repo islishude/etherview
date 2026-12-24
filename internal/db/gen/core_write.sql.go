@@ -11,15 +11,117 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const storeCancelDetachedBackfill = `-- name: StoreCancelDetachedBackfill :exec
+DELETE FROM core_backfill_leases WHERE chain_id = $1::text::numeric
+`
+
+func (q *Queries) StoreCancelDetachedBackfill(ctx context.Context, chainID string) error {
+	_, err := q.db.Exec(ctx, storeCancelDetachedBackfill, chainID)
+	return err
+}
+
+const storeChainWindow = `-- name: StoreChainWindow :one
+SELECT range_start::text AS first_height, range_end::text AS last_height
+FROM core_coverage_ranges
+WHERE chain_id = $1::text::numeric
+`
+
+type StoreChainWindowRow struct {
+	FirstHeight string `db:"first_height" json:"first_height"`
+	LastHeight  string `db:"last_height" json:"last_height"`
+}
+
+func (q *Queries) StoreChainWindow(ctx context.Context, chainID string) (StoreChainWindowRow, error) {
+	row := q.db.QueryRow(ctx, storeChainWindow, chainID)
+	var i StoreChainWindowRow
+	err := row.Scan(&i.FirstHeight, &i.LastHeight)
+	return i, err
+}
+
+const storeClaimBackfill = `-- name: StoreClaimBackfill :one
+INSERT INTO core_backfill_leases (
+    chain_id, range_start, range_end, owner, lease_token, claimed_at, expires_at, left_attachment, writer_term
+) VALUES (
+    $1::text::numeric, $2::text::numeric,
+    $3::text::numeric, $4, $5::text::uuid,
+    clock_timestamp(), clock_timestamp() + $6::bigint * interval '1 microsecond',
+    (SELECT attachment FROM canonical_blocks WHERE chain_id=$1::text::numeric
+     AND number=$3::text::numeric + 1), $7::bigint
+)
+ON CONFLICT (chain_id) DO UPDATE SET
+    writer_term=EXCLUDED.writer_term, left_attachment=EXCLUDED.left_attachment, range_start = EXCLUDED.range_start, range_end = EXCLUDED.range_end,
+    owner = EXCLUDED.owner, lease_token = EXCLUDED.lease_token,
+    claimed_at = EXCLUDED.claimed_at, expires_at = EXCLUDED.expires_at
+WHERE core_backfill_leases.expires_at <= clock_timestamp()
+   OR (EXCLUDED.writer_term>0 AND core_backfill_leases.writer_term<>EXCLUDED.writer_term)
+RETURNING expires_at
+`
+
+type StoreClaimBackfillParams struct {
+	ChainID     string `db:"chain_id" json:"chain_id"`
+	FirstHeight string `db:"first_height" json:"first_height"`
+	LastHeight  string `db:"last_height" json:"last_height"`
+	Owner       string `db:"owner" json:"owner"`
+	LeaseToken  string `db:"lease_token" json:"lease_token"`
+	TtlUs       int64  `db:"ttl_us" json:"ttl_us"`
+	WriterTerm  int64  `db:"writer_term" json:"writer_term"`
+}
+
+func (q *Queries) StoreClaimBackfill(ctx context.Context, arg StoreClaimBackfillParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, storeClaimBackfill,
+		arg.ChainID,
+		arg.FirstHeight,
+		arg.LastHeight,
+		arg.Owner,
+		arg.LeaseToken,
+		arg.TtlUs,
+		arg.WriterTerm,
+	)
+	var expires_at pgtype.Timestamptz
+	err := row.Scan(&expires_at)
+	return expires_at, err
+}
+
+const storeClearDetachedSafe = `-- name: StoreClearDetachedSafe :exec
+UPDATE chain_finality SET safe_number = NULL, safe_hash = NULL, updated_at = now()
+WHERE chain_id = $1::text::numeric
+`
+
+func (q *Queries) StoreClearDetachedSafe(ctx context.Context, chainID string) error {
+	_, err := q.db.Exec(ctx, storeClearDetachedSafe, chainID)
+	return err
+}
+
+const storeConfigureIndex = `-- name: StoreConfigureIndex :exec
+INSERT INTO core_index_configuration (chain_id, configured_start)
+VALUES ($1::text::numeric, $2::text::numeric)
+`
+
+func (q *Queries) StoreConfigureIndex(ctx context.Context, chainID string, configuredStart string) error {
+	_, err := q.db.Exec(ctx, storeConfigureIndex, chainID, configuredStart)
+	return err
+}
+
 const storeDeleteCanonicalBlocksBatch = `-- name: StoreDeleteCanonicalBlocksBatch :execrows
 WITH input AS (
-    SELECT row.number::numeric AS number, decode(row.hash, 'hex') AS hash
-    FROM jsonb_to_recordset($2::jsonb) AS row(number text, hash text)
+    SELECT (item.value->>'number')::numeric AS number, decode(item.value->>'hash', 'hex') AS hash, (item.value->>'seq')::bigint AS seq
+    FROM jsonb_array_elements($2::jsonb) AS item(value)
 ), rewind_consensus_discovery AS (
     UPDATE consensus_discovery_cursors
     SET next_number=GREATEST(next_number,(SELECT max(number) FROM input)),
         generation=generation+1
     WHERE chain_id=$1::numeric AND EXISTS (SELECT 1 FROM input)
+), withdraw_balances AS (
+    DELETE FROM native_balance_publications p USING input i
+    WHERE p.chain_id=$1::numeric AND p.block_number=i.number AND p.block_hash=i.hash
+), withdraw_bal_inputs AS (
+    DELETE FROM bal_acquisitions a USING input i
+    WHERE a.chain_id=$1::numeric AND a.block_number=i.number AND a.block_hash=i.hash
+), closed AS (
+    UPDATE canonical_attachments h SET detached_seq=i.seq
+    FROM input i JOIN canonical_blocks c ON c.number=i.number AND c.block_hash=i.hash
+    WHERE c.chain_id=$1::numeric AND h.chain_id=c.chain_id
+      AND h.number=c.number AND h.attached_seq=c.attachment AND h.detached_seq IS NULL
 )
 DELETE FROM canonical_blocks AS canonical
 USING input
@@ -37,10 +139,15 @@ func (q *Queries) StoreDeleteCanonicalBlocksBatch(ctx context.Context, chainID p
 }
 
 const storeInsertCanonicalBlocksBatch = `-- name: StoreInsertCanonicalBlocksBatch :exec
-INSERT INTO canonical_blocks (chain_id, number, block_hash)
-SELECT $1::numeric, row.number::numeric, decode(row.hash, 'hex')
-FROM jsonb_to_recordset($2::jsonb) AS row(number text, hash text)
-ORDER BY row.number::numeric
+WITH inserted AS (
+    INSERT INTO canonical_blocks (chain_id, number, block_hash, attachment, bundle_revision)
+    SELECT $1::numeric, row.number::numeric, decode(row.hash, 'hex'),row.seq,row.revision
+    FROM jsonb_to_recordset($2::jsonb) AS row(number text, hash text, seq bigint, revision bigint)
+    ORDER BY row.number::numeric
+    RETURNING chain_id,number,block_hash,attachment
+)
+INSERT INTO canonical_attachments(chain_id,number,block_hash,attached_seq)
+SELECT chain_id,number,block_hash,attachment FROM inserted
 `
 
 func (q *Queries) StoreInsertCanonicalBlocksBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error {
@@ -61,13 +168,14 @@ WITH decoded AS (
     ORDER BY topic, message_key, ordinality DESC
 )
 INSERT INTO transactional_outbox (
-    chain_id, topic, message_key, payload, generation
+    chain_id, topic, message_key, payload, generation, inputs_pending
 )
-SELECT $1::numeric, topic, message_key, payload, 1
+SELECT $1::numeric, topic, message_key, payload, 1, topic='core.block.canonical'
 FROM input
 ON CONFLICT (chain_id, topic, message_key) DO UPDATE SET
     payload = EXCLUDED.payload,
     generation = transactional_outbox.generation + 1,
+    inputs_pending = EXCLUDED.inputs_pending,
     available_at = clock_timestamp(),
     published_at = NULL,
     attempts = 0,
@@ -77,6 +185,39 @@ ON CONFLICT (chain_id, topic, message_key) DO UPDATE SET
 func (q *Queries) StoreInsertCoreOutboxBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error {
 	_, err := q.db.Exec(ctx, storeInsertCoreOutboxBatch, chainID, rows)
 	return err
+}
+
+const storeLockBackfillOwner = `-- name: StoreLockBackfillOwner :one
+SELECT lease_token
+FROM core_backfill_leases
+WHERE chain_id = $1::text::numeric
+  AND range_start = $2::text::numeric
+  AND range_end = $3::text::numeric
+  AND owner = $4
+  AND lease_token = $5::text::uuid
+  AND expires_at > clock_timestamp()
+FOR UPDATE
+`
+
+type StoreLockBackfillOwnerParams struct {
+	ChainID     string `db:"chain_id" json:"chain_id"`
+	FirstHeight string `db:"first_height" json:"first_height"`
+	LastHeight  string `db:"last_height" json:"last_height"`
+	Owner       string `db:"owner" json:"owner"`
+	LeaseToken  string `db:"lease_token" json:"lease_token"`
+}
+
+func (q *Queries) StoreLockBackfillOwner(ctx context.Context, arg StoreLockBackfillOwnerParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, storeLockBackfillOwner,
+		arg.ChainID,
+		arg.FirstHeight,
+		arg.LastHeight,
+		arg.Owner,
+		arg.LeaseToken,
+	)
+	var lease_token pgtype.UUID
+	err := row.Scan(&lease_token)
+	return lease_token, err
 }
 
 const storePutBlocksBatch = `-- name: StorePutBlocksBatch :exec
@@ -203,20 +344,17 @@ const storePutTransactionsBatch = `-- name: StorePutTransactionsBatch :exec
 WITH decoded AS (
     SELECT item.ordinality,
            decode(item.value->>'hash', 'hex') AS hash,
-           (item.value->>'tx_type')::numeric AS tx_type,
-           item.value->'raw' AS raw
+           (item.value->>'tx_type')::numeric AS tx_type
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS item(value, ordinality)
 ), input AS (
-    SELECT DISTINCT ON (hash) hash, tx_type, raw
+    SELECT DISTINCT ON (hash) hash, tx_type
     FROM decoded
     ORDER BY hash, ordinality DESC
 )
-INSERT INTO transactions (chain_id, hash, tx_type, raw)
-SELECT $1::numeric, hash, tx_type, raw
+INSERT INTO transactions (chain_id, hash, tx_type)
+SELECT $1::numeric, hash, tx_type
 FROM input
-ON CONFLICT (chain_id, hash) DO UPDATE SET
-    tx_type = EXCLUDED.tx_type,
-    raw = EXCLUDED.raw
+ON CONFLICT (chain_id, hash) DO NOTHING
 `
 
 func (q *Queries) StorePutTransactionsBatch(ctx context.Context, chainID pgtype.Numeric, rows []byte) error {
@@ -257,6 +395,67 @@ func (q *Queries) StorePutWithdrawalsBatch(ctx context.Context, chainID pgtype.N
 	return err
 }
 
+const storeReleaseBackfill = `-- name: StoreReleaseBackfill :execrows
+DELETE FROM core_backfill_leases
+WHERE chain_id = $1::text::numeric
+  AND range_start = $2::text::numeric
+  AND range_end = $3::text::numeric
+  AND owner = $4
+  AND lease_token = $5::text::uuid
+  AND expires_at > clock_timestamp()
+`
+
+type StoreReleaseBackfillParams struct {
+	ChainID     string `db:"chain_id" json:"chain_id"`
+	FirstHeight string `db:"first_height" json:"first_height"`
+	LastHeight  string `db:"last_height" json:"last_height"`
+	Owner       string `db:"owner" json:"owner"`
+	LeaseToken  string `db:"lease_token" json:"lease_token"`
+}
+
+func (q *Queries) StoreReleaseBackfill(ctx context.Context, arg StoreReleaseBackfillParams) (int64, error) {
+	result, err := q.db.Exec(ctx, storeReleaseBackfill,
+		arg.ChainID,
+		arg.FirstHeight,
+		arg.LastHeight,
+		arg.Owner,
+		arg.LeaseToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const storeRenewBackfill = `-- name: StoreRenewBackfill :one
+UPDATE core_backfill_leases
+SET expires_at = clock_timestamp() + $1::bigint * interval '1 microsecond'
+WHERE chain_id = $2::text::numeric
+  AND owner = $3
+  AND lease_token = $4::text::uuid
+  AND expires_at > clock_timestamp()
+RETURNING expires_at
+`
+
+type StoreRenewBackfillParams struct {
+	TtlUs      int64  `db:"ttl_us" json:"ttl_us"`
+	ChainID    string `db:"chain_id" json:"chain_id"`
+	Owner      string `db:"owner" json:"owner"`
+	LeaseToken string `db:"lease_token" json:"lease_token"`
+}
+
+func (q *Queries) StoreRenewBackfill(ctx context.Context, arg StoreRenewBackfillParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, storeRenewBackfill,
+		arg.TtlUs,
+		arg.ChainID,
+		arg.Owner,
+		arg.LeaseToken,
+	)
+	var expires_at pgtype.Timestamptz
+	err := row.Scan(&expires_at)
+	return expires_at, err
+}
+
 const storeSetBlockJournalsCanonicalBatch = `-- name: StoreSetBlockJournalsCanonicalBatch :exec
 WITH input AS (
     SELECT decode(value, 'hex') AS hash
@@ -274,108 +473,15 @@ func (q *Queries) StoreSetBlockJournalsCanonicalBatch(ctx context.Context, canon
 	return err
 }
 
-const storeSetDerivedCanonicalBatch = `-- name: StoreSetDerivedCanonicalBatch :exec
-WITH input AS (
-    SELECT decode(value, 'hex') AS hash
-    FROM jsonb_array_elements_text($3::jsonb)
-), update_contract_code AS (
-    UPDATE contract_code_observations AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_proxy AS (
-    UPDATE proxy_observations AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_beacon AS (
-    UPDATE beacon_implementation_observations AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_uups AS (
-    UPDATE uups_implementation_observations AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_detection AS (
-    UPDATE proxy_detection_evidence AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_proxy_upgrades AS (
-    UPDATE proxy_upgrade_events AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_proxy_initializations AS (
-    UPDATE proxy_initialization_events AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_diamond_snapshots AS (
-    UPDATE diamond_loupe_snapshots AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_diamond_cuts AS (
-    UPDATE diamond_cut_events AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_contract_abis AS (
-    UPDATE contract_abis AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_abi_decodings AS (
-    UPDATE abi_decodings AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_effective_identities AS (
-    UPDATE transaction_effective_execution_identities AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_token_events AS (
-    UPDATE token_events AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_token_deltas AS (
-    UPDATE token_balance_deltas AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_holder_balances AS (
-    UPDATE erc20_holder_balances AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_holder_snapshots AS (
-    UPDATE erc20_holder_snapshots AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_trace_attributions AS (
-    UPDATE trace_log_attributions AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_traces AS (
-    UPDATE normalized_traces AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_execution_resolutions AS (
-    UPDATE transaction_execution_code_resolutions AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_authorizations AS (
-    UPDATE eip7702_authorizations AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_state_changes AS (
-    UPDATE transaction_state_changes AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), invalidate_native_balance_publications AS (
- DELETE FROM native_balance_publications AS target USING input WHERE target.chain_id=$2::numeric AND target.block_hash=input.hash AND NOT $1::boolean
-), update_native_balance_observations AS (
- UPDATE native_balance_observations AS target SET canonical=$1 FROM input WHERE target.chain_id=$2::numeric AND target.block_hash=input.hash
-), invalidate_bal_acquisitions AS (
- DELETE FROM bal_acquisitions AS target USING input WHERE target.chain_id=$2::numeric AND target.block_hash=input.hash AND NOT $1::boolean
-), update_user_operations AS (
-    UPDATE erc4337_user_operations AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_user_operation_events AS (
-    UPDATE erc4337_user_operation_events AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_user_operation_participants AS (
-    UPDATE erc4337_user_operation_participants AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_consensus AS (
-    UPDATE consensus_observations AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_blob AS (
-    UPDATE blob_manifests AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_requests AS (
-    UPDATE execution_request_sets AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-), update_statistics AS (
-    UPDATE block_statistics AS target SET canonical = $1
-    FROM input WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
-)
-UPDATE address_activities AS target
-SET canonical = $1
-FROM input
-WHERE target.chain_id = $2::numeric AND target.block_hash = input.hash
+const storeSetChainWindow = `-- name: StoreSetChainWindow :exec
+INSERT INTO core_coverage_ranges (chain_id, range_start, range_end)
+VALUES ($1::text::numeric, $2::text::numeric,
+        $3::text::numeric)
+ON CONFLICT (chain_id) DO UPDATE
+SET range_start = EXCLUDED.range_start, range_end = EXCLUDED.range_end
 `
 
-func (q *Queries) StoreSetDerivedCanonicalBatch(ctx context.Context, canonical bool, chainID pgtype.Numeric, blockHashes []byte) error {
-	_, err := q.db.Exec(ctx, storeSetDerivedCanonicalBatch, canonical, chainID, blockHashes)
+func (q *Queries) StoreSetChainWindow(ctx context.Context, chainID string, firstHeight string, lastHeight string) error {
+	_, err := q.db.Exec(ctx, storeSetChainWindow, chainID, firstHeight, lastHeight)
 	return err
 }

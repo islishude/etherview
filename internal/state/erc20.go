@@ -14,8 +14,6 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/catalog"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -26,11 +24,6 @@ import (
 // disagreed for the same immutable owner and token fact. The first durable
 // observation remains authoritative and is never overwritten.
 var ErrExactERC20BalanceObservationConflict = errors.New("exact ERC-20 balance observation conflicts with persisted block fact")
-
-type erc20BalanceBatchResult struct {
-	index       int
-	observation catalog.ERC20BalanceObservation
-}
 
 // Balances observes every ERC-20 candidate through one endpoint and one exact
 // block-hash selector. Candidate discovery and database snapshots are owned by
@@ -89,41 +82,47 @@ func (reconciler *TokenReconciler) ERC20Balances(
 		}
 		return observations, nil
 	}
-	var batchResults []erc20BalanceBatchResult
+	uncached := make([]parsedNFTCandidate, len(parsed))
+	for _, i := range missing {
+		uncached[i] = parsedNFTCandidate{standard: standardERC20, address: parsed[i]}
+	}
+	arg := tokenCandidates(uncached, missing)
+	var values []tokenResult
 	if reconciler.inputs != nil {
-		candidates := make([]parsedNFTCandidate, len(parsed))
-		for i, a := range parsed {
-			candidates[i] = parsedNFTCandidate{standard: standardERC20, address: a}
-		}
-		input, e := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", owner, tokenCandidates(candidates, missing))
-		if e != nil || len(input.TokenResults) != len(missing) {
+		input, err := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", owner, arg)
+		if err != nil || len(input.TokenResults) != len(missing) {
 			return nil, erc20RPCUnavailable()
 		}
-		for i, result := range input.TokenResults {
-			if result.Reverted || len(result.Value) != 32 {
-				return nil, erc20RPCUnavailable()
-			}
-			batchResults = append(batchResults, erc20BalanceBatchResult{index: missing[i], observation: catalog.ERC20BalanceObservation{Balance: new(big.Int).SetBytes(result.Value).String(), Confidence: catalog.NFTStateConfidenceRPCExact}})
-		}
+		values = input.TokenResults
 	} else {
 		endpoint, err := reconciler.pool.Acquire(ethrpc.PurposeState)
 		if err != nil {
 			return nil, erc20RPCUnavailable()
 		}
-		batchResults, err = callERC20BalanceBatch(ctx, endpoint, reference, owner, parsed, missing)
+		values, err = fetchTokenInputs(ctx, endpoint, reference, owner, arg)
 		if err != nil {
 			reconciler.pool.ReportFailure(endpoint.Name)
-			return nil, err
+			return nil, erc20RPCUnavailable()
 		}
 		reconciler.pool.ReportSuccess(endpoint.Name)
 	}
-	for _, result := range batchResults {
-		observations[result.index] = result.observation
+	verified := missing[:0]
+	for i, index := range missing {
+		word := values[i].Value
+		if values[i].Reverted || len(word) != 32 {
+			observations[index].Confidence = catalog.BalanceUnverified
+			continue
+		}
+		observations[index] = catalog.ERC20BalanceObservation{Balance: new(big.Int).SetBytes(word).String(), Confidence: catalog.NFTStateConfidenceRPCExact}
+		verified = append(verified, index)
 	}
 	if err := reconciler.requireCanonicalERC20(ctx, reference); err != nil {
 		return nil, err
 	}
-	if err := reconciler.persistERC20Balances(ctx, chainID, owner, parsed, observations, missing, reference); err != nil {
+	if len(verified) == 0 {
+		return observations, nil
+	}
+	if err := reconciler.persistERC20Balances(ctx, chainID, owner, parsed, observations, verified, reference); err != nil {
 		return nil, err
 	}
 	if err := reconciler.requireCanonicalERC20(ctx, reference); err != nil {
@@ -184,49 +183,6 @@ func (reconciler *TokenReconciler) cachedERC20Balances(
 	}
 
 	return observations, nil
-}
-
-func callERC20BalanceBatch(
-	ctx context.Context,
-	endpoint *ethrpc.Endpoint,
-	reference CanonicalRef,
-	owner common.Address,
-	candidates []common.Address,
-	missing []int,
-) ([]erc20BalanceBatchResult, error) {
-	ownerBytes := owner.Bytes()
-	callData := make([]byte, len(erc20BalanceOfSelector)+32)
-	copy(callData, erc20BalanceOfSelector)
-	copy(callData[len(callData)-len(ownerBytes):], ownerBytes)
-	rpcResults := make([]hexutil.Bytes, len(missing))
-	elements := make([]rpc.BatchElem, len(missing))
-	for batchIndex, candidateIndex := range missing {
-		elements[batchIndex] = rpc.BatchElem{
-			Method: "eth_call",
-			Args: []any{
-				map[string]any{"to": candidates[candidateIndex], "data": hexutil.Bytes(callData)},
-				canonicalSelector(reference),
-			},
-			Result: &rpcResults[batchIndex],
-		}
-	}
-	if err := endpoint.BatchCallContext(ctx, elements); err != nil {
-		return nil, erc20RPCUnavailable()
-	}
-	results := make([]erc20BalanceBatchResult, len(missing))
-	for batchIndex, candidateIndex := range missing {
-		if elements[batchIndex].Error != nil || len(rpcResults[batchIndex]) != 32 {
-			return nil, erc20RPCUnavailable()
-		}
-		results[batchIndex] = erc20BalanceBatchResult{
-			index: candidateIndex,
-			observation: catalog.ERC20BalanceObservation{
-				Balance:    new(big.Int).SetBytes(rpcResults[batchIndex]).String(),
-				Confidence: catalog.NFTStateConfidenceRPCExact,
-			},
-		}
-	}
-	return results, nil
 }
 
 func (reconciler *TokenReconciler) persistERC20Balances(

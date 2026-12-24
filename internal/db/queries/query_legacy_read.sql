@@ -1,36 +1,13 @@
 -- name: QueryAddressOriginCoverage :one
-WITH core_complete AS (
-    SELECT EXISTS (
-        SELECT 1
-        FROM core_index_configuration AS configuration
-        JOIN core_coverage_ranges AS coverage
-          ON coverage.chain_id = configuration.chain_id
-         AND coverage.range_start = 0
-         AND coverage.range_end >= sqlc.arg('min_range_end')::numeric
-        WHERE configuration.chain_id = sqlc.arg('chain_id')::numeric
-          AND configuration.configured_start = 0
-    ) AS complete
-), trace_complete AS (
-    SELECT NOT EXISTS (
-        SELECT 1
-        FROM canonical_blocks AS canonical
-        LEFT JOIN LATERAL (
-            SELECT result.state
-            FROM published_block_stage_results AS result
-            WHERE result.chain_id = canonical.chain_id
-              AND result.block_number = canonical.number
-              AND result.block_hash = canonical.block_hash
-              AND result.stage = 'trace'
-              AND result.stage_version = 4
-            LIMIT 1
-        ) AS latest ON TRUE
-        WHERE canonical.chain_id = sqlc.arg('chain_id')::numeric
-          AND canonical.number <= sqlc.arg('min_range_end')::numeric
-          AND latest.state IS DISTINCT FROM 'complete'
-    ) AS complete
-)
-SELECT core_complete.complete AND trace_complete.complete AS complete
-FROM core_complete CROSS JOIN trace_complete;
+-- Prove the prefix through the selected creation or account observation.
+SELECT EXISTS (
+    SELECT 1 FROM core_coverage_ranges c
+    JOIN browsing_coverage t ON t.chain_id=c.chain_id AND t.stage='trace'
+      AND t.stage_version=4 AND t.configuration_digest=''
+    WHERE c.chain_id=sqlc.arg(chain_id)::numeric
+      AND c.range_start=0 AND c.range_end>=sqlc.arg(target)::numeric
+      AND t.covered @> numrange(0,sqlc.arg(target)::numeric+1,'[)')
+) AS complete;
 
 -- name: QueryAddressOriginReference :one
 SELECT EXISTS (
@@ -82,6 +59,7 @@ LEFT JOIN canonical_blocks AS canonical
  AND canonical.block_hash = block.hash
 LEFT JOIN chain_finality AS finality ON finality.chain_id = block.chain_id
 WHERE block.chain_id = sqlc.arg('chain_id')::numeric AND block.hash = sqlc.arg('hash')
+  AND EXISTS (SELECT 1 FROM canonical_attachments a WHERE a.chain_id=block.chain_id AND a.block_hash=block.hash)
 LIMIT 1;
 
 -- name: QueryBlockByNumber :one
@@ -162,114 +140,66 @@ WITH candidates AS (
     WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
       AND trace.block_number <= sqlc.arg('max_block_number')::numeric
       AND trace.created_address = sqlc.arg('encode')
-      AND trace.canonical = TRUE
       AND trace.reverted = FALSE
-      AND trace.depth > 0
       AND trace.call_type IN ('CREATE', 'CREATE2')
       AND trace.from_address IS NOT NULL
 )
 SELECT block_number::text, source_address, transaction_hash
 FROM candidates
-ORDER BY block_number, tx_index, source_rank, trace_order
+ORDER BY candidates.block_number, tx_index, source_rank, trace_order
 LIMIT 1;
 
--- name: QueryFirstFundingOrigin :one
+-- name: QueryFirstFunding :one
+-- Trace roots have been matched to their inclusion (from, to, value, input).
+-- Pre-Byzantium receipts carry a state root instead of a success bit.
+SELECT t.block_number::text AS block_number, t.from_address AS source_address, t.transaction_hash,
+       t.value::text AS amount, b.timestamp::text AS block_timestamp,
+       t.block_hash, t.transaction_index, t.trace_path
+FROM normalized_traces t
+JOIN canonical_blocks c ON c.chain_id=t.chain_id AND c.number=t.block_number AND c.block_hash=t.block_hash
+JOIN receipts r ON r.chain_id=t.chain_id AND r.block_number=t.block_number
+    AND r.block_hash=t.block_hash AND r.tx_index=t.transaction_index AND r.tx_hash=t.transaction_hash
+JOIN blocks b ON b.chain_id=t.chain_id AND b.number=t.block_number AND b.hash=t.block_hash
+WHERE t.chain_id=sqlc.arg(chain_id)::numeric AND t.block_number<=sqlc.arg(target)::numeric
+    AND t.to_address=sqlc.arg(address)::bytea AND t.from_address<>t.to_address
+    AND NOT t.reverted AND t.value>0 AND t.call_type IN ('CALL','SELFDESTRUCT')
+    AND (r.raw->>'status'='0x1' OR (r.raw->>'status' IS NULL AND length(r.raw->>'root')=66))
+ORDER BY t.block_number,t.transaction_index,string_to_array(t.trace_path,'.')::bigint[]
+LIMIT 1;
+
+-- name: QueryProtocolOrigin :one
+-- These labels describe protocol activity only when no funding transfer exists.
 WITH candidates AS (
-    SELECT inclusion.block_number, inclusion.tx_index,
-           ARRAY[]::bigint[] AS trace_order, 0 AS source_rank,
-           decode(substr(inclusion.raw->>'from', 3), 'hex') AS source_address,
-           inclusion.tx_hash AS transaction_hash,
-           inclusion.block_hash AS block_hash,
-           'funding'::text AS origin_kind,
-           NULL::text AS withdrawal_index
-    FROM transaction_inclusions AS inclusion
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = inclusion.chain_id
-     AND canonical.number = inclusion.block_number
-     AND canonical.block_hash = inclusion.block_hash
-    JOIN receipts AS receipt
-      ON receipt.chain_id = inclusion.chain_id
-     AND receipt.block_number = inclusion.block_number
-     AND receipt.block_hash = inclusion.block_hash
-     AND receipt.tx_index = inclusion.tx_index
-     AND receipt.tx_hash = inclusion.tx_hash
-    WHERE inclusion.chain_id = sqlc.arg('chain_id')::numeric
-      AND inclusion.block_number <= sqlc.arg('max_block_number')::numeric
-      AND lower(inclusion.raw->>'to') = lower('0x' || encode(sqlc.arg('encode'), 'hex'))
-      AND inclusion.raw->>'value' <> '0x0'
-      AND receipt.raw->>'status' = '0x1'
-
+    (SELECT w.block_number,w.block_hash,'withdrawal'::text AS origin_kind,w.withdrawal_index::text AS withdrawal_index
+     FROM withdrawals w JOIN canonical_blocks c
+       ON c.chain_id=w.chain_id AND c.number=w.block_number AND c.block_hash=w.block_hash
+     WHERE w.chain_id=sqlc.arg(chain_id)::numeric AND w.block_number<=sqlc.arg(target)::numeric
+       AND w.address=sqlc.arg(address)::bytea
+     ORDER BY w.block_number,w.withdrawal_index LIMIT 1)
     UNION ALL
-
-    SELECT trace.block_number, trace.transaction_index,
-           string_to_array(trace.trace_path, '.')::bigint[] AS trace_order,
-           1 AS source_rank, trace.from_address, trace.transaction_hash
-           , trace.block_hash, 'funding'::text AS origin_kind, NULL::text AS withdrawal_index
-    FROM normalized_traces AS trace
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = trace.chain_id
-     AND canonical.number = trace.block_number
-     AND canonical.block_hash = trace.block_hash
-    WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
-      AND trace.block_number <= sqlc.arg('max_block_number')::numeric
-      AND trace.to_address = sqlc.arg('encode')
-      AND trace.canonical = TRUE
-      AND trace.reverted = FALSE
-      AND trace.depth > 0
-      AND trace.value > 0
-      AND trace.from_address IS NOT NULL
-
-    UNION ALL
-
-    SELECT withdrawal.block_number, 0::bigint,
-           ARRAY[]::bigint[] AS trace_order, 2 AS source_rank,
-           NULL::bytea AS source_address, NULL::bytea AS transaction_hash,
-           withdrawal.block_hash, 'withdrawal'::text AS origin_kind,
-           withdrawal.withdrawal_index::text AS withdrawal_index
-    FROM withdrawals AS withdrawal
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = withdrawal.chain_id
-     AND canonical.number = withdrawal.block_number
-     AND canonical.block_hash = withdrawal.block_hash
-    WHERE withdrawal.chain_id = sqlc.arg('chain_id')::numeric
-      AND withdrawal.block_number <= sqlc.arg('max_block_number')::numeric
-      AND withdrawal.address = sqlc.arg('encode')
-
-    UNION ALL
-
-    SELECT block.number, 0::bigint,
-           ARRAY[]::bigint[] AS trace_order, 3 AS source_rank,
-           NULL::bytea AS source_address, NULL::bytea AS transaction_hash,
-           block.hash, 'block_fee_recipient'::text AS origin_kind,
-           NULL::text AS withdrawal_index
-    FROM blocks AS block
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = block.chain_id
-     AND canonical.number = block.number
-     AND canonical.block_hash = block.hash
-    WHERE block.chain_id = sqlc.arg('chain_id')::numeric
-      AND block.number <= sqlc.arg('max_block_number')::numeric
-      AND lower(block.miner_text) = lower('0x' || encode(sqlc.arg('encode'), 'hex'))
+    (SELECT b.number,b.hash,'block_fee_recipient'::text,NULL::text
+     FROM blocks b JOIN canonical_blocks c
+       ON c.chain_id=b.chain_id AND c.number=b.number AND c.block_hash=b.hash
+     WHERE b.chain_id=sqlc.arg(chain_id)::numeric AND b.number<=sqlc.arg(target)::numeric
+       AND lower(b.miner_text)='0x'||encode(sqlc.arg(address),'hex')
+     ORDER BY b.number LIMIT 1)
 )
-SELECT block_number::text, source_address, transaction_hash, origin_kind, block_hash, withdrawal_index
-FROM candidates
-ORDER BY block_number, tx_index, source_rank, trace_order
-LIMIT 1;
+SELECT block_number::text,block_hash,origin_kind,COALESCE(withdrawal_index,'')::text AS withdrawal_index
+FROM candidates ORDER BY block_number,withdrawal_index IS NULL LIMIT 1;
+
+-- name: QueryOriginGenesis :one
+SELECT g.block_hash, b.timestamp::text AS block_time
+FROM native_balance_genesis g
+JOIN blocks b ON b.chain_id=g.chain_id AND b.number=0 AND b.hash=g.block_hash
+WHERE g.chain_id=sqlc.arg(chain_id)::numeric;
 
 -- name: QueryGenesisAddressOrigin :one
 SELECT EXISTS (
-    SELECT 1
-    FROM genesis_account_observations AS observation
-    JOIN genesis_state_imports AS imported
-      ON imported.chain_id = observation.chain_id
-     AND imported.block_hash = observation.block_hash
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = observation.chain_id
-     AND canonical.number = 0
-     AND canonical.block_hash = observation.block_hash
+    SELECT FROM genesis_account_observations observation
+    JOIN native_balance_genesis g USING (chain_id,block_hash)
     WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
       AND observation.address = sqlc.arg('address')
-      AND imported.state = 'complete'
+      AND (NOT sqlc.arg(require_code)::boolean OR octet_length(observation.code)>0)
 );
 
 -- name: QueryListBlocks :many
@@ -314,6 +244,7 @@ JOIN blocks AS block
 LEFT JOIN chain_finality AS finality ON finality.chain_id = canonical.chain_id
 WHERE canonical.chain_id = sqlc.arg('chain_id')::numeric
   AND canonical.number < sqlc.arg('max_number')::numeric
+  AND canonical.number >= sqlc.arg('min_number')::numeric
 ORDER BY canonical.number DESC
 LIMIT sqlc.arg('limit');
 
@@ -445,7 +376,7 @@ LEFT JOIN LATERAL (
 	    FROM (
         SELECT effective.resolution, effective.execution_address,
                effective.execution_code_hash, 1 AS priority
-        FROM transaction_effective_execution_identities AS effective
+        FROM canonical_transaction_effective_execution_identities AS effective
         WHERE effective.chain_id = inclusion.chain_id
           AND effective.block_number = inclusion.block_number
           AND effective.block_hash = inclusion.block_hash
@@ -453,7 +384,6 @@ LEFT JOIN LATERAL (
           AND effective.transaction_index = inclusion.tx_index
           AND effective.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND effective.canonical
           AND EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -467,7 +397,7 @@ LEFT JOIN LATERAL (
         UNION ALL
         SELECT raw.resolution, raw.execution_address,
                raw.execution_code_hash, 2 AS priority
-        FROM transaction_execution_code_resolutions AS raw
+        FROM canonical_transaction_execution_code_resolutions AS raw
         WHERE raw.chain_id = inclusion.chain_id
           AND raw.block_number = inclusion.block_number
           AND raw.block_hash = inclusion.block_hash
@@ -475,7 +405,6 @@ LEFT JOIN LATERAL (
           AND raw.transaction_index = inclusion.tx_index
           AND raw.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND raw.canonical
           AND NOT EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -500,7 +429,7 @@ LEFT JOIN LATERAL (
     ORDER BY priority
     LIMIT 1
 ) AS execution ON TRUE
-LEFT JOIN abi_decodings AS decoding
+LEFT JOIN canonical_abi_decodings AS decoding
   ON decoding.chain_id = inclusion.chain_id
  AND decoding.block_number = inclusion.block_number
  AND decoding.block_hash = inclusion.block_hash
@@ -510,7 +439,6 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.target_address = execution.execution_address
  AND decoding.target_code_hash = execution.execution_code_hash
  AND decoding.status = 'decoded'
- AND decoding.canonical
  AND EXISTS (
      SELECT 1
      FROM current_block_stage_results AS published_abi
@@ -526,6 +454,7 @@ WHERE inclusion.chain_id = sqlc.arg('chain_id')::numeric
       inclusion.block_number < sqlc.arg('max_block_number')::numeric
       OR (inclusion.block_number = sqlc.arg('max_block_number')::numeric AND inclusion.tx_index < sqlc.arg('tx_index'))
   )
+  AND inclusion.block_number >= sqlc.arg('min_block_number')::numeric
 ORDER BY inclusion.block_number DESC, inclusion.tx_index DESC
 LIMIT sqlc.arg('limit');
 
@@ -579,7 +508,7 @@ LEFT JOIN LATERAL (
 	    FROM (
         SELECT effective.resolution, effective.execution_address,
                effective.execution_code_hash, 1 AS priority
-        FROM transaction_effective_execution_identities AS effective
+        FROM canonical_transaction_effective_execution_identities AS effective
         WHERE effective.chain_id = inclusion.chain_id
           AND effective.block_number = inclusion.block_number
           AND effective.block_hash = inclusion.block_hash
@@ -587,7 +516,6 @@ LEFT JOIN LATERAL (
           AND effective.transaction_index = inclusion.tx_index
           AND effective.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND effective.canonical
           AND EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -601,7 +529,7 @@ LEFT JOIN LATERAL (
         UNION ALL
         SELECT raw.resolution, raw.execution_address,
                raw.execution_code_hash, 2 AS priority
-        FROM transaction_execution_code_resolutions AS raw
+        FROM canonical_transaction_execution_code_resolutions AS raw
         WHERE raw.chain_id = inclusion.chain_id
           AND raw.block_number = inclusion.block_number
           AND raw.block_hash = inclusion.block_hash
@@ -609,7 +537,6 @@ LEFT JOIN LATERAL (
           AND raw.transaction_index = inclusion.tx_index
           AND raw.context_address =
               decode(substring(inclusion.raw->>'to' from 3), 'hex')
-          AND raw.canonical
           AND NOT EXISTS (
               SELECT 1
               FROM current_block_stage_results AS published_abi
@@ -634,7 +561,7 @@ LEFT JOIN LATERAL (
     ORDER BY priority
     LIMIT 1
 ) AS execution ON TRUE
-LEFT JOIN abi_decodings AS decoding
+LEFT JOIN canonical_abi_decodings AS decoding
   ON decoding.chain_id = inclusion.chain_id
  AND decoding.block_number = inclusion.block_number
  AND decoding.block_hash = inclusion.block_hash
@@ -644,7 +571,6 @@ LEFT JOIN abi_decodings AS decoding
  AND decoding.target_address = execution.execution_address
  AND decoding.target_code_hash = execution.execution_code_hash
  AND decoding.status = 'decoded'
- AND decoding.canonical
  AND EXISTS (
      SELECT 1
      FROM current_block_stage_results AS published_abi
@@ -660,240 +586,12 @@ WHERE inclusion.chain_id = sqlc.arg('chain_id')::numeric
 ORDER BY inclusion.block_number DESC, inclusion.tx_index DESC
 LIMIT sqlc.arg('limit');
 
--- name: QuerySearchBlockNumber :one
-WITH visible_labels AS (
-    SELECT document.result_key, document.result_label, document.id
-    FROM search_catalog_documents AS document
-    WHERE document.chain_id = sqlc.arg('chain_id')::numeric
-      AND document.source_kind = 'label'
-      AND document.result_kind = 'block'
-      AND document.valid_from_generation <= sqlc.arg('valid_from_generation')
-      AND (document.valid_to_generation IS NULL OR document.valid_to_generation > sqlc.arg('valid_from_generation'))
-)
-SELECT canonical.number::text,
-       canonical.block_hash,
-       COALESCE(operator_label.result_label, 'Block #' || canonical.number::text),
-       CASE WHEN operator_label.result_label IS NULL THEN 100 ELSE 110 END::bigint AS rank
-FROM canonical_blocks AS canonical
-LEFT JOIN LATERAL (
-    SELECT visible.result_label
-    FROM visible_labels AS visible
-    WHERE lower(visible.result_key) IN (
-        canonical.number::text,
-        '0x' || encode(canonical.block_hash, 'hex')
-    )
-    ORDER BY CASE WHEN lower(visible.result_key) = canonical.number::text THEN 0 ELSE 1 END,
-             visible.id DESC
-    LIMIT 1
-) AS operator_label ON TRUE
-WHERE canonical.chain_id = sqlc.arg('chain_id')::numeric AND canonical.number = sqlc.arg('number')::numeric;
-
--- name: QuerySearchHash :many
-WITH visible_labels AS (
-    SELECT document.result_kind, document.result_key, document.result_label, document.id
-    FROM search_catalog_documents AS document
-    WHERE document.chain_id = sqlc.arg('chain_id')::numeric
-      AND document.source_kind = 'label'
-      AND document.valid_from_generation <= sqlc.arg('valid_from_generation')
-      AND (document.valid_to_generation IS NULL OR document.valid_to_generation > sqlc.arg('valid_from_generation'))
-)
-SELECT kind, key::text AS key, label::text AS label, rank, canonical::boolean AS canonical
-FROM (
-    SELECT
-        'block'::text AS kind,
-        '0x' || encode(block.hash, 'hex') AS key,
-        COALESCE(operator_label.result_label, 'Block #' || block.number::text) AS label,
-        CASE WHEN operator_label.result_label IS NULL THEN 100 ELSE 110 END::bigint AS rank,
-        (canonical.block_hash IS NOT NULL) AS canonical
-    FROM blocks AS block
-    LEFT JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = block.chain_id
-     AND canonical.number = block.number
-     AND canonical.block_hash = block.hash
-    LEFT JOIN LATERAL (
-        SELECT visible.result_label
-        FROM visible_labels AS visible
-        WHERE visible.result_kind = 'block'
-          AND lower(visible.result_key) = ('0x' || encode(block.hash, 'hex'))
-        ORDER BY visible.id DESC
-        LIMIT 1
-    ) AS operator_label ON TRUE
-    WHERE block.chain_id = sqlc.arg('chain_id')::numeric AND block.hash = sqlc.arg('hash')
-
-    UNION ALL
-
-    SELECT
-        'transaction'::text,
-        '0x' || encode(transaction.hash, 'hex'),
-        COALESCE(operator_label.result_label, 'Transaction 0x' || encode(transaction.hash, 'hex')),
-        CASE WHEN operator_label.result_label IS NULL THEN 90 ELSE 110 END::bigint,
-        EXISTS (
-            SELECT 1 FROM transaction_inclusions AS inclusion
-            JOIN canonical_blocks AS canonical
-              ON canonical.chain_id = inclusion.chain_id
-             AND canonical.number = inclusion.block_number
-             AND canonical.block_hash = inclusion.block_hash
-            WHERE inclusion.chain_id = transaction.chain_id
-              AND inclusion.tx_hash = transaction.hash
-        )
-    FROM transactions AS transaction
-    LEFT JOIN LATERAL (
-        SELECT visible.result_label
-        FROM visible_labels AS visible
-        WHERE visible.result_kind = 'transaction'
-          AND lower(visible.result_key) = ('0x' || encode(transaction.hash, 'hex'))
-        ORDER BY visible.id DESC
-        LIMIT 1
-    ) AS operator_label ON TRUE
-    WHERE transaction.chain_id = sqlc.arg('chain_id')::numeric AND transaction.hash = sqlc.arg('hash')
-) AS results
-ORDER BY rank DESC, kind
-LIMIT sqlc.arg('limit');
-
--- name: QuerySearchText :many
-WITH visible_documents AS (
-    SELECT document.*
-    FROM search_catalog_documents AS document
-    WHERE document.chain_id = sqlc.arg('chain_id')::numeric
-      AND document.valid_from_generation <= sqlc.arg('valid_from_generation')
-      AND (document.valid_to_generation IS NULL OR document.valid_to_generation > sqlc.arg('valid_from_generation'))
-), candidates(
-    kind, key, label, rank, canonical, name_publication_id, name_profile_publication_id,
-    verification_match_type, verification_valid_from_block,
-    verification_request_digest, verification_job_id,
-    verification_proxy_artifact
-) AS (
-    SELECT document.result_kind AS kind,
-           lower(document.result_key) AS key,
-           document.result_label AS label,
-           CASE document.source_kind
-             WHEN 'label' THEN CASE WHEN sqlc.arg('search_term')::text = ANY(document.exact_terms) THEN 110 ELSE 80 END
-             WHEN 'name' THEN CASE WHEN sqlc.arg('search_term')::text = ANY(document.exact_terms) THEN 100 ELSE 70 END
-             WHEN 'token' THEN CASE
-                 WHEN lower(document.result_key) = sqlc.arg('search_term')::text THEN 105
-                 WHEN sqlc.arg('search_term')::text = ANY(document.exact_terms) THEN 95 ELSE 65 END
-             WHEN 'verified_contract' THEN CASE
-                 WHEN lower(document.result_key) = sqlc.arg('search_term')::text THEN 104
-                 WHEN sqlc.arg('search_term')::text = ANY(document.exact_terms) THEN 94 ELSE 64 END
-           END::bigint AS rank,
-           CASE WHEN document.source_kind IN ('name', 'token') THEN TRUE ELSE NULL END::boolean AS canonical,
-           document.name_publication_id,
-           document.name_profile_publication_id,
-           document.verification_match_type,
-           document.valid_from_block AS verification_valid_from_block,
-           document.verification_request_digest,
-           document.verification_job_id,
-           proxy_artifact.verification_job_id IS NOT NULL AS verification_proxy_artifact
-    FROM visible_documents AS document
-    LEFT JOIN canonical_blocks AS canonical
-      ON (document.source_kind = 'token' OR (document.source_kind = 'name' AND document.block_hash IS NOT NULL))
-     AND canonical.chain_id = document.chain_id
-     AND canonical.number = document.block_number
-     AND canonical.block_hash = document.block_hash
-    LEFT JOIN LATERAL (
-        SELECT observation.code_hash, observation.block_number
-        FROM visible_documents AS observation
-        JOIN canonical_blocks AS observed_canonical
-          ON observed_canonical.chain_id = observation.chain_id
-         AND observed_canonical.number = observation.block_number
-         AND observed_canonical.block_hash = observation.block_hash
-        WHERE document.source_kind = 'verified_contract'
-          AND observation.source_kind = 'code'
-          AND observation.target_address = document.target_address
-          AND observation.block_number <= sqlc.arg('max_block_number')::numeric
-          AND observation.source_canonical = TRUE
-        ORDER BY observation.block_number DESC, observation.block_hash DESC
-        LIMIT 1
-    ) AS current_code ON TRUE
-    LEFT JOIN verified_contract_proxy_artifacts AS proxy_artifact
-      ON document.source_kind = 'verified_contract'
-     AND proxy_artifact.chain_id = document.chain_id
-     AND proxy_artifact.address = document.target_address
-     AND proxy_artifact.code_hash = document.code_hash
-     AND proxy_artifact.valid_from_block = document.valid_from_block
-     AND proxy_artifact.verification_job_id = document.verification_job_id
-     AND proxy_artifact.request_digest = document.verification_request_digest
-    WHERE document.source_kind <> 'code'
-      AND (document.source_kind<>'name' OR (ens_name_known(document.name_source_id,document.logical_identity) AND EXISTS(SELECT 1 FROM ens_sync_sources s JOIN ens_effective_policies p ON p.source_id=s.id WHERE s.id=document.name_source_id AND p.policy_digest=sqlc.arg('name_policy')::bytea)))
-      AND (sqlc.arg('search_term')::text = ANY(document.exact_terms) OR EXISTS (
-          SELECT 1 FROM unnest(document.partial_terms) AS term
-          WHERE strpos(term, sqlc.arg('search_term')::text) > 0
-      ))
-      AND (
-          document.source_kind <> 'token'
-          OR document.id = (
-              SELECT latest.id
-              FROM visible_documents AS latest
-              JOIN canonical_blocks AS latest_canonical
-                ON latest_canonical.chain_id = latest.chain_id
-               AND latest_canonical.number = latest.block_number
-               AND latest_canonical.block_hash = latest.block_hash
-              WHERE latest.source_kind = 'token'
-                AND latest.logical_identity = document.logical_identity
-                AND latest.block_number <= sqlc.arg('max_block_number')::numeric
-                AND latest.source_canonical = TRUE
-              ORDER BY latest.block_number DESC, latest.valid_from_generation DESC, latest.id DESC
-              LIMIT 1
-          )
-      )
-      AND (
-          document.source_kind = 'label'
-          OR (
-              document.source_kind = 'name'
-              AND document.source_canonical = TRUE
-              AND (
-                  document.block_hash IS NULL
-                  OR (
-                      document.block_number <= sqlc.arg('max_block_number')::numeric
-                      AND canonical.block_hash IS NOT NULL
-                  )
-              )
-          )
-          OR (
-              document.source_kind = 'token'
-              AND document.block_number <= sqlc.arg('max_block_number')::numeric
-              AND canonical.block_hash IS NOT NULL
-              AND document.source_canonical = TRUE
-          )
-          OR (
-              document.source_kind = 'verified_contract'
-              AND document.verification_job_id IS NOT NULL
-              AND current_code.code_hash = document.code_hash
-              AND document.valid_from_block <= current_code.block_number
-              AND (document.valid_to_block IS NULL OR document.valid_to_block >= current_code.block_number)
-          )
-      )
-)
-SELECT result.kind, result.key, result.label, result.rank,
-       COALESCE(result.canonical,FALSE)::boolean AS canonical, result.name_publication_id, result.name_profile_publication_id,
-       (result.canonical IS NOT NULL)::boolean AS canonical_known
-FROM (
-    SELECT DISTINCT ON (kind, key) kind, key, label, rank, canonical, name_publication_id, name_profile_publication_id
-    FROM candidates
-    ORDER BY kind, key, rank DESC,
-             verification_proxy_artifact DESC,
-             (verification_match_type = 'full') DESC NULLS LAST,
-             verification_valid_from_block DESC NULLS LAST,
-             verification_request_digest ASC NULLS LAST,
-             verification_job_id ASC NULLS LAST,
-             label
-) AS result
-WHERE sqlc.arg('has_cursor')::boolean = false
-   OR result.rank < sqlc.arg('max_rank')::bigint
-   OR (result.rank = sqlc.arg('max_rank')::bigint AND result.kind > sqlc.arg('min_kind')::text)
-   OR (result.rank = sqlc.arg('max_rank')::bigint AND result.kind = sqlc.arg('min_kind')::text AND result.key > sqlc.arg('min_key')::text)
-ORDER BY result.rank DESC, result.kind, result.key
-LIMIT sqlc.arg('limit');
-
 -- name: QueryStatusState :one
 SELECT
 	configuration.configured_start AS configured_start,
-	contiguous.range_end AS contiguous_range_end,
-	contiguous_block.block_hash AS contiguous_block_hash,
-    checkpoint.contiguous_through AS checkpoint_number,
-    checkpoint.block_hash AS checkpoint_hash,
-	highest.range_end AS highest_range_end,
-	highest_block.block_hash AS highest_block_hash,
+    coverage.range_start AS window_start,
+    coverage.range_end AS window_end,
+    tip.block_hash AS window_hash,
     finality.safe_number AS safe_number,
     finality.finalized_number AS finalized_number,
     trace_result.state AS trace_state,
@@ -909,36 +607,22 @@ LEFT JOIN native_balance_coverage balance
   ON balance.chain_id = sqlc.arg('chain_id')::numeric
 LEFT JOIN core_index_configuration AS configuration
   ON configuration.chain_id = sqlc.arg('chain_id')::numeric
-LEFT JOIN core_coverage_ranges AS contiguous
-  ON contiguous.chain_id = sqlc.arg('chain_id')::numeric
- AND contiguous.range_start = configuration.configured_start
-LEFT JOIN canonical_blocks AS contiguous_block
-  ON contiguous_block.chain_id = sqlc.arg('chain_id')::numeric
- AND contiguous_block.number = contiguous.range_end
-LEFT JOIN index_checkpoints AS checkpoint
-  ON checkpoint.chain_id = sqlc.arg('chain_id')::numeric AND checkpoint.stage = 'core'
-LEFT JOIN LATERAL (
-	SELECT range_end
-	FROM core_coverage_ranges
-	WHERE chain_id = sqlc.arg('chain_id')::numeric
-	ORDER BY range_end DESC
-	LIMIT 1
-) AS highest ON TRUE
-LEFT JOIN canonical_blocks AS highest_block
-  ON highest_block.chain_id = sqlc.arg('chain_id')::numeric
- AND highest_block.number = highest.range_end
+LEFT JOIN core_coverage_ranges AS coverage
+  ON coverage.chain_id = configuration.chain_id
+LEFT JOIN canonical_blocks AS tip
+  ON tip.chain_id = coverage.chain_id AND tip.number = coverage.range_end
 LEFT JOIN chain_finality AS finality
   ON finality.chain_id = sqlc.arg('chain_id')::numeric
 LEFT JOIN current_block_stage_results AS trace_result
   ON trace_result.chain_id = sqlc.arg('chain_id')::numeric
- AND trace_result.block_number = contiguous.range_end
- AND trace_result.block_hash = contiguous_block.block_hash
+ AND trace_result.block_number = coverage.range_end
+ AND trace_result.block_hash = tip.block_hash
  AND trace_result.stage = 'trace'
  AND trace_result.stage_version = 4
 LEFT JOIN current_block_stage_results AS diff_result
   ON diff_result.chain_id = sqlc.arg('chain_id')::numeric
- AND diff_result.block_number = contiguous.range_end
- AND diff_result.block_hash = contiguous_block.block_hash
+ AND diff_result.block_number = coverage.range_end
+ AND diff_result.block_hash = tip.block_hash
  AND diff_result.stage = 'state_diff'
  AND diff_result.stage_version = 3;
 
@@ -971,6 +655,7 @@ LEFT JOIN canonical_blocks AS canonical
  AND canonical.block_hash = inclusion.block_hash
 LEFT JOIN chain_finality AS finality ON finality.chain_id = inclusion.chain_id
 WHERE inclusion.chain_id = sqlc.arg('chain_id')::numeric AND inclusion.tx_hash = sqlc.arg('tx_hash')
+  AND EXISTS (SELECT 1 FROM canonical_attachments a WHERE a.chain_id=inclusion.chain_id AND a.block_hash=inclusion.block_hash)
 ORDER BY (canonical.block_hash IS NOT NULL) DESC, inclusion.block_number DESC
 LIMIT 1;
 
@@ -991,24 +676,12 @@ WITH request(
     FROM jsonb_array_elements(sqlc.arg('requests')::jsonb) AS element
 ), direct_candidates AS (
     SELECT request.ordinal,
-           CASE WHEN indexed.address = decode(request.address, 'hex')
-                  AND indexed.valid_from_block <= request.block_number::numeric
-                  AND (verified.valid_to_block IS NULL OR
-                       verified.valid_to_block >= request.block_number::numeric)
-                THEN 'verified' ELSE 'code_hash' END AS source,
+           CASE WHEN qualification.exact THEN 'verified' ELSE 'code_hash' END AS source,
            indexed.address AS source_address,
            indexed.code_hash AS source_code_hash,
            selector.abi_entry,
-           CASE WHEN indexed.address = decode(request.address, 'hex')
-                  AND indexed.valid_from_block <= request.block_number::numeric
-                  AND (verified.valid_to_block IS NULL OR
-                       verified.valid_to_block >= request.block_number::numeric)
-                THEN indexed.valid_from_block ELSE 0 END AS valid_from_block,
-           CASE WHEN indexed.address = decode(request.address, 'hex')
-                  AND indexed.valid_from_block <= request.block_number::numeric
-                  AND (verified.valid_to_block IS NULL OR
-                       verified.valid_to_block >= request.block_number::numeric)
-                THEN verified.valid_to_block ELSE NULL END AS valid_to_block,
+           CASE WHEN qualification.exact THEN indexed.valid_from_block ELSE 0 END AS valid_from_block,
+           CASE WHEN qualification.exact THEN verified.valid_to_block ELSE NULL END AS valid_to_block,
            FALSE AS selector_scoped,
            selector.signature
     FROM request
@@ -1031,30 +704,32 @@ WITH request(
      AND selector.address = indexed.address
      AND selector.code_hash = indexed.code_hash
      AND selector.selector = decode(request.selector, 'hex')
-    WHERE NOT request.exact_address_only OR
-          (indexed.valid_from_block <= request.block_number::numeric AND
-           (verified.valid_to_block IS NULL OR
-            verified.valid_to_block >= request.block_number::numeric))
+    CROSS JOIN LATERAL (
+        SELECT (indexed.address = decode(request.address, 'hex')
+                AND indexed.valid_from_block <= request.block_number::numeric
+                AND (verified.valid_to_block IS NULL OR verified.valid_to_block >= request.block_number::numeric)
+                AND verification_deployment_at(indexed.verification_job_id, request.block_number::numeric)) AS exact
+        OFFSET 0
+    ) AS qualification
+    WHERE NOT request.exact_address_only OR qualification.exact
 ), bound_routes AS (
     SELECT request.ordinal, binding.source,
            binding.source_address, binding.source_code_hash,
            selector.abi_entry,
            request.block_number::numeric AS valid_from_block,
            request.block_number::numeric AS valid_to_block,
-           binding.source = 'diamond_facet' AS selector_scoped,
+           TRUE AS selector_scoped,
            selector.signature
     FROM request
-    JOIN contract_abis AS binding
+    JOIN canonical_contract_abis AS binding
       ON NOT request.exact_address_only
      AND binding.chain_id = sqlc.arg('chain_id')::numeric
      AND binding.address = decode(request.address, 'hex')
      AND binding.code_hash = decode(request.code_hash, 'hex')
-     AND binding.canonical
-     AND binding.source IN ('proxy_implementation', 'diamond_facet')
+     AND binding.source = 'diamond_facet'
      AND binding.valid_from_block <= request.block_number::numeric
      AND (binding.valid_to_block IS NULL OR binding.valid_to_block >= request.block_number::numeric)
-     AND (binding.source <> 'diamond_facet' OR
-          binding.selector_scope = decode(request.selector_scope, 'hex'))
+     AND binding.selector_scope = decode(request.selector_scope, 'hex')
     JOIN verified_function_selector_sets AS indexed
       ON indexed.chain_id = binding.chain_id
      AND indexed.address = binding.source_address
@@ -1077,37 +752,24 @@ WITH request(
            selector.signature
     FROM request
     JOIN LATERAL (
-        SELECT observation.proxy_kind, observation.proxy_pattern,
-               observation.evidence_state, observation.implementation_address,
-               observation.implementation_code_hash
-        FROM proxy_observations AS observation
-        JOIN canonical_blocks AS canonical
-          ON canonical.chain_id = observation.chain_id
-         AND canonical.number = observation.block_number
-         AND canonical.block_hash = observation.block_hash
-        JOIN proxy_observation_generations AS generation
-          ON generation.chain_id = observation.chain_id
-         AND generation.proxy_address = observation.proxy_address
-         AND generation.observation_block_hash = observation.block_hash
-         AND generation.observation_stage_version = observation.stage_version
-        JOIN current_block_stage_results AS published
-          ON published.chain_id = generation.chain_id
-         AND published.block_hash = generation.observation_block_hash
-         AND published.stage = 'proxy'
-         AND published.stage_version = generation.observation_stage_version
-         AND published.durable_job_id = generation.durable_job_id
-         AND published.job_generation = generation.job_generation
-         AND published.state = 'complete'
+        SELECT observation.proxy_kind, observation.fixed_implementation,
+               CASE WHEN observation.fixed_implementation THEN observation.implementation_address
+                    ELSE executed.implementation_address END AS implementation_address,
+               CASE WHEN observation.fixed_implementation THEN observation.implementation_code_hash
+                    ELSE executed.implementation_code_hash END AS implementation_code_hash
+        FROM published_abi_proxies AS observation
+        LEFT JOIN published_root_delegates AS executed
+          ON executed.chain_id = observation.chain_id
+         AND executed.block_number = request.block_number::numeric
+         AND executed.block_hash = decode(request.block_hash, 'hex')
+         AND executed.transaction_index = request.transaction_index
+         AND executed.context_address = observation.proxy_address
+         AND executed.context_code_hash = observation.proxy_code_hash
         WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
           AND observation.proxy_address = decode(request.address, 'hex')
           AND observation.proxy_code_hash = decode(request.code_hash, 'hex')
-          AND observation.stage_version = 2
-          AND observation.canonical
-          AND observation.confidence IN ('verified', 'high')
-          AND observation.implementation_address IS NOT NULL
-          AND observation.implementation_code_hash IS NOT NULL
           AND observation.block_number <= request.block_number::numeric
-        ORDER BY observation.block_number DESC, generation.id DESC
+        ORDER BY observation.block_number DESC, observation.generation_id DESC
         LIMIT 1
     ) AS route ON NOT request.exact_address_only
     JOIN verified_function_selector_sets AS indexed
@@ -1117,8 +779,7 @@ WITH request(
      AND (
          indexed.address = route.implementation_address OR (
              route.proxy_kind = 'cwia'
-             AND route.proxy_pattern = 'clone'
-             AND route.evidence_state = 'exact'
+             AND route.fixed_implementation
          )
      )
     JOIN verified_function_selectors AS selector
@@ -1149,7 +810,6 @@ WITH request(
               AND snapshot.diamond_address = active.diamond_address
               AND snapshot.block_number <= request.block_number::numeric
               AND snapshot.detection_state = 'confirmed'
-              AND snapshot.canonical
               AND candidate.facet_address = active.facet_address
               AND candidate.facet_kind = 'facet'
               AND candidate.code_exists

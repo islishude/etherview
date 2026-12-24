@@ -2,16 +2,13 @@
 package query
 
 import (
-	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/adraffy/go-ens-normalize/ensip15"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/config"
@@ -31,6 +28,7 @@ var ErrInvalidCursor = publicquery.ErrInvalidCursor
 type LatestBlockFunc func(context.Context) (uint64, error)
 
 type RuntimeStatus struct {
+	ObservedAt          *time.Time
 	Latest              uint64
 	Indexed             uint64
 	HighestCovered      uint64
@@ -70,6 +68,7 @@ type PostgresReader struct {
 	namePolicy          common.Hash
 	userOperationDigest []byte
 	userOperationStart  uint64
+	entryPoints         []erc4337.EntryPoint
 }
 
 var _ publicquery.Reader = (*PostgresReader)(nil)
@@ -107,7 +106,10 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 		completeness:  completeness, syncCapabilities: options.SyncCapabilities,
 		namePolicy: options.NamePolicy,
 	}
-	if options.UserOperationRegistry != nil && len(options.UserOperationRegistry.Entries()) > 0 {
+	if options.UserOperationRegistry != nil {
+		reader.entryPoints = options.UserOperationRegistry.Entries()
+	}
+	if len(reader.entryPoints) > 0 {
 		digest := options.UserOperationRegistry.Digest()
 		reader.userOperationDigest = digest[:]
 		reader.userOperationStart = options.UserOperationRegistry.StartBlock(options.StartBlock)
@@ -118,12 +120,20 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 }
 
 func (r *PostgresReader) Status(ctx context.Context) (publicquery.StatusSnapshot, error) {
-	return r.status(ctx, r.db, r.runtimeStatus, r.latestBlock)
+	if r.runtimeStatus != nil || r.latestBlock != nil {
+		return r.status(ctx, r.db, r.runtimeStatus, r.latestBlock)
+	}
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return publicquery.StatusSnapshot{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	return r.status(ctx, tx, r.transactionRuntimeStatus(tx), nil)
 }
 
 func (r *PostgresReader) status(
 	ctx context.Context,
-	queryer searchQueryer,
+	queryer dbgen.DBTX,
 	runtimeStatus RuntimeStatusFunc,
 	latestBlock LatestBlockFunc,
 ) (publicquery.StatusSnapshot, error) {
@@ -153,42 +163,24 @@ func (r *PostgresReader) status(
 		}
 		snapshot.CoverageStart = persistedStart
 	}
-	if row.ContiguousRangeEnd.Valid != row.CheckpointNumber.Valid {
-		return publicquery.StatusSnapshot{}, errors.New("core coverage and checkpoint presence differ")
-	}
-	if row.ContiguousRangeEnd.Valid {
-		if len(row.ContiguousBlockHash) != 32 || len(row.CheckpointHash) != 32 || !bytes.Equal(row.ContiguousBlockHash, row.CheckpointHash) {
-			return publicquery.StatusSnapshot{}, errors.New("core coverage and checkpoint identities differ")
+	if row.WindowEnd.Valid {
+		if !configured || !row.WindowStart.Valid || len(row.WindowHash) != common.HashLength {
+			return publicquery.StatusSnapshot{}, errors.New("incomplete canonical window identity")
 		}
-		indexed, err := storedHeight(row.ContiguousRangeEnd)
+		left, err := storedHeight(row.WindowStart)
 		if err != nil {
-			return publicquery.StatusSnapshot{}, fmt.Errorf("decode contiguous coverage end: %w", err)
+			return publicquery.StatusSnapshot{}, fmt.Errorf("decode coverage start: %w", err)
 		}
-		checkpoint, err := storedHeight(row.CheckpointNumber)
+		right, err := storedHeight(row.WindowEnd)
 		if err != nil {
-			return publicquery.StatusSnapshot{}, fmt.Errorf("decode core checkpoint: %w", err)
+			return publicquery.StatusSnapshot{}, fmt.Errorf("decode coverage end: %w", err)
 		}
-		if indexed != checkpoint {
-			return publicquery.StatusSnapshot{}, errors.New("core coverage and checkpoint heights differ")
+		if left < r.startBlock || left > right {
+			return publicquery.StatusSnapshot{}, errors.New("invalid canonical window bounds")
 		}
-		snapshot.IndexedBlock = indexed
-	}
-	if row.HighestRangeEnd.Valid {
-		if !configured || len(row.HighestBlockHash) != 32 {
-			return publicquery.StatusSnapshot{}, errors.New("highest coverage identity is internally inconsistent")
-		}
-		highest, err := storedHeight(row.HighestRangeEnd)
-		if err != nil {
-			return publicquery.StatusSnapshot{}, fmt.Errorf("decode highest covered block: %w", err)
-		}
-		if row.ContiguousRangeEnd.Valid && snapshot.IndexedBlock > highest {
-			return publicquery.StatusSnapshot{}, errors.New("contiguous coverage exceeds highest covered block")
-		}
-		snapshot.HighestCoveredBlock = highest
-		snapshot.HighestCoveredKnown = true
-		snapshot.CoverageEnd = highest
-	} else if row.ContiguousRangeEnd.Valid {
-		return publicquery.StatusSnapshot{}, errors.New("contiguous coverage exists without highest coverage")
+		snapshot.CoverageStart, snapshot.CoverageEnd = left, right
+		snapshot.IndexedBlock = right
+		snapshot.HighestCoveredBlock, snapshot.HighestCoveredKnown = right, true
 	}
 	safeHeight, err := dbaccess.NumericText(row.SafeNumber)
 	if err != nil {
@@ -214,14 +206,14 @@ func (r *PostgresReader) status(
 		}
 	}
 	if snapshot.Completeness.Trace == gen.StageStatePending {
-		snapshot.Completeness.Trace, err = currentStageCompleteness(row.ContiguousRangeEnd.Valid, row.TraceState)
+		snapshot.Completeness.Trace, err = currentStageCompleteness(row.WindowEnd.Valid, row.TraceState)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, err
 		}
 	}
 	// A durable result survives disabling new work or losing an endpoint.
 	if row.StateDiffState != nil || snapshot.Completeness.StateDiff != nil && *snapshot.Completeness.StateDiff == gen.StageStatePending {
-		state, err := currentStageCompleteness(row.ContiguousRangeEnd.Valid, row.StateDiffState)
+		state, err := currentStageCompleteness(row.WindowEnd.Valid, row.StateDiffState)
 		if err != nil {
 			return publicquery.StatusSnapshot{}, err
 		}
@@ -239,13 +231,13 @@ func (r *PostgresReader) status(
 			if parseErr != nil || len(coverage.SnapshotHash) != common.HashLength {
 				return publicquery.StatusSnapshot{}, errors.New("stored UserOperation status coverage is invalid")
 			}
-			if row.ContiguousRangeEnd.Valid && covered >= snapshot.IndexedBlock {
+			if row.WindowEnd.Valid && covered >= snapshot.IndexedBlock {
 				snapshot.Completeness.UserOperations = gen.StageStateComplete
 			}
 		}
 	}
 
-	indexedKnown := row.ContiguousRangeEnd.Valid
+	indexedKnown := row.WindowEnd.Valid
 	latestKnown := false
 	runtimeConsistent := true
 	if runtimeStatus != nil {
@@ -254,6 +246,7 @@ func (r *PostgresReader) status(
 			return publicquery.StatusSnapshot{}, fmt.Errorf("read durable sync runtime status: %w", err)
 		}
 		if exists && runtime.LatestKnown {
+			snapshot.ObservedAt = runtime.ObservedAt
 			snapshot.LatestBlock = runtime.Latest
 			latestKnown = true
 		}
@@ -262,7 +255,7 @@ func (r *PostgresReader) status(
 			(!indexedKnown || runtime.Indexed == snapshot.IndexedBlock) &&
 			runtime.HighestCoveredKnown == snapshot.HighestCoveredKnown &&
 			(!snapshot.HighestCoveredKnown || runtime.HighestCovered == snapshot.HighestCoveredBlock)
-		if !runtime.Ready || !runtime.BackfillComplete {
+		if !runtime.Ready {
 			runtimeConsistent = false
 		}
 	} else if latestBlock != nil {
@@ -273,22 +266,22 @@ func (r *PostgresReader) status(
 		snapshot.LatestBlock = latest
 		latestKnown = true
 	}
-	snapshot.BackfillComplete = configured && latestKnown && snapshot.LatestBlock >= snapshot.CoverageStart &&
-		indexedKnown && snapshot.IndexedBlock >= snapshot.LatestBlock
-	snapshot.CoreReady = snapshot.BackfillComplete && runtimeConsistent
+	caughtUp := indexedKnown && latestKnown && snapshot.IndexedBlock == snapshot.LatestBlock
+	snapshot.BackfillComplete = caughtUp && snapshot.CoverageStart == r.startBlock
+	snapshot.CoreReady = caughtUp && runtimeConsistent
 	if !snapshot.CoreReady {
 		snapshot.Completeness.Core = gen.StageStatePending
 	}
 	return snapshot, nil
 }
 
-func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit int) ([]gen.Block, string, error) {
+func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit int) ([]gen.Block, publicquery.PageInfo, error) {
 	if limit <= 0 || limit > 100 {
-		return nil, "", fmt.Errorf("block limit %d is outside 1..100", limit)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("block limit %d is outside 1..100", limit)
 	}
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, "", fmt.Errorf("begin stable block query: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("begin stable block query: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
@@ -296,15 +289,20 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 	if encodedCursor == "" {
 		snapshot, err = r.currentBlockCursor(ctx, tx)
 		if err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 	} else {
 		if err := publicquery.DecodeCursor(encodedCursor, &snapshot); err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidCursor, err)
+			return nil, publicquery.PageInfo{}, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
 		}
 		if err := r.validateBlockCursor(ctx, tx, snapshot); err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
+	}
+
+	status, err := r.pinPositionRange(ctx, tx, &snapshot.Range, snapshot.SnapshotNumber, snapshot.SnapshotHash, snapshot.BeforeNumber, encodedCursor != "")
+	if err != nil {
+		return nil, publicquery.PageInfo{}, err
 	}
 
 	chain := r.chainNumeric
@@ -314,20 +312,23 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 		rows, err = queries.QueryListBlocksFirst(ctx, chain, dbaccess.NumericFromUint64(snapshot.SnapshotNumber), int32(limit+1))
 	} else {
 		var page []dbgen.QueryListBlocksRow
-		page, err = queries.QueryListBlocks(ctx, chain, dbaccess.NumericFromUint64(snapshot.BeforeNumber), int32(limit+1))
+		page, err = queries.QueryListBlocks(ctx, dbgen.QueryListBlocksParams{
+			ChainID: chain, MaxNumber: dbaccess.NumericFromUint64(snapshot.BeforeNumber),
+			MinNumber: dbaccess.NumericFromUint64(snapshot.Range.From), Limit: int32(limit + 1),
+		})
 		rows = make([]dbgen.QueryListBlocksFirstRow, len(page))
 		for index, row := range page {
 			rows[index] = dbgen.QueryListBlocksFirstRow(row)
 		}
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("query canonical block page: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("query canonical block page: %w", err)
 	}
 	records := make([]blockRecord, 0, len(rows))
 	for _, row := range rows {
 		record, err := r.decodeBlock(row, true)
 		if err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 		records = append(records, record)
 	}
@@ -337,13 +338,13 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 		models[i] = records[i].Model
 	}
 	if err := r.consensusSlots(ctx, tx, models); err != nil {
-		return nil, "", err
+		return nil, publicquery.PageInfo{}, err
 	}
 	for i := range records {
 		records[i].Model = models[i]
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, "", err
+		return nil, publicquery.PageInfo{}, err
 	}
 
 	hasMore := len(records) > limit
@@ -355,25 +356,40 @@ func (r *PostgresReader) Blocks(ctx context.Context, encodedCursor string, limit
 		items[index] = records[index].Model
 	}
 	if !hasMore || len(records) == 0 {
-		return items, "", nil
+		return items, publicquery.PageInfo{Browsing: status}, nil
 	}
 	last := records[len(records)-1]
-	next, err := publicquery.EncodeCursor(blockCursor{
-		ChainID:        r.chainID,
-		SnapshotNumber: snapshot.SnapshotNumber,
-		SnapshotHash:   snapshot.SnapshotHash,
-		BeforeNumber:   last.Number,
-		BeforeHash:     last.Hash.String(),
-	})
+	snapshot.BeforeNumber, snapshot.BeforeHash = last.Number, last.Hash.String()
+	next, err := publicquery.EncodeCursor(snapshot)
 	if err != nil {
-		return nil, "", fmt.Errorf("encode block cursor: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("encode block cursor: %w", err)
 	}
-	return items, next, nil
+	return items, publicquery.PageInfo{Browsing: status, NextCursor: next}, nil
+}
+
+func (r *PostgresReader) coreMiss(ctx context.Context, q *dbgen.Queries) error {
+	complete, err := q.CoreHistoryComplete(ctx, r.chainNumeric)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		return publicquery.ErrNotReady
+	}
+	return publicquery.ErrNotFound
 }
 
 func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Block, error) {
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return gen.Block{}, err
+	}
+	defer dbaccess.Rollback(ctx, tx)
+	return r.readBlock(ctx, tx, identifier)
+}
+
+func (r *PostgresReader) readBlock(ctx context.Context, tx pgx.Tx, identifier string) (gen.Block, error) {
 	chain := r.chainNumeric
-	queries := dbgen.New(r.db)
+	queries := dbgen.New(tx)
 	var stored dbgen.QueryListBlocksFirstRow
 	forceCanonical := true
 	if hash, isHash, err := parseHashIdentifier(identifier); err != nil {
@@ -381,7 +397,7 @@ func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Bloc
 	} else if isHash {
 		row, err := queries.QueryBlockByHash(ctx, chain, hash.Bytes())
 		if errors.Is(err, pgx.ErrNoRows) {
-			return gen.Block{}, publicquery.ErrNotFound
+			return gen.Block{}, r.coreMiss(ctx, queries)
 		}
 		if err != nil {
 			return gen.Block{}, fmt.Errorf("query block by hash: %w", err)
@@ -395,7 +411,7 @@ func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Bloc
 		}
 		row, err := queries.QueryBlockByNumber(ctx, chain, dbaccess.NumericFromUint64(height))
 		if errors.Is(err, pgx.ErrNoRows) {
-			return gen.Block{}, publicquery.ErrNotFound
+			return gen.Block{}, r.coreMiss(ctx, queries)
 		}
 		if err != nil {
 			return gen.Block{}, fmt.Errorf("query block by number: %w", err)
@@ -407,7 +423,7 @@ func (r *PostgresReader) Block(ctx context.Context, identifier string) (gen.Bloc
 		return gen.Block{}, err
 	}
 	models := []gen.Block{record.Model}
-	if err := r.consensusSlots(ctx, r.db, models); err != nil {
+	if err := r.consensusSlots(ctx, tx, models); err != nil {
 		return gen.Block{}, err
 	}
 	return models[0], nil
@@ -430,7 +446,7 @@ func (r *PostgresReader) Transaction(ctx context.Context, value string) (gen.Tra
 	chain := r.chainNumeric
 	row, err := dbgen.New(r.db).WithTx(tx).QueryTransactionByHash(ctx, chain, hash.Bytes())
 	if errors.Is(err, pgx.ErrNoRows) {
-		return gen.Transaction{}, publicquery.ErrNotFound
+		return gen.Transaction{}, r.coreMiss(ctx, dbgen.New(tx))
 	}
 	if err != nil {
 		return gen.Transaction{}, fmt.Errorf("query transaction: %w", err)
@@ -453,196 +469,6 @@ func (r *PostgresReader) Address(_ context.Context, value string) (gen.AddressSu
 		return gen.AddressSummary{}, fmt.Errorf("invalid address: %w", err)
 	}
 	return gen.AddressSummary{}, fmt.Errorf("%w: address balance, nonce, and code state are not indexed", publicquery.ErrUnavailable)
-}
-
-func (r *PostgresReader) Search(ctx context.Context, value, encodedCursor string, limit int) ([]gen.SearchResult, string, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil, "", errors.New("search query is empty")
-	}
-	if limit <= 0 || limit > 100 {
-		return nil, "", fmt.Errorf("search limit %d is outside 1..100", limit)
-	}
-	searchValue := value
-	if externalNameQuery(value) {
-		normalized, err := ensip15.Shared().Normalize(value)
-		if err != nil {
-			return nil, "", publicquery.ErrInvalidInput
-		}
-		searchValue = normalized
-	}
-	return r.search(ctx, value, searchValue, encodedCursor, limit)
-}
-
-type userOperationSearchSnapshot struct {
-	available bool
-	end       uint64
-	hash      string
-}
-
-func (r *PostgresReader) search(
-	ctx context.Context,
-	value, searchValue, encodedCursor string,
-	limit int,
-) ([]gen.SearchResult, string, error) {
-	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, "", fmt.Errorf("begin stable search: %w", err)
-	}
-	defer dbaccess.Rollback(ctx, tx)
-	snapshot, err := r.currentBlockCursor(ctx, tx)
-	if err != nil {
-		return nil, "", err
-	}
-	catalog, err := dbgen.New(tx).GetCurrentSearchGeneration(ctx, r.chainNumeric)
-	if err != nil {
-		return nil, "", fmt.Errorf("read search catalog generation: %w", err)
-	}
-	generation, minGeneration := catalog.Generation, catalog.MinGeneration
-	if minGeneration < 0 || minGeneration > generation {
-		return nil, "", errors.New("search catalog generation is invalid")
-	}
-	userOperations := userOperationSearchSnapshot{}
-	if encodedCursor == "" {
-		userOperations, err = r.currentSearchUserOperationSnapshot(ctx, tx)
-		if err != nil {
-			return nil, "", err
-		}
-	}
-	var nameFence, namePolicy string
-	var namesValidUntil int64
-	if r.namePolicy != (common.Hash{}) {
-		namePolicy = r.namePolicy.Hex()
-		fence, e := dbgen.New(tx).ReadENSDirectoryFence(ctx, r.chainNumeric, r.namePolicy.Bytes())
-		if e != nil {
-			return nil, "", e
-		}
-		head, e := dbaccess.NumericText(fence.Head)
-		if e != nil {
-			return nil, "", e
-		}
-		nameFence = strconv.FormatInt(fence.Version, 10) + "/" + head.String
-		if fence.ValidUntil.Valid {
-			namesValidUntil = fence.ValidUntil.Time.UnixNano()
-		}
-	}
-	var boundary *searchCursor
-	if encodedCursor != "" {
-		var decoded searchCursor
-		if err := publicquery.DecodeCursor(encodedCursor, &decoded); err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidCursor, err)
-		}
-		if decoded.NamePolicy != namePolicy || decoded.NameFence != nameFence || (decoded.NamesValidUntil > 0 && time.Now().UnixNano() >= decoded.NamesValidUntil) {
-			return nil, "", fmt.Errorf("%w: name snapshot changed", ErrInvalidCursor)
-		}
-		namesValidUntil = decoded.NamesValidUntil
-		if err := r.validateSearchCursor(ctx, tx, decoded, value); err != nil {
-			return nil, "", err
-		}
-		snapshot.SnapshotNumber, snapshot.SnapshotHash = decoded.SnapshotNumber, decoded.SnapshotHash
-		generation = decoded.Generation
-		userOperations = userOperationSearchSnapshot{
-			available: decoded.UserOperationSnapshot,
-			end:       decoded.UserOperationSnapshotEnd,
-			hash:      decoded.UserOperationSnapshotHash,
-		}
-		boundary = &decoded
-	}
-	var results []gen.SearchResult
-	hash, isHash, parseErr := parseHashIdentifier(value)
-	if parseErr != nil {
-		return nil, "", parseErr
-	} else if isHash {
-		results, err = r.searchHash(ctx, tx, hash, generation, limit+1, userOperations)
-	} else if _, addressErr := ethrpc.ParseAddress(value); addressErr == nil {
-		results, err = r.searchText(
-			ctx, tx, searchValue, snapshot.SnapshotNumber, generation, boundary, limit+2,
-		)
-	} else if height, blockParseErr := parseBlockNumber(value); blockParseErr == nil {
-		results, err = r.searchBlockNumber(ctx, tx, height, generation)
-	} else {
-		results, err = r.searchText(
-			ctx, tx, searchValue, snapshot.SnapshotNumber, generation, boundary, limit+2,
-		)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	if address, parseErr := ethrpc.ParseAddress(value); parseErr == nil {
-		checksummed := address.Hex()
-		extra := gen.SearchResult{Kind: gen.SearchResultKindAddress, Key: checksummed, Label: checksummed, Rank: 50}
-		catalogHasAddress := false
-		for _, result := range results {
-			if strings.EqualFold(result.Key, checksummed) {
-				catalogHasAddress = true
-				break
-			}
-		}
-		if !catalogHasAddress && (boundary == nil || afterSearchBoundary(extra, *boundary)) {
-			results = mergeSearchResults(results, extra, limit+2)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, "", fmt.Errorf("commit stable search: %w", err)
-	}
-	if boundary != nil {
-		filtered := results[:0]
-		for _, result := range results {
-			if afterSearchBoundary(result, *boundary) {
-				filtered = append(filtered, result)
-			}
-		}
-		results = filtered
-	}
-	hasMore := len(results) > limit
-	if hasMore {
-		results = results[:limit]
-	}
-	if !hasMore || len(results) == 0 {
-		return results, "", nil
-	}
-	last := results[len(results)-1]
-	next, err := publicquery.EncodeCursor(searchCursor{
-		ChainID: r.chainID, SnapshotNumber: snapshot.SnapshotNumber, SnapshotHash: snapshot.SnapshotHash,
-		Generation: generation, Query: strings.ToLower(value),
-		UserOperationDigest:       hex.EncodeToString(r.userOperationDigest),
-		UserOperationSnapshot:     userOperations.available,
-		UserOperationSnapshotEnd:  userOperations.end,
-		UserOperationSnapshotHash: userOperations.hash,
-		NamePolicy:                namePolicy, NameFence: nameFence, NamesValidUntil: namesValidUntil,
-		AfterRank: last.Rank, AfterKind: string(last.Kind), AfterKey: canonicalSearchBoundaryKey(last.Key),
-	})
-	if err != nil {
-		return nil, "", fmt.Errorf("encode search cursor: %w", err)
-	}
-	return results, next, nil
-}
-
-func (r *PostgresReader) currentSearchUserOperationSnapshot(
-	ctx context.Context,
-	tx pgx.Tx,
-) (userOperationSearchSnapshot, error) {
-	if r.userOperationDigest == nil {
-		return userOperationSearchSnapshot{}, nil
-	}
-	snapshot, err := r.currentUserOperationSnapshot(ctx, tx)
-	if errors.Is(err, publicquery.ErrNotReady) {
-		return userOperationSearchSnapshot{}, nil
-	}
-	if err != nil {
-		return userOperationSearchSnapshot{}, err
-	}
-	return userOperationSearchSnapshot{
-		available: true,
-		end:       snapshot.SnapshotNumber,
-		hash:      snapshot.SnapshotHash,
-	}, nil
-}
-
-func externalNameQuery(value string) bool {
-	value = strings.TrimSpace(value)
-	return len(value) >= 3 && len(value) <= 255 && strings.Contains(value, ".") &&
-		!strings.ContainsAny(value, "\x00\r\n\t /\\")
 }
 
 func normalizeOptionalStage(state gen.StageState) (gen.StageState, error) {

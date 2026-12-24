@@ -28,10 +28,11 @@ func decodeABIValuesWithBudget(types []*abiType, data []byte, limits Limits, bud
 }
 
 type abiDecodeBudget struct {
-	limits Limits
-	nodes  int
-	work   int
-	bytes  int
+	validateOnly bool
+	limits       Limits
+	nodes        int
+	work         int
+	bytes        int
 }
 
 func newABIDecodeBudget(limits Limits) *abiDecodeBudget {
@@ -68,7 +69,10 @@ func (decoder *abiDecoder) decodeTuple(types []*abiType, base int, depth int) ([
 	if err := decoder.budget.addWork(); err != nil {
 		return nil, err
 	}
-	values := make([]any, len(types))
+	var values []any
+	if !decoder.budget.validateOnly {
+		values = make([]any, len(types))
+	}
 	cursor := base
 	for index, valueType := range types {
 		if err := decoder.budget.addWork(); err != nil {
@@ -94,7 +98,9 @@ func (decoder *abiDecoder) decodeTuple(types []*abiType, base int, depth int) ([
 			if err != nil {
 				return nil, fmt.Errorf("dynamic value %d: %w", index, err)
 			}
-			values[index] = decoded
+			if values != nil {
+				values[index] = decoded
+			}
 			cursor, err = checkedAdd(cursor, 32)
 			if err != nil {
 				return nil, err
@@ -109,7 +115,9 @@ func (decoder *abiDecoder) decodeTuple(types []*abiType, base int, depth int) ([
 		if err != nil {
 			return nil, fmt.Errorf("static value %d: %w", index, err)
 		}
-		values[index] = decoded
+		if values != nil {
+			values[index] = decoded
+		}
 		cursor, err = checkedAdd(cursor, size)
 		if err != nil {
 			return nil, err
@@ -138,6 +146,9 @@ func (decoder *abiDecoder) decodeStatic(valueType *abiType, position, depth int)
 		if !allByte(word[:32-width], 0) {
 			return nil, fmt.Errorf("uint%d has non-zero high bits", valueType.bits)
 		}
+		if decoder.budget.validateOnly {
+			return nil, nil
+		}
 		return new(big.Int).SetBytes(word[32-width:]).String(), nil
 	case abiInt:
 		word, err := decoder.word(position)
@@ -153,6 +164,9 @@ func (decoder *abiDecoder) decodeStatic(valueType *abiType, position, depth int)
 		}
 		if !allByte(word[:32-width], padding) {
 			return nil, fmt.Errorf("int%d is not sign-extended", valueType.bits)
+		}
+		if decoder.budget.validateOnly {
+			return nil, nil
 		}
 		value := new(big.Int).SetBytes(valueBytes)
 		if negative {
@@ -177,6 +191,9 @@ func (decoder *abiDecoder) decodeStatic(valueType *abiType, position, depth int)
 		if err != nil {
 			return nil, err
 		}
+		if decoder.budget.validateOnly {
+			return nil, nil
+		}
 		return address.String(), nil
 	case abiFixedBytes:
 		word, err := decoder.word(position)
@@ -186,6 +203,9 @@ func (decoder *abiDecoder) decodeStatic(valueType *abiType, position, depth int)
 		if !allByte(word[valueType.size:], 0) {
 			return nil, fmt.Errorf("bytes%d has non-zero right padding", valueType.size)
 		}
+		if decoder.budget.validateOnly {
+			return nil, nil
+		}
 		return "0x" + hex.EncodeToString(word[:valueType.size]), nil
 	case abiFunction:
 		word, err := decoder.word(position)
@@ -194,6 +214,9 @@ func (decoder *abiDecoder) decodeStatic(valueType *abiType, position, depth int)
 		}
 		if !allByte(word[24:], 0) {
 			return nil, errors.New("function value has non-zero right padding")
+		}
+		if decoder.budget.validateOnly {
+			return nil, nil
 		}
 		return "0x" + hex.EncodeToString(word[:24]), nil
 	case abiArray:
@@ -254,7 +277,13 @@ func (decoder *abiDecoder) decodeDynamic(valueType *abiType, position, depth int
 			if !utf8.Valid(value) {
 				return nil, errors.New("ABI string is not valid UTF-8")
 			}
+			if decoder.budget.validateOnly {
+				return nil, nil
+			}
 			return string(value), nil
+		}
+		if decoder.budget.validateOnly {
+			return nil, nil
 		}
 		return "0x" + hex.EncodeToString(value), nil
 	case abiArray:
@@ -297,9 +326,13 @@ func (decoder *abiDecoder) decodeArray(element *abiType, count, base, depth int)
 	if err := decoder.budget.addWork(); err != nil {
 		return nil, err
 	}
-	values := make([]any, count)
+	var values []any
+	if !decoder.budget.validateOnly {
+		values = make([]any, count)
+	}
 	cursor := base
-	for index := range values {
+	for index := range count {
+		var value any
 		if err := decoder.budget.addWork(); err != nil {
 			return nil, err
 		}
@@ -320,7 +353,7 @@ func (decoder *abiDecoder) decodeArray(element *abiType, count, base, depth int)
 			if positionErr != nil || position > len(decoder.data) {
 				return nil, fmt.Errorf("array element %d offset is outside payload", index)
 			}
-			values[index], err = decoder.decodeDynamic(element, position, depth+1)
+			value, err = decoder.decodeDynamic(element, position, depth+1)
 			cursor, wordErr = checkedAdd(cursor, 32)
 			if wordErr != nil {
 				return nil, wordErr
@@ -330,7 +363,7 @@ func (decoder *abiDecoder) decodeArray(element *abiType, count, base, depth int)
 			if sizeErr != nil {
 				return nil, sizeErr
 			}
-			values[index], err = decoder.decodeStatic(element, cursor, depth+1)
+			value, err = decoder.decodeStatic(element, cursor, depth+1)
 			cursor, sizeErr = checkedAdd(cursor, size)
 			if sizeErr != nil {
 				return nil, sizeErr
@@ -338,6 +371,9 @@ func (decoder *abiDecoder) decodeArray(element *abiType, count, base, depth int)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("array element %d: %w", index, err)
+		}
+		if values != nil {
+			values[index] = value
 		}
 	}
 	return values, nil

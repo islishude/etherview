@@ -23,6 +23,7 @@ import {
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
+import { BrowsingEmpty, BrowsingScope } from "@/components/BrowsingScope";
 import { QueryNotice } from "@/components/QueryNotice";
 import { AbiFunctionExplorer } from "@/contracts/AbiFunctionForm";
 import { AddressIdentity } from "@/ens/AddressIdentity";
@@ -464,49 +465,53 @@ function DelegationHistory({
     <section className="detail-card">
       <h2 id="delegation-history-title">{t("delegation.history")}</h2>
       <QueryNotice loading={loading} error={error} onReset={onReset} />
-      {data?.items.length === 0 ? (
-        <p className="empty-result">{t("delegation.noHistory")}</p>
-      ) : null}
-      {data && data.items.length > 0 ? (
-        <div className="table-scroll" tabIndex={0}>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t("delegation.kind")}</TableHead>
-                <TableHead>{t("delegation.delegate")}</TableHead>
-                <TableHead>{t("table.transaction")}</TableHead>
-                <TableHead>{t("table.block")}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.items.map((item) => (
-                <TableRow
-                  key={`${item.block_hash}:${item.transaction_hash}:${item.authorization_index}`}
-                >
-                  <TableCell>{t(`delegation.kinds.${item.kind}`)}</TableCell>
-                  <TableCell>
-                    <code>{item.delegate}</code>
-                  </TableCell>
-                  <TableCell>
-                    <Link
-                      to="/tx/$hash"
-                      params={{ hash: item.transaction_hash }}
-                      search={{ tab: "overview" }}
-                    >
-                      <code>{item.transaction_hash}</code>
-                    </Link>
-                  </TableCell>
-                  <TableCell>
-                    <Link to="/blocks/$blockID" params={{ blockID: item.block_hash }}>
-                      <code>{item.block_number}</code>
-                    </Link>
-                  </TableCell>
+      <BrowsingScope status={data?.meta.browsing} count={data?.items.length}>
+        {data?.items.length === 0 ? (
+          <p className="empty-result">
+            <BrowsingEmpty>{t("delegation.noHistory")}</BrowsingEmpty>
+          </p>
+        ) : null}
+        {data && data.items.length > 0 ? (
+          <div className="table-scroll" tabIndex={0}>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("delegation.kind")}</TableHead>
+                  <TableHead>{t("delegation.delegate")}</TableHead>
+                  <TableHead>{t("table.transaction")}</TableHead>
+                  <TableHead>{t("table.block")}</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      ) : null}
+              </TableHeader>
+              <TableBody>
+                {data.items.map((item) => (
+                  <TableRow
+                    key={`${item.block_hash}:${item.transaction_hash}:${item.authorization_index}`}
+                  >
+                    <TableCell>{t(`delegation.kinds.${item.kind}`)}</TableCell>
+                    <TableCell>
+                      <code>{item.delegate}</code>
+                    </TableCell>
+                    <TableCell>
+                      <Link
+                        to="/tx/$hash"
+                        params={{ hash: item.transaction_hash }}
+                        search={{ tab: "overview" }}
+                      >
+                        <code>{item.transaction_hash}</code>
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <Link to="/blocks/$blockID" params={{ blockID: item.block_hash }}>
+                        <code>{item.block_number}</code>
+                      </Link>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        ) : null}
+      </BrowsingScope>
       {data ? (
         <Pagination
           itemCount={data.items.length}

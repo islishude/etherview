@@ -9,6 +9,7 @@ server:
 
 chain:
   id: 48815
+  amsterdam_time: 0
   genesis_file: /config/genesis.json
   genesis_hash: ""
   genesis_url: ""
@@ -60,7 +61,6 @@ mempool:
 
 maintenance:
   interval: 15m
-  search_retention_generations: 100000
   adapter_delete_batch: 1000
 
 observability:
@@ -100,7 +100,6 @@ features:
   verification: true
   sourcify: true
   nft_metadata: true
-  pricing: false
   ens: true
   user_auth: true
   user_api_keys: true
@@ -273,12 +272,6 @@ adapters:
   s3_session_token: ""
   s3_path_style: false
   s3_max_object_bytes: 16777216
-  price_base_url: ""
-  fetch_timeout: 5s
-  max_response_bytes: 1048576
-  max_redirects: 2
-  price_freshness: 5m
-  failure_ttl: "30s"
 
 # Preview runs a real, isolated Beacon network and a durable local archive.
 consensus:

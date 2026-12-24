@@ -108,12 +108,7 @@ func (w *Worker) Schedule(ctx context.Context, limit int) error {
 					return e
 				}
 			}
-			if c.PreviousJobID != nil && c.PreserveBudget {
-				if _, e = q.EnqueueENSSyncSuccessor(ctx, *c.PreviousJobID, c.SourceID, c.ID); e != nil {
-					return e
-				}
-				continue
-			}
+
 			if _, e = q.EnqueueENSSyncJob(ctx, dbgen.EnqueueENSSyncJobParams{SourceID: c.SourceID, CandidateID: c.ID, MaxAttempts: w.options.MaxAttempts, Deadline: stamp(time.Now().Add(time.Duration(w.options.MaxAttempts) * (w.options.FailureDelay + w.options.Timeout)))}); e != nil {
 				return e
 			}
@@ -263,11 +258,6 @@ func (w *Worker) Step(ctx context.Context) (worked bool, failure error) {
 		return true, w.retry(ctx, job, code)
 	}
 	outcome = observation.Outcome
-	now := time.Now()
-	observation.ObservedAt = stamp(now)
-	observation.ValidUntil = stamp(now.Add(w.options.Freshness))
-	observation.RetainUntil = stamp(now.Add(w.options.Retention))
-	observation.RefreshAt = stamp(now.Add(w.options.Freshness / 2))
 	if e = w.bindResultDependencies(ctx, job, data.LookupKey, &observation); e != nil {
 		return true, e
 	}

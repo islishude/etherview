@@ -18,17 +18,18 @@ WHERE j.kind='enrichment' AND j.chain_id=sqlc.arg(chain_id)::numeric
 SELECT address, transaction_index, transaction_hash,
        COALESCE(before_value,'0')::text AS before_balance,
        after_value AS after_balance
-FROM transaction_state_changes
+FROM canonical_transaction_state_changes
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric
-  AND block_hash=sqlc.arg(block_hash) AND canonical AND field_kind='balance'
+  AND block_hash=sqlc.arg(block_hash) AND field_kind='balance'
 ORDER BY address, transaction_index DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: BalanceProtocolExact :many
 SELECT o.address, o.balance::text AS balance
 FROM native_balance_observations o
+JOIN canonical_blocks b ON b.chain_id=o.chain_id AND b.number=o.block_number AND b.block_hash=o.block_hash
 WHERE o.chain_id=sqlc.arg(chain_id)::numeric AND o.block_number=sqlc.arg(block_number)::numeric
-  AND o.block_hash=sqlc.arg(block_hash) AND o.canonical AND o.rpc_exact
+  AND o.block_hash=sqlc.arg(block_hash) AND o.rpc_exact
   AND o.address=ANY(sqlc.arg(addresses)::bytea[])
   AND NOT EXISTS (
     SELECT 1 FROM native_balance_conflicts c

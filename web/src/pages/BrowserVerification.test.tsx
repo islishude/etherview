@@ -132,6 +132,34 @@ describe("browser verification flow", () => {
     await waitFor(() => expect(view.client.getMutationCache().getAll()).toHaveLength(0));
   });
 
+  it.each([
+    ["sourcify_outcome_unknown", /Its status is unknown/],
+    ["attempts_exhausted", /before submission/],
+    ["sourcify_unavailable", /could not confirm the result/],
+    ["sourcify_target_mismatch", /did not match the requested contract/],
+  ] as const)(
+    "retains a reconciliation ID and avoids resubmission advice after %s",
+    (code, summary) => {
+      render(
+        <VerificationJobPanel
+          loading={false}
+          error={null}
+          job={{
+            id,
+            kind: "sourcify_from_etherscan",
+            status: "failed",
+            error_code: code,
+            created_at: "2026-10-25T00:00:00Z",
+            updated_at: "2026-10-25T00:00:01Z",
+          }}
+        />,
+      );
+      expect(screen.getByText(summary)).toBeVisible();
+      expect(screen.getByText(id)).toBeInTheDocument();
+      expect(screen.queryByText(/before submitting again/)).toBeNull();
+    },
+  );
+
   it("does not claim that every contract in a completed batch was verified", () => {
     render(
       <VerificationJobPanel
@@ -200,6 +228,9 @@ describe("browser verification flow", () => {
     expect(screen.queryByRole("heading", { name: "Verification job" })).toBeNull();
     expect(screen.queryByLabelText(/Etherview API Key/)).toBeNull();
     expect(screen.queryByText("Open a durable verification job")).toBeNull();
+    const creation = `0x${"ab".repeat(32)}`;
+    const creationLabel = "Creation transaction hash (optional)";
+    fireEvent.change(screen.getByLabelText(creationLabel), { target: { value: creation } });
     await uploadFiles(screen.getByLabelText("Standard JSON input"), {
       "input.json": '{"language":"Solidity","sources":{},"settings":{}}',
     });
@@ -215,7 +246,10 @@ describe("browser verification flow", () => {
     expect(post[0]).toBe("/api/v1/verification-jobs/local");
     expect(new Headers(post[1]?.headers).get("X-API-Key")).toBeNull();
     expect(new Headers(post[1]?.headers).get("X-CSRF-Token")).toBe(verificationSession.csrf_token);
-    expect(JSON.parse(String(post[1]?.body)).address).toBe(address);
+    expect(JSON.parse(String(post[1]?.body))).toMatchObject({
+      address,
+      creation_transaction_hash: creation,
+    });
     expect(screen.getByRole("link", { name: "View verified contract" })).toHaveAttribute(
       "href",
       `/address/${address}#code`,
@@ -223,6 +257,7 @@ describe("browser verification flow", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Back to form" }));
     expect(screen.getByText("input.json")).toBeVisible();
     expect(screen.getByLabelText("Address")).toHaveValue(address);
+    expect(screen.getByLabelText(creationLabel)).toHaveValue(creation);
   });
 
   it("keeps login available for a saved result when new submissions close", async () => {

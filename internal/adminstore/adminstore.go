@@ -234,7 +234,7 @@ func validateRepairRequest(request RepairRequest) error {
 	if request.Stage == "" || len(request.Stage) > 64 {
 		return errors.New("stage must contain 1 to 64 bytes")
 	}
-	if err := maintenance.ValidateOperationStage(maintenance.Operation(request.Operation), request.Stage, request.OnlyMissing); err != nil {
+	if err := maintenance.ValidateOperationStage(maintenance.Operation(request.Operation), request.Stage, request.OnlyMissing, request.AllowFinalized); err != nil {
 		return err
 	}
 	if request.ToBlock < request.FromBlock {

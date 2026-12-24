@@ -1,5 +1,12 @@
 import * as sdk from "./heyapi/sdk.gen";
-import { eventWatermark, observeEvent, statusQueryMeta, validEventID } from "./chainEvents";
+import {
+  eventWatermark,
+  forgetEventFloor,
+  meetsEventFloor,
+  observeEvent,
+  statusQueryMeta,
+  validEventID,
+} from "./chainEvents";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ApiError, apiClient, requireEnvelope } from "./client";
@@ -36,16 +43,26 @@ export function useHomeSnapshot(): HomeStreamState {
     queryKey: ["home"],
     meta: { ...statusQueryMeta, refreshPolicy: "live" },
     queryFn: async ({ signal }) => {
-      const envelope = requireEnvelope(
-        await sdk.getHomeSnapshot({
-          client: apiClient,
-          query: { min_event_id: eventWatermark(queryClient) },
-          signal,
-        }),
-      );
+      const floor = eventWatermark(queryClient);
+      const result = await sdk.getHomeSnapshot({
+        client: apiClient,
+        query: { min_event_id: floor },
+        signal,
+      });
       signal.throwIfAborted();
-      const response = parseHomeSnapshot(JSON.stringify(envelope));
-      if (BigInt(response.event_id) < BigInt(eventWatermark(queryClient))) {
+      if (
+        floor !== "0" &&
+        result.response?.status === 400 &&
+        result.error?.error?.code === "invalid_event_id"
+      ) {
+        forgetEventFloor(queryClient, floor);
+        throw new ApiError(503, undefined, {
+          code: "home_snapshot_unavailable",
+          message: "Home snapshot dataset changed",
+        });
+      }
+      const response = parseHomeSnapshot(JSON.stringify(requireEnvelope(result)));
+      if (!meetsEventFloor(response.event_id, eventWatermark(queryClient))) {
         throw new ApiError(503, undefined, {
           code: "home_snapshot_unavailable",
           message: "Home snapshot is behind its event",
@@ -105,6 +122,11 @@ export function parseHomeSnapshot(raw: string): HomeSnapshotResponse {
   if (typed.data.status.chain_id !== typed.meta.chain_id) {
     throw new Error("Home snapshot chain identity differs");
   }
+  if (
+    typed.data.status.coverage_start !== undefined &&
+    typed.data.status.coverage_start !== typed.meta.coverage_start
+  )
+    throw new Error("Home snapshot coverage differs");
   return typed;
 }
 
@@ -117,6 +139,8 @@ function validateStatus(value: unknown): void {
       "latest_block",
       "indexed_block",
       "highest_covered_block",
+      "observed_at",
+      "coverage_start",
       "consensus",
       "backfill_complete",
       "safe_block",
@@ -141,6 +165,8 @@ function validateStatus(value: unknown): void {
   quantity(record.latest_block, "status.latest_block");
   quantity(record.indexed_block, "status.indexed_block");
   optional(record, "highest_covered_block", quantity);
+  optional(record, "observed_at", timestamp);
+  optional(record, "coverage_start", quantity);
   boolean(record.backfill_complete, "status.backfill_complete");
   optional(record, "safe_block", quantity);
   optional(record, "finalized_block", quantity);

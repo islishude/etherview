@@ -11,8 +11,7 @@ import (
 	"github.com/islishude/etherview/internal/jsonstrict"
 )
 
-// DecodeStoredReceipt accepts the one legacy persisted-row omission supported
-// by WithStoredReceipts. Without an authenticated block context, legacy and
+// DecodeStoredReceipt validates the raw receipt. Without a block context, legacy and
 // access-list gas prices are verified from the transaction, while type 2-4
 // EffectiveGasPrice is deliberately cleared instead of exposing an
 // unauthenticated receipt field. Standalone reads validate continuity from
@@ -24,7 +23,7 @@ func DecodeStoredReceipt(
 	blockNumber uint64,
 	transactionIndex uint64,
 ) (*types.Receipt, error) {
-	return decodeStandaloneStoredReceipt(raw, transaction, blockHash, blockNumber, transactionIndex, receiptDecodeOptions{legacyStoredShape: true})
+	return decodeStandaloneStoredReceipt(raw, transaction, blockHash, blockNumber, transactionIndex, receiptDecodeOptions{})
 }
 
 // DecodeStoredReceiptWithBaseFee authenticates a stored receipt's effective
@@ -42,7 +41,6 @@ func DecodeStoredReceiptWithBaseFee(
 	return decodeStandaloneStoredReceipt(raw, transaction, blockHash, blockNumber, transactionIndex, receiptDecodeOptions{
 		baseFee:                       newBigOrNil(baseFee),
 		effectiveGasPriceContextKnown: true,
-		legacyStoredShape:             true,
 	})
 }
 

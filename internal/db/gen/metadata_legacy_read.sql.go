@@ -199,62 +199,6 @@ func (q *Queries) MetadataCurrentMetadataResource(ctx context.Context, arg Metad
 	return i, err
 }
 
-const metadataCurrentNFTImage = `-- name: MetadataCurrentNFTImage :one
-SELECT EXISTS (
-    SELECT 1
-    FROM external_metadata AS metadata
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = metadata.chain_id
-     AND canonical.number = metadata.observed_block_number
-     AND canonical.block_hash = metadata.observed_block_hash
-    WHERE metadata.chain_id = $1::numeric
-      AND metadata.resource_kind = 'nft'
-      AND metadata.token_address = $2
-      AND metadata.token_id = $3::numeric
-      AND metadata.observed_block_number = $4::numeric
-      AND metadata.observed_block_hash = $5
-      AND metadata.state = 'available'
-      AND jsonb_typeof(metadata.document -> 'image') = 'string'
-      AND btrim(metadata.document ->> 'image') = $6
-      AND NOT EXISTS (
-          SELECT 1
-          FROM external_metadata AS newer
-          JOIN canonical_blocks AS newer_canonical
-            ON newer_canonical.chain_id = newer.chain_id
-           AND newer_canonical.number = newer.observed_block_number
-           AND newer_canonical.block_hash = newer.observed_block_hash
-          WHERE newer.chain_id = metadata.chain_id
-            AND newer.resource_kind = 'nft'
-            AND newer.token_address = metadata.token_address
-            AND newer.token_id = metadata.token_id
-            AND newer.observed_block_number > metadata.observed_block_number
-      )
-)
-`
-
-type MetadataCurrentNFTImageParams struct {
-	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	TokenAddress        []byte         `db:"token_address" json:"token_address"`
-	TokenID             pgtype.Numeric `db:"token_id" json:"token_id"`
-	ObservedBlockNumber pgtype.Numeric `db:"observed_block_number" json:"observed_block_number"`
-	ObservedBlockHash   []byte         `db:"observed_block_hash" json:"observed_block_hash"`
-	Document            []byte         `db:"document" json:"document"`
-}
-
-func (q *Queries) MetadataCurrentNFTImage(ctx context.Context, arg MetadataCurrentNFTImageParams) (bool, error) {
-	row := q.db.QueryRow(ctx, metadataCurrentNFTImage,
-		arg.ChainID,
-		arg.TokenAddress,
-		arg.TokenID,
-		arg.ObservedBlockNumber,
-		arg.ObservedBlockHash,
-		arg.Document,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const metadataExhaustMetadataJobs = `-- name: MetadataExhaustMetadataJobs :exec
 WITH exhausted AS (
     UPDATE durable_jobs
@@ -713,55 +657,6 @@ func (q *Queries) MetadataNextNFTUpdateLog(ctx context.Context, arg MetadataNext
 		&i.Address,
 		&i.Raw,
 		&i.Standard,
-	)
-	return i, err
-}
-
-const metadataSelectCanonicalNFTImage = `-- name: MetadataSelectCanonicalNFTImage :one
-SELECT
-metadata.state,
-COALESCE((CASE
-           WHEN jsonb_typeof(metadata.document -> 'image') = 'string'
-           THEN metadata.document ->> 'image'
-           ELSE NULL
-       END),'')::text AS image,
-metadata.observed_block_number::text,
-metadata.observed_block_hash,
-(CASE
-           WHEN jsonb_typeof(metadata.document -> 'image') = 'string'
-           THEN metadata.document ->> 'image'
-           ELSE NULL
-       END IS NOT NULL)::boolean AS image_present
-FROM external_metadata AS metadata
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = metadata.chain_id
- AND canonical.number = metadata.observed_block_number
- AND canonical.block_hash = metadata.observed_block_hash
-WHERE metadata.chain_id = $1::numeric
-  AND metadata.resource_kind = 'nft'
-  AND metadata.token_address = $2
-  AND metadata.token_id = $3::numeric
-ORDER BY metadata.observed_block_number DESC, metadata.observed_block_hash
-LIMIT 1
-`
-
-type MetadataSelectCanonicalNFTImageRow struct {
-	State                       string `db:"state" json:"state"`
-	Image                       string `db:"image" json:"image"`
-	MetadataObservedBlockNumber string `db:"metadata_observed_block_number" json:"metadata_observed_block_number"`
-	ObservedBlockHash           []byte `db:"observed_block_hash" json:"observed_block_hash"`
-	ImagePresent                bool   `db:"image_present" json:"image_present"`
-}
-
-func (q *Queries) MetadataSelectCanonicalNFTImage(ctx context.Context, chainID pgtype.Numeric, tokenAddress []byte, tokenID pgtype.Numeric) (MetadataSelectCanonicalNFTImageRow, error) {
-	row := q.db.QueryRow(ctx, metadataSelectCanonicalNFTImage, chainID, tokenAddress, tokenID)
-	var i MetadataSelectCanonicalNFTImageRow
-	err := row.Scan(
-		&i.State,
-		&i.Image,
-		&i.MetadataObservedBlockNumber,
-		&i.ObservedBlockHash,
-		&i.ImagePresent,
 	)
 	return i, err
 }

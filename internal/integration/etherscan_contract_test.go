@@ -13,10 +13,23 @@ import (
 
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/etherscan"
+	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
 )
+
+func assertUnverifiedPreflights(t *testing.T, ctx context.Context, backend etherscan.Backend, address string) {
+	t.Helper()
+	for _, action := range []string{"getabi", "getsourcecode"} {
+		_, err := backend.Execute(ctx, etherscan.Request{Module: "contract", Action: action, Values: url.Values{"address": {address}}})
+		if !errors.Is(err, etherscan.ErrContractUnverified) {
+			t.Errorf("%s must report unverified for %s, err=%v", action, address, err)
+		}
+	}
+}
 
 func TestEtherscanVerifiedContractFollowsCanonicalCodeHash(t *testing.T) {
 	db := newMigratedPostgres(t)
@@ -40,10 +53,10 @@ func TestEtherscanVerifiedContractFollowsCanonicalCodeHash(t *testing.T) {
 	currentCodeHash := mustBytes(t, testHash(9_002))
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
+			chain_id, address, block_number, block_hash, code_hash, code
 		) VALUES
-			(1, $1, 1, $2, $3, $4, TRUE),
-			(1, $1, 2, $5, $6, $7, TRUE)`,
+			(1, $1, 1, $2, $3, $4),
+			(1, $1, 2, $5, $6, $7)`,
 		addressBytes,
 		mustBytes(t, testHash(7_001)), oldCodeHash, []byte{0x60, 0x01},
 		mustBytes(t, testHash(7_002)), currentCodeHash, []byte{0x60, 0x02},
@@ -62,12 +75,7 @@ func TestEtherscanVerifiedContractFollowsCanonicalCodeHash(t *testing.T) {
 	}
 
 	values := url.Values{"address": {address.String()}}
-	for _, action := range []string{"getabi", "getsourcecode"} {
-		result, err := backend.Execute(ctx, etherscan.Request{Module: "contract", Action: action, Values: values})
-		if !errors.Is(err, etherscan.ErrContractUnverified) {
-			t.Fatalf("%s with only stale verification result=%#v error=%v, want contract unverified", action, result, err)
-		}
-	}
+	assertUnverifiedPreflights(t, ctx, backend, address.String())
 
 	insertEtherscanVerifiedContractFixture(t, ctx, db, addressBytes, currentCodeHash, 2,
 		"Current", `[{"type":"function","name":"current","inputs":[]}]`,
@@ -101,7 +109,7 @@ func TestEtherscanVerifiedContractFollowsCanonicalCodeHash(t *testing.T) {
 	}
 }
 
-func TestEtherscanContractCreationIncludesFactoryTraceFacts(t *testing.T) {
+func TestDeveloperContractCreationIncludesFactoryTraceFacts(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -121,48 +129,33 @@ func TestEtherscanContractCreationIncludesFactoryTraceFacts(t *testing.T) {
 	}
 
 	created := testAddress(1_700)
-	factory := testAddress(2)
-	execFixture(t, ctx, db, `
-		INSERT INTO normalized_traces (
-			chain_id, block_number, block_hash, transaction_hash,
-			transaction_index, trace_path, parent_path, depth, call_type,
-			from_address, to_address, created_address, value, gas, gas_used,
-			input, output, error, reverted, canonical
-		) VALUES (
-			1, 1, $1, $2, 0, '0', '', 1, 'CREATE2',
-			$3, NULL, $4, 0, 50000, 21000,
-			$5, $6, NULL, FALSE, TRUE
-		)`,
-		mustBytes(t, testHash(17_001)), mustBytes(t, testHash(18_001)),
-		mustBytes(t, factory), mustBytes(t, created), []byte{0x60, 0x00}, []byte{0x60, 0x01},
-	)
-
-	backend, err := etherscan.NewPostgresBackend(db, etherscan.PostgresOptions{ChainID: 1})
+	factory := *transaction.To()
+	runtime := []byte{0x60, 0x01}
+	publishTraceFixture(t, ctx, db, createdAt, nestedImmutableCloneCreationTrace(t, transaction, []immutableCloneTraceCreation{{kind: "CREATE2", address: created, runtime: runtime}}), enrich.ReplaySource{})
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
 	if err != nil {
-		t.Fatalf("create Etherscan backend: %v", err)
+		t.Fatal(err)
 	}
-	result, err := backend.Execute(ctx, etherscan.Request{
-		Module: "contract", Action: "getcontractcreation",
-		Values: url.Values{"contractaddresses": {created.String()}},
-	})
-	if err != nil {
-		t.Fatalf("query factory contract creation: %v", err)
+	addresses := []common.Address{created, testAddress(1701)}
+	batch, err := reader.ContractCreations(ctx, addresses)
+	if err != nil || batch.HistoryComplete || batch.Items[0].Status != "found" || batch.Items[1].Status != "unavailable" {
+		t.Fatalf("incomplete creation batch=%+v err=%v", batch, err)
 	}
-	payload, err := json.Marshal(result)
-	if err != nil {
-		t.Fatalf("marshal factory contract creation: %v", err)
+	markTraceStageComplete(t, ctx, db, genesis)
+	batch, err = reader.ContractCreations(ctx, addresses)
+	if err != nil || !batch.HistoryComplete || batch.GenesisComplete || batch.Items[1].Status != "not_found" || *batch.Items[0].TracePath != "0" || *batch.Items[0].Kind != "CREATE2" {
+		t.Fatalf("complete creation batch=%+v err=%v", batch, err)
 	}
-	var rows []map[string]string
-	if err := json.Unmarshal(payload, &rows); err != nil {
-		t.Fatalf("decode factory contract creation: %v", err)
+	item := batch.Items[0]
+	if item.Address != created.Hex() || *item.Creator != creator.Hex() || *item.Factory != factory.Hex() ||
+		*item.TransactionHash != transaction.Hash().Hex() || *item.BlockNumber != "1" || *item.Timestamp != "1700000001" ||
+		*item.CreationBytecode != "0x6100023d81600a3d39f36001" {
+		t.Fatalf("factory contract creation = %+v", item)
 	}
-	if len(rows) != 1 || !strings.EqualFold(rows[0]["contractAddress"], created.String()) ||
-		!strings.EqualFold(rows[0]["contractCreator"], creator.String()) ||
-		!strings.EqualFold(rows[0]["contractFactory"], factory.String()) ||
-		rows[0]["txHash"] != testHash(18_001).String() ||
-		rows[0]["blockNumber"] != "1" || rows[0]["timestamp"] != "1700000001" ||
-		rows[0]["creationBytecode"] != "0x6000" {
-		t.Fatalf("factory contract creation = %s", payload)
+	execFixture(t, ctx, db, `DELETE FROM block_journals WHERE stage='trace@4' AND block_hash=$1`, createdAt.Block.Hash().Bytes())
+	batch, err = reader.ContractCreations(ctx, addresses)
+	if err != nil || batch.Items[0].Status != "unavailable" {
+		t.Fatalf("withdrawn creation batch=%+v err=%v", batch, err)
 	}
 }
 

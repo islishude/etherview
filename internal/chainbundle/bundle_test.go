@@ -561,7 +561,7 @@ func TestFailedCreationAcceptsOnlyAuthenticatedAttemptedAddress(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := restored.WithStoredReceipts([]json.RawMessage{raw}); err != nil {
+					if _, err := restored.WithReceipts([]json.RawMessage{raw}); err != nil {
 						t.Fatal(err)
 					}
 				})
@@ -622,16 +622,6 @@ func TestReceiptEffectiveGasPriceIsAuthenticatedForTransactionTypesZeroThroughFo
 					err,
 				)
 			}
-			if decoded, err := blockOnly.WithStoredReceipts(poisoned); err == nil ||
-				decoded.Block != nil ||
-				!strings.Contains(err.Error(), "effectiveGasPrice") {
-				t.Fatalf(
-					"WithStoredReceipts() accepted poisoned type %d price: %#v, %v",
-					transaction.Type(),
-					decoded,
-					err,
-				)
-			}
 
 			missing := cloneRawMessages(bundle.RawReceipts)
 			missing[index] = mutateObject(
@@ -649,24 +639,6 @@ func TestReceiptEffectiveGasPriceIsAuthenticatedForTransactionTypesZeroThroughFo
 					transaction.Type(),
 					decoded,
 					err,
-				)
-			}
-
-			stored, err := blockOnly.WithStoredReceipts(missing)
-			if err != nil {
-				t.Fatalf(
-					"WithStoredReceipts() rejected missing type %d price: %v",
-					transaction.Type(),
-					err,
-				)
-			}
-			if stored.Receipts[index].EffectiveGasPrice == nil ||
-				stored.Receipts[index].EffectiveGasPrice.Cmp(expected) != 0 {
-				t.Fatalf(
-					"stored derived type %d price = %v, want %s",
-					transaction.Type(),
-					stored.Receipts[index].EffectiveGasPrice,
-					expected,
 				)
 			}
 
@@ -752,7 +724,7 @@ func TestTransactionEffectiveGasPriceUsesFeeCapMinimumWithoutMutation(t *testing
 	}
 }
 
-func TestStoredBlockPersistenceAndLegacyCompatibility(t *testing.T) {
+func TestStoredBlockPersistenceRequiresCurrentRPCShape(t *testing.T) {
 	t.Parallel()
 	bundle, err := testfixture.New(testfixture.Options{
 		Number:           2,
@@ -819,10 +791,8 @@ func TestStoredBlockPersistenceAndLegacyCompatibility(t *testing.T) {
 		"rawBlock":  json.RawMessage(bundle.RawBlock),
 		"rawUncles": []json.RawMessage{},
 	})
-	if decoded, err := chainbundle.DecodeStoredBlock(shortLivedEnvelope); err != nil {
-		t.Fatalf("DecodeStoredBlock() rejected the short-lived exact envelope: %v", err)
-	} else if decoded.Block.Hash() != bundle.Block.Hash() {
-		t.Fatalf("short-lived envelope hash = %s, want %s", decoded.Block.Hash(), bundle.Block.Hash())
+	if _, err := chainbundle.DecodeStoredBlock(shortLivedEnvelope); err == nil {
+		t.Fatal("accepted a non-RPC persistence envelope")
 	}
 }
 
@@ -850,137 +820,6 @@ func TestOwnedStoredBlockEncodingRequiresClone(t *testing.T) {
 	}
 	if decoded.Block.Hash() != bundle.Block.Hash() {
 		t.Fatalf("stored block hash = %s, want %s", decoded.Block.Hash(), bundle.Block.Hash())
-	}
-}
-
-func TestStoredLegacyReceiptAndEmptyWithdrawalsCompatibility(t *testing.T) {
-	t.Parallel()
-	bundle, err := testfixture.New(testfixture.Options{
-		Number:             2,
-		TransactionTypes:   []uint8{types.LegacyTxType},
-		ContractCreations:  []bool{false},
-		Withdrawals:        []*types.Withdrawal{},
-		LogsPerTransaction: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyBlock := mutateObject(t, bundle.RawBlock, func(fields map[string]json.RawMessage) {
-		delete(fields, "withdrawals")
-	})
-	if decoded, err := chainbundle.DecodeBlock(legacyBlock, nil); err == nil || decoded.Block != nil {
-		t.Fatalf("fresh DecodeBlock() accepted missing withdrawals: %#v, %v", decoded, err)
-	}
-	decoded, err := chainbundle.DecodeStoredBlock(legacyBlock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyReceipt := mutateObject(t, bundle.RawReceipts[0], func(fields map[string]json.RawMessage) {
-		delete(fields, "contractAddress")
-	})
-	if strict, err := decoded.WithReceipts([]json.RawMessage{legacyReceipt}); err == nil ||
-		strict.Block != nil {
-		t.Fatalf("fresh WithReceipts() accepted omitted contractAddress: %#v, %v", strict, err)
-	}
-	decoded, err = decoded.WithStoredReceipts([]json.RawMessage{legacyReceipt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := chainbundle.DecodeStoredReceipt(
-		legacyReceipt,
-		decoded.Block.Transactions()[0],
-		decoded.Block.Hash(),
-		decoded.Block.NumberU64(),
-		0,
-	); err != nil {
-		t.Fatalf("DecodeStoredReceipt() rejected an ordinary legacy row: %v", err)
-	}
-	if len(decoded.Block.Withdrawals()) != 0 ||
-		bytes.Contains(decoded.RawBlock, []byte(`"withdrawals"`)) ||
-		bytes.Contains(decoded.RawReceipts[0], []byte(`"contractAddress"`)) {
-		t.Fatalf(
-			"legacy raw shape was not preserved: block=%s receipt=%s",
-			decoded.RawBlock,
-			decoded.RawReceipts[0],
-		)
-	}
-	if err := chainbundle.Validate(decoded); err != nil {
-		t.Fatalf("Validate() rejected compatible legacy rows: %v", err)
-	}
-	if _, err := decoded.Clone(); err != nil {
-		t.Fatalf("Clone() rejected compatible legacy rows: %v", err)
-	}
-
-	nonEmpty, err := testfixture.New(testfixture.Options{
-		Number: 3,
-		Withdrawals: []*types.Withdrawal{{
-			Index: 1, Validator: 2, Address: common.Address{19: 3}, Amount: 4,
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	missingNonEmpty := mutateObject(t, nonEmpty.RawBlock, func(fields map[string]json.RawMessage) {
-		delete(fields, "withdrawals")
-	})
-	if decoded, err := chainbundle.DecodeStoredBlock(missingNonEmpty); err == nil ||
-		decoded.Block != nil {
-		t.Fatalf("DecodeStoredBlock() synthesized non-empty withdrawals: %#v, %v", decoded, err)
-	}
-}
-
-func TestStoredLegacyContractCreationStillRequiresContractAddress(t *testing.T) {
-	t.Parallel()
-	bundle, err := testfixture.New(testfixture.Options{
-		Number:            2,
-		TransactionTypes:  []uint8{types.LegacyTxType},
-		ContractCreations: []bool{true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := chainbundle.DecodeStoredBlock(bundle.RawBlock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyReceipt := mutateObject(t, bundle.RawReceipts[0], func(fields map[string]json.RawMessage) {
-		delete(fields, "contractAddress")
-	})
-	if result, err := decoded.WithStoredReceipts(
-		[]json.RawMessage{legacyReceipt},
-	); err == nil || result.Block != nil {
-		t.Fatalf("WithStoredReceipts() accepted a contract-creation omission: %#v, %v", result, err)
-	}
-
-	failed, err := testfixture.New(testfixture.Options{
-		Number:             3,
-		TransactionTypes:   []uint8{types.LegacyTxType},
-		ContractCreations:  []bool{true},
-		FailedTransactions: []bool{true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	failedBlock, err := chainbundle.DecodeStoredBlock(failed.RawBlock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	failedReceipt := mutateObject(t, failed.RawReceipts[0], func(fields map[string]json.RawMessage) {
-		delete(fields, "contractAddress")
-	})
-	if _, err := failedBlock.WithStoredReceipts(
-		[]json.RawMessage{failedReceipt},
-	); err != nil {
-		t.Fatalf("WithStoredReceipts() rejected a failed legacy creation: %v", err)
-	}
-	if _, err := chainbundle.DecodeStoredReceipt(
-		failedReceipt,
-		failedBlock.Block.Transactions()[0],
-		failedBlock.Block.Hash(),
-		failedBlock.Block.NumberU64(),
-		0,
-	); err != nil {
-		t.Fatalf("DecodeStoredReceipt() rejected a failed legacy creation: %v", err)
 	}
 }
 

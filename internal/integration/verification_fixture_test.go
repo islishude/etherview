@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -47,6 +48,14 @@ func insertVerifiedContractFixtureWithCompilationArtifacts(
 	t.Helper()
 	jobID := uuid.NewString()
 	blockHash := sha256.Sum256([]byte("etherview:verification-fixture:block:" + jobID))
+	var hash []byte
+	var attachment, revision int64
+	err := db.QueryRow(ctx, `SELECT block_hash,attachment,bundle_revision FROM canonical_blocks WHERE chain_id=1 AND number=$1`, int64(validFrom)).Scan(&hash, &attachment, &revision)
+	if err == nil {
+		copy(blockHash[:], hash)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
 	compilerDigest := sha256.Sum256([]byte("etherview:verification-fixture:compiler"))
 	executorDigest := sha256.Sum256([]byte("etherview:verification-fixture:solcjs-executor"))
 	catalogDigest := sha256.Sum256([]byte("etherview:verification-fixture:catalog"))
@@ -60,6 +69,7 @@ func insertVerifiedContractFixtureWithCompilationArtifacts(
 		"standard_json_variants":    []json.RawMessage{json.RawMessage(`{"language":"Solidity","sources":{"Fixture.sol":{"content":"contract Fixture {}"}},"settings":{}}`)},
 		"bytecodes":                 []map[string]string{{"runtime_bytecode": "0x00"}},
 		"target": map[string]any{
+			"attachment": attachment, "bundle_revision": revision,
 			"chain_id": 1, "address": "0x" + hex.EncodeToString(address),
 			"code_hash":        "0x" + hex.EncodeToString(codeHash),
 			"at_block_hash":    "0x" + hex.EncodeToString(blockHash[:]),
@@ -179,16 +189,12 @@ func insertVerifiedContractFixtureWithCompilationArtifacts(
 		INSERT INTO verified_contracts (
 			chain_id, address, code_hash, valid_from_block, valid_to_block,
 			verification_job_id, request_digest, file_name, contract_name,
-			language, compiler_version, match_type, abi, sources, settings,
-			compilation_artifacts, creation_code_artifacts,
-			runtime_code_artifacts, libraries, is_blueprint
+			language, compiler_version, match_type, has_abi, libraries, is_blueprint
 		) VALUES (
 			1, $1, $2, $3, $4, $5::uuid, $6, $7, $8, 'solidity', $9,
-			'full', $10::jsonb, $11::jsonb, $12::jsonb,
-			$13::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE
+			'full', TRUE, '{}'::jsonb, FALSE
 		)`, address, codeHash, int64(validFrom), validToValue, jobID,
-		requestDigest[:], fileName, contractName, compilerVersion, abi, sources, settings,
-		compilationArtifacts,
+		requestDigest[:], fileName, contractName, compilerVersion,
 	); err != nil {
 		t.Fatalf("insert sourced verified-contract fixture: %v", err)
 	}

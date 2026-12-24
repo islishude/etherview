@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"strings"
+
+	"github.com/islishude/etherview/internal/browsing"
 )
 
-const MaximumOpaqueCursorLength = 1024
+const MaximumOpaqueCursorLength = browsing.MaximumOpaqueCursorLength
 
 func EncodeCursor(value any) (string, error) {
 	payload, err := json.Marshal(struct {
@@ -19,7 +21,7 @@ func EncodeCursor(value any) (string, error) {
 		return "", err
 	}
 	encoded := base64.RawURLEncoding.EncodeToString(payload)
-	if len(encoded) > MaximumOpaqueCursorLength {
+	if len(encoded) > browsing.MaximumCursorPayloadLength {
 		return "", errors.New("cursor exceeds maximum length")
 	}
 	return encoded, nil

@@ -123,6 +123,12 @@ migration checksums or ledger rows to make an old database appear compatible.
 The migration command does not delete existing databases or Docker volumes,
 and no in-place upgrade, data conversion, or startup backfill is provided.
 
+Remove `maintenance.search_retention_generations` and
+`ETHERVIEW_MAINTENANCE_SEARCH_RETENTION_GENERATIONS` from old deployment
+templates. Prefix search reads current publications directly. Keep
+`maintenance.interval` and `maintenance.adapter_delete_batch` for expired
+adapter and ENS data.
+
 ## PostgreSQL 18 to 19
 
 The deployment Compose file uses PostgreSQL 19. For an existing deployment
@@ -193,8 +199,10 @@ compiler availability on verification instances. Expired leases are reclaimed
 within the attempt budget; stale workers cannot publish.
 
 Give compiler caches and verification HTTPS egress only to verification/all.
-Use the same `security.api_key_pepper` on API and verification for encrypted
-Sourcify credentials. Keep all execution replicas on the same runtime identity.
+Provide `security.api_key_pepper` only to API-capable roles. Follow the
+[Sourcify cutover procedure](verification.md#sourcify-operations) before
+retiring workers that accepted upstream keys. Keep all execution replicas
+on the same runtime identity.
 This fresh-baseline change requires database recreation under the initialization
 procedure and coordinated API/verification rollout, not mixed-version operation.
 Stop every cache-mounting worker before explicit cache cleanup.

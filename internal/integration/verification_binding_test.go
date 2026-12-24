@@ -47,8 +47,8 @@ func testVerifierV2CanonicalPublication(t *testing.T, reverse bool) {
 	address := mustBytes(t, testAddress(720))
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, 1, $2, $3, $4, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, 1, $2, $3, $4)`,
 		address, mustBytes(t, testHash(7_201)), codeHash, runtime,
 	)
 	generation, compilerDigest, executorDigest := insertVerifierV2Compiler(t, ctx, db)
@@ -179,12 +179,10 @@ func TestVerifierV2RejectsAddressPublicationAfterCanonicalIdentityChanges(t *tes
 	runtime := []byte{0x60, 0x02}
 	codeHash := keccak256(runtime)
 	address := mustBytes(t, testAddress(721))
-	// The observation is retained but explicitly noncanonical, modeling the
-	// identity fence seen after a reorg.
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, 1, $2, $3, $4, FALSE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, 1, $2, $3, $4)`,
 		address, mustBytes(t, testHash(7_301)), codeHash, runtime,
 	)
 	generation, compilerDigest, executorDigest := insertVerifierV2Compiler(t, ctx, db)
@@ -207,6 +205,8 @@ func TestVerifierV2RejectsAddressPublicationAfterCanonicalIdentityChanges(t *tes
 	); err != nil {
 		t.Fatalf("bind stale verifier-v2 compiler: %v", err)
 	}
+	// Detach the target while retaining its exact code evidence.
+	execFixture(t, ctx, db, `DELETE FROM canonical_blocks WHERE chain_id=1 AND block_hash=$1`, mustBytes(t, testHash(7_301)))
 	err = repository.CompleteV2(ctx, lease, "verification_success", verifierV2SuccessOutcome(t, "partial"))
 	if !errors.Is(err, verify.ErrTargetNotCanonical) {
 		t.Fatalf("stale publication error = %v", err)
@@ -240,7 +240,7 @@ func TestVerifierV2PublishesAuthenticatedGenesisRuntimeOnlyTarget(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := verify.NewService(repository, 1<<20, nil)
+	service, err := verify.NewService(repository, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestVerifierV2RejectsGenesisPublicationAfterProofDisappears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := verify.NewService(repository, 1<<20, nil)
+	service, err := verify.NewService(repository, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,8 +515,8 @@ func testGeasRuntimePublication(t *testing.T, representation string) {
 	address := mustBytes(t, testAddress(745))
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, 1, $2, $3, $4, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, 1, $2, $3, $4)`,
 		address, mustBytes(t, blockHash), codeHash, runtime,
 	)
 	repository, err := verify.NewPostgresRepository(db, verify.RepositoryOptions{
@@ -539,7 +539,7 @@ func testGeasRuntimePublication(t *testing.T, representation string) {
 	if err != nil || !created {
 		t.Fatalf("submit solc control job: created=%t error=%v", created, err)
 	}
-	service, err := verify.NewService(repository, 1<<20, nil)
+	service, err := verify.NewService(repository, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +656,7 @@ func testGeasRuntimePublication(t *testing.T, representation string) {
 		t.Fatalf("complete Geas verification: %v", err)
 	}
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM verified_contracts
+		SELECT count(*) FROM verified_contract_documents
 		WHERE verification_job_id = $1::uuid AND language = 'geas'
 		  AND compiler_version = '0.3.3' AND match_type = 'full'
 		  AND abi = '[]'::jsonb AND libraries = '{}'::jsonb`, 1, job.ID)

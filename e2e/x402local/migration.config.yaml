@@ -26,7 +26,6 @@ features:
   verification: false
   sourcify: false
   nft_metadata: false
-  pricing: false
   ens: false
   user_auth: false
   user_api_keys: false

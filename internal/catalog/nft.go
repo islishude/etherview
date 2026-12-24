@@ -21,7 +21,7 @@ func (catalog *Postgres) NFTOwner(ctx context.Context, chainID, tokenAddressText
 	if err != nil {
 		return NFTOwnership{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return NFTOwnership{}, err
 	}
@@ -30,7 +30,7 @@ func (catalog *Postgres) NFTOwner(ctx context.Context, chainID, tokenAddressText
 	if err != nil {
 		return NFTOwnership{}, err
 	}
-	if err := requireStage(ctx, tx, snapshot, StageToken); err != nil {
+	if err := readTokenBrowsing(ctx, tx, &snapshot, false); err != nil {
 		return NFTOwnership{}, err
 	}
 	contract, err := catalog.tokenContractAtSnapshot(ctx, tx, snapshot, tokenAddress)
@@ -52,6 +52,9 @@ func (catalog *Postgres) NFTOwner(ctx context.Context, chainID, tokenAddressText
 	observation, err := catalog.nftState.Owner(ctx, snapshot, checksummedToken, tokenID)
 	if err != nil {
 		return NFTOwnership{}, tokenStateUnavailable(snapshot)
+	}
+	if err := catalog.recheckTokenDirectory(ctx, snapshot, false); err != nil {
+		return NFTOwnership{}, err
 	}
 	if !observation.Exists {
 		return NFTOwnership{}, ErrNotFound
@@ -83,7 +86,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 	if err != nil {
 		return NFTBalancePage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return NFTBalancePage{}, err
 	}
@@ -115,7 +118,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 	if err != nil {
 		return NFTBalancePage{}, err
 	}
-	if err := readBrowsing(ctx, tx, &snapshot, StageToken, hasBoundary); err != nil {
+	if err := readTokenBrowsing(ctx, tx, &snapshot, hasBoundary); err != nil {
 		return NFTBalancePage{}, err
 	}
 	rows, err := func() ([]dbgen.CatalogNftBalanceCandidatesRow, error) {
@@ -200,9 +203,14 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 			return NFTBalancePage{}, ErrCorruptData
 		}
 	}
+	unverified := make([]UnverifiedAsset, 0)
 	items := make([]NFTBalance, 0, len(candidates))
 	for index, candidate := range candidates {
 		observation := observations[index]
+		if observation.Confidence == BalanceUnverified {
+			unverified = append(unverified, UnverifiedAsset{TokenAddress: candidate.TokenAddress, TokenID: candidate.TokenID})
+			continue
+		}
 		if !decimal.ValidUint256(observation.Balance) || observation.Confidence != NFTStateConfidenceRPCExact {
 			return NFTBalancePage{}, ErrCorruptData
 		}
@@ -213,6 +221,11 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 			ChainID: request.ChainID, Owner: checksummedOwner, TokenAddress: candidate.TokenAddress,
 			TokenID: candidate.TokenID, Balance: observation.Balance, Confidence: observation.Confidence,
 		})
+	}
+	if len(candidates) > 0 {
+		if err := catalog.recheckTokenDirectory(ctx, snapshot, hasBoundary); err != nil {
+			return NFTBalancePage{}, err
+		}
 	}
 	next := ""
 	if hasMore && len(candidateRows) > 0 {
@@ -226,5 +239,5 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 			return NFTBalancePage{}, err
 		}
 	}
-	return NFTBalancePage{Items: items, NextCursor: next, Snapshot: snapshot}, nil
+	return NFTBalancePage{Items: items, Unverified: unverified, NextCursor: next, Snapshot: snapshot}, nil
 }

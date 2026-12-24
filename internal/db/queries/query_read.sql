@@ -13,10 +13,14 @@ SELECT EXISTS (
              ON canonical.chain_id = authz.chain_id
             AND canonical.number = authz.block_number
             AND canonical.block_hash = authz.block_hash
+           JOIN current_block_stage_results AS diff
+             ON diff.chain_id = authz.chain_id
+            AND diff.block_number = authz.block_number
+            AND diff.block_hash = authz.block_hash
+            AND diff.stage = 'state_diff' AND diff.stage_version = 3 AND diff.state = 'complete'
            WHERE authz.chain_id = sqlc.arg('chain_id')::numeric
              AND authz.authority = sqlc.arg('authority')
              AND authz.application_status = 'applied'
-             AND authz.canonical
              AND authz.block_number <= sqlc.arg('reference_number')::numeric
        ) AS has_history;
 
@@ -64,6 +68,7 @@ WHERE withdrawal.chain_id = sqlc.arg('chain_id')::numeric
   AND withdrawal.address = sqlc.arg('address')
   AND withdrawal.block_number <= sqlc.arg('max_block_number')::numeric
   AND withdrawal.withdrawal_index < sqlc.arg('max_withdrawal_index')::numeric
+  AND withdrawal.block_number >= sqlc.arg('min_block_number')::numeric
 ORDER BY withdrawal.withdrawal_index DESC
 LIMIT sqlc.arg('limit');
 
@@ -89,22 +94,18 @@ SELECT EXISTS (
        ) AS valid;
 
 -- name: GetBlockTransactionTargetByHash :one
-SELECT number::text AS block_number, hash AS block_hash
-FROM blocks
-WHERE chain_id = sqlc.arg('chain_id')::numeric AND hash = sqlc.arg('hash')
+SELECT a.number::text AS block_number, a.block_hash, a.attached_seq AS attachment,
+       s.revision AS bundle_revision, (a.detached_seq IS NULL)::boolean AS canonical
+FROM canonical_attachments a
+JOIN core_bundle_seals s ON s.chain_id = a.chain_id AND s.number = a.number AND s.block_hash = a.block_hash
+WHERE a.chain_id = sqlc.arg('chain_id')::numeric AND a.block_hash = sqlc.arg('hash')
+ORDER BY a.attached_seq DESC
 LIMIT 1;
 
 -- name: GetBlockTransactionTargetByNumber :one
-SELECT number::text AS block_number, block_hash
+SELECT number::text AS block_number, block_hash, attachment, bundle_revision, true AS canonical
 FROM canonical_blocks
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND number = sqlc.arg('number')::numeric;
-
--- name: ValidateBlockTransactionCursor :one
-SELECT EXISTS (
-    SELECT 1
-    FROM blocks
-    WHERE chain_id = sqlc.arg('chain_id')::numeric AND number = sqlc.arg('number')::numeric AND hash = sqlc.arg('hash')
-) AS valid;
 
 -- name: ListBlockTransactions :many
 SELECT
@@ -162,24 +163,6 @@ SELECT EXISTS (
              AND boundary.block_hash = sqlc.arg('boundary_hash')
        ) AS valid;
 
--- name: ValidateSearchCursor :one
-SELECT EXISTS (
-           SELECT 1 FROM canonical_blocks AS snapshot
-           WHERE snapshot.chain_id = sqlc.arg('chain_id')::numeric
-             AND snapshot.number = sqlc.arg('number')::numeric
-             AND snapshot.block_hash = sqlc.arg('block_hash')
-       ) AND COALESCE((
-           SELECT min_generation <= sqlc.arg('min_generation') AND generation >= sqlc.arg('min_generation')
-           FROM search_catalog_generations
-           WHERE chain_id = sqlc.arg('chain_id')::numeric
-       ), sqlc.arg('min_generation') = 0) AS valid;
-
--- name: GetCurrentSearchGeneration :one
-SELECT COALESCE(generation, 0)::bigint AS generation,
-       COALESCE(min_generation, 0)::bigint AS min_generation
-FROM (SELECT 1) AS singleton
-LEFT JOIN search_catalog_generations ON chain_id = sqlc.arg('chain_id')::numeric;
-
 -- name: GetHomeRuntimeEventID :one
 SELECT COALESCE(MAX(id),0)::bigint AS event_id
 FROM runtime_events
@@ -189,7 +172,15 @@ WHERE chain_id = sqlc.arg('chain_id')::numeric;
 SELECT latest_number,
        indexed_number,
        highest_covered_number,
-       backfill_complete,
-       ready
-FROM sync_runtime_status
+       backfill_complete, last_poll_at,
+       ready::boolean AS ready
+FROM current_sync_status
 WHERE chain_id = sqlc.arg('chain_id')::numeric;
+
+-- name: CoreHistoryComplete :one
+SELECT EXISTS (
+    SELECT FROM core_coverage_ranges r
+    JOIN sync_runtime_status s USING (chain_id)
+    WHERE r.chain_id = sqlc.arg(chain_id)::numeric AND r.range_start = 0
+      AND r.range_end = s.latest_number
+) AS complete;

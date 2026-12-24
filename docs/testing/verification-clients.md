@@ -18,10 +18,14 @@
   Anvil/PostgreSQL datasets in monolith and complete seven-application-role
   layouts. It compiles and deploys an implementation plus EIP-1967 proxy,
   verifies both sources through the public compatibility API and official
-  compiler catalog, polls durable proxy verification, upgrades and rebinds the
-  proxy, and checks normalized public/persistent parity. The same pinned
-  OpenZeppelin fixture proves constructor-derived verification: verifying the
-  `TransparentUpgradeableProxy` after its deployment transaction must
+  compiler catalog, submits and polls native proxy verification, upgrades
+  and rebinds the proxy, and checks public and persistent parity. A wrong
+  expected implementation must produce a typed conflict without creating
+  a job. Repeating a completed submission after API restart must reuse
+  its ID. After the upgrade, polling that ID must return the original
+  implementation.
+  The same pinned OpenZeppelin fixture proves constructor-derived verification.
+  Verifying the `TransparentUpgradeableProxy` after its deployment transaction must
   automatically publish the constructor-created `ProxyAdmin` from the exact
   creator code epoch, without a direct ProxyAdmin address-verification job.
   The gate checks the CREATE trace/transaction/FQN provenance, derived native
@@ -34,10 +38,15 @@
   verified `MyAccount` deployment shares the implementation runtime code hash;
   before the factory-owned implementation address is verified, the gate
   requires CWIA Method, calldata, emitted event, and root Trace decoding to use
-  that artifact without opening proxy writes. The `all` or `api`
-  process consumes the durable job, resolves and checksum-validates the
-  architecture-independent `emscripten-wasm32` artifact, and runs each bounded
-  Standard JSON compilation in a fresh permission-restricted Node SEA subprocess.
+  that artifact without opening proxy writes. The second Beacon proxy and
+  the factory-owned CWIA implementation use ordinary Hardhat verification
+  without `--force`. Both must submit despite previously verified identical
+  runtime code. After proxy binding, the clone still lacks its own source
+  and must return unverified on both `getsourcecode` and `getabi`.
+  The `all` or `verification` process consumes the durable job, checks the
+  checksum of the architecture-independent `emscripten-wasm32` artifact
+  and runs each bounded Standard JSON compilation in a fresh
+  permission-restricted Node SEA subprocess.
   The first real compilation populates the Compose named cache volume; the
   harness force-recreates the compiler-owning service, submits another job for
   the same version, and proves the identical artifact survives without a new

@@ -1,14 +1,9 @@
 package chainbundle
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-
-	"github.com/ethereum/go-ethereum/core/types"
 )
-
-const storedEnvelopeFormat = "etherview.chainbundle.v1"
 
 const (
 	storedMetadataField  = "_etherviewChainBundle"
@@ -18,30 +13,6 @@ const (
 type storedBlockMetadata struct {
 	Format    string            `json:"format"`
 	RawUncles []json.RawMessage `json:"rawUncles"`
-}
-
-// DecodeStoredHeader returns an authenticated header from every supported
-// stored block shape without requiring legacy PoW uncle headers or decoding
-// the block body.
-func DecodeStoredHeader(raw json.RawMessage) (*types.Header, error) {
-	fields, err := decodeObject(raw, "storedBlock")
-	if err != nil {
-		return nil, err
-	}
-	formatRaw, hasFormat := fields["format"]
-	rawBlock, hasRawBlock := fields["rawBlock"]
-	_, hasRawUncles := fields["rawUncles"]
-	var format string
-	envelope := len(fields) == 3 &&
-		hasFormat &&
-		hasRawBlock &&
-		hasRawUncles &&
-		json.Unmarshal(formatRaw, &format) == nil &&
-		format == storedEnvelopeFormat
-	if envelope {
-		return DecodeHeader(rawBlock)
-	}
-	return DecodeHeader(raw)
 }
 
 // EncodeStoredBlock preserves the block's existing top-level JSON shape so
@@ -95,37 +66,12 @@ func encodeStoredBlock(bundle Bundle) (json.RawMessage, error) {
 	return data, nil
 }
 
-// DecodeStoredBlock accepts the current root-preserving metadata form, the
-// short-lived envelope form emitted during development, and legacy blocks that
-// had no uncles. A legacy PoW block with uncle hashes fails permanently because
-// the missing headers cannot be reconstructed or root-validated.
+// DecodeStoredBlock restores the optional PoW uncle headers before validation.
 func DecodeStoredBlock(raw json.RawMessage) (Bundle, error) {
 	fields, err := decodeObject(raw, "storedBlock")
 	if err != nil {
 		return Bundle{}, err
 	}
-	formatRaw, hasFormat := fields["format"]
-	_, hasRawBlock := fields["rawBlock"]
-	var format string
-	_, hasRawUncles := fields["rawUncles"]
-	envelope := len(fields) == 3 &&
-		hasFormat &&
-		hasRawBlock &&
-		hasRawUncles &&
-		json.Unmarshal(formatRaw, &format) == nil &&
-		format == storedEnvelopeFormat
-	if envelope {
-		rawBlock, exists := fields["rawBlock"]
-		if !exists || len(bytes.TrimSpace(rawBlock)) == 0 || isNull(rawBlock) {
-			return Bundle{}, fmt.Errorf("%w: stored block envelope has no rawBlock", ErrInvalidWireValue)
-		}
-		rawUncles, err := requiredArray(fields, "rawUncles", "storedBlock.rawUncles")
-		if err != nil {
-			return Bundle{}, err
-		}
-		return DecodeBlock(rawBlock, rawUncles)
-	}
-
 	if metadataRaw, exists := fields[storedMetadataField]; exists {
 		metadataFields, err := decodeObject(metadataRaw, "storedBlock.metadata")
 		if err == nil {
@@ -157,9 +103,5 @@ func DecodeStoredBlock(raw json.RawMessage) (Bundle, error) {
 	if len(hashes) != 0 {
 		return Bundle{}, ErrStoredUncleHeadersUnavailable
 	}
-	bundle, err := decodeBlock(raw, nil, true)
-	if err != nil {
-		return Bundle{}, err
-	}
-	return bundle, nil
+	return DecodeBlock(raw, nil)
 }

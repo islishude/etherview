@@ -94,6 +94,38 @@ func TestAllDerivedStagesUseOneLeaseFencedPublicationProtocol(t *testing.T) {
 		  AND claimed_generation = completed_generation`, 5, reference.Hash.String())
 }
 
+func TestTokenPublicationDeadlineIncludesDeferredWork(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := testBundle(0, testHash(120001), testHash(0), testHash(120002), "token-deadline")
+	commitCanonical(t, ctx, repo, block)
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	word, _ := enrich.ParseWord(block.Block.Hash().String())
+	if _, err := queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.TokenStage, ChainID: "1", BlockHash: word, MaxAttempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, `CREATE FUNCTION stall_token() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_sleep_until(OLD.lease_expires_at); RETURN NEW; END $$`)
+	execFixture(t, ctx, db, `CREATE CONSTRAINT TRIGGER stall_token AFTER UPDATE OF status ON durable_jobs
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status='succeeded' AND NEW.stage='token') EXECUTE FUNCTION stall_token()`)
+	worker, err := enrich.NewWorker(queue, []enrich.Processor{newDerivedProcessors(t, db).token}, enrich.WorkerOptions{ID: "token-timeout", LeaseDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := worker.ProcessOne(ctx); !found || !errors.Is(err, enrich.ErrLeaseLost) {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM published_block_stage_results WHERE stage='token'`, 0)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM durable_jobs WHERE status='succeeded'`, 0)
+}
+
 func TestExpiredWriterCannotPublishAfterReplacementLease(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -647,9 +679,6 @@ func TestStaleCanonicalPublicationRemainsInvisibleAcrossSameHashReattach(t *test
 	replacement := testBundle(1, testHash(118_002), testHash(118_000), testHash(118_102), "stale-publish-replacement")
 	commitCanonical(t, ctx, repository, genesis)
 	commitCanonical(t, ctx, repository, original)
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at = now()`)
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{original}, []chainbundle.Bundle{replacement}, "orphan before stale stage")
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at = now()`)
@@ -761,9 +790,6 @@ func TestCompletedPublicationRemainsInvisibleUntilSameHashReattachReplay(t *test
 	replacement := testBundle(1, testHash(118_202), testHash(118_200), testHash(118_212), "complete-reattach-replacement")
 	commitCanonical(t, ctx, repository, genesis)
 	commitCanonical(t, ctx, repository, original)
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at = now()`)
 	originalRef := mustBlockRef(t, original)
 	word, _ := enrich.ParseWord(originalRef.Hash.String())

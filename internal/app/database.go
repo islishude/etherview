@@ -7,22 +7,25 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/islishude/etherview/internal/components"
 	"github.com/islishude/etherview/internal/config"
+	dbaccess "github.com/islishude/etherview/internal/db"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
 func openDatabase(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
-	return openDatabaseWithOptions(ctx, cfg, "etherview-writer", false)
+	return openDatabaseWithOptions(ctx, cfg, "etherview-writer", false, nil)
 }
 
-func openReadDatabase(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
-	return openDatabaseWithOptions(ctx, cfg, "etherview-reader", true)
+func openReadDatabase(ctx context.Context, cfg config.DatabaseConfig, identity *atomic.Pointer[store.ChainIdentity]) (*pgxpool.Pool, error) {
+	return openDatabaseWithOptions(ctx, cfg, "etherview-reader", true, identity)
 }
 
 func openDatabaseWithOptions(
@@ -30,10 +33,30 @@ func openDatabaseWithOptions(
 	cfg config.DatabaseConfig,
 	applicationName string,
 	readOnly bool,
+	identity *atomic.Pointer[store.ChainIdentity],
 ) (*pgxpool.Pool, error) {
 	poolConfig, err := databasePoolConfig(cfg, applicationName, readOnly)
 	if err != nil {
 		return nil, errors.New("parse PostgreSQL pool configuration")
+	}
+	if identity != nil {
+		// Hold the restore interlock on every physical writer connection.
+		// Once bound, reconnects must still reach the original dataset.
+		poolConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if !readOnly {
+				ok, err := dbgen.New(conn).PinServingDataset(ctx)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errors.New("database recovery in progress")
+				}
+			}
+			if expected := identity.Load(); expected != nil {
+				return validateDatabaseIdentity(ctx, conn, *expected)
+			}
+			return nil
+		}
 	}
 	db, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
@@ -129,18 +152,17 @@ func checkReadDatabaseSchema(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-func validateReadDatabaseIdentity(
+func validateDatabaseIdentity(
 	ctx context.Context,
-	db *pgxpool.Pool,
+	db dbaccess.Database,
 	writerIdentity store.ChainIdentity,
 ) error {
 	readerIdentity, err := store.ReadChainIdentity(ctx, db, writerIdentity.ChainID)
 	if err != nil {
-		return fmt.Errorf("validate read database chain identity: %w", err)
+		return fmt.Errorf("validate database chain identity: %w", err)
 	}
-	if readerIdentity.ChainID != writerIdentity.ChainID ||
-		readerIdentity.GenesisHash != writerIdentity.GenesisHash {
-		return errors.New("read database chain identity does not match writer")
+	if readerIdentity != writerIdentity {
+		return errors.New("database chain or dataset identity does not match writer")
 	}
 	return nil
 }

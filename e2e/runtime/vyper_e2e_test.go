@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -97,10 +96,10 @@ func verifyVyperProductionCase(t *testing.T, ctx context.Context, h *harness, ke
 		if protocol == "native" {
 			payload, _ := json.Marshal(map[string]any{"language": "vyper", "compiler_version": version, "input_kind": "standard_json", "target_file": "A.vy", "input": json.RawMessage(input)})
 			var accepted gen.VerificationJobResponse
-			vyperNativeRequest(t, ctx, h, key, http.MethodPost, "/api/v1/contracts/"+address+"/verification", payload, &accepted, http.StatusAccepted)
+			nativeVerificationRequest(t, ctx, h, key, http.MethodPost, "/api/v1/contracts/"+address+"/verification", payload, &accepted, http.StatusAccepted)
 			waitFor(t, ctx, "Vyper native verification", func() (bool, string, error) {
 				var job gen.VerificationJobResponse
-				vyperNativeRequest(t, ctx, h, key, http.MethodGet, "/api/v1/verifier/jobs/"+accepted.Data.Id.String(), nil, &job, http.StatusOK)
+				nativeVerificationRequest(t, ctx, h, key, http.MethodGet, "/api/v1/verifier/jobs/"+accepted.Data.Id.String(), nil, &job, http.StatusOK)
 				return job.Data.Status == gen.VerificationJobStatusSucceeded, string(job.Data.Status), nil
 			})
 		} else {
@@ -157,27 +156,6 @@ func verifyVyperProductionCase(t *testing.T, ctx context.Context, h *harness, ke
 		results = append(results, entry)
 	}
 	return results
-}
-
-func vyperNativeRequest(t *testing.T, ctx context.Context, h *harness, key, method, path string, payload []byte, result any, status int) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, method, h.baseURL+path, bytes.NewReader(payload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-API-Key", key)
-	req.Header.Set("Content-Type", "application/json")
-	response, err := h.http.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close() //nolint:errcheck
-	if response.StatusCode != status {
-		t.Fatalf("Vyper API status=%d", response.StatusCode)
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(result); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func applicationVyperVersions(t *testing.T) []string {

@@ -19,7 +19,8 @@ services:
       POSTGRES_PASSWORD: etherview-integration
     healthcheck:
       # Keep probe sessions outside the database observed by the deadlock gate.
-      test: ["CMD-SHELL", "pg_isready -U etherview -d postgres"]
+      # The temporary initialization server listens only on a Unix socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U etherview -d postgres"]
       interval: 1s
       timeout: 3s
       retries: 30

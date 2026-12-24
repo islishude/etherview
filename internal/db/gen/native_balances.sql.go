@@ -23,6 +23,27 @@ func (q *Queries) NativeBalanceCanonicalHash(ctx context.Context, chainID pgtype
 	return block_number, err
 }
 
+const nativeBalanceCanonicalMarker = `-- name: NativeBalanceCanonicalMarker :one
+SELECT c.number::text AS height,c.block_hash FROM chain_finality f
+JOIN canonical_blocks c ON c.chain_id=f.chain_id
+ AND c.number=CASE $1::text WHEN 'safe' THEN f.safe_number WHEN 'finalized' THEN f.finalized_number END
+ AND c.block_hash=CASE $1 WHEN 'safe' THEN f.safe_hash WHEN 'finalized' THEN f.finalized_hash END
+WHERE f.chain_id=$2::numeric
+ AND NOT EXISTS(SELECT FROM chain_writers w WHERE w.chain_id=f.chain_id AND w.halt_code IS NOT NULL)
+`
+
+type NativeBalanceCanonicalMarkerRow struct {
+	Height    string `db:"height" json:"height"`
+	BlockHash []byte `db:"block_hash" json:"block_hash"`
+}
+
+func (q *Queries) NativeBalanceCanonicalMarker(ctx context.Context, marker string, chainID pgtype.Numeric) (NativeBalanceCanonicalMarkerRow, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceCanonicalMarker, marker, chainID)
+	var i NativeBalanceCanonicalMarkerRow
+	err := row.Scan(&i.Height, &i.BlockHash)
+	return i, err
+}
+
 const nativeBalanceCanonicalNumber = `-- name: NativeBalanceCanonicalNumber :one
 SELECT block_hash FROM canonical_blocks
 WHERE chain_id=$1::numeric AND number=$2::numeric
@@ -66,10 +87,10 @@ func (q *Queries) NativeBalanceCoverage(ctx context.Context, chainID pgtype.Nume
 }
 
 const nativeBalanceInsertObservation = `-- name: NativeBalanceInsertObservation :execrows
-INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact,canonical,acquisition_endpoint)
-VALUES($1::numeric,$2::numeric,$3,$4,$5::numeric,$6,true,$7)
+INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact,acquisition_endpoint)
+VALUES($1::numeric,$2::numeric,$3,$4,$5::numeric,$6,$7)
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE
-SET rpc_exact=native_balance_observations.rpc_exact OR EXCLUDED.rpc_exact,canonical=true,
+SET rpc_exact=native_balance_observations.rpc_exact OR EXCLUDED.rpc_exact,
     acquisition_endpoint=CASE WHEN native_balance_observations.rpc_exact THEN native_balance_observations.acquisition_endpoint ELSE EXCLUDED.acquisition_endpoint END
 WHERE native_balance_observations.balance=EXCLUDED.balance
   AND native_balance_observations.block_number=EXCLUDED.block_number
@@ -217,21 +238,21 @@ func (q *Queries) NativeBalanceMiss(ctx context.Context, arg NativeBalanceMissPa
 }
 
 const nativeBalanceRead = `-- name: NativeBalanceRead :many
-WITH requested AS (SELECT DISTINCT unnest($2::bytea[]) AS address), observation AS (
+WITH requested AS (SELECT DISTINCT unnest($4::bytea[]) AS address), observation AS (
 SELECT requested.address, coverage.covered,
        COALESCE(latest.block_number, CASE WHEN genesis.chain_id IS NOT NULL THEN 0 END) AS block_number,
        COALESCE(latest.balance, allocation.balance, 0) AS balance
 FROM requested
-JOIN canonical_blocks target ON target.chain_id=$3::numeric
-    AND target.number=$1::numeric AND target.block_hash=$4
+JOIN canonical_blocks target ON target.chain_id=$2::numeric
+    AND target.number=$1::numeric AND target.block_hash=$3
 LEFT JOIN browsing_coverage coverage ON coverage.chain_id=target.chain_id
     AND coverage.stage='native_balance' AND coverage.stage_version=2 AND coverage.configuration_digest=''
 LEFT JOIN LATERAL (
     SELECT o.balance, o.block_number
     FROM native_balance_observations o
     JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
-    WHERE o.chain_id=$3::numeric AND o.address=requested.address
-      AND o.block_number<=$1::numeric AND o.canonical
+    WHERE o.chain_id=$2::numeric AND o.address=requested.address
+      AND o.block_number<=$1::numeric
       AND ((o.rpc_exact AND NOT EXISTS (
               SELECT 1 FROM native_balance_conflicts conflict
               WHERE conflict.chain_id=o.chain_id AND conflict.block_number=o.block_number
@@ -253,29 +274,35 @@ SELECT observation.address::bytea AS address,
        CASE WHEN observation.block_number=$1::numeric
               OR (observation.block_number IS NOT NULL AND observation.covered @>
                   numrange(observation.block_number+1,$1::numeric+1,'[)'))
-            THEN observation.balance::text ELSE '' END::text AS balance
+            THEN observation.balance::text ELSE '' END::text AS balance,
+       EXISTS (SELECT 1 FROM native_balance_conflicts conflict
+               WHERE conflict.chain_id=$2::numeric
+                 AND conflict.block_number=$1::numeric
+                 AND conflict.block_hash=$3
+                 AND observation.address=ANY(conflict.disputed_addresses)) AS disputed
 FROM observation
 `
 
 type NativeBalanceReadParams struct {
 	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	Addresses   [][]byte       `db:"addresses" json:"addresses"`
 	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	Addresses   [][]byte       `db:"addresses" json:"addresses"`
 }
 
 type NativeBalanceReadRow struct {
 	Address  []byte `db:"address" json:"address"`
 	Baseline string `db:"baseline" json:"baseline"`
 	Balance  string `db:"balance" json:"balance"`
+	Disputed bool   `db:"disputed" json:"disputed"`
 }
 
 func (q *Queries) NativeBalanceRead(ctx context.Context, arg NativeBalanceReadParams) ([]NativeBalanceReadRow, error) {
 	rows, err := q.db.Query(ctx, nativeBalanceRead,
 		arg.BlockNumber,
-		arg.Addresses,
 		arg.ChainID,
 		arg.BlockHash,
+		arg.Addresses,
 	)
 	if err != nil {
 		return nil, err
@@ -284,7 +311,12 @@ func (q *Queries) NativeBalanceRead(ctx context.Context, arg NativeBalanceReadPa
 	items := []NativeBalanceReadRow{}
 	for rows.Next() {
 		var i NativeBalanceReadRow
-		if err := rows.Scan(&i.Address, &i.Baseline, &i.Balance); err != nil {
+		if err := rows.Scan(
+			&i.Address,
+			&i.Baseline,
+			&i.Balance,
+			&i.Disputed,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

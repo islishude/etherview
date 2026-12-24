@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"time"
 )
 
 func registerCoreHandlers(mux *http.ServeMux, homeStreams *homeStreamHub) {
@@ -24,16 +23,16 @@ func registerCoreHandlers(mux *http.ServeMux, homeStreams *homeStreamHub) {
 			"features": map[string]bool{
 				"ethereum_mainnet_token_icons": true,
 				"trace":                        true, "mempool": true, "historical_state": true,
-				"verification": false, "nft_metadata": true, "pricing": false,
+				"verification": false, "nft_metadata": true,
 				"sourcify": false, "user_operations": true,
 			},
 		})
 	})
 	mux.HandleFunc("GET /api/v1/home", func(response http.ResponseWriter, request *http.Request) {
-		update := homeStreams.stream(homeStreamSession(request)).current()
+		snapshot := homeStreams.stream(homeStreamSession(request)).current()
 		response.Header().Set("Content-Type", "application/json; charset=utf-8")
 		response.WriteHeader(http.StatusOK)
-		_, _ = response.Write(update.payload)
+		_, _ = response.Write(snapshot)
 	})
 	mux.HandleFunc("GET /api/v1/events", func(response http.ResponseWriter, request *http.Request) {
 		stream := homeStreams.stream(homeStreamSession(request))
@@ -41,37 +40,6 @@ func registerCoreHandlers(mux *http.ServeMux, homeStreams *homeStreamHub) {
 			response.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		channel, unsubscribe := stream.subscribeFuture()
-		defer unsubscribe()
-		response.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		response.Header().Set("Cache-Control", "no-cache, no-transform")
-		response.Header().Set("X-Accel-Buffering", "no")
-		response.WriteHeader(http.StatusOK)
-		flusher, ok := response.(http.Flusher)
-		if !ok {
-			return
-		}
-		flusher.Flush()
-		for {
-			select {
-			case update, open := <-channel:
-				if !open {
-					return
-				}
-				if _, err := fmt.Fprintf(
-					response, "id: %d\nevent: %s\ndata: {\"number\":\"%d\"}\n\n",
-					update.id, update.kind, update.id,
-				); err != nil {
-					return
-				}
-				flusher.Flush()
-			case <-request.Context().Done():
-				return
-			}
-		}
-	})
-	mux.HandleFunc("GET /api/v1/home/stream", func(response http.ResponseWriter, request *http.Request) {
-		stream := homeStreams.stream(homeStreamSession(request))
 		channel, unsubscribe := stream.subscribe()
 		defer unsubscribe()
 		response.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -83,8 +51,6 @@ func registerCoreHandlers(mux *http.ServeMux, homeStreams *homeStreamHub) {
 			return
 		}
 		flusher.Flush()
-		heartbeat := time.NewTicker(15 * time.Second)
-		defer heartbeat.Stop()
 		for {
 			select {
 			case update, open := <-channel:
@@ -92,16 +58,9 @@ func registerCoreHandlers(mux *http.ServeMux, homeStreams *homeStreamHub) {
 					return
 				}
 				if _, err := fmt.Fprintf(
-					response,
-					"id: %d\nevent: snapshot\ndata: %s\n\n",
-					update.id,
-					update.payload,
+					response, "id: %s%d\nevent: %s\ndata: {\"number\":\"%d\"}\n\n",
+					eventPrefix, update.id, update.kind, update.id,
 				); err != nil {
-					return
-				}
-				flusher.Flush()
-			case <-heartbeat.C:
-				if _, err := fmt.Fprint(response, ": heartbeat\n\n"); err != nil {
 					return
 				}
 				flusher.Flush()
@@ -874,7 +833,7 @@ func registerResourceHandlers(mux *http.ServeMux) {
 				value = "900719925474099312345"
 			}
 			previews = append(previews, map[string]any{
-				"metric": metric, "current_value": value, "previous_value": "40",
+				"metric": metric, "to_time": "2026-07-28T12:00:00Z", "current_value": value, "previous_value": "40",
 				"change_percent": "5", "points": []map[string]any{chartPoint(value)},
 			})
 		}
@@ -996,31 +955,29 @@ func registerContractHandlers(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/v1/search", func(response http.ResponseWriter, request *http.Request) {
 		query := request.URL.Query().Get("q")
-		cursor := request.URL.Query().Get("cursor")
-		if query == "activity" && cursor == searchCursor {
-			writeEnvelope(response, []any{map[string]any{
-				"kind": "block", "key": orphanHash, "label": "Retained orphan block #1",
-				"rank": 90, "canonical": false,
-			}})
-			return
-		}
 		if query == "activity" {
-			writeEnvelopeMeta(response, []any{map[string]any{
-				"kind": "transaction", "key": testTransactionHash, "label": "Canonical transaction",
-				"rank": 100, "canonical": true,
-			}}, map[string]any{"next_cursor": searchCursor})
+			writeEnvelope(response, []any{
+				map[string]any{"kind": "transaction", "key": testTransactionHash, "label": "Canonical transaction",
+					"rank": 100, "canonical": true, "source": "core"},
+				map[string]any{"kind": "block", "key": orphanHash, "label": "Retained orphan block #1",
+					"rank": 90, "canonical": false, "source": "core"},
+				map[string]any{"kind": "nft", "key": testHolderToken, "label": "Activity",
+					"rank": 65, "source": "token_metadata"},
+				map[string]any{"kind": "address", "key": testEOA, "label": "Activity",
+					"rank": 80, "source": "operator_label"},
+			})
 			return
 		}
 		if query == orphanHash {
 			writeEnvelope(response, []any{map[string]any{
 				"kind": "block", "key": orphanHash, "label": "Retained orphan block #1",
-				"rank": 100, "canonical": false,
+				"rank": 100, "canonical": false, "source": "core",
 			}})
 			return
 		}
 		if query == userOperationHash {
 			writeEnvelope(response, []any{map[string]any{
-				"kind": "user_operation", "key": userOperationHash,
+				"kind": "user_operation", "key": userOperationHash, "source": "user_operation",
 				"label": "UserOperation · " + testEOA, "rank": 95, "canonical": true,
 			}})
 			return

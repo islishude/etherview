@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -28,8 +27,11 @@ func TestSourcifyImportPostgresLocalPublication(t *testing.T) {
 			db := bytecodeDBPostgres(t)
 			address := "0x" + strings.Repeat("11", 20)
 			bytecodeDBSeedGenesis(t, db, address)
-			block := sha256.Sum256([]byte("genesis"))
-			target := VerificationTarget{ChainID: 1, Address: address, AtBlockHash: "0x" + hex.EncodeToString(block[:]), CodeHash: "0x" + hex.EncodeToString(keccak256Bytes([]byte{0x60, 2})), RuntimeBytecode: "0x6002", GenesisPredeploy: true}
+			targets := TargetResolver{DB: db, ChainID: 1, MaxInputBytes: 5 << 20}
+			target, err := targets.ResolveVerificationTarget(t.Context(), address, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			calls := 0
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
@@ -53,7 +55,7 @@ func TestSourcifyImportPostgresLocalPublication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			service, _ := NewService(repository, 5<<20, nil)
+			service, _ := NewService(repository, 5<<20)
 			job, created, err := service.SubmitV2(t.Context(), request)
 			if err != nil || !created {
 				t.Fatalf("enqueue created=%t err=%v", created, err)

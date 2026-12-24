@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type recordingExecutor struct {
@@ -150,4 +152,30 @@ func TestProjectFailureIncludesCapturedOutputOnce(t *testing.T) {
 	if count := strings.Count(err.Error(), "compose diagnostic"); count != 1 {
 		t.Fatalf("captured output occurrences = %d, want 1: %v", count, err)
 	}
+}
+
+type pendingPortExecutor struct {
+	next []byte
+}
+
+func (e *pendingPortExecutor) Run(context.Context, Command) ([]byte, error) {
+	live := e.next
+	e.next = []byte("127.0.0.1:49152\n")
+	return live, nil
+}
+
+func TestProjectPortWaitsForAssignment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := New("/repo", "runtime", "compose.yaml")
+		p.Executor = &pendingPortExecutor{next: []byte("127.0.0.1:0\n")}
+		if binding, err := p.Port(t.Context(), "api", 8080); err != nil || binding != "127.0.0.1:49152" {
+			t.Fatalf("published binding %q, error %v", binding, err)
+		}
+		p.Executor = &recordingExecutor{output: []byte("[::]:0\n")}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if binding, err := p.Port(ctx, "api", 8080); binding != "" || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unassigned binding %q, error %v", binding, err)
+		}
+	})
 }

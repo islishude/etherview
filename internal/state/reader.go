@@ -113,7 +113,7 @@ func (r *Reader) Status(ctx context.Context) (publicquery.StatusSnapshot, error)
 	return r.Base.Status(ctx)
 }
 
-func (r *Reader) Blocks(ctx context.Context, cursor string, limit int) ([]gen.Block, string, error) {
+func (r *Reader) Blocks(ctx context.Context, cursor string, limit int) ([]gen.Block, publicquery.PageInfo, error) {
 	return r.Base.Blocks(ctx, cursor, limit)
 }
 
@@ -125,7 +125,7 @@ func (r *Reader) BlockTransactions(ctx context.Context, id, cursor string, limit
 	return r.Base.BlockTransactions(ctx, id, cursor, limit)
 }
 
-func (r *Reader) Transactions(ctx context.Context, cursor string, limit int) ([]gen.Transaction, string, error) {
+func (r *Reader) Transactions(ctx context.Context, cursor string, limit int) ([]gen.Transaction, publicquery.PageInfo, error) {
 	return r.Base.Transactions(ctx, cursor, limit)
 }
 
@@ -133,8 +133,8 @@ func (r *Reader) Transaction(ctx context.Context, hash string) (gen.Transaction,
 	return r.Base.Transaction(ctx, hash)
 }
 
-func (r *Reader) Search(ctx context.Context, value, cursor string, limit int) ([]gen.SearchResult, string, error) {
-	return r.Base.Search(ctx, value, cursor, limit)
+func (r *Reader) Search(ctx context.Context, value string, limit int) ([]gen.SearchResult, error) {
+	return r.Base.Search(ctx, value, limit)
 }
 
 func (r *Reader) Address(ctx context.Context, value string) (gen.AddressSummary, error) {
@@ -253,6 +253,18 @@ func (r *Reader) AddressDelegation(ctx context.Context, value string) (gen.Deleg
 	}
 	if !canonical {
 		return gen.DelegationBinding{}, fmt.Errorf("%w: canonical block changed during delegation query", publicquery.ErrNotReady)
+	}
+	if source, ok := r.Canonical.(PostgresCanonicalSource); ok {
+		var chain pgtype.Numeric
+		if err := chain.Scan(source.ChainID); err != nil {
+			return gen.DelegationBinding{}, err
+		}
+		live, err := dbgen.New(source.DB).CurrentInteraction(ctx, authority.Bytes(), chain, reference.Hash.Bytes())
+		if err == nil {
+			binding.InteractionId = &live.Identity
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return gen.DelegationBinding{}, err
+		}
 	}
 	return binding, nil
 }

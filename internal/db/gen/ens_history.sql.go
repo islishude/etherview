@@ -409,7 +409,7 @@ func (q *Queries) ReadENSHistoryMintLabel(ctx context.Context, arg ReadENSHistor
 }
 
 const readENSHistoryScope = `-- name: ReadENSHistoryScope :one
-SELECT s.id,s.manifest_digest,s.start_number,p.revision,p.scanned_number,p.scanned_hash,tip.number AS target_number,tip.block_hash AS target_hash,
+SELECT s.id,s.manifest_digest,s.start_number,p.revision,p.history_revision,p.scanned_number,p.scanned_hash,tip.number AS target_number,tip.block_hash AS target_hash,
  p.state,p.healthy_until,COALESCE(b.canonical,false)::boolean AS canonical,
  (SELECT count(*) FROM ens_history_pending h JOIN ens_sync_blocks hb ON hb.source_id=h.source_id AND hb.hash=h.block_hash AND hb.canonical WHERE h.source_id=s.id)::bigint AS pending
 FROM ens_effective_policies policy JOIN ens_sync_sources s ON s.id=policy.source_id
@@ -420,18 +420,19 @@ WHERE policy.target_chain_id= $1 AND policy.policy_digest= $2
 `
 
 type ReadENSHistoryScopeRow struct {
-	ID             int64              `db:"id" json:"id"`
-	ManifestDigest []byte             `db:"manifest_digest" json:"manifest_digest"`
-	StartNumber    pgtype.Numeric     `db:"start_number" json:"start_number"`
-	Revision       int64              `db:"revision" json:"revision"`
-	ScannedNumber  pgtype.Numeric     `db:"scanned_number" json:"scanned_number"`
-	ScannedHash    []byte             `db:"scanned_hash" json:"scanned_hash"`
-	TargetNumber   pgtype.Numeric     `db:"target_number" json:"target_number"`
-	TargetHash     []byte             `db:"target_hash" json:"target_hash"`
-	State          string             `db:"state" json:"state"`
-	HealthyUntil   pgtype.Timestamptz `db:"healthy_until" json:"healthy_until"`
-	Canonical      bool               `db:"canonical" json:"canonical"`
-	Pending        int64              `db:"pending" json:"pending"`
+	ID              int64              `db:"id" json:"id"`
+	ManifestDigest  []byte             `db:"manifest_digest" json:"manifest_digest"`
+	StartNumber     pgtype.Numeric     `db:"start_number" json:"start_number"`
+	Revision        int64              `db:"revision" json:"revision"`
+	HistoryRevision int64              `db:"history_revision" json:"history_revision"`
+	ScannedNumber   pgtype.Numeric     `db:"scanned_number" json:"scanned_number"`
+	ScannedHash     []byte             `db:"scanned_hash" json:"scanned_hash"`
+	TargetNumber    pgtype.Numeric     `db:"target_number" json:"target_number"`
+	TargetHash      []byte             `db:"target_hash" json:"target_hash"`
+	State           string             `db:"state" json:"state"`
+	HealthyUntil    pgtype.Timestamptz `db:"healthy_until" json:"healthy_until"`
+	Canonical       bool               `db:"canonical" json:"canonical"`
+	Pending         int64              `db:"pending" json:"pending"`
 }
 
 func (q *Queries) ReadENSHistoryScope(ctx context.Context, chainID pgtype.Numeric, policyDigest []byte) (ReadENSHistoryScopeRow, error) {
@@ -442,6 +443,7 @@ func (q *Queries) ReadENSHistoryScope(ctx context.Context, chainID pgtype.Numeri
 		&i.ManifestDigest,
 		&i.StartNumber,
 		&i.Revision,
+		&i.HistoryRevision,
 		&i.ScannedNumber,
 		&i.ScannedHash,
 		&i.TargetNumber,

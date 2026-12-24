@@ -19,13 +19,14 @@ import (
 )
 
 type transactionCursor struct {
-	ChainID           string `json:"chain_id"`
-	SnapshotNumber    uint64 `json:"snapshot_number"`
-	SnapshotHash      string `json:"snapshot_hash"`
-	BeforeBlockNumber uint64 `json:"before_block_number"`
-	BeforeBlockHash   string `json:"before_block_hash"`
-	BeforeTxIndex     uint64 `json:"before_tx_index"`
-	BeforeTxHash      string `json:"before_tx_hash"`
+	Range             positionRange `json:"range"`
+	ChainID           string        `json:"chain_id"`
+	SnapshotNumber    uint64        `json:"snapshot_number"`
+	SnapshotHash      string        `json:"snapshot_hash"`
+	BeforeBlockNumber uint64        `json:"before_block_number"`
+	BeforeBlockHash   string        `json:"before_block_hash"`
+	BeforeTxIndex     uint64        `json:"before_tx_index"`
+	BeforeTxHash      string        `json:"before_tx_hash"`
 }
 
 type transactionRecord struct {
@@ -47,13 +48,13 @@ type transactionMethodContext struct {
 	decodedConfidence   pgtype.Text
 }
 
-func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string, limit int) ([]gen.Transaction, string, error) {
+func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string, limit int) ([]gen.Transaction, publicquery.PageInfo, error) {
 	if limit <= 0 || limit > 100 {
-		return nil, "", fmt.Errorf("transaction limit %d is outside 1..100", limit)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("transaction limit %d is outside 1..100", limit)
 	}
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, "", fmt.Errorf("begin stable transaction query: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("begin stable transaction query: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
@@ -61,15 +62,20 @@ func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string,
 	if encodedCursor == "" {
 		cursor, err = r.currentTransactionCursor(ctx, tx)
 		if err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 	} else {
 		if err := publicquery.DecodeCursor(encodedCursor, &cursor); err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidCursor, err)
+			return nil, publicquery.PageInfo{}, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
 		}
 		if err := r.validateTransactionCursor(ctx, tx, cursor); err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
+	}
+
+	status, err := r.pinPositionRange(ctx, tx, &cursor.Range, cursor.SnapshotNumber, cursor.SnapshotHash, cursor.BeforeBlockNumber, encodedCursor != "")
+	if err != nil {
+		return nil, publicquery.PageInfo{}, err
 	}
 
 	chain := r.chainNumeric
@@ -79,32 +85,36 @@ func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string,
 		rows, err = queries.QueryListTransactionsWithMethodFirst(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), int32(limit+1))
 	} else {
 		var page []dbgen.QueryListTransactionsWithMethodRow
-		page, err = queries.QueryListTransactionsWithMethod(ctx, dbgen.QueryListTransactionsWithMethodParams{ChainID: chain, MaxBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), TxIndex: int64(cursor.BeforeTxIndex), Limit: int32(limit + 1)})
+		page, err = queries.QueryListTransactionsWithMethod(ctx, dbgen.QueryListTransactionsWithMethodParams{
+			ChainID:        chain,
+			MaxBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), TxIndex: int64(cursor.BeforeTxIndex),
+			MinBlockNumber: dbaccess.NumericFromUint64(cursor.Range.From), Limit: int32(limit + 1),
+		})
 		rows = make([]dbgen.QueryListTransactionsWithMethodFirstRow, len(page))
 		for index, row := range page {
 			rows[index] = dbgen.QueryListTransactionsWithMethodFirstRow(row)
 		}
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("query canonical transaction page: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("query canonical transaction page: %w", err)
 	}
 	records := make([]transactionRecord, 0, len(rows))
 	for _, row := range rows {
 		record, err := r.decodeTransactionWithMethod(row, cursor.SnapshotNumber)
 		if err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 		if !record.Model.Canonical {
-			return nil, "", errors.New("canonical transaction query returned an orphan inclusion")
+			return nil, publicquery.PageInfo{}, errors.New("canonical transaction query returned an orphan inclusion")
 		}
 		records = append(records, record)
 	}
 
 	if err := r.projectTransactionMethods(ctx, tx, records); err != nil {
-		return nil, "", err
+		return nil, publicquery.PageInfo{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, "", fmt.Errorf("commit stable transaction query: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("commit stable transaction query: %w", err)
 	}
 
 	hasMore := len(records) > limit
@@ -116,18 +126,16 @@ func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string,
 		items[index] = records[index].Model
 	}
 	if !hasMore || len(records) == 0 {
-		return items, "", nil
+		return items, publicquery.PageInfo{Browsing: status}, nil
 	}
 	last := records[len(records)-1]
-	next, err := publicquery.EncodeCursor(transactionCursor{
-		ChainID: r.chainID, SnapshotNumber: cursor.SnapshotNumber, SnapshotHash: cursor.SnapshotHash,
-		BeforeBlockNumber: last.BlockNumber, BeforeBlockHash: last.BlockHash.String(),
-		BeforeTxIndex: last.Index, BeforeTxHash: last.Hash.String(),
-	})
+	cursor.BeforeBlockNumber, cursor.BeforeBlockHash = last.BlockNumber, last.BlockHash.String()
+	cursor.BeforeTxIndex, cursor.BeforeTxHash = last.Index, last.Hash.String()
+	next, err := publicquery.EncodeCursor(cursor)
 	if err != nil {
-		return nil, "", fmt.Errorf("encode transaction cursor: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("encode transaction cursor: %w", err)
 	}
-	return items, next, nil
+	return items, publicquery.PageInfo{Browsing: status, NextCursor: next}, nil
 }
 
 func (r *PostgresReader) decodeTransactionWithMethod(row dbgen.QueryListTransactionsWithMethodFirstRow, tipNumber uint64) (transactionRecord, error) {

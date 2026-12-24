@@ -62,7 +62,6 @@ type TopupAccountLedger interface {
 	BeginTopupSettlement(context.Context, string, string, string, time.Time) error
 	MarkTopupSettlementUnknown(context.Context, string, string, string, time.Time) error
 	MarkTopupSettlementPending(context.Context, string, string, string, common.Hash, time.Time) error
-	CreditTopup(context.Context, string, string, common.Hash, time.Time) (Account, error)
 	FailTopupPayment(context.Context, string, string, string, string, time.Time) error
 	FailTopupSettlement(context.Context, string, string, string, string, time.Time) error
 	TopupIntent(context.Context, string, string) (TopupIntent, error)

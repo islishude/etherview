@@ -130,18 +130,10 @@ func (processor *PostgresTokenProcessor) processTokenTx(ctx context.Context, tx 
 			parsedEvents++
 		}
 	}
-	holderRequeued := false
-	if job.Generation > 1 {
-		holderRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, HolderStage)
-		if err != nil {
-			return StageResult{}, err
-		}
-	}
 	return StageResult{
 		State: ResultComplete,
 		Details: map[string]string{
 			"events": strconv.Itoa(parsedEvents), "malformed_logs": strconv.Itoa(malformedLogs),
-			"holder_requeued": strconv.FormatBool(holderRequeued),
 		},
 	}, nil
 }
@@ -329,19 +321,11 @@ func (processor *PostgresTokenProcessor) persistDetectedTokenBlockTx(
 			parsedEvents++
 		}
 	}
-	holderRequeued := false
-	if job.Generation > 1 {
-		holderRequeued, err = resetTerminalDependentStageTx(ctx, tx, job, HolderStage)
-		if err != nil {
-			return StageResult{}, err
-		}
-	}
 	return StageResult{
 		State: ResultComplete,
 		Details: map[string]string{
 			"contracts": strconv.Itoa(len(detections)), "events": strconv.Itoa(parsedEvents),
-			"malformed_logs":  strconv.Itoa(malformedLogs),
-			"holder_requeued": strconv.FormatBool(holderRequeued),
+			"malformed_logs": strconv.Itoa(malformedLogs),
 		},
 	}, nil
 }
@@ -784,7 +768,11 @@ func (processor *PostgresStatsProcessor) processStatsTx(ctx context.Context, tx 
 		if err := queryValue14.Scan(priorityFee.String()); err != nil {
 			return err
 		}
-		return dbgen.New(tx).EnrichLegacyInsertBlockStats(ctx, dbgen.EnrichLegacyInsertBlockStatsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionCount: transactionCount, GasUsed: queryValue2, GasLimit: queryValue3, BaseFeePerGas: queryValue4, BlobGasUsed: queryValue5, BurnedWei: queryValue6, BlockTimestamp: queryValue7, BlockIntervalSeconds: queryValue8, TransactionsPerSecond: queryValue9, ExcessBlobGas: queryValue10, BlobBaseFeePerGas: queryValue11, BlobBurnedWei: queryValue12, ExecutionGasFeeWei: queryValue13, PriorityFeeWei: queryValue14, FailedTransactionCount: new(receiptFacts.FailedTransactions), ContractCreationCount: new(receiptFacts.ContractCreations)})
+		var failed, created *int64
+		if !receiptFacts.UnknownStatus {
+			failed, created = &receiptFacts.FailedTransactions, &receiptFacts.ContractCreations
+		}
+		return dbgen.New(tx).EnrichLegacyInsertBlockStats(ctx, dbgen.EnrichLegacyInsertBlockStatsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionCount: transactionCount, GasUsed: queryValue2, GasLimit: queryValue3, BaseFeePerGas: queryValue4, BlobGasUsed: queryValue5, BurnedWei: queryValue6, BlockTimestamp: queryValue7, BlockIntervalSeconds: queryValue8, TransactionsPerSecond: queryValue9, ExcessBlobGas: queryValue10, BlobBaseFeePerGas: queryValue11, BlobBurnedWei: queryValue12, ExecutionGasFeeWei: queryValue13, PriorityFeeWei: queryValue14, FailedTransactionCount: failed, ContractCreationCount: created})
 	}(); err != nil {
 		return StageResult{}, fmt.Errorf("persist block statistics: %w", err)
 	}
@@ -810,6 +798,7 @@ type statsReceiptFacts struct {
 	ExecutionFee       *big.Int
 	BlobGasUsed        *big.Int
 	BlobGasPrice       *big.Int
+	UnknownStatus      bool
 	FailedTransactions int64
 	ContractCreations  int64
 }
@@ -872,7 +861,9 @@ func readStatsReceiptFacts(
 		if facts.ExecutionFee.Cmp(maxStatsUint256) > 0 {
 			return statsReceiptFacts{}, Permanent(errors.New("stats execution fee exceeds uint256"))
 		}
-		if receipt.Status == types.ReceiptStatusFailed {
+		if !jsonValuePresent(fields["status"]) {
+			facts.UnknownStatus = true
+		} else if receipt.Status == types.ReceiptStatusFailed {
 			facts.FailedTransactions++
 		} else if receipt.ContractAddress != (common.Address{}) {
 			facts.ContractCreations++
@@ -911,27 +902,21 @@ func jsonValuePresent(raw json.RawMessage) bool {
 }
 
 func lockCanonicalBlock(ctx context.Context, tx pgx.Tx, job Job) (bool, error) {
-	var locked int
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(tx).EnrichLegacyLockCanonicalBlock(ctx, queryValue0, queryValue1, job.BlockHash[:])
-		if err != nil {
-			return err
-		}
-		locked = int(queryRow)
-		return nil
-	}()
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return false, err
+	}
+	_, err := dbgen.New(tx).EnrichLegacyLockCanonicalBlock(ctx, dbgen.EnrichLegacyLockCanonicalBlockParams{
+		ChainID: chain, Number: dbaccess.NumericFromUint64(job.BlockNumber), BlockHash: job.BlockHash[:],
+		ExpectedAttachment: job.attachment, ExpectedRevision: job.revision,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("lock canonical block: %w", err)
 	}
-	return locked == 1, nil
+	return true, nil
 }
 
 func commitStageResult(ctx context.Context, tx pgx.Tx, job Job, result StageResult) (StageResult, error) {

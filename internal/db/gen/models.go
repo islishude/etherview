@@ -26,7 +26,6 @@ type AbiDecoding struct {
 	Arguments       []byte             `db:"arguments" json:"arguments"`
 	Candidates      []byte             `db:"candidates" json:"candidates"`
 	Warning         string             `db:"warning" json:"warning"`
-	Canonical       bool               `db:"canonical" json:"canonical"`
 	DecodedAt       pgtype.Timestamptz `db:"decoded_at" json:"decoded_at"`
 	SourceAddress   []byte             `db:"source_address" json:"source_address"`
 	SourceCodeHash  []byte             `db:"source_code_hash" json:"source_code_hash"`
@@ -53,7 +52,6 @@ type AbiDecodingsDefault struct {
 	Arguments       []byte             `db:"arguments" json:"arguments"`
 	Candidates      []byte             `db:"candidates" json:"candidates"`
 	Warning         string             `db:"warning" json:"warning"`
-	Canonical       bool               `db:"canonical" json:"canonical"`
 	DecodedAt       pgtype.Timestamptz `db:"decoded_at" json:"decoded_at"`
 	SourceAddress   []byte             `db:"source_address" json:"source_address"`
 	SourceCodeHash  []byte             `db:"source_code_hash" json:"source_code_hash"`
@@ -80,7 +78,6 @@ type AbiDecodingsP01000000 struct {
 	Arguments       []byte             `db:"arguments" json:"arguments"`
 	Candidates      []byte             `db:"candidates" json:"candidates"`
 	Warning         string             `db:"warning" json:"warning"`
-	Canonical       bool               `db:"canonical" json:"canonical"`
 	DecodedAt       pgtype.Timestamptz `db:"decoded_at" json:"decoded_at"`
 	SourceAddress   []byte             `db:"source_address" json:"source_address"`
 	SourceCodeHash  []byte             `db:"source_code_hash" json:"source_code_hash"`
@@ -120,7 +117,6 @@ type AddressActivitiesDefault struct {
 	ActivityIndex   int32          `db:"activity_index" json:"activity_index"`
 	Address         []byte         `db:"address" json:"address"`
 	ActivityKind    string         `db:"activity_kind" json:"activity_kind"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
 	Details         []byte         `db:"details" json:"details"`
 }
 
@@ -132,7 +128,6 @@ type AddressActivitiesP01000000 struct {
 	ActivityIndex   int32          `db:"activity_index" json:"activity_index"`
 	Address         []byte         `db:"address" json:"address"`
 	ActivityKind    string         `db:"activity_kind" json:"activity_kind"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
 	Details         []byte         `db:"details" json:"details"`
 }
 
@@ -144,7 +139,6 @@ type AddressActivity struct {
 	ActivityIndex   int32          `db:"activity_index" json:"activity_index"`
 	Address         []byte         `db:"address" json:"address"`
 	ActivityKind    string         `db:"activity_kind" json:"activity_kind"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
 	Details         []byte         `db:"details" json:"details"`
 }
 
@@ -154,7 +148,6 @@ type AddressEventBlock struct {
 	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
 	Address     []byte         `db:"address" json:"address"`
 	SignatureID int64          `db:"signature_id" json:"signature_id"`
-	LogCount    int64          `db:"log_count" json:"log_count"`
 }
 
 type AddressEventBlocksDefault struct {
@@ -163,7 +156,6 @@ type AddressEventBlocksDefault struct {
 	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
 	Address     []byte         `db:"address" json:"address"`
 	SignatureID int64          `db:"signature_id" json:"signature_id"`
-	LogCount    int64          `db:"log_count" json:"log_count"`
 }
 
 type AddressEventBlocksP01000000 struct {
@@ -172,7 +164,6 @@ type AddressEventBlocksP01000000 struct {
 	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
 	Address     []byte         `db:"address" json:"address"`
 	SignatureID int64          `db:"signature_id" json:"signature_id"`
-	LogCount    int64          `db:"log_count" json:"log_count"`
 }
 
 type AddressEventDirectory struct {
@@ -180,7 +171,6 @@ type AddressEventDirectory struct {
 	Address     []byte         `db:"address" json:"address"`
 	SignatureID int64          `db:"signature_id" json:"signature_id"`
 	Name        string         `db:"name" json:"name"`
-	LogCount    int64          `db:"log_count" json:"log_count"`
 }
 
 type AddressEventLog struct {
@@ -222,17 +212,18 @@ type AddressExportAdmission struct {
 }
 
 type AddressWatch struct {
-	ID          pgtype.UUID        `db:"id" json:"id"`
-	UserID      pgtype.UUID        `db:"user_id" json:"user_id"`
-	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Address     []byte             `db:"address" json:"address"`
-	Label       string             `db:"label" json:"label"`
-	Kinds       []string           `db:"kinds" json:"kinds"`
-	Direction   string             `db:"direction" json:"direction"`
-	Enabled     bool               `db:"enabled" json:"enabled"`
-	StartNumber pgtype.Numeric     `db:"start_number" json:"start_number"`
-	StartHash   []byte             `db:"start_hash" json:"start_hash"`
-	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	ID               pgtype.UUID        `db:"id" json:"id"`
+	UserID           pgtype.UUID        `db:"user_id" json:"user_id"`
+	ChainID          pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Address          []byte             `db:"address" json:"address"`
+	Label            string             `db:"label" json:"label"`
+	Kinds            []string           `db:"kinds" json:"kinds"`
+	Direction        string             `db:"direction" json:"direction"`
+	Enabled          bool               `db:"enabled" json:"enabled"`
+	EffectiveVersion int64              `db:"effective_version" json:"effective_version"`
+	StartNumber      pgtype.Numeric     `db:"start_number" json:"start_number"`
+	StartHash        []byte             `db:"start_hash" json:"start_hash"`
+	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type ApiKey struct {
@@ -294,7 +285,6 @@ type BeaconImplementationObservation struct {
 	ImplementationCodeHash []byte             `db:"implementation_code_hash" json:"implementation_code_hash"`
 	StageVersion           int32              `db:"stage_version" json:"stage_version"`
 	Confidence             string             `db:"confidence" json:"confidence"`
-	Canonical              bool               `db:"canonical" json:"canonical"`
 	Details                []byte             `db:"details" json:"details"`
 	ObservedAt             pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
 }
@@ -328,6 +318,8 @@ type BillingAccountEntry struct {
 	Kind         string             `db:"kind" json:"kind"`
 	AmountAtomic pgtype.Numeric     `db:"amount_atomic" json:"amount_atomic"`
 	SourceID     pgtype.UUID        `db:"source_id" json:"source_id"`
+	ActorID      pgtype.UUID        `db:"actor_id" json:"actor_id"`
+	RequestID    *string            `db:"request_id" json:"request_id"`
 	Reason       *string            `db:"reason" json:"reason"`
 	OccurredAt   pgtype.Timestamptz `db:"occurred_at" json:"occurred_at"`
 }
@@ -419,6 +411,8 @@ type BillingTopupIntent struct {
 }
 
 type BillingUsageCharge struct {
+	RequestID            string             `db:"request_id" json:"request_id"`
+	PriceWeight          int64              `db:"price_weight" json:"price_weight"`
 	ID                   pgtype.UUID        `db:"id" json:"id"`
 	ReservationOwner     pgtype.UUID        `db:"reservation_owner" json:"reservation_owner"`
 	UserID               pgtype.UUID        `db:"user_id" json:"user_id"`
@@ -445,7 +439,6 @@ type BlobManifest struct {
 	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
 	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
 	Manifest      []byte         `db:"manifest" json:"manifest"`
-	Canonical     bool           `db:"canonical" json:"canonical"`
 	DurableJobID  int64          `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration int64          `db:"job_generation" json:"job_generation"`
 }
@@ -470,6 +463,7 @@ type Block struct {
 }
 
 type BlockInput struct {
+	ClaimToken  pgtype.UUID        `db:"claim_token" json:"claim_token"`
 	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	BlockNumber pgtype.Numeric     `db:"block_number" json:"block_number"`
 	BlockHash   []byte             `db:"block_hash" json:"block_hash"`
@@ -518,7 +512,6 @@ type BlockStatistic struct {
 	BaseFeePerGas          pgtype.Numeric     `db:"base_fee_per_gas" json:"base_fee_per_gas"`
 	BlobGasUsed            pgtype.Numeric     `db:"blob_gas_used" json:"blob_gas_used"`
 	BurnedWei              pgtype.Numeric     `db:"burned_wei" json:"burned_wei"`
-	Canonical              bool               `db:"canonical" json:"canonical"`
 	ComputedAt             pgtype.Timestamptz `db:"computed_at" json:"computed_at"`
 	BlockTimestamp         pgtype.Numeric     `db:"block_timestamp" json:"block_timestamp"`
 	BlockIntervalSeconds   pgtype.Numeric     `db:"block_interval_seconds" json:"block_interval_seconds"`
@@ -556,6 +549,9 @@ type BrowsingRefreshWork struct {
 	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
 	Stage         string         `db:"stage" json:"stage"`
+}
+
+type BrowsingStage struct {
 }
 
 type BytecodeDbAttempt struct {
@@ -603,11 +599,109 @@ type BytecodeDbTarget struct {
 	LeaseExpiresAt pgtype.Timestamptz `db:"lease_expires_at" json:"lease_expires_at"`
 }
 
+type CanonicalAbiDecoding struct {
+	ChainID         pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber     pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash       []byte             `db:"block_hash" json:"block_hash"`
+	ObjectKind      string             `db:"object_kind" json:"object_kind"`
+	TransactionHash []byte             `db:"transaction_hash" json:"transaction_hash"`
+	ObjectIndex     string             `db:"object_index" json:"object_index"`
+	TargetAddress   []byte             `db:"target_address" json:"target_address"`
+	TargetCodeHash  []byte             `db:"target_code_hash" json:"target_code_hash"`
+	AbiKind         string             `db:"abi_kind" json:"abi_kind"`
+	Status          string             `db:"status" json:"status"`
+	Signature       *string            `db:"signature" json:"signature"`
+	Source          *string            `db:"source" json:"source"`
+	Confidence      *string            `db:"confidence" json:"confidence"`
+	EventDefinition []byte             `db:"event_definition" json:"event_definition"`
+	Arguments       []byte             `db:"arguments" json:"arguments"`
+	Candidates      []byte             `db:"candidates" json:"candidates"`
+	Warning         string             `db:"warning" json:"warning"`
+	DecodedAt       pgtype.Timestamptz `db:"decoded_at" json:"decoded_at"`
+	SourceAddress   []byte             `db:"source_address" json:"source_address"`
+	SourceCodeHash  []byte             `db:"source_code_hash" json:"source_code_hash"`
+	ReturnStatus    string             `db:"return_status" json:"return_status"`
+	ReturnArguments []byte             `db:"return_arguments" json:"return_arguments"`
+	DecodingKind    string             `db:"decoding_kind" json:"decoding_kind"`
+}
+
+type CanonicalAttachment struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Number      pgtype.Numeric `db:"number" json:"number"`
+	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
+	AttachedSeq int64          `db:"attached_seq" json:"attached_seq"`
+	DetachedSeq *int64         `db:"detached_seq" json:"detached_seq"`
+}
+
 type CanonicalBlock struct {
-	ChainID   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Number    pgtype.Numeric     `db:"number" json:"number"`
-	BlockHash []byte             `db:"block_hash" json:"block_hash"`
-	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	Attachment     int64              `db:"attachment" json:"attachment"`
+	BundleRevision int64              `db:"bundle_revision" json:"bundle_revision"`
+	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Number         pgtype.Numeric     `db:"number" json:"number"`
+	BlockHash      []byte             `db:"block_hash" json:"block_hash"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type CanonicalContractAbi struct {
+	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Address        []byte             `db:"address" json:"address"`
+	CodeHash       []byte             `db:"code_hash" json:"code_hash"`
+	Source         string             `db:"source" json:"source"`
+	Confidence     string             `db:"confidence" json:"confidence"`
+	Abi            []byte             `db:"abi" json:"abi"`
+	ValidFromBlock pgtype.Numeric     `db:"valid_from_block" json:"valid_from_block"`
+	ValidToBlock   pgtype.Numeric     `db:"valid_to_block" json:"valid_to_block"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	BlockNumber    pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash      []byte             `db:"block_hash" json:"block_hash"`
+	SourceAddress  []byte             `db:"source_address" json:"source_address"`
+	SourceCodeHash []byte             `db:"source_code_hash" json:"source_code_hash"`
+	SelectorScope  []byte             `db:"selector_scope" json:"selector_scope"`
+}
+
+type CanonicalContractCodeObservation struct {
+	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Address     []byte             `db:"address" json:"address"`
+	BlockNumber pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash   []byte             `db:"block_hash" json:"block_hash"`
+	CodeHash    []byte             `db:"code_hash" json:"code_hash"`
+	Code        []byte             `db:"code" json:"code"`
+	ObservedAt  pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
+}
+
+type CanonicalDerivedVerificationAttempt struct {
+	ID                pgtype.UUID        `db:"id" json:"id"`
+	ChainID           pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber       pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash         []byte             `db:"block_hash" json:"block_hash"`
+	TransactionHash   []byte             `db:"transaction_hash" json:"transaction_hash"`
+	TracePath         string             `db:"trace_path" json:"trace_path"`
+	CreatorAddress    []byte             `db:"creator_address" json:"creator_address"`
+	CreatedAddress    []byte             `db:"created_address" json:"created_address"`
+	CallType          string             `db:"call_type" json:"call_type"`
+	CompilationID     pgtype.UUID        `db:"compilation_id" json:"compilation_id"`
+	FileName          *string            `db:"file_name" json:"file_name"`
+	ContractName      *string            `db:"contract_name" json:"contract_name"`
+	Status            string             `db:"status" json:"status"`
+	CreationMatch     []byte             `db:"creation_match" json:"creation_match"`
+	RuntimeMatch      []byte             `db:"runtime_match" json:"runtime_match"`
+	VerificationJobID pgtype.UUID        `db:"verification_job_id" json:"verification_job_id"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type CanonicalDiamondCutEvent struct {
+	ChainID          pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
+	TransactionHash  []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TransactionIndex int64          `db:"transaction_index" json:"transaction_index"`
+	LogIndex         int64          `db:"log_index" json:"log_index"`
+	DiamondAddress   []byte         `db:"diamond_address" json:"diamond_address"`
+	InitAddress      []byte         `db:"init_address" json:"init_address"`
+	InitCalldata     []byte         `db:"init_calldata" json:"init_calldata"`
+	Cuts             []byte         `db:"cuts" json:"cuts"`
+	StageVersion     int32          `db:"stage_version" json:"stage_version"`
 }
 
 type CanonicalDiamondSelectorInterval struct {
@@ -629,10 +723,133 @@ type CanonicalDiamondSelectorInterval struct {
 	ValidToSelectorIndex      interface{}    `db:"valid_to_selector_index" json:"valid_to_selector_index"`
 }
 
+type CanonicalEip7702Authorization struct {
+	ChainID              pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber          pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash            []byte         `db:"block_hash" json:"block_hash"`
+	TransactionHash      []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TransactionIndex     int64          `db:"transaction_index" json:"transaction_index"`
+	AuthorizationIndex   int64          `db:"authorization_index" json:"authorization_index"`
+	AuthorizationChainID pgtype.Numeric `db:"authorization_chain_id" json:"authorization_chain_id"`
+	AuthorizationNonce   pgtype.Numeric `db:"authorization_nonce" json:"authorization_nonce"`
+	DelegateAddress      []byte         `db:"delegate_address" json:"delegate_address"`
+	YParity              int16          `db:"y_parity" json:"y_parity"`
+	R                    []byte         `db:"r" json:"r"`
+	S                    []byte         `db:"s" json:"s"`
+	Authority            []byte         `db:"authority" json:"authority"`
+	SignatureStatus      string         `db:"signature_status" json:"signature_status"`
+	ApplicationStatus    string         `db:"application_status" json:"application_status"`
+	SkipReason           *string        `db:"skip_reason" json:"skip_reason"`
+	PreviousDelegate     []byte         `db:"previous_delegate" json:"previous_delegate"`
+}
+
+type CanonicalNormalizedTrace struct {
+	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber         pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash           []byte         `db:"block_hash" json:"block_hash"`
+	TransactionHash     []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TransactionIndex    int64          `db:"transaction_index" json:"transaction_index"`
+	TracePath           string         `db:"trace_path" json:"trace_path"`
+	ParentPath          *string        `db:"parent_path" json:"parent_path"`
+	Depth               int32          `db:"depth" json:"depth"`
+	CallType            string         `db:"call_type" json:"call_type"`
+	FromAddress         []byte         `db:"from_address" json:"from_address"`
+	ToAddress           []byte         `db:"to_address" json:"to_address"`
+	CreatedAddress      []byte         `db:"created_address" json:"created_address"`
+	Value               pgtype.Numeric `db:"value" json:"value"`
+	Gas                 pgtype.Numeric `db:"gas" json:"gas"`
+	GasUsed             pgtype.Numeric `db:"gas_used" json:"gas_used"`
+	Input               []byte         `db:"input" json:"input"`
+	Output              []byte         `db:"output" json:"output"`
+	Error               *string        `db:"error" json:"error"`
+	Reverted            bool           `db:"reverted" json:"reverted"`
+	DirectReverted      bool           `db:"direct_reverted" json:"direct_reverted"`
+	ExecutionAddress    []byte         `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash   []byte         `db:"execution_code_hash" json:"execution_code_hash"`
+	ExecutionResolution string         `db:"execution_resolution" json:"execution_resolution"`
+}
+
+type CanonicalTokenEvent struct {
+	ChainID         pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber     pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash       []byte         `db:"block_hash" json:"block_hash"`
+	LogIndex        int64          `db:"log_index" json:"log_index"`
+	SubIndex        int32          `db:"sub_index" json:"sub_index"`
+	TransactionHash []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TokenAddress    []byte         `db:"token_address" json:"token_address"`
+	Standard        string         `db:"standard" json:"standard"`
+	EventKind       string         `db:"event_kind" json:"event_kind"`
+	Operator        []byte         `db:"operator" json:"operator"`
+	FromAddress     []byte         `db:"from_address" json:"from_address"`
+	ToAddress       []byte         `db:"to_address" json:"to_address"`
+	TokenID         pgtype.Numeric `db:"token_id" json:"token_id"`
+	Amount          pgtype.Numeric `db:"amount" json:"amount"`
+	Confidence      string         `db:"confidence" json:"confidence"`
+	Raw             []byte         `db:"raw" json:"raw"`
+}
+
+type CanonicalTransactionEffectiveExecutionIdentity struct {
+	ChainID           pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber       pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash         []byte         `db:"block_hash" json:"block_hash"`
+	TransactionHash   []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TransactionIndex  int64          `db:"transaction_index" json:"transaction_index"`
+	ContextAddress    []byte         `db:"context_address" json:"context_address"`
+	ExecutionAddress  []byte         `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
+	Resolution        pgtype.Text    `db:"resolution" json:"resolution"`
+	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
+	RootTracePath     *string        `db:"root_trace_path" json:"root_trace_path"`
+}
+
+type CanonicalTransactionExecutionCodeResolution struct {
+	ChainID           pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber       pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash         []byte         `db:"block_hash" json:"block_hash"`
+	TransactionHash   []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TransactionIndex  int64          `db:"transaction_index" json:"transaction_index"`
+	ContextAddress    []byte         `db:"context_address" json:"context_address"`
+	ExecutionAddress  []byte         `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
+	Resolution        pgtype.Text    `db:"resolution" json:"resolution"`
+	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
+}
+
+type CanonicalTransactionStateChange struct {
+	ChainID          pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
+	TransactionHash  []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TransactionIndex int64          `db:"transaction_index" json:"transaction_index"`
+	Address          []byte         `db:"address" json:"address"`
+	FieldKind        string         `db:"field_kind" json:"field_kind"`
+	StorageKey       []byte         `db:"storage_key" json:"storage_key"`
+	BeforeValue      *string        `db:"before_value" json:"before_value"`
+	AfterValue       *string        `db:"after_value" json:"after_value"`
+}
+
 type Chain struct {
+	DatasetID   pgtype.UUID        `db:"dataset_id" json:"dataset_id"`
 	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	GenesisHash []byte             `db:"genesis_hash" json:"genesis_hash"`
 	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+type ChainChange struct {
+	ViewSeq       int64              `db:"view_seq" json:"view_seq"`
+	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	WriterTerm    int64              `db:"writer_term" json:"writer_term"`
+	Kind          string             `db:"kind" json:"kind"`
+	OldLow        pgtype.Numeric     `db:"old_low" json:"old_low"`
+	OldHigh       pgtype.Numeric     `db:"old_high" json:"old_high"`
+	OldTip        []byte             `db:"old_tip" json:"old_tip"`
+	NewLow        pgtype.Numeric     `db:"new_low" json:"new_low"`
+	NewHigh       pgtype.Numeric     `db:"new_high" json:"new_high"`
+	NewTip        []byte             `db:"new_tip" json:"new_tip"`
+	AncestorHash  []byte             `db:"ancestor_hash" json:"ancestor_hash"`
+	SafeHash      []byte             `db:"safe_hash" json:"safe_hash"`
+	FinalizedHash []byte             `db:"finalized_hash" json:"finalized_hash"`
+	ChangedAt     pgtype.Timestamptz `db:"changed_at" json:"changed_at"`
 }
 
 type ChainFinality struct {
@@ -644,37 +861,49 @@ type ChainFinality struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type ChainForkSchedule struct {
+	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	AmsterdamTime pgtype.Numeric `db:"amsterdam_time" json:"amsterdam_time"`
+}
+
+type ChainWriter struct {
+	ChainID   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Owner     pgtype.UUID        `db:"owner" json:"owner"`
+	Term      int64              `db:"term" json:"term"`
+	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	HaltCode  *string            `db:"halt_code" json:"halt_code"`
+	HaltedAt  pgtype.Timestamptz `db:"halted_at" json:"halted_at"`
+}
+
 type ChartDirtyTotal struct {
 	ChainID    pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	DirtyHours int64          `db:"dirty_hours" json:"dirty_hours"`
 }
 
 type ChartHourlyRollup struct {
-	ChainID                pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	BucketStart            pgtype.Timestamptz `db:"bucket_start" json:"bucket_start"`
-	SourceGeneration       int64              `db:"source_generation" json:"source_generation"`
-	FromBlock              pgtype.Numeric     `db:"from_block" json:"from_block"`
-	ToBlock                pgtype.Numeric     `db:"to_block" json:"to_block"`
-	BlockCount             int64              `db:"block_count" json:"block_count"`
-	TransactionCount       pgtype.Numeric     `db:"transaction_count" json:"transaction_count"`
-	FailedTransactionCount pgtype.Numeric     `db:"failed_transaction_count" json:"failed_transaction_count"`
-	ContractCreationCount  pgtype.Numeric     `db:"contract_creation_count" json:"contract_creation_count"`
-	GasUsed                pgtype.Numeric     `db:"gas_used" json:"gas_used"`
-	GasLimit               pgtype.Numeric     `db:"gas_limit" json:"gas_limit"`
-	BlockIntervalSeconds   pgtype.Numeric     `db:"block_interval_seconds" json:"block_interval_seconds"`
-	BlockIntervalSamples   int64              `db:"block_interval_samples" json:"block_interval_samples"`
-	BaseFeePerGasSum       pgtype.Numeric     `db:"base_fee_per_gas_sum" json:"base_fee_per_gas_sum"`
-	BaseFeeSamples         int64              `db:"base_fee_samples" json:"base_fee_samples"`
-	ExecutionGasFeeWei     pgtype.Numeric     `db:"execution_gas_fee_wei" json:"execution_gas_fee_wei"`
-	PriorityFeeWei         pgtype.Numeric     `db:"priority_fee_wei" json:"priority_fee_wei"`
-	BurnedWei              pgtype.Numeric     `db:"burned_wei" json:"burned_wei"`
-	BlobGasUsed            pgtype.Numeric     `db:"blob_gas_used" json:"blob_gas_used"`
-	BlobBaseFeePerGasSum   pgtype.Numeric     `db:"blob_base_fee_per_gas_sum" json:"blob_base_fee_per_gas_sum"`
-	BlobBaseFeeSamples     int64              `db:"blob_base_fee_samples" json:"blob_base_fee_samples"`
-	BlobBurnedWei          pgtype.Numeric     `db:"blob_burned_wei" json:"blob_burned_wei"`
-	Erc20TransferCount     pgtype.Numeric     `db:"erc20_transfer_count" json:"erc20_transfer_count"`
-	NftTransferCount       pgtype.Numeric     `db:"nft_transfer_count" json:"nft_transfer_count"`
-	ComputedAt             pgtype.Timestamptz `db:"computed_at" json:"computed_at"`
+	ChainID             pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Metric              string             `db:"metric" json:"metric"`
+	RuleVersion         int32              `db:"rule_version" json:"rule_version"`
+	BucketStart         pgtype.Timestamptz `db:"bucket_start" json:"bucket_start"`
+	Stage               string             `db:"stage" json:"stage"`
+	StageVersion        int32              `db:"stage_version" json:"stage_version"`
+	SourceGeneration    *int64             `db:"source_generation" json:"source_generation"`
+	FromBlock           pgtype.Numeric     `db:"from_block" json:"from_block"`
+	ToBlock             pgtype.Numeric     `db:"to_block" json:"to_block"`
+	BlockCount          int64              `db:"block_count" json:"block_count"`
+	SuccessorHash       []byte             `db:"successor_hash" json:"successor_hash"`
+	SuccessorAttachment int64              `db:"successor_attachment" json:"successor_attachment"`
+	SuccessorHour       pgtype.Timestamptz `db:"successor_hour" json:"successor_hour"`
+	Numerator           pgtype.Numeric     `db:"numerator" json:"numerator"`
+	Denominator         pgtype.Numeric     `db:"denominator" json:"denominator"`
+	ComputedAt          pgtype.Timestamptz `db:"computed_at" json:"computed_at"`
+}
+
+type ChartMetricRule struct {
+	Metric       string `db:"metric" json:"metric"`
+	RuleVersion  int32  `db:"rule_version" json:"rule_version"`
+	Stage        string `db:"stage" json:"stage"`
+	StageVersion int32  `db:"stage_version" json:"stage_version"`
 }
 
 type ChartRollupBackfill struct {
@@ -690,12 +919,10 @@ type ChartRollupBackfill struct {
 }
 
 type ChartRollupDirtyHour struct {
-	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	BucketStart   pgtype.Timestamptz `db:"bucket_start" json:"bucket_start"`
-	Generation    int64              `db:"generation" json:"generation"`
-	Attempts      int32              `db:"attempts" json:"attempts"`
-	NextAttemptAt pgtype.Timestamptz `db:"next_attempt_at" json:"next_attempt_at"`
-	DirtiedAt     pgtype.Timestamptz `db:"dirtied_at" json:"dirtied_at"`
+	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BucketStart pgtype.Timestamptz `db:"bucket_start" json:"bucket_start"`
+	Generation  int64              `db:"generation" json:"generation"`
+	DirtiedAt   pgtype.Timestamptz `db:"dirtied_at" json:"dirtied_at"`
 }
 
 type ChartSourceBlock struct {
@@ -781,7 +1008,6 @@ type ConsensusObservation struct {
 	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
 	Slot          pgtype.Numeric `db:"slot" json:"slot"`
 	Observation   []byte         `db:"observation" json:"observation"`
-	Canonical     bool           `db:"canonical" json:"canonical"`
 	DurableJobID  int64          `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration int64          `db:"job_generation" json:"job_generation"`
 }
@@ -810,7 +1036,6 @@ type ContractAbi struct {
 	BlockHash      []byte             `db:"block_hash" json:"block_hash"`
 	SourceAddress  []byte             `db:"source_address" json:"source_address"`
 	SourceCodeHash []byte             `db:"source_code_hash" json:"source_code_hash"`
-	Canonical      bool               `db:"canonical" json:"canonical"`
 	SelectorScope  []byte             `db:"selector_scope" json:"selector_scope"`
 }
 
@@ -821,19 +1046,39 @@ type ContractCodeObservation struct {
 	BlockHash   []byte             `db:"block_hash" json:"block_hash"`
 	CodeHash    []byte             `db:"code_hash" json:"code_hash"`
 	Code        []byte             `db:"code" json:"code"`
-	Canonical   bool               `db:"canonical" json:"canonical"`
 	ObservedAt  pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
 }
 
 type CoreBackfillLease struct {
+	LeftAttachment int64              `db:"left_attachment" json:"left_attachment"`
+	WriterTerm     int64              `db:"writer_term" json:"writer_term"`
+	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	RangeStart     pgtype.Numeric     `db:"range_start" json:"range_start"`
+	RangeEnd       pgtype.Numeric     `db:"range_end" json:"range_end"`
+	Owner          string             `db:"owner" json:"owner"`
+	LeaseToken     pgtype.UUID        `db:"lease_token" json:"lease_token"`
+	ClaimedAt      pgtype.Timestamptz `db:"claimed_at" json:"claimed_at"`
+	ExpiresAt      pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type CoreBundleEvidence struct {
 	ChainID    pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	RangeStart pgtype.Numeric     `db:"range_start" json:"range_start"`
-	RangeEnd   pgtype.Numeric     `db:"range_end" json:"range_end"`
-	Owner      string             `db:"owner" json:"owner"`
-	LeaseToken pgtype.UUID        `db:"lease_token" json:"lease_token"`
-	ClaimedAt  pgtype.Timestamptz `db:"claimed_at" json:"claimed_at"`
-	ExpiresAt  pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-	UpdatedAt  pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	BlockHash  []byte             `db:"block_hash" json:"block_hash"`
+	Revision   int64              `db:"revision" json:"revision"`
+	Reason     string             `db:"reason" json:"reason"`
+	Raw        []byte             `db:"raw" json:"raw"`
+	Receipts   []byte             `db:"receipts" json:"receipts"`
+	RecordedAt pgtype.Timestamptz `db:"recorded_at" json:"recorded_at"`
+}
+
+type CoreBundleSeal struct {
+	ChainID      pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Number       pgtype.Numeric `db:"number" json:"number"`
+	BlockHash    []byte         `db:"block_hash" json:"block_hash"`
+	Revision     int64          `db:"revision" json:"revision"`
+	RuleVersion  int32          `db:"rule_version" json:"rule_version"`
+	ReceiptCount int64          `db:"receipt_count" json:"receipt_count"`
 }
 
 type CoreCoverageRange struct {
@@ -850,6 +1095,17 @@ type CoreIndexConfiguration struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type CorePreparedRange struct {
+	ID          int64          `db:"id" json:"id"`
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	FirstHeight pgtype.Numeric `db:"first_height" json:"first_height"`
+	LastHeight  pgtype.Numeric `db:"last_height" json:"last_height"`
+	FirstParent []byte         `db:"first_parent" json:"first_parent"`
+	LastHash    []byte         `db:"last_hash" json:"last_hash"`
+	Revisions   []int64        `db:"revisions" json:"revisions"`
+	RuleVersion int32          `db:"rule_version" json:"rule_version"`
+}
+
 type CurrentBlockStageResult struct {
 	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	BlockNumber   pgtype.Numeric     `db:"block_number" json:"block_number"`
@@ -864,11 +1120,24 @@ type CurrentBlockStageResult struct {
 	JobGeneration *int64             `db:"job_generation" json:"job_generation"`
 }
 
+type CurrentSyncStatus struct {
+	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
+	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
+	HighestCoveredNumber pgtype.Numeric     `db:"highest_covered_number" json:"highest_covered_number"`
+	BackfillComplete     bool               `db:"backfill_complete" json:"backfill_complete"`
+	LastPollAt           pgtype.Timestamptz `db:"last_poll_at" json:"last_poll_at"`
+	LastErrorCode        string             `db:"last_error_code" json:"last_error_code"`
+	Ready                interface{}        `db:"ready" json:"ready"`
+}
+
 type DefiCandidate struct {
-	RunID     string `db:"run_id" json:"run_id"`
-	Key       string `db:"key" json:"key"`
-	Owner     []byte `db:"owner" json:"owner"`
-	Candidate []byte `db:"candidate" json:"candidate"`
+	RunID       string             `db:"run_id" json:"run_id"`
+	Key         string             `db:"key" json:"key"`
+	Owner       []byte             `db:"owner" json:"owner"`
+	Candidate   []byte             `db:"candidate" json:"candidate"`
+	AttemptedAt pgtype.Timestamptz `db:"attempted_at" json:"attempted_at"`
+	ObservedAt  pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
 }
 
 type DefiInstrument struct {
@@ -892,7 +1161,7 @@ type DefiRun struct {
 	PreviousRun      *string            `db:"previous_run" json:"previous_run"`
 	BlockNumber      pgtype.Numeric     `db:"block_number" json:"block_number"`
 	BlockHash        []byte             `db:"block_hash" json:"block_hash"`
-	Attachment       pgtype.Timestamptz `db:"attachment" json:"attachment"`
+	Attachment       int64              `db:"attachment" json:"attachment"`
 	CoverageStart    pgtype.Numeric     `db:"coverage_start" json:"coverage_start"`
 	State            string             `db:"state" json:"state"`
 	InstrumentOffset int64              `db:"instrument_offset" json:"instrument_offset"`
@@ -936,7 +1205,6 @@ type DerivedVerificationAttempt struct {
 	VerificationJobID pgtype.UUID        `db:"verification_job_id" json:"verification_job_id"`
 	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	StaleFromStatus   *string            `db:"stale_from_status" json:"stale_from_status"`
 }
 
 type DerivedVerificationBackfillRequest struct {
@@ -1002,7 +1270,6 @@ type DiamondCutEvent struct {
 	InitCalldata     []byte         `db:"init_calldata" json:"init_calldata"`
 	Cuts             []byte         `db:"cuts" json:"cuts"`
 	StageVersion     int32          `db:"stage_version" json:"stage_version"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
 }
 
 type DiamondLoupeFacet struct {
@@ -1035,7 +1302,6 @@ type DiamondLoupeSnapshot struct {
 	Truncated               bool               `db:"truncated" json:"truncated"`
 	TruncationReason        *string            `db:"truncation_reason" json:"truncation_reason"`
 	Warnings                []byte             `db:"warnings" json:"warnings"`
-	Canonical               bool               `db:"canonical" json:"canonical"`
 	DurableJobID            *int64             `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration           *int64             `db:"job_generation" json:"job_generation"`
 	ObservedAt              pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
@@ -1054,6 +1320,8 @@ type DiamondSelectorChange struct {
 }
 
 type DurableJob struct {
+	BlockAttachment     *int64             `db:"block_attachment" json:"block_attachment"`
+	BundleRevision      *int64             `db:"bundle_revision" json:"bundle_revision"`
 	ID                  int64              `db:"id" json:"id"`
 	ChainID             pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	Kind                string             `db:"kind" json:"kind"`
@@ -1140,7 +1408,7 @@ type Eip7702Authorization struct {
 	SignatureStatus      string         `db:"signature_status" json:"signature_status"`
 	ApplicationStatus    string         `db:"application_status" json:"application_status"`
 	SkipReason           *string        `db:"skip_reason" json:"skip_reason"`
-	Canonical            bool           `db:"canonical" json:"canonical"`
+	PreviousDelegate     []byte         `db:"previous_delegate" json:"previous_delegate"`
 }
 
 type Eip7702AuthorizationsDefault struct {
@@ -1160,7 +1428,7 @@ type Eip7702AuthorizationsDefault struct {
 	SignatureStatus      string         `db:"signature_status" json:"signature_status"`
 	ApplicationStatus    string         `db:"application_status" json:"application_status"`
 	SkipReason           *string        `db:"skip_reason" json:"skip_reason"`
-	Canonical            bool           `db:"canonical" json:"canonical"`
+	PreviousDelegate     []byte         `db:"previous_delegate" json:"previous_delegate"`
 }
 
 type Eip7702AuthorizationsP01000000 struct {
@@ -1180,7 +1448,7 @@ type Eip7702AuthorizationsP01000000 struct {
 	SignatureStatus      string         `db:"signature_status" json:"signature_status"`
 	ApplicationStatus    string         `db:"application_status" json:"application_status"`
 	SkipReason           *string        `db:"skip_reason" json:"skip_reason"`
-	Canonical            bool           `db:"canonical" json:"canonical"`
+	PreviousDelegate     []byte         `db:"previous_delegate" json:"previous_delegate"`
 }
 
 type EnsEffectivePolicy struct {
@@ -1263,10 +1531,11 @@ type EnsSyncBlock struct {
 }
 
 type EnsSyncBlockRef struct {
-	SourceID        int64              `db:"source_id" json:"source_id"`
-	ChainID         pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Hash            []byte             `db:"hash" json:"hash"`
-	CoreCanonicalAt pgtype.Timestamptz `db:"core_canonical_at" json:"core_canonical_at"`
+	SourceID           int64          `db:"source_id" json:"source_id"`
+	ChainID            pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Hash               []byte         `db:"hash" json:"hash"`
+	CoreAttachment     int64          `db:"core_attachment" json:"core_attachment"`
+	CoreBundleRevision int64          `db:"core_bundle_revision" json:"core_bundle_revision"`
 }
 
 type EnsSyncCandidate struct {
@@ -1342,22 +1611,23 @@ type EnsSyncImport struct {
 }
 
 type EnsSyncJob struct {
-	ID              int64              `db:"id" json:"id"`
-	SourceID        int64              `db:"source_id" json:"source_id"`
-	CandidateID     int64              `db:"candidate_id" json:"candidate_id"`
-	Generation      int64              `db:"generation" json:"generation"`
-	SourceRevision  int64              `db:"source_revision" json:"source_revision"`
-	TargetHash      []byte             `db:"target_hash" json:"target_hash"`
-	CoreCanonicalAt pgtype.Timestamptz `db:"core_canonical_at" json:"core_canonical_at"`
-	State           string             `db:"state" json:"state"`
-	Attempts        int32              `db:"attempts" json:"attempts"`
-	MaxAttempts     int32              `db:"max_attempts" json:"max_attempts"`
-	RetryAt         pgtype.Timestamptz `db:"retry_at" json:"retry_at"`
-	QueuedAt        pgtype.Timestamptz `db:"queued_at" json:"queued_at"`
-	Deadline        pgtype.Timestamptz `db:"deadline" json:"deadline"`
-	LeaseToken      pgtype.UUID        `db:"lease_token" json:"lease_token"`
-	LeaseUntil      pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
-	FailureCode     *string            `db:"failure_code" json:"failure_code"`
+	ID                 int64              `db:"id" json:"id"`
+	SourceID           int64              `db:"source_id" json:"source_id"`
+	CandidateID        int64              `db:"candidate_id" json:"candidate_id"`
+	Generation         int64              `db:"generation" json:"generation"`
+	SourceRevision     int64              `db:"source_revision" json:"source_revision"`
+	TargetHash         []byte             `db:"target_hash" json:"target_hash"`
+	CoreAttachment     *int64             `db:"core_attachment" json:"core_attachment"`
+	CoreBundleRevision *int64             `db:"core_bundle_revision" json:"core_bundle_revision"`
+	State              string             `db:"state" json:"state"`
+	Attempts           int32              `db:"attempts" json:"attempts"`
+	MaxAttempts        int32              `db:"max_attempts" json:"max_attempts"`
+	RetryAt            pgtype.Timestamptz `db:"retry_at" json:"retry_at"`
+	QueuedAt           pgtype.Timestamptz `db:"queued_at" json:"queued_at"`
+	Deadline           pgtype.Timestamptz `db:"deadline" json:"deadline"`
+	LeaseToken         pgtype.UUID        `db:"lease_token" json:"lease_token"`
+	LeaseUntil         pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
+	FailureCode        *string            `db:"failure_code" json:"failure_code"`
 }
 
 type EnsSyncJobDependency struct {
@@ -1400,6 +1670,7 @@ type EnsSyncProgress struct {
 	SourceID           int64              `db:"source_id" json:"source_id"`
 	Revision           int64              `db:"revision" json:"revision"`
 	ProjectionRevision int64              `db:"projection_revision" json:"projection_revision"`
+	HistoryRevision    int64              `db:"history_revision" json:"history_revision"`
 	TargetNumber       pgtype.Numeric     `db:"target_number" json:"target_number"`
 	TargetHash         []byte             `db:"target_hash" json:"target_hash"`
 	ScannedNumber      pgtype.Numeric     `db:"scanned_number" json:"scanned_number"`
@@ -1441,10 +1712,11 @@ type EnsSyncReplay struct {
 }
 
 type EnsSyncScan struct {
-	SourceID        int64              `db:"source_id" json:"source_id"`
-	BlockNumber     pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash       []byte             `db:"block_hash" json:"block_hash"`
-	CoreCanonicalAt pgtype.Timestamptz `db:"core_canonical_at" json:"core_canonical_at"`
+	SourceID           int64          `db:"source_id" json:"source_id"`
+	BlockNumber        pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash          []byte         `db:"block_hash" json:"block_hash"`
+	CoreAttachment     int64          `db:"core_attachment" json:"core_attachment"`
+	CoreBundleRevision int64          `db:"core_bundle_revision" json:"core_bundle_revision"`
 }
 
 type EnsSyncSource struct {
@@ -1482,78 +1754,48 @@ type Erc20BalanceReconciliation struct {
 }
 
 type Erc20HolderBalance struct {
-	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TokenAddress  []byte             `db:"token_address" json:"token_address"`
-	HolderAddress []byte             `db:"holder_address" json:"holder_address"`
-	BlockNumber   pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
-	Balance       pgtype.Numeric     `db:"balance" json:"balance"`
-	Confidence    string             `db:"confidence" json:"confidence"`
-	Canonical     bool               `db:"canonical" json:"canonical"`
-	ObservedAt    pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
+	ReleaseID     int64          `db:"release_id" json:"release_id"`
+	HolderAddress []byte         `db:"holder_address" json:"holder_address"`
+	Balance       pgtype.Numeric `db:"balance" json:"balance"`
 }
 
-type Erc20HolderBalancesDefault struct {
-	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TokenAddress  []byte             `db:"token_address" json:"token_address"`
-	HolderAddress []byte             `db:"holder_address" json:"holder_address"`
-	BlockNumber   pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
-	Balance       pgtype.Numeric     `db:"balance" json:"balance"`
-	Confidence    string             `db:"confidence" json:"confidence"`
-	Canonical     bool               `db:"canonical" json:"canonical"`
-	ObservedAt    pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
-}
-
-type Erc20HolderBalancesP01000000 struct {
-	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TokenAddress  []byte             `db:"token_address" json:"token_address"`
-	HolderAddress []byte             `db:"holder_address" json:"holder_address"`
-	BlockNumber   pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
-	Balance       pgtype.Numeric     `db:"balance" json:"balance"`
-	Confidence    string             `db:"confidence" json:"confidence"`
-	Canonical     bool               `db:"canonical" json:"canonical"`
-	ObservedAt    pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
+type Erc20HolderRule struct {
+	ID               int64              `db:"id" json:"id"`
+	ChainID          pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	TokenAddress     []byte             `db:"token_address" json:"token_address"`
+	CodeHash         []byte             `db:"code_hash" json:"code_hash"`
+	Review           string             `db:"review" json:"review"`
+	InitialHolders   [][]byte           `db:"initial_holders" json:"initial_holders"`
+	Active           bool               `db:"active" json:"active"`
+	RefreshRequestID *int64             `db:"refresh_request_id" json:"refresh_request_id"`
+	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type Erc20HolderSnapshot struct {
-	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TokenAddress         []byte             `db:"token_address" json:"token_address"`
-	BlockNumber          pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash            []byte             `db:"block_hash" json:"block_hash"`
-	State                string             `db:"state" json:"state"`
-	HolderCount          pgtype.Numeric     `db:"holder_count" json:"holder_count"`
-	TotalSupply          pgtype.Numeric     `db:"total_supply" json:"total_supply"`
-	ReconciledBalanceSum pgtype.Numeric     `db:"reconciled_balance_sum" json:"reconciled_balance_sum"`
-	Canonical            bool               `db:"canonical" json:"canonical"`
-	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"created_at"`
-}
-
-type Erc20HolderSnapshotsDefault struct {
-	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TokenAddress         []byte             `db:"token_address" json:"token_address"`
-	BlockNumber          pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash            []byte             `db:"block_hash" json:"block_hash"`
-	State                string             `db:"state" json:"state"`
-	HolderCount          pgtype.Numeric     `db:"holder_count" json:"holder_count"`
-	TotalSupply          pgtype.Numeric     `db:"total_supply" json:"total_supply"`
-	ReconciledBalanceSum pgtype.Numeric     `db:"reconciled_balance_sum" json:"reconciled_balance_sum"`
-	Canonical            bool               `db:"canonical" json:"canonical"`
-	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"created_at"`
-}
-
-type Erc20HolderSnapshotsP01000000 struct {
-	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	TokenAddress         []byte             `db:"token_address" json:"token_address"`
-	BlockNumber          pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash            []byte             `db:"block_hash" json:"block_hash"`
-	State                string             `db:"state" json:"state"`
-	HolderCount          pgtype.Numeric     `db:"holder_count" json:"holder_count"`
-	TotalSupply          pgtype.Numeric     `db:"total_supply" json:"total_supply"`
-	ReconciledBalanceSum pgtype.Numeric     `db:"reconciled_balance_sum" json:"reconciled_balance_sum"`
-	Canonical            bool               `db:"canonical" json:"canonical"`
-	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	ID               int64              `db:"id" json:"id"`
+	RuleID           int64              `db:"rule_id" json:"rule_id"`
+	RefreshRequestID *int64             `db:"refresh_request_id" json:"refresh_request_id"`
+	ChainID          pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber      pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash        []byte             `db:"block_hash" json:"block_hash"`
+	Attachment       int64              `db:"attachment" json:"attachment"`
+	BundleRevision   int64              `db:"bundle_revision" json:"bundle_revision"`
+	State            string             `db:"state" json:"state"`
+	BaseReleaseID    *int64             `db:"base_release_id" json:"base_release_id"`
+	PublishedAt      pgtype.Timestamptz `db:"published_at" json:"published_at"`
+	CopyAfter        []byte             `db:"copy_after" json:"copy_after"`
+	ReusedCount      int64              `db:"reused_count" json:"reused_count"`
+	ScanNumber       pgtype.Numeric     `db:"scan_number" json:"scan_number"`
+	ScanTx           int64              `db:"scan_tx" json:"scan_tx"`
+	ScanLog          int64              `db:"scan_log" json:"scan_log"`
+	HolderCount      int64              `db:"holder_count" json:"holder_count"`
+	BalanceSum       pgtype.Numeric     `db:"balance_sum" json:"balance_sum"`
+	TotalSupply      pgtype.Numeric     `db:"total_supply" json:"total_supply"`
+	Endpoint         *string            `db:"endpoint" json:"endpoint"`
+	LastError        *string            `db:"last_error" json:"last_error"`
+	ClaimToken       pgtype.UUID        `db:"claim_token" json:"claim_token"`
+	DueAt            pgtype.Timestamptz `db:"due_at" json:"due_at"`
+	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
 type Erc4337CoverageRange struct {
@@ -1618,7 +1860,6 @@ type Erc4337UserOperation struct {
 	AccountGasLimits              []byte             `db:"account_gas_limits" json:"account_gas_limits"`
 	GasFees                       []byte             `db:"gas_fees" json:"gas_fees"`
 	AggregatedSignature           []byte             `db:"aggregated_signature" json:"aggregated_signature"`
-	Canonical                     bool               `db:"canonical" json:"canonical"`
 	CreatedAt                     pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
@@ -1638,7 +1879,6 @@ type Erc4337UserOperationEvent struct {
 	RawData             []byte         `db:"raw_data" json:"raw_data"`
 	Reason              *string        `db:"reason" json:"reason"`
 	PanicCode           pgtype.Numeric `db:"panic_code" json:"panic_code"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 }
 
 type Erc4337UserOperationEventsDefault struct {
@@ -1657,7 +1897,6 @@ type Erc4337UserOperationEventsDefault struct {
 	RawData             []byte         `db:"raw_data" json:"raw_data"`
 	Reason              *string        `db:"reason" json:"reason"`
 	PanicCode           pgtype.Numeric `db:"panic_code" json:"panic_code"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 }
 
 type Erc4337UserOperationEventsP01000000 struct {
@@ -1676,7 +1915,6 @@ type Erc4337UserOperationEventsP01000000 struct {
 	RawData             []byte         `db:"raw_data" json:"raw_data"`
 	Reason              *string        `db:"reason" json:"reason"`
 	PanicCode           pgtype.Numeric `db:"panic_code" json:"panic_code"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 }
 
 type Erc4337UserOperationParticipant struct {
@@ -1688,7 +1926,6 @@ type Erc4337UserOperationParticipant struct {
 	OperationIndex      int64          `db:"operation_index" json:"operation_index"`
 	Address             []byte         `db:"address" json:"address"`
 	Role                string         `db:"role" json:"role"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 }
 
 type Erc4337UserOperationParticipantsDefault struct {
@@ -1700,7 +1937,6 @@ type Erc4337UserOperationParticipantsDefault struct {
 	OperationIndex      int64          `db:"operation_index" json:"operation_index"`
 	Address             []byte         `db:"address" json:"address"`
 	Role                string         `db:"role" json:"role"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 }
 
 type Erc4337UserOperationParticipantsP01000000 struct {
@@ -1712,7 +1948,6 @@ type Erc4337UserOperationParticipantsP01000000 struct {
 	OperationIndex      int64          `db:"operation_index" json:"operation_index"`
 	Address             []byte         `db:"address" json:"address"`
 	Role                string         `db:"role" json:"role"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 }
 
 type Erc4337UserOperationsDefault struct {
@@ -1757,7 +1992,6 @@ type Erc4337UserOperationsDefault struct {
 	AccountGasLimits              []byte             `db:"account_gas_limits" json:"account_gas_limits"`
 	GasFees                       []byte             `db:"gas_fees" json:"gas_fees"`
 	AggregatedSignature           []byte             `db:"aggregated_signature" json:"aggregated_signature"`
-	Canonical                     bool               `db:"canonical" json:"canonical"`
 	CreatedAt                     pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
@@ -1803,7 +2037,6 @@ type Erc4337UserOperationsP01000000 struct {
 	AccountGasLimits              []byte             `db:"account_gas_limits" json:"account_gas_limits"`
 	GasFees                       []byte             `db:"gas_fees" json:"gas_fees"`
 	AggregatedSignature           []byte             `db:"aggregated_signature" json:"aggregated_signature"`
-	Canonical                     bool               `db:"canonical" json:"canonical"`
 	CreatedAt                     pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
@@ -1834,6 +2067,19 @@ type EventSignature struct {
 	Name            *string `db:"name" json:"name"`
 }
 
+type ExecutionInputHistory struct {
+	ID          int64              `db:"id" json:"id"`
+	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash   []byte             `db:"block_hash" json:"block_hash"`
+	Kind        string             `db:"kind" json:"kind"`
+	Version     int32              `db:"version" json:"version"`
+	Generation  int64              `db:"generation" json:"generation"`
+	Evidence    []byte             `db:"evidence" json:"evidence"`
+	ErrorCode   string             `db:"error_code" json:"error_code"`
+	RetiredAt   pgtype.Timestamptz `db:"retired_at" json:"retired_at"`
+}
+
 type ExecutionRequest struct {
 	ChainID       pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
@@ -1848,9 +2094,16 @@ type ExecutionRequestSet struct {
 	BlockNumber   pgtype.Numeric `db:"block_number" json:"block_number"`
 	BlockHash     []byte         `db:"block_hash" json:"block_hash"`
 	Manifest      []byte         `db:"manifest" json:"manifest"`
-	Canonical     bool           `db:"canonical" json:"canonical"`
 	DurableJobID  int64          `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration int64          `db:"job_generation" json:"job_generation"`
+}
+
+type ExportFinality struct {
+	ChainID    pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Number     pgtype.Numeric `db:"number" json:"number"`
+	BlockHash  []byte         `db:"block_hash" json:"block_hash"`
+	Timestamp  pgtype.Numeric `db:"timestamp" json:"timestamp"`
+	RangeStart pgtype.Numeric `db:"range_start" json:"range_start"`
 }
 
 type ExternalAdapterObservation struct {
@@ -2103,7 +2356,6 @@ type NativeBalanceObservation struct {
 	Balance             pgtype.Numeric `db:"balance" json:"balance"`
 	IndexedGeneration   *int64         `db:"indexed_generation" json:"indexed_generation"`
 	RpcExact            bool           `db:"rpc_exact" json:"rpc_exact"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 	AcquisitionEndpoint *string        `db:"acquisition_endpoint" json:"acquisition_endpoint"`
 }
 
@@ -2115,7 +2367,6 @@ type NativeBalanceObservationsDefault struct {
 	Balance             pgtype.Numeric `db:"balance" json:"balance"`
 	IndexedGeneration   *int64         `db:"indexed_generation" json:"indexed_generation"`
 	RpcExact            bool           `db:"rpc_exact" json:"rpc_exact"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 	AcquisitionEndpoint *string        `db:"acquisition_endpoint" json:"acquisition_endpoint"`
 }
 
@@ -2127,7 +2378,6 @@ type NativeBalanceObservationsP01000000 struct {
 	Balance             pgtype.Numeric `db:"balance" json:"balance"`
 	IndexedGeneration   *int64         `db:"indexed_generation" json:"indexed_generation"`
 	RpcExact            bool           `db:"rpc_exact" json:"rpc_exact"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 	AcquisitionEndpoint *string        `db:"acquisition_endpoint" json:"acquisition_endpoint"`
 }
 
@@ -2226,7 +2476,6 @@ type NormalizedTrace struct {
 	Output              []byte         `db:"output" json:"output"`
 	Error               *string        `db:"error" json:"error"`
 	Reverted            bool           `db:"reverted" json:"reverted"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 	DirectReverted      bool           `db:"direct_reverted" json:"direct_reverted"`
 	ExecutionAddress    []byte         `db:"execution_address" json:"execution_address"`
 	ExecutionCodeHash   []byte         `db:"execution_code_hash" json:"execution_code_hash"`
@@ -2253,7 +2502,6 @@ type NormalizedTracesDefault struct {
 	Output              []byte         `db:"output" json:"output"`
 	Error               *string        `db:"error" json:"error"`
 	Reverted            bool           `db:"reverted" json:"reverted"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 	DirectReverted      bool           `db:"direct_reverted" json:"direct_reverted"`
 	ExecutionAddress    []byte         `db:"execution_address" json:"execution_address"`
 	ExecutionCodeHash   []byte         `db:"execution_code_hash" json:"execution_code_hash"`
@@ -2280,7 +2528,6 @@ type NormalizedTracesP01000000 struct {
 	Output              []byte         `db:"output" json:"output"`
 	Error               *string        `db:"error" json:"error"`
 	Reverted            bool           `db:"reverted" json:"reverted"`
-	Canonical           bool           `db:"canonical" json:"canonical"`
 	DirectReverted      bool           `db:"direct_reverted" json:"direct_reverted"`
 	ExecutionAddress    []byte         `db:"execution_address" json:"execution_address"`
 	ExecutionCodeHash   []byte         `db:"execution_code_hash" json:"execution_code_hash"`
@@ -2332,7 +2579,6 @@ type ProxyDetectionEvidence struct {
 	CandidateKind  string             `db:"candidate_kind" json:"candidate_kind"`
 	DetectionState string             `db:"detection_state" json:"detection_state"`
 	Reason         string             `db:"reason" json:"reason"`
-	Canonical      bool               `db:"canonical" json:"canonical"`
 	DurableJobID   *int64             `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration  *int64             `db:"job_generation" json:"job_generation"`
 	Details        []byte             `db:"details" json:"details"`
@@ -2350,6 +2596,12 @@ type ProxyHistoryEpoch struct {
 	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
+type ProxyHistoryVersion struct {
+	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
+	Revision    int64          `db:"revision" json:"revision"`
+}
+
 type ProxyInitializationEvent struct {
 	ChainID         pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	BlockNumber     pgtype.Numeric `db:"block_number" json:"block_number"`
@@ -2359,7 +2611,6 @@ type ProxyInitializationEvent struct {
 	ContractAddress []byte         `db:"contract_address" json:"contract_address"`
 	Version         pgtype.Numeric `db:"version" json:"version"`
 	StageVersion    int32          `db:"stage_version" json:"stage_version"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
 }
 
 type ProxyInteractionCoverageRange struct {
@@ -2389,7 +2640,6 @@ type ProxyObservation struct {
 	BeaconAddress          []byte         `db:"beacon_address" json:"beacon_address"`
 	ImplementationCodeHash []byte         `db:"implementation_code_hash" json:"implementation_code_hash"`
 	Confidence             string         `db:"confidence" json:"confidence"`
-	Canonical              bool           `db:"canonical" json:"canonical"`
 	Details                []byte         `db:"details" json:"details"`
 	StageVersion           int32          `db:"stage_version" json:"stage_version"`
 	ProxyPattern           string         `db:"proxy_pattern" json:"proxy_pattern"`
@@ -2433,7 +2683,18 @@ type ProxyUpgradeEvent struct {
 	EventKind       string         `db:"event_kind" json:"event_kind"`
 	TargetAddress   []byte         `db:"target_address" json:"target_address"`
 	StageVersion    int32          `db:"stage_version" json:"stage_version"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
+}
+
+type PublishedAbiProxy struct {
+	ChainID                pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	ProxyAddress           []byte         `db:"proxy_address" json:"proxy_address"`
+	ProxyCodeHash          []byte         `db:"proxy_code_hash" json:"proxy_code_hash"`
+	BlockNumber            pgtype.Numeric `db:"block_number" json:"block_number"`
+	ProxyKind              string         `db:"proxy_kind" json:"proxy_kind"`
+	ImplementationAddress  []byte         `db:"implementation_address" json:"implementation_address"`
+	ImplementationCodeHash []byte         `db:"implementation_code_hash" json:"implementation_code_hash"`
+	FixedImplementation    *bool          `db:"fixed_implementation" json:"fixed_implementation"`
+	GenerationID           int64          `db:"generation_id" json:"generation_id"`
 }
 
 type PublishedBlockStageResult struct {
@@ -2448,6 +2709,23 @@ type PublishedBlockStageResult struct {
 	CompletedAt   pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
 	DurableJobID  *int64             `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration *int64             `db:"job_generation" json:"job_generation"`
+}
+
+type PublishedCreationTrace struct {
+	ChainID          pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
+	TransactionIndex int64          `db:"transaction_index" json:"transaction_index"`
+	TransactionHash  []byte         `db:"transaction_hash" json:"transaction_hash"`
+	TracePath        string         `db:"trace_path" json:"trace_path"`
+	CallType         string         `db:"call_type" json:"call_type"`
+	FromAddress      []byte         `db:"from_address" json:"from_address"`
+	CreatedAddress   []byte         `db:"created_address" json:"created_address"`
+	Input            []byte         `db:"input" json:"input"`
+	Reverted         bool           `db:"reverted" json:"reverted"`
+	Canonical        bool           `db:"canonical" json:"canonical"`
+	TraceJob         *int64         `db:"trace_job" json:"trace_job"`
+	TraceGeneration  *int64         `db:"trace_generation" json:"trace_generation"`
 }
 
 type PublishedDiamondLoupeSnapshot struct {
@@ -2466,7 +2744,6 @@ type PublishedDiamondLoupeSnapshot struct {
 	Truncated               bool               `db:"truncated" json:"truncated"`
 	TruncationReason        *string            `db:"truncation_reason" json:"truncation_reason"`
 	Warnings                []byte             `db:"warnings" json:"warnings"`
-	Canonical               bool               `db:"canonical" json:"canonical"`
 	DurableJobID            *int64             `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration           *int64             `db:"job_generation" json:"job_generation"`
 	ObservedAt              pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
@@ -2514,13 +2791,64 @@ type PublishedErc4337UserOperation struct {
 	AccountGasLimits              []byte             `db:"account_gas_limits" json:"account_gas_limits"`
 	GasFees                       []byte             `db:"gas_fees" json:"gas_fees"`
 	AggregatedSignature           []byte             `db:"aggregated_signature" json:"aggregated_signature"`
-	Canonical                     bool               `db:"canonical" json:"canonical"`
 	CreatedAt                     pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	BlockTimestamp                pgtype.Numeric     `db:"block_timestamp" json:"block_timestamp"`
 	SafeNumber                    pgtype.Numeric     `db:"safe_number" json:"safe_number"`
 	FinalizedNumber               pgtype.Numeric     `db:"finalized_number" json:"finalized_number"`
 	DurableJobID                  int64              `db:"durable_job_id" json:"durable_job_id"`
 	JobGeneration                 int64              `db:"job_generation" json:"job_generation"`
+}
+
+type PublishedRootDelegate struct {
+	ChainID                pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber            pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash              []byte         `db:"block_hash" json:"block_hash"`
+	TransactionIndex       int64          `db:"transaction_index" json:"transaction_index"`
+	TransactionHash        []byte         `db:"transaction_hash" json:"transaction_hash"`
+	ContextAddress         []byte         `db:"context_address" json:"context_address"`
+	ContextCodeHash        []byte         `db:"context_code_hash" json:"context_code_hash"`
+	ImplementationAddress  []byte         `db:"implementation_address" json:"implementation_address"`
+	ImplementationCodeHash []byte         `db:"implementation_code_hash" json:"implementation_code_hash"`
+}
+
+type PublishedTraceLogAttribution struct {
+	ChainID           pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber       pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash         []byte         `db:"block_hash" json:"block_hash"`
+	TransactionHash   []byte         `db:"transaction_hash" json:"transaction_hash"`
+	LogIndex          int64          `db:"log_index" json:"log_index"`
+	TracePath         string         `db:"trace_path" json:"trace_path"`
+	ExecutionAddress  []byte         `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
+}
+
+type PushDelivery struct {
+	ID               int64              `db:"id" json:"id"`
+	ChainID          pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	WatchID          pgtype.UUID        `db:"watch_id" json:"watch_id"`
+	WatchVersion     int64              `db:"watch_version" json:"watch_version"`
+	SubscriptionID   pgtype.UUID        `db:"subscription_id" json:"subscription_id"`
+	BlockNumber      pgtype.Numeric     `db:"block_number" json:"block_number"`
+	BlockHash        []byte             `db:"block_hash" json:"block_hash"`
+	Attachment       int64              `db:"attachment" json:"attachment"`
+	BundleRevision   int64              `db:"bundle_revision" json:"bundle_revision"`
+	SourceKey        string             `db:"source_key" json:"source_key"`
+	SourceKind       string             `db:"source_kind" json:"source_kind"`
+	SourceGeneration int64              `db:"source_generation" json:"source_generation"`
+	Outcome          string             `db:"outcome" json:"outcome"`
+	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type PushScan struct {
+	WatchID        pgtype.UUID    `db:"watch_id" json:"watch_id"`
+	SubscriptionID pgtype.UUID    `db:"subscription_id" json:"subscription_id"`
+	Token          bool           `db:"token" json:"token"`
+	WatchVersion   int64          `db:"watch_version" json:"watch_version"`
+	NextNumber     pgtype.Numeric `db:"next_number" json:"next_number"`
+	AfterSource    string         `db:"after_source" json:"after_source"`
+	Revision       *int64         `db:"revision" json:"revision"`
+	Generation     *int64         `db:"generation" json:"generation"`
 }
 
 type PushSubscription struct {
@@ -2564,6 +2892,12 @@ type ReceiptsP01000000 struct {
 	Raw         []byte         `db:"raw" json:"raw"`
 }
 
+type ReclaimableHolderWork struct {
+	ID        int64              `db:"id" json:"id"`
+	ChainID   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
 type ReorgEvent struct {
 	ID             int64              `db:"id" json:"id"`
 	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
@@ -2580,20 +2914,21 @@ type ReorgEvent struct {
 }
 
 type RepairRequest struct {
-	ID             int64              `db:"id" json:"id"`
-	ChainID        pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Operation      string             `db:"operation" json:"operation"`
-	Stage          string             `db:"stage" json:"stage"`
-	FromBlock      pgtype.Numeric     `db:"from_block" json:"from_block"`
-	ToBlock        pgtype.Numeric     `db:"to_block" json:"to_block"`
-	AllowFinalized bool               `db:"allow_finalized" json:"allow_finalized"`
-	OnlyMissing    bool               `db:"only_missing" json:"only_missing"`
-	Reason         string             `db:"reason" json:"reason"`
-	Status         string             `db:"status" json:"status"`
-	RequestedAt    pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
-	StartedAt      pgtype.Timestamptz `db:"started_at" json:"started_at"`
-	CompletedAt    pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
-	LastError      *string            `db:"last_error" json:"last_error"`
+	HolderRefreshAt pgtype.Timestamptz `db:"holder_refresh_at" json:"holder_refresh_at"`
+	ID              int64              `db:"id" json:"id"`
+	ChainID         pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Operation       string             `db:"operation" json:"operation"`
+	Stage           string             `db:"stage" json:"stage"`
+	FromBlock       pgtype.Numeric     `db:"from_block" json:"from_block"`
+	ToBlock         pgtype.Numeric     `db:"to_block" json:"to_block"`
+	AllowFinalized  bool               `db:"allow_finalized" json:"allow_finalized"`
+	OnlyMissing     bool               `db:"only_missing" json:"only_missing"`
+	Reason          string             `db:"reason" json:"reason"`
+	Status          string             `db:"status" json:"status"`
+	RequestedAt     pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
+	StartedAt       pgtype.Timestamptz `db:"started_at" json:"started_at"`
+	CompletedAt     pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
+	LastError       *string            `db:"last_error" json:"last_error"`
 }
 
 type RuntimeEvent struct {
@@ -2604,41 +2939,12 @@ type RuntimeEvent struct {
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
-type SearchCatalogDocument struct {
-	ID                        int64              `db:"id" json:"id"`
-	ChainID                   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	SourceKind                string             `db:"source_kind" json:"source_kind"`
-	SourceIdentity            string             `db:"source_identity" json:"source_identity"`
-	LogicalIdentity           string             `db:"logical_identity" json:"logical_identity"`
-	ValidFromGeneration       int64              `db:"valid_from_generation" json:"valid_from_generation"`
-	ValidToGeneration         *int64             `db:"valid_to_generation" json:"valid_to_generation"`
-	ResultKind                *string            `db:"result_kind" json:"result_kind"`
-	ResultKey                 *string            `db:"result_key" json:"result_key"`
-	ResultLabel               *string            `db:"result_label" json:"result_label"`
-	ExactTerms                []string           `db:"exact_terms" json:"exact_terms"`
-	PartialTerms              []string           `db:"partial_terms" json:"partial_terms"`
-	BlockNumber               pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash                 []byte             `db:"block_hash" json:"block_hash"`
-	TargetAddress             []byte             `db:"target_address" json:"target_address"`
-	CodeHash                  []byte             `db:"code_hash" json:"code_hash"`
-	ValidFromBlock            pgtype.Numeric     `db:"valid_from_block" json:"valid_from_block"`
-	ValidToBlock              pgtype.Numeric     `db:"valid_to_block" json:"valid_to_block"`
-	SourceCanonical           *bool              `db:"source_canonical" json:"source_canonical"`
-	RecordedAt                pgtype.Timestamptz `db:"recorded_at" json:"recorded_at"`
-	VerificationMatchType     *string            `db:"verification_match_type" json:"verification_match_type"`
-	VerificationRequestDigest []byte             `db:"verification_request_digest" json:"verification_request_digest"`
-	VerificationJobID         pgtype.UUID        `db:"verification_job_id" json:"verification_job_id"`
-	NameSourceID              *int64             `db:"name_source_id" json:"name_source_id"`
-	NameProfilePublicationID  *int64             `db:"name_profile_publication_id" json:"name_profile_publication_id"`
-	NamePublicationID         *int64             `db:"name_publication_id" json:"name_publication_id"`
-}
-
-type SearchCatalogGeneration struct {
-	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Generation           int64              `db:"generation" json:"generation"`
-	MinGeneration        int64              `db:"min_generation" json:"min_generation"`
-	RetentionGenerations int64              `db:"retention_generations" json:"retention_generations"`
-	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+type SourcifyDispatch struct {
+	JobID          pgtype.UUID        `db:"job_id" json:"job_id"`
+	Upstream       string             `db:"upstream" json:"upstream"`
+	DispatchedAt   pgtype.Timestamptz `db:"dispatched_at" json:"dispatched_at"`
+	VerificationID *string            `db:"verification_id" json:"verification_id"`
+	AcknowledgedAt pgtype.Timestamptz `db:"acknowledged_at" json:"acknowledged_at"`
 }
 
 type StageStateInput struct {
@@ -2670,7 +2976,20 @@ type SyncCapability struct {
 	StateDiff       string         `db:"state_diff" json:"state_diff"`
 }
 
+type SyncResumption struct {
+	ChainID   pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	DatasetID pgtype.UUID        `db:"dataset_id" json:"dataset_id"`
+	Term      int64              `db:"term" json:"term"`
+	HaltCode  string             `db:"halt_code" json:"halt_code"`
+	HaltedAt  pgtype.Timestamptz `db:"halted_at" json:"halted_at"`
+	ResumedAt pgtype.Timestamptz `db:"resumed_at" json:"resumed_at"`
+	ResumedBy string             `db:"resumed_by" json:"resumed_by"`
+	Reason    string             `db:"reason" json:"reason"`
+}
+
 type SyncRuntimeStatus struct {
+	WriterTerm           int64              `db:"writer_term" json:"writer_term"`
+	IndexedHash          []byte             `db:"indexed_hash" json:"indexed_hash"`
 	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	LatestNumber         pgtype.Numeric     `db:"latest_number" json:"latest_number"`
 	IndexedNumber        pgtype.Numeric     `db:"indexed_number" json:"indexed_number"`
@@ -2680,16 +2999,6 @@ type SyncRuntimeStatus struct {
 	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	HighestCoveredNumber pgtype.Numeric     `db:"highest_covered_number" json:"highest_covered_number"`
 	BackfillComplete     bool               `db:"backfill_complete" json:"backfill_complete"`
-}
-
-type SyncRuntimeStatusWriterLease struct {
-	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	ReporterID           string             `db:"reporter_id" json:"reporter_id"`
-	ObservedLatestNumber pgtype.Numeric     `db:"observed_latest_number" json:"observed_latest_number"`
-	ObservedLatestKnown  bool               `db:"observed_latest_known" json:"observed_latest_known"`
-	SafetyHalt           bool               `db:"safety_halt" json:"safety_halt"`
-	ExpiresAt            pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
 type TokenBalanceDelta struct {
@@ -2702,7 +3011,6 @@ type TokenBalanceDelta struct {
 	OwnerAddress []byte         `db:"owner_address" json:"owner_address"`
 	TokenID      pgtype.Numeric `db:"token_id" json:"token_id"`
 	Delta        pgtype.Numeric `db:"delta" json:"delta"`
-	Canonical    bool           `db:"canonical" json:"canonical"`
 }
 
 type TokenBalanceDeltasDefault struct {
@@ -2715,7 +3023,6 @@ type TokenBalanceDeltasDefault struct {
 	OwnerAddress []byte         `db:"owner_address" json:"owner_address"`
 	TokenID      pgtype.Numeric `db:"token_id" json:"token_id"`
 	Delta        pgtype.Numeric `db:"delta" json:"delta"`
-	Canonical    bool           `db:"canonical" json:"canonical"`
 }
 
 type TokenBalanceDeltasP01000000 struct {
@@ -2728,7 +3035,6 @@ type TokenBalanceDeltasP01000000 struct {
 	OwnerAddress []byte         `db:"owner_address" json:"owner_address"`
 	TokenID      pgtype.Numeric `db:"token_id" json:"token_id"`
 	Delta        pgtype.Numeric `db:"delta" json:"delta"`
-	Canonical    bool           `db:"canonical" json:"canonical"`
 }
 
 type TokenContract struct {
@@ -2762,7 +3068,6 @@ type TokenEvent struct {
 	ToAddress       []byte         `db:"to_address" json:"to_address"`
 	TokenID         pgtype.Numeric `db:"token_id" json:"token_id"`
 	Amount          pgtype.Numeric `db:"amount" json:"amount"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
 	Confidence      string         `db:"confidence" json:"confidence"`
 	Raw             []byte         `db:"raw" json:"raw"`
 }
@@ -2782,7 +3087,6 @@ type TokenEventsDefault struct {
 	ToAddress       []byte         `db:"to_address" json:"to_address"`
 	TokenID         pgtype.Numeric `db:"token_id" json:"token_id"`
 	Amount          pgtype.Numeric `db:"amount" json:"amount"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
 	Confidence      string         `db:"confidence" json:"confidence"`
 	Raw             []byte         `db:"raw" json:"raw"`
 }
@@ -2802,7 +3106,6 @@ type TokenEventsP01000000 struct {
 	ToAddress       []byte         `db:"to_address" json:"to_address"`
 	TokenID         pgtype.Numeric `db:"token_id" json:"token_id"`
 	Amount          pgtype.Numeric `db:"amount" json:"amount"`
-	Canonical       bool           `db:"canonical" json:"canonical"`
 	Confidence      string         `db:"confidence" json:"confidence"`
 	Raw             []byte         `db:"raw" json:"raw"`
 }
@@ -2816,7 +3119,6 @@ type TraceLogAttribution struct {
 	TracePath        string         `db:"trace_path" json:"trace_path"`
 	CallType         string         `db:"call_type" json:"call_type"`
 	ExecutionAddress []byte         `db:"execution_address" json:"execution_address"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
 }
 
 type TraceLogAttributionsDefault struct {
@@ -2828,7 +3130,6 @@ type TraceLogAttributionsDefault struct {
 	TracePath        string         `db:"trace_path" json:"trace_path"`
 	CallType         string         `db:"call_type" json:"call_type"`
 	ExecutionAddress []byte         `db:"execution_address" json:"execution_address"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
 }
 
 type TraceLogAttributionsP01000000 struct {
@@ -2840,14 +3141,12 @@ type TraceLogAttributionsP01000000 struct {
 	TracePath        string         `db:"trace_path" json:"trace_path"`
 	CallType         string         `db:"call_type" json:"call_type"`
 	ExecutionAddress []byte         `db:"execution_address" json:"execution_address"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
 }
 
 type Transaction struct {
 	ChainID    pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	Hash       []byte             `db:"hash" json:"hash"`
 	TxType     pgtype.Numeric     `db:"tx_type" json:"tx_type"`
-	Raw        []byte             `db:"raw" json:"raw"`
 	InsertedAt pgtype.Timestamptz `db:"inserted_at" json:"inserted_at"`
 }
 
@@ -2863,7 +3162,6 @@ type TransactionEffectiveExecutionIdentitiesDefault struct {
 	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
 	RootTracePath     *string        `db:"root_trace_path" json:"root_trace_path"`
-	Canonical         bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionEffectiveExecutionIdentitiesP01000000 struct {
@@ -2878,7 +3176,6 @@ type TransactionEffectiveExecutionIdentitiesP01000000 struct {
 	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
 	RootTracePath     *string        `db:"root_trace_path" json:"root_trace_path"`
-	Canonical         bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionEffectiveExecutionIdentity struct {
@@ -2890,10 +3187,9 @@ type TransactionEffectiveExecutionIdentity struct {
 	ContextAddress    []byte         `db:"context_address" json:"context_address"`
 	ExecutionAddress  []byte         `db:"execution_address" json:"execution_address"`
 	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
-	Resolution        pgtype.Text    `db:"resolution" json:"resolution"`
+	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
 	RootTracePath     *string        `db:"root_trace_path" json:"root_trace_path"`
-	Canonical         bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionExecutionCodeResolution struct {
@@ -2905,9 +3201,8 @@ type TransactionExecutionCodeResolution struct {
 	ContextAddress    []byte         `db:"context_address" json:"context_address"`
 	ExecutionAddress  []byte         `db:"execution_address" json:"execution_address"`
 	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
-	Resolution        pgtype.Text    `db:"resolution" json:"resolution"`
+	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
-	Canonical         bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionExecutionCodeResolutionsDefault struct {
@@ -2921,7 +3216,6 @@ type TransactionExecutionCodeResolutionsDefault struct {
 	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
 	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
-	Canonical         bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionExecutionCodeResolutionsP01000000 struct {
@@ -2935,7 +3229,6 @@ type TransactionExecutionCodeResolutionsP01000000 struct {
 	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
 	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
-	Canonical         bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionInclusion struct {
@@ -2976,7 +3269,6 @@ type TransactionStateChange struct {
 	StorageKey       []byte         `db:"storage_key" json:"storage_key"`
 	BeforeValue      *string        `db:"before_value" json:"before_value"`
 	AfterValue       *string        `db:"after_value" json:"after_value"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionStateChangesDefault struct {
@@ -2990,7 +3282,6 @@ type TransactionStateChangesDefault struct {
 	StorageKey       []byte         `db:"storage_key" json:"storage_key"`
 	BeforeValue      *string        `db:"before_value" json:"before_value"`
 	AfterValue       *string        `db:"after_value" json:"after_value"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionStateChangesP01000000 struct {
@@ -3004,21 +3295,21 @@ type TransactionStateChangesP01000000 struct {
 	StorageKey       []byte         `db:"storage_key" json:"storage_key"`
 	BeforeValue      *string        `db:"before_value" json:"before_value"`
 	AfterValue       *string        `db:"after_value" json:"after_value"`
-	Canonical        bool           `db:"canonical" json:"canonical"`
 }
 
 type TransactionalOutbox struct {
-	ID          int64              `db:"id" json:"id"`
-	ChainID     pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Topic       string             `db:"topic" json:"topic"`
-	MessageKey  string             `db:"message_key" json:"message_key"`
-	Payload     []byte             `db:"payload" json:"payload"`
-	AvailableAt pgtype.Timestamptz `db:"available_at" json:"available_at"`
-	PublishedAt pgtype.Timestamptz `db:"published_at" json:"published_at"`
-	Attempts    int32              `db:"attempts" json:"attempts"`
-	LastError   *string            `db:"last_error" json:"last_error"`
-	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	Generation  int64              `db:"generation" json:"generation"`
+	InputsPending bool               `db:"inputs_pending" json:"inputs_pending"`
+	ID            int64              `db:"id" json:"id"`
+	ChainID       pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Topic         string             `db:"topic" json:"topic"`
+	MessageKey    string             `db:"message_key" json:"message_key"`
+	Payload       []byte             `db:"payload" json:"payload"`
+	AvailableAt   pgtype.Timestamptz `db:"available_at" json:"available_at"`
+	PublishedAt   pgtype.Timestamptz `db:"published_at" json:"published_at"`
+	Attempts      int32              `db:"attempts" json:"attempts"`
+	LastError     *string            `db:"last_error" json:"last_error"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	Generation    int64              `db:"generation" json:"generation"`
 }
 
 type User struct {
@@ -3030,6 +3321,17 @@ type User struct {
 	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	LastLoginAt pgtype.Timestamptz `db:"last_login_at" json:"last_login_at"`
+}
+
+type UserAdminAction struct {
+	ID              int64              `db:"id" json:"id"`
+	TargetUserID    pgtype.UUID        `db:"target_user_id" json:"target_user_id"`
+	AdminUserID     pgtype.UUID        `db:"admin_user_id" json:"admin_user_id"`
+	DatabaseActor   string             `db:"database_actor" json:"database_actor"`
+	RequestedRole   *string            `db:"requested_role" json:"requested_role"`
+	RequestedStatus *string            `db:"requested_status" json:"requested_status"`
+	RevokeSessions  bool               `db:"revoke_sessions" json:"revoke_sessions"`
+	OccurredAt      pgtype.Timestamptz `db:"occurred_at" json:"occurred_at"`
 }
 
 type UserSession struct {
@@ -3056,7 +3358,6 @@ type UupsImplementationObservation struct {
 	RejectionReason         *string            `db:"rejection_reason" json:"rejection_reason"`
 	ProxiableUuid           []byte             `db:"proxiable_uuid" json:"proxiable_uuid"`
 	UpgradeInterfaceVersion *string            `db:"upgrade_interface_version" json:"upgrade_interface_version"`
-	Canonical               bool               `db:"canonical" json:"canonical"`
 	ObservedAt              pgtype.Timestamptz `db:"observed_at" json:"observed_at"`
 }
 
@@ -3123,6 +3424,7 @@ type VerificationImportInput struct {
 }
 
 type VerificationJob struct {
+	PollRecoveryUsed    bool               `db:"poll_recovery_used" json:"poll_recovery_used"`
 	ID                  pgtype.UUID        `db:"id" json:"id"`
 	Kind                string             `db:"kind" json:"kind"`
 	Language            *string            `db:"language" json:"language"`
@@ -3165,6 +3467,7 @@ type VerificationPrincipalBudget struct {
 }
 
 type VerificationResult struct {
+	ArtifactCompilationID        pgtype.UUID        `db:"artifact_compilation_id" json:"artifact_compilation_id"`
 	JobID                        pgtype.UUID        `db:"job_id" json:"job_id"`
 	RequestDigest                []byte             `db:"request_digest" json:"request_digest"`
 	OutcomeKind                  string             `db:"outcome_kind" json:"outcome_kind"`
@@ -3191,6 +3494,26 @@ type VerificationResult struct {
 }
 
 type VerifiedContract struct {
+	ChainID              pgtype.Numeric     `db:"chain_id" json:"chain_id"`
+	Address              []byte             `db:"address" json:"address"`
+	CodeHash             []byte             `db:"code_hash" json:"code_hash"`
+	ValidFromBlock       pgtype.Numeric     `db:"valid_from_block" json:"valid_from_block"`
+	ValidToBlock         pgtype.Numeric     `db:"valid_to_block" json:"valid_to_block"`
+	VerificationJobID    pgtype.UUID        `db:"verification_job_id" json:"verification_job_id"`
+	RequestDigest        []byte             `db:"request_digest" json:"request_digest"`
+	FileName             string             `db:"file_name" json:"file_name"`
+	ContractName         string             `db:"contract_name" json:"contract_name"`
+	Language             string             `db:"language" json:"language"`
+	CompilerVersion      string             `db:"compiler_version" json:"compiler_version"`
+	MatchType            string             `db:"match_type" json:"match_type"`
+	HasAbi               bool               `db:"has_abi" json:"has_abi"`
+	ConstructorArguments []byte             `db:"constructor_arguments" json:"constructor_arguments"`
+	Libraries            []byte             `db:"libraries" json:"libraries"`
+	IsBlueprint          bool               `db:"is_blueprint" json:"is_blueprint"`
+	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+type VerifiedContractDocument struct {
 	ChainID               pgtype.Numeric     `db:"chain_id" json:"chain_id"`
 	Address               []byte             `db:"address" json:"address"`
 	CodeHash              []byte             `db:"code_hash" json:"code_hash"`
@@ -3203,16 +3526,17 @@ type VerifiedContract struct {
 	Language              string             `db:"language" json:"language"`
 	CompilerVersion       string             `db:"compiler_version" json:"compiler_version"`
 	MatchType             string             `db:"match_type" json:"match_type"`
+	HasAbi                bool               `db:"has_abi" json:"has_abi"`
+	ConstructorArguments  []byte             `db:"constructor_arguments" json:"constructor_arguments"`
+	Libraries             []byte             `db:"libraries" json:"libraries"`
+	IsBlueprint           bool               `db:"is_blueprint" json:"is_blueprint"`
+	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	Abi                   []byte             `db:"abi" json:"abi"`
 	Sources               []byte             `db:"sources" json:"sources"`
 	Settings              []byte             `db:"settings" json:"settings"`
 	CompilationArtifacts  []byte             `db:"compilation_artifacts" json:"compilation_artifacts"`
 	CreationCodeArtifacts []byte             `db:"creation_code_artifacts" json:"creation_code_artifacts"`
 	RuntimeCodeArtifacts  []byte             `db:"runtime_code_artifacts" json:"runtime_code_artifacts"`
-	ConstructorArguments  []byte             `db:"constructor_arguments" json:"constructor_arguments"`
-	Libraries             []byte             `db:"libraries" json:"libraries"`
-	IsBlueprint           bool               `db:"is_blueprint" json:"is_blueprint"`
-	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type VerifiedContractProxyArtifact struct {
@@ -3295,6 +3619,20 @@ type WatchActivitySource struct {
 	FromAddress      string         `db:"from_address" json:"from_address"`
 	ToAddress        string         `db:"to_address" json:"to_address"`
 	Activity         []byte         `db:"activity" json:"activity"`
+}
+
+type WatchFinality struct {
+	ChainID    pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Number     pgtype.Numeric `db:"number" json:"number"`
+	BlockHash  []byte         `db:"block_hash" json:"block_hash"`
+	Timestamp  pgtype.Numeric `db:"timestamp" json:"timestamp"`
+	RangeStart pgtype.Numeric `db:"range_start" json:"range_start"`
+}
+
+type WatchLiveTip struct {
+	ChainID   pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Number    pgtype.Numeric `db:"number" json:"number"`
+	BlockHash []byte         `db:"block_hash" json:"block_hash"`
 }
 
 type Withdrawal struct {

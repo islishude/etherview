@@ -35,6 +35,12 @@ feature flag, source selector, retention timer, new role or extra pool.
 | Off   | On         | Diff and necessary full prestate     | `state_diff@3`    |
 | On    | On         | Both input sets                      | Both processors   |
 
+[Input scheduling](indexing.md#durable-chain-inputs) runs in Sync even while the dispatcher and
+processors are stopped. Sync can retain a verified BAL projection and the
+enabled execution responses before the first computation lease. Publication
+still requires a current lease, attachment, bundle revision and any selected
+State Diff dependency. A missing BAL commitment creates no BAL request.
+
 Sync alone owns RPC, including BAL and exact state acquisition. Reuse
 `PurposeTrace`. Report Trace, State Diff and historical state independently.
 A Parity trace module, a working call tracer or a generic debug method probe
@@ -231,25 +237,30 @@ default and initial range, and the standard partition lifecycle. Both have
 a composite FK to `blocks(chain_id, number, hash)`. All fields below are
 required unless marked nullable.
 
-| Field                      | PostgreSQL type   | Constraint or meaning                                          |
-| -------------------------- | ----------------- | -------------------------------------------------------------- |
-| `chain_id`, `block_number` | `numeric(78,0)`   | Bound chain and nonnegative height                             |
-| `block_hash`, `address`    | `bytea`           | Exactly 32 and 20 bytes respectively                           |
-| `balance`                  | `numeric(78,0)`   | Integer Wei with `0 <= balance < 2^256`                        |
-| `indexed_generation`       | `bigint` nullable | Positive membership in this block's balance job generation     |
-| `rpc_exact`                | `boolean`         | Defaults to false, independent exact evidence                  |
-| `acquisition_endpoint`     | `text` nullable   | Controlled endpoint identifier established with RPC evidence   |
-| `canonical`                | `boolean`         | Updated with branch membership and checked against the mapping |
+| Field                      | PostgreSQL type   | Constraint or meaning                                        |
+| -------------------------- | ----------------- | ------------------------------------------------------------ |
+| `chain_id`, `block_number` | `numeric(78,0)`   | Bound chain and nonnegative height                           |
+| `block_hash`, `address`    | `bytea`           | Exactly 32 and 20 bytes respectively                         |
+| `balance`                  | `numeric(78,0)`   | Integer Wei with `0 <= balance < 2^256`                      |
+| `indexed_generation`       | `bigint` nullable | Positive membership in this block's balance job generation   |
+| `rpc_exact`                | `boolean`         | Defaults to false, independent exact evidence                |
+| `acquisition_endpoint`     | `text` nullable   | Controlled endpoint identifier established with RPC evidence |
 
-Primary key `(chain_id, block_number, block_hash, address)`. Retain the partial
-index `(chain_id, address, block_number DESC) WHERE canonical`. Require
-`indexed_generation IS NOT NULL OR rpc_exact`. A query-only baseline has
-NULL membership. A row may carry both proofs. Only matching effective
+Primary key `(chain_id, block_number, block_hash, address)`. The index on
+`(chain_id, address, block_number DESC)` covers all branches. Match the
+chain, height and hash against `canonical_blocks` before selecting the
+latest eligible observation. Detaching a block withdraws its publication
+without changing any address row. If the same hash returns, an undisputed
+exact RPC observation is usable again. Indexed membership still requires
+a matching effective publication.
+
+Require `indexed_generation IS NOT NULL OR rpc_exact`. A query-only
+baseline has NULL membership. A row may carry both proofs. Only matching effective
 membership contributes to a block's changed-address set. Never count RPC-only
 rows, even when their block has a publication.
 
-Keep identity and value immutable. Permit fenced membership changes,
-canonical switches and acquisition of matching RPC evidence. Ordinary writes
+Keep identity and value immutable. Permit fenced membership changes
+and acquisition of matching RPC evidence. Ordinary writes
 cannot clear independent proof, rewrite its provenance or overwrite a
 disagreement. Withdrawn generations cannot authorize reads. Preserve orphan
 facts. When retiring membership keep any independent proof. The balance
@@ -473,11 +484,13 @@ Resolve the selector, canonical block, observation, effective publication and
 coverage in one read-only repeatable-read snapshot on the PostgreSQL writer.
 Return the exact number and hash from that snapshot. Expose no job IDs,
 endpoint details or nested errors. The historical reader has no RPC pool,
-acquisition submitter or cache writer. A miss cannot generate work. Latest
-balance paths retain their existing exact RPC fallback after the shared local
-lookup. The account summary cache stores nonce and code separately from
+acquisition submitter or cache writer. A miss cannot generate work. Current
+[developer reads](api.md#developer-reads) use the local proof
+and Sync acquisition path. The API waits for missing observations at the
+selected hash, then checks the whole batch again. A failed developer
+batch can report current proof status at that hash without any amounts. The account summary cache stores nonce and code separately from
 balance. Every summary resolves the current proof for its exact canonical
-hash, including after a cache hit. Batch history, charts and Etherscan `balancehistory` are outside V2.
+hash, including after a cache hit. The historical endpoint accepts a single address.
 
 1. Find the most recent canonical observation B at or before H with matching
    effective index membership or undisputed `rpc_exact` evidence. An independent

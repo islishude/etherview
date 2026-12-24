@@ -92,4 +92,8 @@ export async function downloadAddressCSV(
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return {
+    block: response.headers.get("X-Snapshot-Block-Number"),
+    through: response.headers.get("X-Finalized-Through"),
+  };
 }

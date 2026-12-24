@@ -72,7 +72,28 @@ export function AddressAssets({ address, asset }: { address: string; asset: Addr
                 </p>
               )}
             <QueryNotice loading={query.isLoading} error={query.error} onReset={pager.reset} />
-            {data?.items.length === 0 && (
+            {data?.unverified?.length ? (
+              <details className="context-note address-asset-snapshot">
+                <summary>
+                  {t("detail.unverifiedBalances", { total: data.unverified.length })}
+                </summary>
+                <ul>
+                  {data.unverified.map(({ token_address, token_id }) => (
+                    <li key={token_address + (token_id ?? "")}>
+                      <Link
+                        to="/token/$address"
+                        params={{ address: token_address }}
+                        title={token_address}
+                      >
+                        {shorten(token_address)}
+                      </Link>
+                      {token_id !== undefined && <span> #{token_id}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+            {data?.items.length === 0 && !data.unverified?.length && (
               <p className="empty-result address-asset-empty" role="status">
                 <BrowsingEmpty>
                   {t(asset === "tokens" ? "state.noERC20Balances" : "state.noNFTBalances")}

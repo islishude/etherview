@@ -45,7 +45,12 @@ class FakeEventSource {
 
   emit(type: "head" | "reorg" | "status" | "names", lastEventId = "1", data = "{}") {
     for (const listener of this.listeners.get(type) ?? [])
-      listener(new MessageEvent(type, { lastEventId, data }));
+      listener(
+        new MessageEvent(type, {
+          lastEventId: "f1c13d90-62df-4502-811a-a777f38bce24." + lastEventId,
+          data,
+        }),
+      );
   }
 }
 
@@ -168,11 +173,37 @@ describe("durable chain event invalidation", () => {
       FakeEventSource.instances[0]!.emit("reorg", "9007199254740993");
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(eventWatermark(client)).toBe("9007199254740993");
+    expect(eventWatermark(client)).toBe("f1c13d90-62df-4502-811a-a777f38bce24.9007199254740993");
     expect(eventWatermark(other)).toBe("0");
     expect(client.getQueryData(["user-operation", "hash"])).toEqual({ canonical: true });
     expect(client.getQueryState(["user-operation", "hash"])?.isInvalidated).toBe(true);
     expect(shouldInvalidateFromChainEvent("head", userOperationQueryMeta)).toBe(true);
+    view.unmount();
+  });
+
+  it("withdraws the cached home snapshot before a reorg or reconnect refresh", async () => {
+    const client = new QueryClient();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ChainEventInvalidation />
+      </QueryClientProvider>,
+    );
+    const source = FakeEventSource.instances[0]!;
+    source.onopen?.();
+    client.setQueryData(["home"], "old branch");
+    await act(async () => {
+      source.emit("head", "8");
+      source.emit("reorg", "9");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(client.getQueryData(["home"])).toBeUndefined();
+    expect(eventWatermark(client)).toBe("f1c13d90-62df-4502-811a-a777f38bce24.9");
+    client.setQueryData(["home"], "possibly outdated");
+    await act(async () => {
+      source.onopen?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(client.getQueryData(["home"])).toBeUndefined();
     view.unmount();
   });
 
@@ -203,7 +234,7 @@ describe("durable chain event invalidation", () => {
     await act(async () => {
       source.emit("names", "3", '{"source":"1","invalidated":true}');
       source.emit("names", "4", '{"publication":"4"}');
-      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(0);
     });
     expect(notices).toHaveBeenLastCalledWith("invalidate");
     for (const data of [

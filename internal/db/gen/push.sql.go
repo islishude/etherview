@@ -11,76 +11,90 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const pushActivity = `-- name: PushActivity :many
-SELECT source_key::text AS source_key,source_generation,source_kind,activity,
-decode(substr(from_address,3),'hex')::bytea AS from_address,
-decode(substr(to_address,3),'hex')::bytea AS to_address FROM watch_activity_sources
-WHERE chain_id=$1::numeric AND block_hash=$2::bytea
-AND source_key>$3::text AND (($4::boolean AND source_kind<>'transaction') OR (NOT $4::boolean AND source_kind='transaction'))
-ORDER BY source_key LIMIT 100
+const pushActivate = `-- name: PushActivate :exec
+UPDATE push_subscriptions p SET start_number=t.number,start_hash=t.block_hash
+FROM watch_live_tips t WHERE t.chain_id=$1::numeric AND p.id IN (
+ SELECT d.id FROM push_subscriptions d JOIN users u ON u.id=d.user_id
+ WHERE u.chain_id=t.chain_id AND d.start_number IS NULL LIMIT 256 FOR UPDATE OF d SKIP LOCKED
+)
 `
 
-type PushActivityParams struct {
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	BlockHash   []byte         `db:"block_hash" json:"block_hash"`
-	AfterSource string         `db:"after_source" json:"after_source"`
-	Token       bool           `db:"token" json:"token"`
+func (q *Queries) PushActivate(ctx context.Context, chainID pgtype.Numeric) error {
+	_, err := q.db.Exec(ctx, pushActivate, chainID)
+	return err
 }
 
-type PushActivityRow struct {
-	SourceKey        string `db:"source_key" json:"source_key"`
-	SourceGeneration int64  `db:"source_generation" json:"source_generation"`
-	SourceKind       string `db:"source_kind" json:"source_kind"`
-	Activity         []byte `db:"activity" json:"activity"`
-	FromAddress      []byte `db:"from_address" json:"from_address"`
-	ToAddress        []byte `db:"to_address" json:"to_address"`
+const pushClaim = `-- name: PushClaim :one
+WITH candidate AS MATERIALIZED (
+ SELECT d.id, d.chain_id, d.watch_id, d.watch_version, d.subscription_id, d.block_number, d.block_hash, d.attachment, d.bundle_revision, d.source_key, d.source_kind, d.source_generation, d.outcome, d.created_at, d.updated_at FROM push_deliveries d JOIN watch_finality f ON f.chain_id=d.chain_id
+ WHERE d.chain_id=$1::numeric AND d.outcome='pending' AND d.block_number<=f.number
+ ORDER BY d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+), authorized AS MATERIALIZED (
+ SELECT d.id,w.address,w.label,p.endpoint,p.p256dh,p.auth,p.language,p.session_id,src.activity
+ FROM candidate d
+ JOIN address_watches w ON w.id=d.watch_id AND w.chain_id=d.chain_id AND w.effective_version=d.watch_version
+ JOIN push_subscriptions p ON p.id=d.subscription_id AND p.user_id=w.user_id
+ JOIN user_sessions s ON s.id=p.session_id AND s.user_id=w.user_id
+ JOIN users u ON u.id=s.user_id AND u.chain_id=d.chain_id
+ JOIN watch_finality f ON f.chain_id=d.chain_id AND d.block_number BETWEEN f.range_start AND f.number
+ JOIN canonical_blocks c ON c.chain_id=d.chain_id AND c.number=d.block_number AND c.block_hash=d.block_hash
+    AND c.attachment=d.attachment AND c.bundle_revision=d.bundle_revision
+ JOIN watch_activity_sources src ON src.chain_id=d.chain_id AND src.block_number=d.block_number
+    AND src.block_hash=d.block_hash AND src.source_kind=d.source_kind AND src.source_key=d.source_key
+    AND src.source_generation=d.source_generation
+ WHERE w.enabled AND w.start_number<d.block_number AND p.start_number<d.block_number
+    AND u.status='active' AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+    AND d.source_kind=ANY(w.kinds)
+    AND ((w.direction IN ('in','both') AND src.to_address='0x'||encode(w.address,'hex'))
+      OR (w.direction IN ('out','both') AND src.from_address='0x'||encode(w.address,'hex')))
+ FOR SHARE OF w,p,s,u
+)
+UPDATE push_deliveries delivery
+SET outcome=CASE WHEN a.id IS NULL THEN 'cancelled' ELSE 'unknown' END,updated_at=clock_timestamp()
+FROM candidate d LEFT JOIN authorized a ON a.id=d.id
+WHERE delivery.id=d.id
+RETURNING delivery.id,delivery.outcome,delivery.subscription_id,delivery.block_hash,delivery.source_key,
+          a.address,COALESCE(a.label,'')::text AS label,COALESCE(a.endpoint,'')::text AS endpoint,
+          COALESCE(a.p256dh,'')::text AS p256dh,COALESCE(a.auth,'')::text AS auth,
+          COALESCE(a.language,'')::text AS language,a.session_id,a.activity
+`
+
+type PushClaimRow struct {
+	ID             int64       `db:"id" json:"id"`
+	Outcome        string      `db:"outcome" json:"outcome"`
+	SubscriptionID pgtype.UUID `db:"subscription_id" json:"subscription_id"`
+	BlockHash      []byte      `db:"block_hash" json:"block_hash"`
+	SourceKey      string      `db:"source_key" json:"source_key"`
+	Address        []byte      `db:"address" json:"address"`
+	Label          string      `db:"label" json:"label"`
+	Endpoint       string      `db:"endpoint" json:"endpoint"`
+	P256dh         string      `db:"p256dh" json:"p256dh"`
+	Auth           string      `db:"auth" json:"auth"`
+	Language       string      `db:"language" json:"language"`
+	SessionID      pgtype.UUID `db:"session_id" json:"session_id"`
+	Activity       []byte      `db:"activity" json:"activity"`
 }
 
-func (q *Queries) PushActivity(ctx context.Context, arg PushActivityParams) ([]PushActivityRow, error) {
-	rows, err := q.db.Query(ctx, pushActivity,
-		arg.ChainID,
-		arg.BlockHash,
-		arg.AfterSource,
-		arg.Token,
+// Claim exactly one attempt. An interrupted external call is permanently
+// unknown, including a crash between commit and the first network byte.
+func (q *Queries) PushClaim(ctx context.Context, chainID pgtype.Numeric) (PushClaimRow, error) {
+	row := q.db.QueryRow(ctx, pushClaim, chainID)
+	var i PushClaimRow
+	err := row.Scan(
+		&i.ID,
+		&i.Outcome,
+		&i.SubscriptionID,
+		&i.BlockHash,
+		&i.SourceKey,
+		&i.Address,
+		&i.Label,
+		&i.Endpoint,
+		&i.P256dh,
+		&i.Auth,
+		&i.Language,
+		&i.SessionID,
+		&i.Activity,
 	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PushActivityRow{}
-	for rows.Next() {
-		var i PushActivityRow
-		if err := rows.Scan(
-			&i.SourceKey,
-			&i.SourceGeneration,
-			&i.SourceKind,
-			&i.Activity,
-			&i.FromAddress,
-			&i.ToAddress,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const pushBoundary = `-- name: PushBoundary :one
-SELECT COALESCE((SELECT max(id) FROM transactional_outbox WHERE chain_id=$1::numeric),0)::bigint AS core_id, clock_timestamp()::timestamptz AS token_time
-`
-
-type PushBoundaryRow struct {
-	CoreID    int64              `db:"core_id" json:"core_id"`
-	TokenTime pgtype.Timestamptz `db:"token_time" json:"token_time"`
-}
-
-func (q *Queries) PushBoundary(ctx context.Context, chainID pgtype.Numeric) (PushBoundaryRow, error) {
-	row := q.db.QueryRow(ctx, pushBoundary, chainID)
-	var i PushBoundaryRow
-	err := row.Scan(&i.CoreID, &i.TokenTime)
 	return i, err
 }
 
@@ -93,37 +107,6 @@ WHERE s.revoked_at IS NOT NULL OR s.expires_at<=clock_timestamp() LIMIT 1000)
 func (q *Queries) PushCleanup(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, pushCleanup)
 	return err
-}
-
-const pushCoreSources = `-- name: PushCoreSources :many
-SELECT id,payload FROM transactional_outbox
-WHERE chain_id=$1::numeric AND id>$2::bigint
-AND topic='core.block.canonical' AND generation=1 ORDER BY id LIMIT 100
-`
-
-type PushCoreSourcesRow struct {
-	ID      int64  `db:"id" json:"id"`
-	Payload []byte `db:"payload" json:"payload"`
-}
-
-func (q *Queries) PushCoreSources(ctx context.Context, chainID pgtype.Numeric, afterID int64) ([]PushCoreSourcesRow, error) {
-	rows, err := q.db.Query(ctx, pushCoreSources, chainID, afterID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PushCoreSourcesRow{}
-	for rows.Next() {
-		var i PushCoreSourcesRow
-		if err := rows.Scan(&i.ID, &i.Payload); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const pushCount = `-- name: PushCount :one
@@ -171,69 +154,36 @@ func (q *Queries) PushDeleteExpiredEndpoint(ctx context.Context, arg PushDeleteE
 	return err
 }
 
-const pushFollowers = `-- name: PushFollowers :many
-WITH candidates AS MATERIALIZED (
- SELECT w.id, w.user_id, w.chain_id, w.address, w.label, w.kinds, w.direction, w.enabled, w.start_number, w.start_hash, w.created_at FROM (SELECT $2::bytea AS address UNION SELECT $3::bytea) endpoint
- CROSS JOIN LATERAL (
-  SELECT w.id, w.user_id, w.chain_id, w.address, w.label, w.kinds, w.direction, w.enabled, w.start_number, w.start_hash, w.created_at FROM address_watches w WHERE w.chain_id=$4::numeric AND w.address=endpoint.address
-  AND w.enabled AND w.id>$5::uuid ORDER BY w.id LIMIT 201
- ) w
-)
-SELECT id, user_id, address, label, kinds, direction,
-       start_number < $1::numeric AS started
-FROM candidates ORDER BY id LIMIT 200
+const pushEnroll = `-- name: PushEnroll :exec
+INSERT INTO push_scans(watch_id,subscription_id,token,watch_version)
+SELECT w.id,p.id,k.token,w.effective_version
+FROM address_watches w JOIN push_subscriptions p ON p.user_id=w.user_id
+CROSS JOIN (VALUES(false),(true)) k(token)
+WHERE w.user_id=$1::uuid AND w.enabled
+AND CASE WHEN k.token THEN w.kinds && ARRAY['erc20','erc721','erc1155'] ELSE 'transaction'=ANY(w.kinds) END
+ON CONFLICT(watch_id,subscription_id,token) DO UPDATE SET
+watch_version=EXCLUDED.watch_version,next_number=NULL,after_source='',revision=NULL,generation=NULL
+WHERE push_scans.watch_version<>EXCLUDED.watch_version
 `
 
-type PushFollowersParams struct {
-	BlockNumber pgtype.Numeric `db:"block_number" json:"block_number"`
-	FromAddress []byte         `db:"from_address" json:"from_address"`
-	ToAddress   []byte         `db:"to_address" json:"to_address"`
-	ChainID     pgtype.Numeric `db:"chain_id" json:"chain_id"`
-	AfterWatch  pgtype.UUID    `db:"after_watch" json:"after_watch"`
+// The owner and chain locks serialize enrollment from either side. Lazy
+// initialization of next_number also covers a device awaiting a reliable tip.
+func (q *Queries) PushEnroll(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, pushEnroll, userID)
+	return err
 }
 
-type PushFollowersRow struct {
-	ID        pgtype.UUID `db:"id" json:"id"`
-	UserID    pgtype.UUID `db:"user_id" json:"user_id"`
-	Address   []byte      `db:"address" json:"address"`
-	Label     string      `db:"label" json:"label"`
-	Kinds     []string    `db:"kinds" json:"kinds"`
-	Direction string      `db:"direction" json:"direction"`
-	Started   bool        `db:"started" json:"started"`
-}
+const pushFinish = `-- name: PushFinish :execrows
+UPDATE push_deliveries SET outcome=$1,updated_at=clock_timestamp()
+WHERE id=$2 AND outcome='unknown'
+`
 
-func (q *Queries) PushFollowers(ctx context.Context, arg PushFollowersParams) ([]PushFollowersRow, error) {
-	rows, err := q.db.Query(ctx, pushFollowers,
-		arg.BlockNumber,
-		arg.FromAddress,
-		arg.ToAddress,
-		arg.ChainID,
-		arg.AfterWatch,
-	)
+func (q *Queries) PushFinish(ctx context.Context, outcome string, iD int64) (int64, error) {
+	result, err := q.db.Exec(ctx, pushFinish, outcome, iD)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	items := []PushFollowersRow{}
-	for rows.Next() {
-		var i PushFollowersRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.Address,
-			&i.Label,
-			&i.Kinds,
-			&i.Direction,
-			&i.Started,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected(), nil
 }
 
 const pushLeaderLock = `-- name: PushLeaderLock :one
@@ -259,7 +209,7 @@ func (q *Queries) PushLeaderUnlock(ctx context.Context, chainID string) (bool, e
 }
 
 const pushList = `-- name: PushList :many
-SELECT p.id,p.endpoint_hash,p.language,s.expires_at FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id
+SELECT p.id,p.endpoint_hash,p.language,p.start_number,s.expires_at FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id
 WHERE p.user_id=$1::uuid AND p.session_id=$2::uuid ORDER BY p.id LIMIT 10
 `
 
@@ -267,6 +217,7 @@ type PushListRow struct {
 	ID           pgtype.UUID        `db:"id" json:"id"`
 	EndpointHash string             `db:"endpoint_hash" json:"endpoint_hash"`
 	Language     string             `db:"language" json:"language"`
+	StartNumber  pgtype.Numeric     `db:"start_number" json:"start_number"`
 	ExpiresAt    pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 }
 
@@ -283,6 +234,7 @@ func (q *Queries) PushList(ctx context.Context, userID pgtype.UUID, sessionID pg
 			&i.ID,
 			&i.EndpointHash,
 			&i.Language,
+			&i.StartNumber,
 			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
@@ -304,52 +256,33 @@ func (q *Queries) PushLockSubscriptions(ctx context.Context) error {
 	return err
 }
 
-const pushRecipients = `-- name: PushRecipients :many
-SELECT p.id, p.user_id, p.session_id, p.endpoint, p.endpoint_hash, p.p256dh, p.auth, p.language, p.start_number, p.start_hash, p.created_at FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id JOIN users u ON u.id=p.user_id
-WHERE p.user_id=$1::uuid AND p.start_number<$2::numeric
-AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND u.status='active' ORDER BY p.id LIMIT 10
+const pushReplace = `-- name: PushReplace :exec
+DELETE FROM push_subscriptions WHERE endpoint=$1
+AND (session_id,p256dh,auth) IS DISTINCT FROM ($2::uuid,$3::text,$4::text)
 `
 
-func (q *Queries) PushRecipients(ctx context.Context, userID pgtype.UUID, blockNumber pgtype.Numeric) ([]PushSubscription, error) {
-	rows, err := q.db.Query(ctx, pushRecipients, userID, blockNumber)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PushSubscription{}
-	for rows.Next() {
-		var i PushSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.SessionID,
-			&i.Endpoint,
-			&i.EndpointHash,
-			&i.P256dh,
-			&i.Auth,
-			&i.Language,
-			&i.StartNumber,
-			&i.StartHash,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+type PushReplaceParams struct {
+	Endpoint  string      `db:"endpoint" json:"endpoint"`
+	SessionID pgtype.UUID `db:"session_id" json:"session_id"`
+	P256dh    string      `db:"p256dh" json:"p256dh"`
+	Auth      string      `db:"auth" json:"auth"`
+}
+
+func (q *Queries) PushReplace(ctx context.Context, arg PushReplaceParams) error {
+	_, err := q.db.Exec(ctx, pushReplace,
+		arg.Endpoint,
+		arg.SessionID,
+		arg.P256dh,
+		arg.Auth,
+	)
+	return err
 }
 
 const pushSave = `-- name: PushSave :one
 INSERT INTO push_subscriptions(id,user_id,session_id,endpoint,endpoint_hash,p256dh,auth,language,start_number,start_hash)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-ON CONFLICT(endpoint) DO UPDATE SET user_id=EXCLUDED.user_id,session_id=EXCLUDED.session_id,
-p256dh=EXCLUDED.p256dh,auth=EXCLUDED.auth,language=EXCLUDED.language,
-start_number=CASE WHEN push_subscriptions.session_id=EXCLUDED.session_id THEN push_subscriptions.start_number ELSE EXCLUDED.start_number END,
-start_hash=CASE WHEN push_subscriptions.session_id=EXCLUDED.session_id THEN push_subscriptions.start_hash ELSE EXCLUDED.start_hash END
-RETURNING id,endpoint_hash,language
+ON CONFLICT(endpoint) DO UPDATE SET language=EXCLUDED.language
+RETURNING id,endpoint_hash,language,start_number
 `
 
 type PushSaveParams struct {
@@ -366,9 +299,10 @@ type PushSaveParams struct {
 }
 
 type PushSaveRow struct {
-	ID           pgtype.UUID `db:"id" json:"id"`
-	EndpointHash string      `db:"endpoint_hash" json:"endpoint_hash"`
-	Language     string      `db:"language" json:"language"`
+	ID           pgtype.UUID    `db:"id" json:"id"`
+	EndpointHash string         `db:"endpoint_hash" json:"endpoint_hash"`
+	Language     string         `db:"language" json:"language"`
+	StartNumber  pgtype.Numeric `db:"start_number" json:"start_number"`
 }
 
 func (q *Queries) PushSave(ctx context.Context, arg PushSaveParams) (PushSaveRow, error) {
@@ -385,8 +319,91 @@ func (q *Queries) PushSave(ctx context.Context, arg PushSaveParams) (PushSaveRow
 		arg.StartHash,
 	)
 	var i PushSaveRow
-	err := row.Scan(&i.ID, &i.EndpointHash, &i.Language)
+	err := row.Scan(
+		&i.ID,
+		&i.EndpointHash,
+		&i.Language,
+		&i.StartNumber,
+	)
 	return i, err
+}
+
+const pushScan = `-- name: PushScan :one
+WITH candidates AS MATERIALIZED (
+ SELECT scan.watch_id,scan.subscription_id,scan.watch_version,scan.token,
+        c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision,f.number AS finalized,
+        COALESCE(pub.job_generation,0) AS generation,
+        CASE WHEN scan.revision=c.bundle_revision AND scan.generation=COALESCE(pub.job_generation,0)
+             THEN scan.after_source ELSE '' END AS after_source,
+        w.kinds,w.direction,'0x'||encode(w.address,'hex') AS address
+ FROM push_scans scan
+ JOIN address_watches w ON w.id=scan.watch_id AND w.effective_version=scan.watch_version
+ JOIN push_subscriptions p ON p.id=scan.subscription_id AND p.user_id=w.user_id
+ JOIN watch_finality f ON f.chain_id=w.chain_id
+ JOIN canonical_blocks c ON c.chain_id=f.chain_id
+   AND c.number=COALESCE(scan.next_number,GREATEST(w.start_number,p.start_number)+1)
+   AND c.number BETWEEN f.range_start AND f.number
+ LEFT JOIN current_block_stage_results pub ON scan.token AND pub.chain_id=c.chain_id
+   AND pub.block_hash=c.block_hash AND pub.block_number=c.number
+   AND pub.stage='token' AND pub.stage_version=2 AND pub.state='complete'
+ WHERE w.chain_id=$1::numeric AND scan.token=$2::boolean
+   AND w.enabled AND w.start_number IS NOT NULL AND p.start_number IS NOT NULL
+   AND (NOT scan.token OR pub.job_generation IS NOT NULL)
+ ORDER BY scan.next_number NULLS FIRST,scan.watch_id,scan.subscription_id
+ LIMIT 32 FOR UPDATE OF scan SKIP LOCKED
+), filters AS (
+ SELECT DISTINCT chain_id,number,block_hash,token,kinds,direction,address,after_source,finalized FROM candidates
+), matches AS MATERIALIZED (
+ SELECT a.chain_id, a.number, a.block_hash, a.token, a.kinds, a.direction, a.address, a.after_source, a.finalized,ev.source_key,ev.source_kind
+ FROM filters a LEFT JOIN LATERAL (
+    SELECT src.source_key,src.source_kind
+    FROM watch_activity_sources src
+    WHERE src.chain_id=a.chain_id AND src.block_number=a.number AND src.block_hash=a.block_hash
+      AND (src.source_kind<>'transaction')=a.token AND src.source_kind=ANY(a.kinds)
+      AND src.source_key>a.after_source
+      AND ((a.direction IN ('in','both') AND src.to_address=a.address)
+        OR (a.direction IN ('out','both') AND src.from_address=a.address))
+    ORDER BY src.source_key LIMIT 64
+ ) ev ON true
+), page AS MATERIALIZED (
+ SELECT c.watch_id, c.subscription_id, c.watch_version, c.token, c.chain_id, c.number, c.block_hash, c.attachment, c.bundle_revision, c.finalized, c.generation, c.after_source, c.kinds, c.direction, c.address,m.source_key,m.source_kind
+ FROM candidates c JOIN matches m USING(chain_id,number,block_hash,token,kinds,direction,address,after_source,finalized)
+), queued AS (
+ INSERT INTO push_deliveries(chain_id,watch_id,watch_version,subscription_id,block_number,block_hash,
+                             attachment,bundle_revision,source_key,source_kind,source_generation)
+ SELECT chain_id,watch_id,watch_version,subscription_id,number,block_hash,attachment,bundle_revision,
+        source_key,source_kind,generation FROM page WHERE source_key IS NOT NULL
+ ON CONFLICT DO NOTHING
+), progress AS (
+ SELECT watch_id,subscription_id,token,chain_id,number,finalized,bundle_revision,generation,
+        count(source_key)=64 AS more,max(source_key) AS last_key
+ FROM page GROUP BY watch_id,subscription_id,token,chain_id,number,finalized,bundle_revision,generation
+), jumps AS MATERIALIZED (
+ SELECT a.chain_id,a.number,COALESCE((
+    SELECT min(h.n) FROM generate_series(a.number+1,least(a.number+63,a.finalized)) h(n)
+    LEFT JOIN canonical_blocks c ON c.chain_id=a.chain_id AND c.number=h.n
+    LEFT JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
+    WHERE b.transaction_count IS DISTINCT FROM 0
+ ),least(a.number+64,a.finalized+1)) AS next_number
+ FROM (SELECT DISTINCT chain_id,number,finalized FROM progress
+       WHERE NOT token AND NOT more AND number<finalized) a
+), advanced AS (
+ UPDATE push_scans s SET next_number=CASE WHEN a.more THEN a.number ELSE COALESCE(j.next_number,a.number+1) END,
+   after_source=CASE WHEN a.more THEN a.last_key ELSE '' END,revision=a.bundle_revision,generation=a.generation
+ FROM progress a LEFT JOIN jumps j USING(chain_id,number) WHERE s.watch_id=a.watch_id AND s.subscription_id=a.subscription_id AND s.token=a.token
+ RETURNING s.watch_id
+)
+SELECT count(*) FROM advanced
+`
+
+// Share only the event lookup. Progress, enrollment and delivery identity
+// stay per device. A transaction scan can skip a proved empty suffix of
+// up to 63 additional finalized blocks. Token gaps always stop progress.
+func (q *Queries) PushScan(ctx context.Context, chainID pgtype.Numeric, token bool) (int64, error) {
+	row := q.db.QueryRow(ctx, pushScan, chainID, token)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const pushSession = `-- name: PushSession :one
@@ -400,106 +417,4 @@ func (q *Queries) PushSession(ctx context.Context, sessionID pgtype.UUID, userID
 	var expires_at pgtype.Timestamptz
 	err := row.Scan(&expires_at)
 	return expires_at, err
-}
-
-const pushTokenSources = `-- name: PushTokenSources :many
-SELECT p.committed_at,p.job_id,p.job_generation,p.block_number::text AS block_number,p.block_hash
-FROM durable_stage_publications p
-WHERE p.chain_id=$1::numeric AND p.stage='token' AND p.stage_version=2 AND p.state='complete'
-AND (p.committed_at,p.job_id,p.job_generation)>($2::timestamptz,$3::bigint,$4::bigint)
-AND NOT EXISTS(SELECT 1 FROM durable_stage_publications older WHERE older.job_id=p.job_id AND older.job_generation<p.job_generation AND older.state='complete')
-ORDER BY p.committed_at,p.job_id,p.job_generation LIMIT 100
-`
-
-type PushTokenSourcesParams struct {
-	ChainID         pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	AfterTime       pgtype.Timestamptz `db:"after_time" json:"after_time"`
-	AfterJob        int64              `db:"after_job" json:"after_job"`
-	AfterGeneration int64              `db:"after_generation" json:"after_generation"`
-}
-
-type PushTokenSourcesRow struct {
-	CommittedAt   pgtype.Timestamptz `db:"committed_at" json:"committed_at"`
-	JobID         int64              `db:"job_id" json:"job_id"`
-	JobGeneration int64              `db:"job_generation" json:"job_generation"`
-	BlockNumber   string             `db:"block_number" json:"block_number"`
-	BlockHash     []byte             `db:"block_hash" json:"block_hash"`
-}
-
-func (q *Queries) PushTokenSources(ctx context.Context, arg PushTokenSourcesParams) ([]PushTokenSourcesRow, error) {
-	rows, err := q.db.Query(ctx, pushTokenSources,
-		arg.ChainID,
-		arg.AfterTime,
-		arg.AfterJob,
-		arg.AfterGeneration,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PushTokenSourcesRow{}
-	for rows.Next() {
-		var i PushTokenSourcesRow
-		if err := rows.Scan(
-			&i.CommittedAt,
-			&i.JobID,
-			&i.JobGeneration,
-			&i.BlockNumber,
-			&i.BlockHash,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const pushValidateDelivery = `-- name: PushValidateDelivery :one
-SELECT EXISTS(
-SELECT 1 FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id JOIN users u ON u.id=p.user_id
-JOIN address_watches w ON w.user_id=p.user_id AND w.id=$1::uuid
-JOIN canonical_blocks c ON c.chain_id=w.chain_id AND c.number=$2::numeric AND c.block_hash=$3::bytea
-WHERE p.id=$4::uuid AND p.session_id=$5::uuid AND p.p256dh=$6::text AND p.auth=$7::text
-AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND u.status='active'
-AND w.enabled AND w.start_number<c.number AND p.start_number<c.number
-AND $8::text=ANY(w.kinds)
-AND ((w.direction IN ('in','both') AND w.address=$9::bytea) OR (w.direction IN ('out','both') AND w.address=$10::bytea))
-AND ($8='transaction' OR EXISTS(SELECT 1 FROM published_block_stage_results pub WHERE pub.chain_id=c.chain_id AND pub.block_hash=c.block_hash AND pub.stage='token' AND pub.stage_version=2 AND pub.state='complete' AND pub.job_generation=$11::bigint))
-)::boolean
-`
-
-type PushValidateDeliveryParams struct {
-	WatchID          pgtype.UUID    `db:"watch_id" json:"watch_id"`
-	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
-	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
-	SubscriptionID   pgtype.UUID    `db:"subscription_id" json:"subscription_id"`
-	SessionID        pgtype.UUID    `db:"session_id" json:"session_id"`
-	P256dh           string         `db:"p256dh" json:"p256dh"`
-	Auth             string         `db:"auth" json:"auth"`
-	Kind             string         `db:"kind" json:"kind"`
-	ToAddress        []byte         `db:"to_address" json:"to_address"`
-	FromAddress      []byte         `db:"from_address" json:"from_address"`
-	SourceGeneration int64          `db:"source_generation" json:"source_generation"`
-}
-
-func (q *Queries) PushValidateDelivery(ctx context.Context, arg PushValidateDeliveryParams) (bool, error) {
-	row := q.db.QueryRow(ctx, pushValidateDelivery,
-		arg.WatchID,
-		arg.BlockNumber,
-		arg.BlockHash,
-		arg.SubscriptionID,
-		arg.SessionID,
-		arg.P256dh,
-		arg.Auth,
-		arg.Kind,
-		arg.ToAddress,
-		arg.FromAddress,
-		arg.SourceGeneration,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }

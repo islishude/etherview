@@ -89,9 +89,6 @@ func TestENSDatabaseOnlyReadSnapshotAndMissingName(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = core.ConfigureIndex(ctx, "31337", 100); e != nil {
-		t.Fatal(e)
-	}
 	nextBlock := testBundle(101, testHash(160022), f.block, testHash(160023), "ens-status-next")
 	if _, e = core.CommitCanonicalSegment(ctx, "31337", []chainbundle.Bundle{nextBlock}); e != nil {
 		t.Fatal(e)
@@ -106,22 +103,11 @@ func TestENSPublishedSearchFiltersDirtyVersions(t *testing.T) {
 	f := newENSSyncFixture(t)
 	ctx := t.Context()
 	f.cover(t, f.block, 1)
-	core, e := store.NewPostgresRepository(f.db)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = core.ConfigureIndex(ctx, "31337", 0); e != nil {
-		t.Fatal(e)
-	}
-	genesis := testBundle(0, testHash(160030), common.Hash{}, testHash(160031), "ens-search-genesis")
-	if _, e = core.CommitCanonicalSegment(ctx, "31337", []chainbundle.Bundle{genesis}); e != nil {
-		t.Fatal(e)
-	}
 	policy := enssync.EffectivePolicy{TargetChainID: "31337", CoinType: "60", Digest: f.lookup.PolicyDigest, SourceID: f.source}
-	if e = f.repo.RegisterPolicy(ctx, policy); e != nil {
+	if e := f.repo.RegisterPolicy(ctx, policy); e != nil {
 		t.Fatal(e)
 	}
-	reader, e := query.NewPostgresReader(&ensReadOnlyDB{Pool: f.db}, query.Options{ChainID: 31337, NamePolicy: policy.Digest})
+	reader, e := query.NewPostgresReader(&ensReadOnlyDB{Pool: f.db}, query.Options{ChainID: 31337, StartBlock: 100, NamePolicy: policy.Digest})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -132,7 +118,7 @@ func TestENSPublishedSearchFiltersDirtyVersions(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, term := range []string{"alice.eth", "ali"} {
-		results, _, e := reader.Search(ctx, term, "", 10)
+		results, e := reader.Search(ctx, term, 10)
 		if e != nil || len(results) != 1 || results[0].Label != "alice.eth" {
 			t.Fatalf("%s: %+v %v", term, results, e)
 		}
@@ -143,17 +129,17 @@ func TestENSPublishedSearchFiltersDirtyVersions(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if results, _, e := disabled.Search(ctx, "ali", "", 10); e != nil || len(results) != 0 {
+	if results, e := disabled.Search(ctx, "ali", 10); e != nil || len(results) != 0 {
 		t.Fatalf("disabled ENS exposed published names: %+v %v", results, e)
 	}
 	if _, e = f.q.InvalidateENSSyncCandidate(ctx, f.source, f.candidate, 1); e != nil {
 		t.Fatal(e)
 	}
-	results, _, e := reader.Search(ctx, "ali", "", 10)
+	results, e := reader.Search(ctx, "ali", 10)
 	if e != nil || len(results) != 1 || results[0].Kind != "name" || results[0].NameDetails == nil || results[0].NameDetails.ResolvedAddress.State != "pending" {
 		t.Fatalf("known name lost with stale resolution: %+v %v", results, e)
 	}
-	if results, _, e = reader.Search(ctx, "alice.eth", "", 10); e != nil || len(results) != 1 {
+	if results, e = reader.Search(ctx, "alice.eth", 10); e != nil || len(results) != 1 {
 		t.Fatalf("exact known name: %+v %v", results, e)
 	}
 }

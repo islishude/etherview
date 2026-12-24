@@ -3,7 +3,6 @@
 package integration_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +28,7 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
 	pgtype "github.com/jackc/pgx/v5/pgtype"
@@ -165,8 +165,8 @@ func TestABIStageIsolatesSameBlockRedelegationsByTransaction(t *testing.T) {
 		execFixture(t, ctx, db, `
 			INSERT INTO contract_code_observations (
 				chain_id, address, block_number, block_hash,
-				code_hash, code, canonical
-			) VALUES (1, $1, $2::numeric, $3, $4, $5, TRUE)`,
+				code_hash, code
+			) VALUES (1, $1, $2::numeric, $3, $4, $5)`,
 			observation.address[:], fmt.Sprint(genesisReference.Number), genesisReference.Hash[:],
 			observation.hash[:], observation.code)
 		insertVerifiedContractFixture(
@@ -184,8 +184,8 @@ func TestABIStageIsolatesSameBlockRedelegationsByTransaction(t *testing.T) {
 	rows, err := db.Query(ctx, `
 		SELECT transaction_hash, transaction_index, context_address,
 		       execution_address, execution_code_hash, resolution, evidence_source
-		FROM transaction_effective_execution_identities
-		WHERE chain_id = 1 AND block_hash = $1 AND canonical
+		FROM canonical_transaction_effective_execution_identities
+		WHERE chain_id = 1 AND block_hash = $1
 		ORDER BY transaction_index`, reference.Hash[:])
 	if err != nil {
 		t.Fatal(err)
@@ -243,23 +243,286 @@ func TestABIStageIsolatesSameBlockRedelegationsByTransaction(t *testing.T) {
 	}
 	// Cross the page boundary between the two delegations in the same block.
 	for _, scope := range []string{"chain", "address"} {
-		var cursor string
+		var info publicquery.PageInfo
 		for index, transaction := range slices.Backward(transactions) {
 			var page []gen.Transaction
 			if scope == "chain" {
-				page, cursor, err = transactionReader.Transactions(ctx, cursor, 1)
+				page, info, err = transactionReader.Transactions(ctx, info.NextCursor, 1)
 			} else {
-				page, cursor, err = transactionReader.AddressTransactions(ctx, authority.Hex(), cursor, 1)
+				page, info, err = transactionReader.AddressTransactions(ctx, authority.Hex(), info.NextCursor, 1)
 			}
 			if err != nil || len(page) != 1 || page[0].Hash != transaction.Hash().Hex() ||
 				page[0].MethodSignature == nil || *page[0].MethodSignature != wantSignatures[index] {
 				t.Fatalf("%s transaction %d: want %s, got %+v, err=%v", scope, index, wantSignatures[index], page, err)
 			}
-			if index > 0 && cursor == "" {
+			if index > 0 && info.NextCursor == "" {
 				t.Fatalf("%s missing cursor between delegations", scope)
 			}
 		}
 	}
+}
+
+func TestABIStageRoutesAcrossUpgradeWithinTransaction(t *testing.T) {
+	db := newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	genesis := testBundle(0, testHash(70_000), testHash(0), testHash(71_000), "abi-upgrade")
+	commitCanonical(t, ctx, repo, genesis)
+	router, proxy := testAddress(710), testAddress(711)
+	before, after := testAddress(712), testAddress(713)
+	recipient := testAddress(714)
+	transfer := func() *types.Log {
+		return &types.Log{Address: proxy, Topics: []common.Hash{
+			abidecode.SignatureHash("Transfer(address,address,uint256)"),
+			common.BytesToHash(router.Bytes()), common.BytesToHash(recipient.Bytes()),
+		}, Data: abiUintWord(17)}
+	}
+	upgrade := &types.Log{Address: proxy, Topics: []common.Hash{
+		abidecode.SignatureHash("Upgraded(address)"), common.BytesToHash(after.Bytes()),
+	}}
+	logs := []*types.Log{transfer(), upgrade, transfer()}
+	block, err := newIntegrationBundle(integrationBundleOptions{
+		Number: 1, ParentHash: mustBlockRef(t, genesis).Hash, Withdrawals: []*types.Withdrawal{},
+		Transactions: []integrationTransactionOptions{{
+			Type: types.DynamicFeeTxType, To: &router, Value: big.NewInt(0), Logs: logs,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, repo, block)
+	ref := mustBlockRef(t, block)
+	tx := block.Block.Transactions()[0]
+	sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := map[common.Address][]byte{router: {0x60, 0}, proxy: {0x60, 1}, before: {0x60, 2}, after: {0x60, 3}}
+	publishABIStateDiff(t, ctx, db, ref, code)
+	// Identical calldata and receipt bytes make the two executions
+	// distinguishable only by their positions and delegate targets.
+	tracedLog := func(index int) []map[string]any {
+		log := logs[index]
+		return []map[string]any{{
+			"address": proxy, "topics": log.Topics, "data": hexutil.Encode(log.Data),
+			"index": hexutil.EncodeUint64(uint64(index)), "position": "0x0",
+		}}
+	}
+	input := hexutil.Encode(abiTransferCalldata(t, recipient, 17))
+	delegate := func(impl common.Address) map[string]any {
+		return map[string]any{"type": "DELEGATECALL", "from": proxy, "to": impl, "input": input}
+	}
+	call := func(index int, impl common.Address) map[string]any {
+		child := delegate(impl)
+		child["logs"] = tracedLog(index)
+		return map[string]any{
+			"type": "CALL", "from": router, "to": proxy, "input": input,
+			"calls": []map[string]any{child},
+		}
+	}
+	selector := abidecode.SignatureSelector("upgradeTo(address)")
+	transformed := delegate(before)
+	transformed["input"] = hexutil.Encode(abiTransferCalldata(t, recipient, 18))
+	raw, err := json.Marshal(map[string]any{
+		"type": "CALL", "from": sender, "to": router, "value": "0x0", "input": hexutil.Encode(tx.Data()),
+		"calls": []map[string]any{
+			call(0, before),
+			{"type": "CALL", "from": router, "to": proxy, "logs": tracedLog(1),
+				"input": hexutil.Encode(append(selector[:], abiAddressWord(t, after)...))},
+			call(2, after),
+			{"type": "CALL", "from": router, "to": proxy, "input": input,
+				"calls": []map[string]any{delegate(before), delegate(after)}},
+			{"type": "CALL", "from": router, "to": proxy, "input": input,
+				"calls": []map[string]any{transformed}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishABITraceService(t, ctx, db, ref, &traceStageService{
+		blockHash: ref.Hash, hashes: []common.Hash{tx.Hash()}, raw: raw,
+	})
+	for _, impl := range []common.Address{before, after} {
+		insertABIVerifiedContract(t, ctx, db, impl, crypto.Keccak256Hash(code[impl]))
+	}
+	publishABIProxyStage(t, ctx, db, ref, map[string]proxyContractState{
+		router.Hex(): {code: code[router]}, proxy.Hex(): {code: code[proxy], implementation: &after},
+		before.Hex(): {code: code[before]}, after.Hex(): {code: code[after]},
+	})
+	processor, err := enrich.NewPostgresABIProcessor(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := catalog.NewPostgres(db, catalog.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		trace, err := reader.TransactionTrace(ctx, "1", tx.Hash().Hex())
+		if err != nil || len(trace.Frames) != 11 {
+			t.Fatalf("trace frames=%d err=%v", len(trace.Frames), err)
+		}
+		for _, i := range []int{6, 9} {
+			ambiguous := trace.Frames[i]
+			if ambiguous.Input == nil || *ambiguous.Input != input || ambiguous.Decoding == nil ||
+				ambiguous.Decoding.Status != "ambiguous" || ambiguous.Decoding.ABISource != nil {
+				t.Fatalf("proxy call %d=%+v", i, ambiguous.Decoding)
+			}
+		}
+		child := trace.Frames[10]
+		if child.Input == nil || *child.Input != transformed["input"] || child.Decoding == nil ||
+			child.Decoding.ABISource == nil || child.Decoding.ABISource.Address != before.Hex() {
+			t.Fatalf("transformed child lost execution identity: %+v", child)
+		}
+		page, err := reader.TransactionLogs(ctx, catalog.TransactionResourceRequest{
+			ChainID: "1", TransactionHash: tx.Hash().Hex(), Limit: 10,
+		})
+		if err != nil || len(page.Items) != 3 {
+			t.Fatalf("logs=%d err=%v", len(page.Items), err)
+		}
+		for i, impl := range []common.Address{before, after} {
+			path := []uint32{uint32(2 * i), 0}
+			frame := trace.Frames[2+3*i]
+			if !slices.Equal(frame.Path, path) || frame.Execution == nil ||
+				frame.Execution.ContextAddress != proxy.Hex() || frame.Execution.Address != impl.Hex() ||
+				frame.Decoding == nil || frame.Decoding.FunctionName != "transfer" ||
+				frame.Decoding.ABISource == nil || frame.Decoding.ABISource.Address != impl.Hex() {
+				t.Fatalf("frame %v execution=%+v decoding=%+v", path, frame.Execution, frame.Decoding)
+			}
+			parent := trace.Frames[1+3*i]
+			if parent.Decoding == nil || parent.Decoding.FunctionName != "transfer" || parent.Decoding.ABISource == nil ||
+				parent.Decoding.ABISource.Kind != "proxy_implementation" || parent.Decoding.ABISource.Address != impl.Hex() {
+				t.Fatalf("parent %v decoding=%+v", parent.Path, parent.Decoding)
+			}
+			event := page.Items[2*i]
+			if event.Address != proxy.Hex() || event.Decoding.EventName != "Transfer" ||
+				!slices.Equal(event.Decoding.Attribution.TracePath, path) ||
+				event.Decoding.Attribution.ExecutionAddress != impl.Hex() ||
+				event.Decoding.ABISource == nil || event.Decoding.ABISource.Address != impl.Hex() {
+				t.Fatalf("event %d decoding=%+v", 2*i, event.Decoding)
+			}
+		}
+	}
+	check()
+	publishABIStage(t, ctx, db, processor, ref)
+	assertRowCount(t, ctx, db, `
+		SELECT count(*) FROM abi_decodings WHERE chain_id=1 AND block_hash=$1 AND transaction_hash=$2
+        AND object_kind='log' AND object_index='0' AND source_address=$3`,
+		1, ref.Hash[:], tx.Hash().Bytes(), before[:])
+	check()
+}
+
+func TestABIProxyRootRequiresCurrentTrace(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := testBundle(0, testHash(71200), testHash(0), testHash(71201), "proxy-history")
+	commitCanonical(t, ctx, repo, genesis)
+	proxy, before, after := testAddress(715), testAddress(716), testAddress(717)
+	recipient := testAddress(718)
+	block := abiFixtureBundleAt(t, 1, genesis.Block.Hash(), proxy, proxy, recipient, testAddress(719), "root-delegate")
+	commitCanonical(t, ctx, repo, block)
+	ref := mustBlockRef(t, block)
+	tx := block.Block.Transactions()[0]
+	sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := map[common.Address][]byte{proxy: {0x60, 1}, before: {0x60, 2}, after: {0x60, 3}}
+	publishABIStateDiff(t, ctx, db, ref, code)
+	insertABIVerifiedContract(t, ctx, db, before, crypto.Keccak256Hash(code[before]))
+	// Only the executed implementation has transfer. The block-end ABI
+	// cannot supply that signature to either the detail or the list.
+	insertVerifiedContractFixture(t, ctx, db, after[:], crypto.Keccak256(code[after]), 0, nil,
+		"0.8.30", "Upgraded", strings.Replace(integrationTokenABI, `"transfer"`, `"move"`, 1), `{}`, `{}`)
+	states := map[string]proxyContractState{
+		proxy.Hex():  {code: code[proxy], implementation: &after},
+		before.Hex(): {code: code[before]}, after.Hex(): {code: code[after]},
+	}
+	publishABIProxyStage(t, ctx, db, ref, states)
+	reader, err := catalog.NewPostgres(db, catalog.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor, err := enrich.NewPostgresABIProcessor(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := hexutil.Encode(tx.Data())
+	check := func(want string) {
+		t.Helper()
+		call, err := reader.TransactionCalldata(ctx, "1", tx.Hash().Hex())
+		if err != nil || call.Input != input {
+			t.Fatalf("missing original calldata: %+v err=%v", call, err)
+		}
+		logStatus := "ambiguous"
+		if want == "unavailable" {
+			logStatus = want
+		}
+		page, err := reader.TransactionLogs(ctx, catalog.TransactionResourceRequest{
+			ChainID: "1", TransactionHash: tx.Hash().Hex(), Limit: 10,
+		})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Decoding.Status != logStatus ||
+			page.Items[0].Decoding.ABISource != nil || page.Items[0].Address != proxy.Hex() {
+			t.Fatalf("unattributed log: %+v err=%v", page, err)
+		}
+		rows, _, err := list.Transactions(ctx, "", 2)
+		if err != nil || len(rows) != 2 {
+			t.Fatal(rows, err)
+		}
+		if want == "decoded" {
+			if call.Decoding.ABISource == nil || call.Decoding.ABISource.Address != before.Hex() ||
+				rows[0].MethodSignature == nil || *rows[0].MethodSignature != "transfer(address,uint256)" {
+				t.Fatalf("wrong executed implementation: %+v method=%v", call.Decoding, rows[0].Method)
+			}
+		} else if call.Decoding.Status != want || call.Decoding.ABISource != nil || rows[0].MethodSignature != nil {
+			t.Fatalf("unproven routing: %+v method=%v", call.Decoding, rows[0].Method)
+		}
+	}
+	check("ambiguous")
+	publish := func(data string, replay enrich.ReplaySource) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"type": "CALL", "from": sender, "to": proxy, "value": hexutil.EncodeBig(tx.Value()), "input": input,
+			"calls": []map[string]any{{"type": "DELEGATECALL", "from": proxy, "to": before, "input": data}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishTraceFixture(t, ctx, db, block, raw, replay)
+		// Finishing Trace requests a new generation of both Proxy and ABI.
+		publishABIProxyStage(t, ctx, db, ref, states)
+	}
+	publish(input, enrich.ReplaySource{})
+	check("decoded")
+	publishABIStage(t, ctx, db, processor, ref)
+	assertRowCount(t, ctx, db, `
+		SELECT count(*) FROM abi_decodings WHERE chain_id=1 AND block_hash=$1 AND transaction_hash=$2
+		  AND object_kind='transaction_calldata' AND source_address=$3 AND source='proxy_implementation'`,
+		1, ref.Hash[:], tx.Hash().Bytes(), before[:])
+	check("decoded")
+	queue, err := enrich.NewPostgresJobQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := enrich.ReplaySource{Kind: "repair", Key: "root-input"}
+	if _, err := queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.TraceStage, ChainID: "1", BlockHash: ref.Hash, BlockNumber: 1, Replay: replay}); err != nil {
+		t.Fatal(err)
+	}
+	// Replay withdraws both dependent publications in the same transaction.
+	check("unavailable")
+	publish(hexutil.Encode(abiTransferCalldata(t, recipient, 18)), replay)
+	check("ambiguous")
 }
 
 func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
@@ -282,14 +545,19 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 	block := abiFixtureBundle(t, direct, proxy, recipient, caller)
 	commitCanonical(t, ctx, repository, block)
 	reference := mustBlockRef(t, block)
-	proxyRuntime, implementationRuntime := []byte{0x60, 0x00}, []byte{0x60, 0x01}
+	// A fixed clone can establish its implementation without log attribution.
+	proxyRuntime, implementationRuntime := soladyLegacyCWIARuntime(implementation, []byte{1, 2}), []byte{0x60, 0x01}
 	directRuntime := []byte{0x60, 0x02}
 	directCode := crypto.Keccak256Hash(directRuntime)
 	proxyCode := crypto.Keccak256Hash(proxyRuntime)
 	implementationCode := crypto.Keccak256Hash(implementationRuntime)
 	insertABICodeObservation(t, ctx, db, reference, direct, directCode)
-	insertABICodeObservation(t, ctx, db, reference, proxy, proxyCode)
-	insertABIProxyObservation(t, ctx, db, reference, proxy, proxyCode, implementation, implementationCode)
+	execFixture(t, ctx, db, `
+		INSERT INTO contract_code_observations (
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, $2, $3, $4, $5)`,
+		proxy[:], reference.Number, reference.Hash[:], proxyCode[:], proxyRuntime)
+	insertCWIAABIProxyObservation(t, ctx, db, reference, proxy, proxyCode, implementation, implementationCode)
 	insertABISignatureCandidates(t, ctx, db)
 	publishABIStateDiff(t, ctx, db, reference, map[common.Address][]byte{
 		direct: directRuntime, proxy: proxyRuntime,
@@ -421,8 +689,8 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 		INSERT INTO transaction_execution_code_resolutions (
 			chain_id, block_number, block_hash, transaction_hash, transaction_index,
 			context_address, execution_address, execution_code_hash, resolution,
-			evidence_source, canonical
-		) VALUES (1, $1::numeric, $2, $3, 0, $4, $4, $5, 'direct', 'prestate_tracer', TRUE)`,
+			evidence_source
+		) VALUES (1, $1::numeric, $2, $3, 0, $4, $4, $5, 'direct', 'prestate_tracer')`,
 		fmt.Sprint(reference.Number), mustBytes(t, reference.Hash), txHash[:], mustBytes(t, direct), directCode[:])
 
 	job := abiIntegrationJob(t, reference)
@@ -438,15 +706,15 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 		WHERE chain_id = 1 AND block_hash = $1
 		  AND address = $2 AND source = 'proxy_implementation'`,
 		0, mustBytes(t, reference.Hash), mustBytes(t, proxy))
-	publishABIGenericProxy(
-		t, ctx, db, reference, proxy, proxyRuntime, implementation, implementationRuntime,
-	)
+	publishABIProxyStage(t, ctx, db, reference, map[string]proxyContractState{
+		proxy.Hex(): {code: proxyRuntime}, implementation.Hex(): {code: implementationRuntime},
+	})
 	for attempt := range 2 {
 		result, err := processor.Process(ctx, job)
 		if err != nil {
 			t.Fatalf("process ABI stage attempt %d: %v", attempt+1, err)
 		}
-		if result.State != enrich.ResultComplete || result.Details["decoded"] != "6" || result.Details["bindings"] != "4" {
+		if result.State != enrich.ResultComplete || result.Details["decoded"] != "2" || result.Details["bindings"] != "4" {
 			t.Fatalf("ABI stage attempt %d result=%+v", attempt+1, result)
 		}
 	}
@@ -458,11 +726,6 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 	assertABIDecodingSources(t, ctx, db, reference, map[string]string{
 		"transaction_calldata:": "decoded:verified:verified",
 		"log:0":                 "decoded:proxy_implementation:high",
-		"trace_calldata:":       "decoded:verified:verified",
-		"trace_calldata:0":      "decoded:proxy_implementation:high",
-		"trace_calldata:1":      "unknown::",
-		"trace_revert:0":        "decoded:proxy_implementation:high",
-		"trace_revert:1":        "decoded:builtin:high",
 	})
 	unpublished, _, err := transactionReader.Transactions(ctx, "", 10)
 	if err != nil {
@@ -516,6 +779,14 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 
 	assertSignatureGuessCannotBeVerified(t, ctx, db, reference, direct, directCode)
 	publishABIStage(t, ctx, db, processor, reference)
+	trace, err = catalogReader.TransactionTrace(ctx, "1", txHash.String())
+	if err != nil || len(trace.Frames) != 3 {
+		t.Fatalf("trace detail %d %v", len(trace.Frames), err)
+	}
+	root, child, other := trace.Frames[0].Decoding, trace.Frames[1].Decoding, trace.Frames[2].Decoding
+	if root == nil || root.Status != "decoded" || root.Confidence != "verified" || child == nil || child.Status != "decoded" || child.Confidence != "high" || child.ABISource == nil || child.ABISource.Address != implementation.Hex() || child.Revert == nil || child.Revert.Signature != "Unauthorized(address)" || child.Revert.Confidence != "high" || other == nil || other.Status != "unknown" || other.Revert == nil || other.Revert.Signature != "Error(string)" || other.Revert.Confidence != "high" {
+		t.Fatalf("read-time call and revert attribution root=%+v child=%+v other=%+v", root, child, other)
+	}
 	eventRequest := catalog.AddressLogRequest{ChainID: "1", Address: proxy.Hex(), Limit: 25}
 	directory, directoryErr := catalogReader.AddressLogEvents(ctx, eventRequest)
 	if directoryErr != nil || len(directory.Items) != 1 || directory.Items[0].Signature != "Transfer(address,address,uint256)" {
@@ -527,7 +798,7 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 		t.Fatalf("proxy emitter logs=%+v err=%v", addressLogs, logErr)
 	}
 	execFixture(t, ctx, db, `UPDATE block_stage_results SET completed_at=completed_at WHERE chain_id=1 AND block_hash=$1`, reference.Hash.Bytes())
-	assertRowCount(t, ctx, db, `SELECT log_count FROM address_event_directory WHERE chain_id=1 AND address=$1`, 1, proxy.Bytes())
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM address_event_logs WHERE chain_id=1 AND address=$1`, 1, proxy.Bytes())
 	transactions, _, err := transactionReader.Transactions(ctx, "", 10)
 	if err != nil {
 		t.Fatalf("list transactions with published ABI method: %v", err)
@@ -548,22 +819,28 @@ func TestABIStageBindsPriorityRangeAndForkIdentity(t *testing.T) {
 		t.Fatalf("apply ABI fixture reorg: %v", err)
 	}
 	eventRequest.EventSignature = ""
+	eventRequest.EventID = directory.Items[0].EventID
+	if _, err := catalogReader.AddressLogs(ctx, eventRequest); !errors.Is(err, catalog.ErrInvalidInput) {
+		t.Fatalf("detached event definition error=%v", err)
+	}
+	eventRequest.EventID = ""
 	directory, directoryErr = catalogReader.AddressLogEvents(ctx, eventRequest)
 	if directoryErr != nil || len(directory.Items) != 0 {
 		t.Fatalf("orphan event directory=%+v err=%v", directory, directoryErr)
 	}
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM transaction_effective_execution_identities WHERE chain_id=1 AND block_hash=$1`, 1, reference.Hash.Bytes())
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_transaction_effective_execution_identities WHERE chain_id=1 AND block_hash=$1`, 0, reference.Hash.Bytes())
 	for _, table := range []string{
-		"contract_abis", "abi_decodings", "transaction_effective_execution_identities",
+		"contract_abis", "abi_decodings",
 	} {
 		assertRowCount(t, ctx, db,
-			fmt.Sprintf(`SELECT count(*) FROM %s WHERE chain_id = 1 AND block_hash = $1 AND canonical`, table),
+			fmt.Sprintf(`SELECT count(*) FROM canonical_%s WHERE chain_id = 1 AND block_hash = $1`, table),
 			0, mustBytes(t, reference.Hash),
 		)
 		assertRowCount(t, ctx, db,
-			fmt.Sprintf(`SELECT count(*) FROM %s WHERE chain_id = 1 AND block_hash = $1 AND NOT canonical`, table),
+			fmt.Sprintf(`SELECT count(*) FROM %s WHERE chain_id = 1 AND block_hash = $1`, table),
 			map[string]int{
-				"contract_abis": 4, "abi_decodings": 7,
-				"transaction_effective_execution_identities": 1,
+				"contract_abis": 4, "abi_decodings": 2,
 			}[table], mustBytes(t, reference.Hash),
 		)
 	}
@@ -597,8 +874,8 @@ func TestExactCWIAUsesImplementationCodeHashArtifactAcrossABIReads(t *testing.T)
 	proxyCode := crypto.Keccak256Hash(proxyRuntime)
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, $2::numeric, $3, $4, $5, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, $2::numeric, $3, $4, $5)`,
 		mustBytes(t, proxy), fmt.Sprint(reference.Number), mustBytes(t, reference.Hash),
 		mustBytes(t, proxyCode), proxyRuntime)
 	publishABIStateDiff(t, ctx, db, reference, map[common.Address][]byte{proxy: proxyRuntime})
@@ -653,9 +930,9 @@ func TestExactCWIAUsesImplementationCodeHashArtifactAcrossABIReads(t *testing.T)
 	assertABIDecodingSources(t, ctx, db, reference, map[string]string{
 		"transaction_calldata:": "decoded:proxy_implementation:high",
 		"log:0":                 "decoded:proxy_implementation:high",
-		"trace_calldata:":       "decoded:proxy_implementation:high",
 	})
 
+	assertCWIAReadTimeABIProjection(t, ctx, catalogReader, transactionReader, proxy, artifactSource, transactionHash, implementationCode)
 	insertABIVerifiedContract(t, ctx, db, implementation, implementationCode)
 	if _, err := processor.Process(ctx, abiIntegrationJob(t, reference)); err != nil {
 		t.Fatalf("reprocess CWIA ABI with exact implementation artifact: %v", err)
@@ -682,10 +959,10 @@ func insertCWIAABIProxyObservation(
 			chain_id, proxy_address, block_number, block_hash, stage_version,
 			proxy_code_hash, proxy_kind, proxy_pattern, implementation_address,
 			implementation_code_hash, immutable_args, confidence,
-			evidence_state, canonical, details
+			evidence_state, details
 		) VALUES (
 			1, $1, $2::numeric, $3, 2, $4, 'cwia', 'clone', $5, $6, $7,
-			'high', 'exact', TRUE, '{"fixture":"cwia-code-hash-abi"}'::jsonb
+			'high', 'exact', '{"fixture":"cwia-code-hash-abi"}'::jsonb
 		)`, mustBytes(t, proxy), fmt.Sprint(block.Number), mustBytes(t, block.Hash),
 		mustBytes(t, proxyCode), mustBytes(t, implementation),
 		mustBytes(t, implementationCode), []byte{0x01, 0x02})
@@ -805,7 +1082,7 @@ func publishABIStage(
 	assertJobStatus(t, ctx, db, enqueued.Job.ID, "succeeded")
 }
 
-func TestTransactionCalldataPersistsValuesAndReprojectsExactCompoundABI(t *testing.T) {
+func TestTransactionCalldataProjectsExactCompoundABIFromMethodIndex(t *testing.T) {
 	db := newMigratedPostgres(t)
 	repository, err := store.NewPostgresRepository(db)
 	if err != nil {
@@ -869,16 +1146,15 @@ func TestTransactionCalldataPersistsValuesAndReprojectsExactCompoundABI(t *testi
 	var persistedArguments []byte
 	if err := db.QueryRow(ctx, `
 		SELECT arguments
-		FROM abi_decodings
+		FROM canonical_abi_decodings
 		WHERE chain_id = 1 AND block_hash = $1 AND transaction_hash = $2
-		  AND object_kind = 'transaction_calldata' AND canonical`,
+		  AND object_kind = 'transaction_calldata'`,
 		mustBytes(t, reference.Hash), transactionHash[:],
 	).Scan(&persistedArguments); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(persistedArguments, []byte("components")) ||
-		bytes.Contains(persistedArguments, []byte("internalType")) {
-		t.Fatalf("abi@5 arguments unexpectedly contain projection shape: %s", persistedArguments)
+	if string(persistedArguments) != "[]" {
+		t.Fatalf("method index retained arguments: %s", persistedArguments)
 	}
 
 	catalogReader, err := catalog.NewPostgres(db, catalog.Options{})
@@ -1027,8 +1303,10 @@ func TestABIStageSelectsNumericCodeAndProxyObservationHeights(t *testing.T) {
 	publishABIGenericProxy(
 		t, ctx, db, ref100, proxy, proxyRuntime, currentImplementation, currentImplementationRuntime,
 	)
-	insertABIVerifiedContract(t, ctx, db, direct, currentDirectCode)
-	insertABIVerifiedContract(t, ctx, db, currentImplementation, currentImplementationCode)
+	for address, code := range map[common.Address]common.Hash{direct: currentDirectCode, currentImplementation: currentImplementationCode} {
+		insertVerifiedContractFixture(t, ctx, db, address[:], code[:], 100, nil,
+			"0.8.30", "Token", integrationTokenABI, "{}", "{}")
+	}
 
 	result, err := processor.Process(ctx, abiIntegrationJob(t, ref100))
 	if err != nil {
@@ -1135,8 +1413,8 @@ func TestABIStageBeaconUsesLatestCanonicalPublishedSharedImplementation(t *testi
 		INSERT INTO beacon_implementation_observations (
 			chain_id, beacon_address, block_number, block_hash,
 			beacon_code_hash, implementation_address,
-			implementation_code_hash, stage_version, confidence, canonical
-		) VALUES (1, $1, $2::numeric, $3, $4, $5, $6, 2, 'high', TRUE)`,
+			implementation_code_hash, stage_version, confidence
+		) VALUES (1, $1, $2::numeric, $3, $4, $5, $6, 2, 'high')`,
 		mustBytes(t, beacon), fmt.Sprint(refThree.Number), mustBytes(t, refThree.Hash),
 		mustBytes(t, beaconCode), mustBytes(t, unpublishedImplementationC),
 		mustBytes(t, unpublishedImplementationCodeC))
@@ -1145,7 +1423,7 @@ func TestABIStageBeaconUsesLatestCanonicalPublishedSharedImplementation(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.State != enrich.ResultComplete || result.Details["bindings"] != "2" || result.Details["decoded"] != "1" {
+	if result.State != enrich.ResultComplete || result.Details["bindings"] != "2" || result.Details["ambiguous"] != "1" {
 		t.Fatalf("ABI Beacon stage result = %+v", result)
 	}
 	assertABIBinding(
@@ -1215,8 +1493,8 @@ func insertABICodeObservation(t *testing.T, ctx context.Context, db *pgxpool.Poo
 	t.Helper()
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, $2::numeric, $3, $4, $5, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, $2::numeric, $3, $4, $5)`,
 		mustBytes(t, address), fmt.Sprint(block.Number), mustBytes(t, block.Hash), mustBytes(t, codeHash), []byte{0x60, 0x00})
 }
 
@@ -1243,8 +1521,8 @@ func insertABIProxyObservation(
 		INSERT INTO proxy_observations (
 			chain_id, proxy_address, block_number, block_hash, stage_version, proxy_code_hash,
 			proxy_kind, implementation_address, implementation_code_hash,
-			confidence, canonical
-		) VALUES (1, $1, $2::numeric, $3, 2, $4, 'eip1967', $5, $6, 'high', TRUE)`,
+			confidence
+		) VALUES (1, $1, $2::numeric, $3, 2, $4, 'eip1967', $5, $6, 'high')`,
 		mustBytes(t, proxy), fmt.Sprint(block.Number), mustBytes(t, block.Hash), mustBytes(t, proxyCode),
 		mustBytes(t, implementation), mustBytes(t, implementationCode))
 }
@@ -1705,14 +1983,13 @@ func assertABIBinding(
 	t.Helper()
 	var gotConfidence, from, to string
 	var gotSourceAddress, gotSourceCodeHash, gotBlockHash []byte
-	var canonical bool
 	err := db.QueryRow(ctx, `
 		SELECT confidence, valid_from_block::text, coalesce(valid_to_block::text, ''),
-		       source_address, source_code_hash, block_hash, canonical
-		FROM contract_abis
+		       source_address, source_code_hash, block_hash
+		FROM canonical_contract_abis
 		WHERE chain_id = 1 AND address = $1 AND code_hash = $2 AND source = $3`,
 		mustBytes(t, target), mustBytes(t, codeHash), source).Scan(
-		&gotConfidence, &from, &to, &gotSourceAddress, &gotSourceCodeHash, &gotBlockHash, &canonical,
+		&gotConfidence, &from, &to, &gotSourceAddress, &gotSourceCodeHash, &gotBlockHash,
 	)
 	if err != nil {
 		t.Fatalf("query ABI binding %s/%s: %v", target, source, err)
@@ -1722,12 +1999,12 @@ func assertABIBinding(
 		wantFrom = fmt.Sprint(block.Number)
 		wantTo = wantFrom
 	}
-	if gotConfidence != confidence || from != wantFrom || to != wantTo || !canonical ||
+	if gotConfidence != confidence || from != wantFrom || to != wantTo ||
 		hex.EncodeToString(gotSourceAddress) != hex.EncodeToString(mustBytes(t, sourceAddress)) ||
 		hex.EncodeToString(gotSourceCodeHash) != hex.EncodeToString(mustBytes(t, sourceCodeHash)) ||
 		hex.EncodeToString(gotBlockHash) != hex.EncodeToString(mustBytes(t, block.Hash)) {
-		t.Fatalf("ABI binding source=%s confidence=%s range=[%s,%s] canonical=%t source_address=%x source_code=%x block=%x",
-			source, gotConfidence, from, to, canonical, gotSourceAddress, gotSourceCodeHash, gotBlockHash)
+		t.Fatalf("ABI binding source=%s confidence=%s range=[%s,%s] source_address=%x source_code=%x block=%x",
+			source, gotConfidence, from, to, gotSourceAddress, gotSourceCodeHash, gotBlockHash)
 	}
 }
 
@@ -1735,8 +2012,8 @@ func assertABIDecodingSources(t *testing.T, ctx context.Context, db *pgxpool.Poo
 	t.Helper()
 	rows, err := db.Query(ctx, `
 		SELECT object_kind, object_index, source, confidence, status
-		FROM abi_decodings
-		WHERE chain_id = 1 AND block_hash = $1 AND canonical
+		FROM canonical_abi_decodings
+		WHERE chain_id = 1 AND block_hash = $1
 		ORDER BY object_kind, object_index`, mustBytes(t, block.Hash))
 	if err != nil {
 		t.Fatal(err)
@@ -1772,11 +2049,10 @@ func assertSignatureGuessCannotBeVerified(
 		INSERT INTO contract_abis (
 			chain_id, address, code_hash, source, confidence, abi,
 			valid_from_block, valid_to_block, block_number, block_hash,
-			source_address, source_code_hash, canonical
+			source_address, source_code_hash
 		) VALUES (
 			1, $1, $2, 'signature_database', 'verified', '[]'::jsonb,
-			0, NULL, $3::numeric, $4, $1, $2, TRUE
-		)`, mustBytes(t, target), mustBytes(t, codeHash), fmt.Sprint(block.Number), mustBytes(t, block.Hash))
+			0, NULL, $3::numeric, $4, $1, $2)`, mustBytes(t, target), mustBytes(t, codeHash), fmt.Sprint(block.Number), mustBytes(t, block.Hash))
 	if err == nil {
 		t.Fatal("database accepted signature_database ABI with verified confidence")
 	}

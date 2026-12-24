@@ -46,7 +46,13 @@ func TestIncrementalAnalyticsIdlePlansAndPublicationCost(t *testing.T) {
 			}
 			slices.Sort(durations)
 			t.Logf("publication samples=%d p95=%s", size, durations[(size*95+99)/100-1])
-			now := analyticsRollupTestTime(t, ctx, db, base.Add(24*time.Hour))
+			boundary := analyticsBundle(t, uint64(size), parent, uint64(base.Add(time.Hour).Unix()), 1, 1, "boundary")
+			commitCanonical(t, ctx, repository, boundary)
+			ref := mustBlockRef(t, boundary)
+			if err := repository.UpdateFinality(ctx, "1", store.Finality{Safe: &ref, Finalized: &ref}); err != nil {
+				t.Fatal(err)
+			}
+			now := base.Add(24 * time.Hour)
 			worker, _ := analytics.NewRollupWorker(db, analytics.RollupWorkerOptions{ChainID: 1, Now: func() time.Time { return now }})
 			if result, err := worker.RunOnce(ctx); err != nil || !result.Published {
 				t.Fatalf("rollup=%+v err=%v", result, err)
@@ -55,7 +61,7 @@ func TestIncrementalAnalyticsIdlePlansAndPublicationCost(t *testing.T) {
 			if err := db.QueryRow(ctx, `SELECT total_blocks,completed_blocks,(SELECT count(*) FROM durable_jobs),(SELECT count(*) FROM block_stage_results),(SELECT count(*) FROM block_journals) FROM chart_source_totals WHERE chain_id=1`).Scan(&total, &complete, &jobs, &results, &journals); err != nil {
 				t.Fatal(err)
 			}
-			if total != size || complete != size || jobs < size || results < size || journals < size {
+			if total != size+1 || complete != size || jobs < size || results < size || journals < size {
 				t.Fatalf("dataset=%d/%d jobs=%d results=%d journals=%d", total, complete, jobs, results, journals)
 			}
 			t.Logf("dataset canonical=%d jobs=%d results=%d journals=%d", total, jobs, results, journals)

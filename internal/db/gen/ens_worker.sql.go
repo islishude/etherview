@@ -11,28 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const enqueueENSSyncSuccessor = `-- name: EnqueueENSSyncSuccessor :execrows
-INSERT INTO ens_sync_jobs(source_id,candidate_id,generation,source_revision,target_hash,core_canonical_at,max_attempts,attempts,queued_at,deadline,retry_at,state,failure_code)
-SELECT c.source_id,c.id,c.requested_generation,p.revision,p.target_hash,cb.updated_at,old.max_attempts,old.attempts,old.queued_at,old.deadline,
- GREATEST(old.retry_at,COALESCE(old.lease_until,old.retry_at)),
- CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'failed' ELSE 'queued' END,
- CASE WHEN old.attempts>=old.max_attempts OR (old.attempts>0 AND old.deadline<=clock_timestamp()) THEN 'retry_exhausted' ELSE NULL END
-FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id=c.source_id
-JOIN ens_sync_sources s ON s.id=c.source_id
-JOIN ens_sync_jobs old ON old.source_id=c.source_id AND old.candidate_id=c.id AND old.id= $1
-LEFT JOIN canonical_blocks cb ON cb.chain_id=s.target_chain_id AND cb.block_hash=p.target_hash
-WHERE c.source_id= $2 AND c.id= $3
-ON CONFLICT(source_id,candidate_id,generation) DO NOTHING
-`
-
-func (q *Queries) EnqueueENSSyncSuccessor(ctx context.Context, previousJobID int64, sourceID int64, candidateID int64) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueENSSyncSuccessor, previousJobID, sourceID, candidateID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getENSSyncCandidateByID = `-- name: GetENSSyncCandidateByID :one
 SELECT id, source_id, direction, lookup_key, coin_type, requested_generation, discovery_revision, minimum_generation, discovered_at, refresh_at FROM ens_sync_candidates WHERE source_id= $1 AND id= $2
 `
@@ -56,7 +34,9 @@ func (q *Queries) GetENSSyncCandidateByID(ctx context.Context, sourceID int64, c
 }
 
 const getENSSyncPreviousProjectionObservation = `-- name: GetENSSyncPreviousProjectionObservation :one
-SELECT o.id, o.source_id, o.candidate_id, o.job_id, o.lease_token, o.generation, o.source_revision, o.block_hash, o.deployment, o.endpoint, o.evidence, o.outcome, o.name, o.address, o.resolver, o.reverse_resolver, o.profile_data, o.observed_at, o.valid_until FROM ens_sync_observations o JOIN ens_sync_jobs j ON j.id=o.job_id
+SELECT o.job_id, o.source_revision, o.deployment, o.outcome, o.name, o.address, o.resolver,
+       o.reverse_resolver, clock_timestamp()::timestamptz AS sampled_at
+FROM ens_sync_observations o JOIN ens_sync_jobs j ON j.id=o.job_id
 WHERE o.source_id= $1 AND o.candidate_id= $2 AND o.evidence='projection' AND j.state='complete'
 AND NOT EXISTS(SELECT 1 FROM ens_sync_job_dependencies d JOIN ens_sync_projections f
  ON f.source_id=d.source_id AND f.kind=d.kind AND f.key=d.key AND f.revision=d.revision
@@ -67,62 +47,65 @@ AND NOT EXISTS(SELECT 1 FROM ens_sync_job_dependencies d JOIN ens_sync_projectio
 ORDER BY o.id DESC LIMIT 1
 `
 
-func (q *Queries) GetENSSyncPreviousProjectionObservation(ctx context.Context, sourceID int64, candidateID int64) (EnsSyncObservation, error) {
+type GetENSSyncPreviousProjectionObservationRow struct {
+	JobID           int64              `db:"job_id" json:"job_id"`
+	SourceRevision  int64              `db:"source_revision" json:"source_revision"`
+	Deployment      []byte             `db:"deployment" json:"deployment"`
+	Outcome         string             `db:"outcome" json:"outcome"`
+	Name            *string            `db:"name" json:"name"`
+	Address         []byte             `db:"address" json:"address"`
+	Resolver        []byte             `db:"resolver" json:"resolver"`
+	ReverseResolver []byte             `db:"reverse_resolver" json:"reverse_resolver"`
+	SampledAt       pgtype.Timestamptz `db:"sampled_at" json:"sampled_at"`
+}
+
+func (q *Queries) GetENSSyncPreviousProjectionObservation(ctx context.Context, sourceID int64, candidateID int64) (GetENSSyncPreviousProjectionObservationRow, error) {
 	row := q.db.QueryRow(ctx, getENSSyncPreviousProjectionObservation, sourceID, candidateID)
-	var i EnsSyncObservation
+	var i GetENSSyncPreviousProjectionObservationRow
 	err := row.Scan(
-		&i.ID,
-		&i.SourceID,
-		&i.CandidateID,
 		&i.JobID,
-		&i.LeaseToken,
-		&i.Generation,
 		&i.SourceRevision,
-		&i.BlockHash,
 		&i.Deployment,
-		&i.Endpoint,
-		&i.Evidence,
 		&i.Outcome,
 		&i.Name,
 		&i.Address,
 		&i.Resolver,
 		&i.ReverseResolver,
-		&i.ProfileData,
-		&i.ObservedAt,
-		&i.ValidUntil,
+		&i.SampledAt,
 	)
 	return i, err
 }
 
 const getENSSyncWorkerJob = `-- name: GetENSSyncWorkerJob :one
-SELECT j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_canonical_at, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code,c.direction,c.lookup_key,c.coin_type,b.number,b.block_time
+SELECT j.id, j.source_id, j.candidate_id, j.generation, j.source_revision, j.target_hash, j.core_attachment, j.core_bundle_revision, j.state, j.attempts, j.max_attempts, j.retry_at, j.queued_at, j.deadline, j.lease_token, j.lease_until, j.failure_code,c.direction,c.lookup_key,c.coin_type,b.number,b.block_time
 FROM ens_sync_jobs j JOIN ens_sync_candidates c ON c.source_id=j.source_id AND c.id=j.candidate_id
 JOIN ens_sync_blocks b ON b.source_id=j.source_id AND b.hash=j.target_hash
 WHERE j.source_id= $1 AND j.id= $2
 `
 
 type GetENSSyncWorkerJobRow struct {
-	ID              int64              `db:"id" json:"id"`
-	SourceID        int64              `db:"source_id" json:"source_id"`
-	CandidateID     int64              `db:"candidate_id" json:"candidate_id"`
-	Generation      int64              `db:"generation" json:"generation"`
-	SourceRevision  int64              `db:"source_revision" json:"source_revision"`
-	TargetHash      []byte             `db:"target_hash" json:"target_hash"`
-	CoreCanonicalAt pgtype.Timestamptz `db:"core_canonical_at" json:"core_canonical_at"`
-	State           string             `db:"state" json:"state"`
-	Attempts        int32              `db:"attempts" json:"attempts"`
-	MaxAttempts     int32              `db:"max_attempts" json:"max_attempts"`
-	RetryAt         pgtype.Timestamptz `db:"retry_at" json:"retry_at"`
-	QueuedAt        pgtype.Timestamptz `db:"queued_at" json:"queued_at"`
-	Deadline        pgtype.Timestamptz `db:"deadline" json:"deadline"`
-	LeaseToken      pgtype.UUID        `db:"lease_token" json:"lease_token"`
-	LeaseUntil      pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
-	FailureCode     *string            `db:"failure_code" json:"failure_code"`
-	Direction       string             `db:"direction" json:"direction"`
-	LookupKey       string             `db:"lookup_key" json:"lookup_key"`
-	CoinType        pgtype.Numeric     `db:"coin_type" json:"coin_type"`
-	Number          pgtype.Numeric     `db:"number" json:"number"`
-	BlockTime       pgtype.Timestamptz `db:"block_time" json:"block_time"`
+	ID                 int64              `db:"id" json:"id"`
+	SourceID           int64              `db:"source_id" json:"source_id"`
+	CandidateID        int64              `db:"candidate_id" json:"candidate_id"`
+	Generation         int64              `db:"generation" json:"generation"`
+	SourceRevision     int64              `db:"source_revision" json:"source_revision"`
+	TargetHash         []byte             `db:"target_hash" json:"target_hash"`
+	CoreAttachment     *int64             `db:"core_attachment" json:"core_attachment"`
+	CoreBundleRevision *int64             `db:"core_bundle_revision" json:"core_bundle_revision"`
+	State              string             `db:"state" json:"state"`
+	Attempts           int32              `db:"attempts" json:"attempts"`
+	MaxAttempts        int32              `db:"max_attempts" json:"max_attempts"`
+	RetryAt            pgtype.Timestamptz `db:"retry_at" json:"retry_at"`
+	QueuedAt           pgtype.Timestamptz `db:"queued_at" json:"queued_at"`
+	Deadline           pgtype.Timestamptz `db:"deadline" json:"deadline"`
+	LeaseToken         pgtype.UUID        `db:"lease_token" json:"lease_token"`
+	LeaseUntil         pgtype.Timestamptz `db:"lease_until" json:"lease_until"`
+	FailureCode        *string            `db:"failure_code" json:"failure_code"`
+	Direction          string             `db:"direction" json:"direction"`
+	LookupKey          string             `db:"lookup_key" json:"lookup_key"`
+	CoinType           pgtype.Numeric     `db:"coin_type" json:"coin_type"`
+	Number             pgtype.Numeric     `db:"number" json:"number"`
+	BlockTime          pgtype.Timestamptz `db:"block_time" json:"block_time"`
 }
 
 func (q *Queries) GetENSSyncWorkerJob(ctx context.Context, sourceID int64, jobID int64) (GetENSSyncWorkerJobRow, error) {
@@ -135,7 +118,8 @@ func (q *Queries) GetENSSyncWorkerJob(ctx context.Context, sourceID int64, jobID
 		&i.Generation,
 		&i.SourceRevision,
 		&i.TargetHash,
-		&i.CoreCanonicalAt,
+		&i.CoreAttachment,
+		&i.CoreBundleRevision,
 		&i.State,
 		&i.Attempts,
 		&i.MaxAttempts,
@@ -224,8 +208,7 @@ func (q *Queries) ListENSSyncLatestContractDependencies(ctx context.Context, sou
 
 const listENSSyncSchedulableCandidates = `-- name: ListENSSyncSchedulableCandidates :many
 SELECT c.id, c.source_id, c.direction, c.lookup_key, c.coin_type, c.requested_generation, c.discovery_revision, c.minimum_generation, c.discovered_at, c.refresh_at, j.id AS previous_job_id,
- COALESCE(j.state='complete' AND ens_sync_job_current(j.id),false)::boolean AS refresh_only,
- COALESCE(j.state IN ('queued','leased') AND ens_sync_job_current(j.id),false)::boolean AS preserve_budget
+ COALESCE(j.state='complete' AND ens_sync_job_current(j.id),false)::boolean AS refresh_only
 FROM ens_sync_candidates c JOIN ens_sync_progress p ON p.source_id=c.source_id
 LEFT JOIN ens_sync_jobs j ON j.source_id=c.source_id AND j.candidate_id=c.id AND j.generation=c.requested_generation
 WHERE c.source_id= $1 AND p.state NOT IN ('halted','unsupported') AND p.target_hash IS NOT NULL
@@ -246,7 +229,6 @@ type ListENSSyncSchedulableCandidatesRow struct {
 	RefreshAt           pgtype.Timestamptz `db:"refresh_at" json:"refresh_at"`
 	PreviousJobID       *int64             `db:"previous_job_id" json:"previous_job_id"`
 	RefreshOnly         bool               `db:"refresh_only" json:"refresh_only"`
-	PreserveBudget      bool               `db:"preserve_budget" json:"preserve_budget"`
 }
 
 func (q *Queries) ListENSSyncSchedulableCandidates(ctx context.Context, sourceID int64, rowLimit int32) ([]ListENSSyncSchedulableCandidatesRow, error) {
@@ -271,7 +253,6 @@ func (q *Queries) ListENSSyncSchedulableCandidates(ctx context.Context, sourceID
 			&i.RefreshAt,
 			&i.PreviousJobID,
 			&i.RefreshOnly,
-			&i.PreserveBudget,
 		); err != nil {
 			return nil, err
 		}

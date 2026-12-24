@@ -53,10 +53,11 @@ func (r *PostgresReader) BlockRequests(ctx context.Context, id, filter, encoded 
 		return result, "", err
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	number, hash, err := r.resolveBlockTransactionTarget(ctx, tx, id)
+	target, err := r.resolveBlockPageTarget(ctx, tx, id)
 	if err != nil {
 		return result, "", err
 	}
+	number, hash := target.BlockNumber, target.BlockHash
 	result.BlockHash = hash.Hex()
 	if !r.consensus.Enabled {
 		return result, "", nil

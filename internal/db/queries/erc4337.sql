@@ -55,7 +55,7 @@ INSERT INTO erc4337_user_operations (
     paymaster_verification_gas_limit, paymaster_post_op_gas_limit,
     init_code, factory_data, call_data, paymaster_and_data, paymaster_data,
     paymaster_signature, signature, account_gas_limits, gas_fees,
-    aggregated_signature, canonical
+    aggregated_signature
 ) VALUES (
     sqlc.arg('chain_id')::numeric,
     sqlc.arg('configuration_digest')::bytea,
@@ -97,16 +97,14 @@ INSERT INTO erc4337_user_operations (
     sqlc.arg('signature')::bytea,
     sqlc.narg('account_gas_limits')::bytea,
     sqlc.narg('gas_fees')::bytea,
-    sqlc.arg('aggregated_signature')::bytea,
-    TRUE
+    sqlc.arg('aggregated_signature')::bytea
 );
 
 -- name: ERC4337InsertUserOperationEvent :exec
 INSERT INTO erc4337_user_operation_events (
     chain_id, configuration_digest, block_number, block_hash,
     transaction_hash, operation_index, log_index, event_kind,
-    sender, nonce, related_address, paymaster, raw_data, reason, panic_code,
-    canonical
+    sender, nonce, related_address, paymaster, raw_data, reason, panic_code
 ) VALUES (
     sqlc.arg('chain_id')::numeric,
     sqlc.arg('configuration_digest')::bytea,
@@ -122,14 +120,13 @@ INSERT INTO erc4337_user_operation_events (
     sqlc.narg('paymaster')::bytea,
     sqlc.arg('raw_data')::bytea,
     NULLIF(sqlc.arg('reason')::text, ''),
-    NULLIF(sqlc.arg('panic_code')::text, '')::numeric,
-    TRUE
+    NULLIF(sqlc.arg('panic_code')::text, '')::numeric
 );
 
 -- name: ERC4337InsertUserOperationParticipant :exec
 INSERT INTO erc4337_user_operation_participants (
     chain_id, configuration_digest, block_number, block_hash,
-    transaction_hash, operation_index, address, role, canonical
+    transaction_hash, operation_index, address, role
 ) VALUES (
     sqlc.arg('chain_id')::numeric,
     sqlc.arg('configuration_digest')::bytea,
@@ -138,8 +135,7 @@ INSERT INTO erc4337_user_operation_participants (
     sqlc.arg('transaction_hash')::bytea,
     sqlc.arg('operation_index')::bigint,
     sqlc.arg('address')::bytea,
-    sqlc.arg('role')::text,
-    TRUE
+    sqlc.arg('role')::text
 ) ON CONFLICT DO NOTHING;
 
 -- name: ERC4337RemoveCoveredBlock :one
@@ -315,8 +311,8 @@ FROM published_erc4337_user_operations AS operation
 WHERE operation.chain_id = sqlc.arg('chain_id')::numeric
   AND operation.configuration_digest = sqlc.arg('configuration_digest')::bytea
   AND operation.transaction_hash = sqlc.arg('transaction_hash')::bytea
-  AND operation.block_number >= sqlc.arg('index_start')::numeric
-  AND operation.block_number <= sqlc.arg('snapshot_number')::numeric
+  AND operation.block_number = sqlc.arg('block_number')::numeric
+  AND operation.block_hash = sqlc.arg('block_hash')::bytea
   AND (NOT sqlc.arg('has_boundary')::boolean OR
        operation.operation_index > sqlc.arg('after_operation_index')::bigint)
 ORDER BY operation.operation_index
@@ -375,7 +371,6 @@ JOIN LATERAL (
       AND participant.transaction_hash = operation.transaction_hash
       AND participant.operation_index = operation.operation_index
       AND participant.address = sqlc.arg('address')::bytea
-      AND participant.canonical
 ) AS roles ON roles.participating_roles IS NOT NULL
 WHERE operation.chain_id = sqlc.arg('chain_id')::numeric
   AND operation.configuration_digest = sqlc.arg('configuration_digest')::bytea
@@ -449,8 +444,7 @@ SELECT operation.user_op_hash, operation.sender
 FROM published_erc4337_user_operations AS operation
 WHERE operation.chain_id = sqlc.arg('chain_id')::numeric
   AND operation.configuration_digest = sqlc.arg('configuration_digest')::bytea
-  AND operation.user_op_hash = sqlc.arg('user_op_hash')::bytea
-  AND operation.block_number <= sqlc.arg('snapshot_number')::numeric;
+  AND operation.user_op_hash = sqlc.arg('user_op_hash')::bytea;
 
 -- name: ERC4337ListUserOperationEvents :many
 SELECT
@@ -477,5 +471,4 @@ WHERE event.chain_id = sqlc.arg('chain_id')::numeric
   AND event.block_hash = sqlc.arg('block_hash')::bytea
   AND event.transaction_hash = sqlc.arg('transaction_hash')::bytea
   AND event.operation_index = sqlc.arg('operation_index')::bigint
-  AND event.canonical
 ORDER BY event.log_index;

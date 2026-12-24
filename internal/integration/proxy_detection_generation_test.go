@@ -113,7 +113,8 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 		  AND durable_job_id = $3 AND job_generation = 1
 		  AND detection_state = 'rejected'
 		  AND reason = 'immutable_args_creation_unverified'
-		  AND canonical`, 1, reference.Hash.Bytes(), candidate.Bytes(), enqueued.Job.ID)
+		  AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 1, reference.Hash.Bytes(), candidate.Bytes(), enqueued.Job.ID)
 	assertCurrentProxyDetectionGeneration(t, ctx, db, reference, candidate, enqueued.Job.ID, "proxy", 1)
 	assertCurrentProxyDetectionGeneration(t, ctx, db, reference, candidate, enqueued.Job.ID, "proxy_resolution", 1)
 
@@ -146,7 +147,8 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 		  AND durable_job_id = $3 AND job_generation = 1
 		  AND detection_state = 'rejected'
 		  AND reason = 'immutable_args_creation_unverified'
-		  AND canonical`, 1, reference.Hash.Bytes(), candidate.Bytes(), enqueued.Job.ID)
+		  AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 1, reference.Hash.Bytes(), candidate.Bytes(), enqueued.Job.ID)
 	assertCurrentProxyDetectionGeneration(t, ctx, db, reference, candidate, enqueued.Job.ID, "proxy", 0)
 	assertCurrentProxyDetectionGeneration(t, ctx, db, reference, candidate, enqueued.Job.ID, "proxy_resolution", 2)
 	assertRowCount(t, ctx, db, `
@@ -191,9 +193,9 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 		reference.Hash.Bytes(), candidate.Bytes(), implementation.Bytes(),
 		crypto.Keccak256Hash(nil).Bytes(), immutableArgs, enqueued.Job.ID)
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM contract_code_observations
+		SELECT count(*) FROM canonical_contract_code_observations
 		WHERE chain_id = 1 AND block_hash = $1 AND address = $2
-		  AND code_hash = $3 AND octet_length(code) = 0 AND canonical`, 1,
+		  AND code_hash = $3 AND octet_length(code) = 0`, 1,
 		reference.Hash.Bytes(), implementation.Bytes(), crypto.Keccak256Hash(nil).Bytes())
 
 	// Replay invalidation and successful publication use distinct durable source
@@ -418,8 +420,8 @@ func TestPublishedCREATEAndCREATE2TracesAuthenticateImmutableCloneArguments(t *t
 	}
 	assertPublishedGeneration(t, ctx, db, enqueued.Job.ID, 1)
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM normalized_traces
-		WHERE chain_id = 1 AND block_hash = $1 AND canonical
+		SELECT count(*) FROM canonical_normalized_traces
+		WHERE chain_id = 1 AND block_hash = $1
 		  AND ((call_type = 'CREATE' AND created_address = $2 AND input = $4 AND output = $6)
 		    OR (call_type = 'CREATE2' AND created_address = $3 AND input = $5 AND output = $7))`, 2,
 		reference.Hash.Bytes(), createClone.Bytes(), create2Clone.Bytes(),
@@ -427,7 +429,8 @@ func TestPublishedCREATEAndCREATE2TracesAuthenticateImmutableCloneArguments(t *t
 		createRuntime, create2Runtime)
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM proxy_observations
-		WHERE chain_id = 1 AND block_hash = $1 AND stage_version = 2 AND canonical
+		WHERE chain_id = 1 AND block_hash = $1 AND stage_version = 2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 		  AND proxy_kind = 'eip1167' AND proxy_pattern = 'clone'
 		  AND evidence_state = 'exact'
 		  AND implementation_code_hash = $2
@@ -439,9 +442,9 @@ func TestPublishedCREATEAndCREATE2TracesAuthenticateImmutableCloneArguments(t *t
 		createClone.Bytes(), create2Clone.Bytes(), createImplementation.Bytes(), create2Implementation.Bytes(),
 		createArgs, create2Args)
 	assertRowCount(t, ctx, db, `
-		SELECT count(*) FROM contract_code_observations
+		SELECT count(*) FROM canonical_contract_code_observations
 		WHERE chain_id = 1 AND block_hash = $1 AND address IN ($2, $3)
-		  AND code_hash = $4 AND octet_length(code) = 0 AND canonical`, 2,
+		  AND code_hash = $4 AND octet_length(code) = 0`, 2,
 		reference.Hash.Bytes(), createImplementation.Bytes(), create2Implementation.Bytes(),
 		crypto.Keccak256Hash(nil).Bytes())
 }
@@ -589,11 +592,11 @@ func assertProxyDetectionGenerationRejected(
 	_, err := db.Exec(ctx, `
 		INSERT INTO proxy_detection_evidence (
 			chain_id, address, block_number, block_hash, stage_version,
-			code_hash, candidate_kind, detection_state, reason, canonical,
+			code_hash, candidate_kind, detection_state, reason,
 			durable_job_id, job_generation
 		) VALUES (
 			1, $1, $2::numeric, $3, 2,
-			$4, 'proxy', 'not_detected', 'not_proxy', TRUE,
+			$4, 'proxy', 'not_detected', 'not_proxy',
 			$5::bigint, $6::bigint
 		)`, address.Bytes(), reference.Number, reference.Hash.Bytes(),
 		common.HexToHash("0x9801").Bytes(), jobID, generation)
@@ -630,7 +633,8 @@ func assertCurrentProxyDetectionGeneration(
 		  AND evidence.block_hash = $1
 		  AND evidence.address = $2
 		  AND evidence.durable_job_id = $3
-		  AND evidence.canonical AND evidence.candidate_kind = $4`, reference.Hash.Bytes(), address.Bytes(), jobID, kind).Scan(
+		  AND ((evidence.chain_id, evidence.block_number, evidence.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) AND evidence.candidate_kind = $4`, reference.Hash.Bytes(), address.Bytes(), jobID, kind).Scan(
 		&count, &generation,
 	)
 	if err != nil {

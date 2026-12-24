@@ -23,7 +23,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { usePublicConfig } from "@/api/publicConfig";
 import i18n from "@/i18n";
 import { getAddressDelegation } from "@/contracts/delegation";
-import { getContractProxyResponse } from "@/contracts/proxy";
+import {
+  getContractProxyResponse,
+  getVerifiedContractArtifact,
+  getSubmittedWritePosition,
+} from "@/contracts/proxy";
 import {
   buildContractInteractionTargets,
   buildDelegatedEOAInteractionTarget,
@@ -43,7 +47,9 @@ vi.mock("@/api/publicConfig", () => ({
 }));
 
 vi.mock("@/contracts/proxy", () => ({
+  getSubmittedWritePosition: vi.fn(),
   getContractProxyResponse: vi.fn(),
+  getVerifiedContractArtifact: vi.fn(async () => directArtifact()),
 }));
 
 vi.mock("@/contracts/delegation", () => ({
@@ -272,8 +278,130 @@ describe("AbiFunctionExplorer", () => {
     vi.mocked(usePublicConfig).mockReturnValue({
       data: { chain_id: "31337" },
     } as ReturnType<typeof usePublicConfig>);
+    vi.mocked(getVerifiedContractArtifact).mockResolvedValue(
+      directArtifact() as Awaited<ReturnType<typeof getVerifiedContractArtifact>>,
+    );
     vi.mocked(getContractProxyResponse).mockResolvedValue(proxyResponse());
   });
+
+  it("reads a direct contract at the newly published hash without remounting", async () => {
+    const readContract = vi.fn().mockResolvedValue("0x" + "7".padStart(64, "0"));
+    mockWallet({ readContract });
+    renderExplorer(erc20DecimalsABI, "read", directTargets());
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name: "Read contract" });
+    await user.click(button);
+    await waitFor(() => expect(readContract).toHaveBeenCalledTimes(1));
+    const block_hash = "0x" + "ef".repeat(32);
+    vi.mocked(getContractProxyResponse).mockResolvedValue(
+      proxyResponse(
+        uupsDetails({
+          snapshot: { chain_id: "31337", block_number: "21", block_hash },
+          interaction_id: "advanced",
+        }),
+      ),
+    );
+    await user.click(button);
+    await waitFor(() => expect(readContract).toHaveBeenCalledTimes(2));
+    expect(readContract.mock.calls.map(([call]) => call.blockHash)).toEqual([
+      BLOCK_HASH,
+      block_hash,
+    ]);
+  });
+
+  it("waits for inclusion and the same canonical block before reading a submitted write", async () => {
+    const readContract = vi.fn().mockResolvedValue("0x" + "7".padStart(64, "0"));
+    mockWallet({ readContract });
+    const hash = "0x" + "ef".repeat(32);
+    vi.mocked(getSubmittedWritePosition)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue({ number: 21n, hash });
+    renderExplorer(erc20DecimalsABI, "read", directTargets(), undefined, false, TRANSACTION_HASH);
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name: "Read contract" });
+    const waitForInclusion = async () => {
+      await user.click(button);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "does not yet include your transaction",
+      );
+      expect(readContract).not.toHaveBeenCalled();
+    };
+    await waitForInclusion();
+    expect(getSubmittedWritePosition).toHaveBeenCalledWith(TRANSACTION_HASH);
+    for (const [block_number, block_hash] of [
+      ["20", BLOCK_HASH],
+      ["21", BLOCK_HASH],
+      ["21", hash],
+    ] as const) {
+      vi.mocked(getContractProxyResponse).mockResolvedValue(
+        proxyResponse(
+          uupsDetails({
+            snapshot: { chain_id: "31337", block_number, block_hash },
+          }),
+        ),
+      );
+      if (block_hash === hash) await user.click(button);
+      else await waitForInclusion();
+    }
+    await waitFor(() => expect(readContract).toHaveBeenCalledTimes(1));
+    expect(readContract.mock.calls[0]?.[0].blockHash).toBe(hash);
+  });
+
+  it.each(["cancel", "changed", "owner changed", "confirmed"] as const)(
+    "verifies the actual proxy on the generic ProxyAdmin form: %s",
+    async (action) => {
+      const direct = uupsDetails({
+        address: ADMIN,
+        interaction_code_hash: ADMIN_HASH,
+        status: "not_detected",
+      });
+      const artifact = directArtifact(ADMIN);
+      artifact.target.code_hash = ADMIN_HASH;
+      artifact.source.code_hash = ADMIN_HASH;
+      vi.mocked(getVerifiedContractArtifact).mockResolvedValue(
+        artifact as Awaited<ReturnType<typeof getVerifiedContractArtifact>>,
+      );
+      const managed = managementDetails("transparent");
+      vi.mocked(getContractProxyResponse).mockImplementation(async (address) =>
+        proxyResponse(address === ADMIN ? direct : managed),
+      );
+      const readContract = vi.fn(async () => ("0x" + ACCOUNT.slice(2).padStart(64, "0")) as Hex);
+      const { sendTransaction } = mockWallet({ readContract });
+      renderExplorer(
+        proxyAdminABI,
+        "write",
+        buildContractInteractionTargets(ADMIN, direct, artifact).filter(
+          (t) => t.kind === "contract",
+        ),
+      );
+      const user = userEvent.setup();
+      const card = await openFunctionCard(user, "upgradeAndCall(address,address,bytes)");
+      await user.type(card.getByLabelText(/^proxy/u), PROXY);
+      await user.type(card.getByLabelText(/^implementation/u), IMPLEMENTATION);
+      await user.type(card.getByLabelText(/^data/u), "0x");
+      await user.click(card.getByRole("button", { name: "Send transaction" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent(PROXY);
+      expect(dialog).toHaveTextContent(ADMIN);
+      expect(sendTransaction).not.toHaveBeenCalled();
+      expect(readContract).toHaveBeenCalledWith(
+        { to: ADMIN, data: "0x8da5cb5b", blockHash: BLOCK_HASH },
+        "31337",
+      );
+      if (action === "owner changed") {
+        direct.snapshot.block_hash = managed.snapshot.block_hash = "0x" + "55".repeat(32);
+        readContract.mockResolvedValue(("0x" + ADMIN.slice(2).padStart(64, "0")) as Hex);
+      }
+      if (action === "changed") managed.interaction_id = "changed";
+      await user.click(
+        within(dialog).getByRole("button", { name: action === "cancel" ? "Cancel" : "Confirm" }),
+      );
+      await waitFor(() =>
+        expect(card.getByRole("button", { name: "Send transaction" })).toBeEnabled(),
+      );
+      expect(sendTransaction).toHaveBeenCalledTimes(action === "confirmed" ? 1 : 0);
+    },
+  );
 
   it.each(["read", "write", "all"] as const)(
     "shows group headings only in all mode and keeps function types in %s mode",
@@ -334,6 +462,7 @@ describe("AbiFunctionExplorer", () => {
     expect(readContract).toHaveBeenCalledWith(
       expect.objectContaining({
         to: PROXY,
+        blockHash: BLOCK_HASH,
         data: encodeFunctionData({
           abi: managerABI,
           functionName: "getManager",
@@ -619,6 +748,9 @@ describe("AbiFunctionExplorer", () => {
       }),
     );
     mockWallet({ readContract });
+    vi.mocked(getContractProxyResponse).mockResolvedValue(
+      proxyResponse(uupsDetails({ address: IMPLEMENTATION })),
+    );
     renderExplorer(erc20DecimalsABI, "read", directTargets(IMPLEMENTATION));
     const user = userEvent.setup();
     const card = await openFunctionCard(user, "decimals()");
@@ -751,6 +883,41 @@ describe("AbiFunctionExplorer", () => {
     expect(sendTransaction).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [OTHER, ACCOUNT, true, 0],
+    [PROXY, OTHER, true, 0],
+    [PROXY, ACCOUNT, false, 0],
+    [PROXY, ACCOUNT, true, 1],
+  ] as const)(
+    "binds ProxyAdmin proxy %s owner %s and separate confirmation %s",
+    async (proxy, owner, confirmed, sends) => {
+      vi.mocked(getContractProxyResponse).mockResolvedValue(
+        proxyResponse(managementDetails("transparent")),
+      );
+      const readContract = vi.fn(async () => `0x${owner.slice(2).padStart(64, "0")}` as Hex);
+      const { sendTransaction } = mockWallet({ readContract });
+
+      renderExplorer(proxyAdminABI, "write", managementTargets("transparent"));
+      const user = userEvent.setup();
+      const card = await openFunctionCard(user, "upgradeAndCall(address,address,bytes)");
+      await user.type(card.getByLabelText(/^proxy/u), proxy);
+      await user.type(card.getByLabelText(/^implementation/u), IMPLEMENTATION);
+      await user.type(card.getByLabelText(/^data/u), "0x");
+      await user.click(card.getByRole("button", { name: "Send transaction" }));
+      if (proxy === PROXY && owner === ACCOUNT) await respondToManagement(user, confirmed);
+      await waitFor(() =>
+        expect(card.getByRole("button", { name: "Send transaction" })).toBeEnabled(),
+      );
+      expect(sendTransaction).toHaveBeenCalledTimes(sends);
+      if (sends) {
+        expect(readContract).toHaveBeenCalledWith(
+          { to: ADMIN, data: "0x8da5cb5b", blockHash: BLOCK_HASH },
+          "31337",
+        );
+      }
+    },
+  );
+
   it("marks ownership management calls as high risk without overstating Transparent scope", async () => {
     mockWallet();
     renderExplorer(proxyAdminABI, "write", managementTargets("transparent"));
@@ -783,7 +950,8 @@ describe("AbiFunctionExplorer", () => {
       .fn()
       .mockResolvedValueOnce(TRANSACTION_HASH)
       .mockResolvedValueOnce(NEXT_TRANSACTION_HASH);
-    mockWallet({ sendTransaction });
+
+    const { readContract } = mockWallet({ sendTransaction });
     renderExplorer(uupsABI, "write", implementationTargets());
     const user = userEvent.setup();
     const card = await openFunctionCard(user, "upgradeToAndCall(address,bytes)");
@@ -791,21 +959,52 @@ describe("AbiFunctionExplorer", () => {
     await user.type(card.getByLabelText(/^data/u), "0x");
 
     await user.click(card.getByRole("button", { name: "Send transaction" }));
+    await respondToManagement(user, true);
     await waitFor(() => expect(sendTransaction).toHaveBeenCalledTimes(1));
     await user.click(card.getByRole("button", { name: "Send transaction" }));
+    await respondToManagement(user, true);
     await waitFor(() => expect(sendTransaction).toHaveBeenCalledTimes(2));
 
-    expect(getContractProxyResponse).toHaveBeenCalledTimes(2);
+    expect(getContractProxyResponse).toHaveBeenCalledTimes(4);
+    expect(readContract).toHaveBeenCalledTimes(2);
+    expect(readContract).toHaveBeenCalledWith(
+      { ...sendTransaction.mock.calls[0]![0], blockHash: BLOCK_HASH },
+      "31337",
+    );
+
     expect(vi.mocked(getContractProxyResponse).mock.invocationCallOrder[0]).toBeLessThan(
       sendTransaction.mock.invocationCallOrder[0]!,
     );
-    expect(vi.mocked(getContractProxyResponse).mock.invocationCallOrder[1]).toBeLessThan(
+    expect(vi.mocked(getContractProxyResponse).mock.invocationCallOrder[3]).toBeLessThan(
       sendTransaction.mock.invocationCallOrder[1]!,
     );
     expect(sendTransaction.mock.calls.map(([transaction]) => transaction.to)).toEqual([
       PROXY,
       PROXY,
     ]);
+  });
+
+  it.each(["revert", "cancel", "withdraw"])("stops a UUPS upgrade on %s", async (reason) => {
+    const readContract = vi.fn(async () => {
+      if (reason === "revert") throw new Error("not authorized");
+      return "0x" as Hex;
+    });
+    const { sendTransaction } = mockWallet({ readContract });
+    if (reason === "withdraw")
+      vi.mocked(getContractProxyResponse)
+        .mockResolvedValueOnce(proxyResponse())
+        .mockResolvedValueOnce(proxyResponse(uupsDetails({ interaction_id: undefined })));
+    renderExplorer(uupsABI, "write", implementationTargets());
+    const user = userEvent.setup();
+    const card = await openFunctionCard(user, "upgradeToAndCall(address,bytes)");
+    await user.type(card.getByLabelText(/^newImplementation/u), OTHER);
+    await user.type(card.getByLabelText(/^data/u), "0x");
+    await user.click(card.getByRole("button", { name: "Send transaction" }));
+    if (reason !== "revert") await respondToManagement(user, reason !== "cancel");
+    await screen.findByRole("alert");
+    expect(readContract).toHaveBeenCalledOnce();
+
+    expect(sendTransaction).not.toHaveBeenCalled();
   });
 
   it("allows delegated reads across canonical-tip advancement while retaining the authority target", async () => {
@@ -917,6 +1116,7 @@ describe("AbiFunctionExplorer", () => {
     const sendTransaction = vi.fn(async () => {
       throw new WalletBoundaryError("TRANSACTION_OUTCOME_UNKNOWN", revertData);
     });
+
     mockWallet({ sendTransaction });
     renderExplorer(uupsABIWithCustomError, "write", implementationTargets());
     const user = userEvent.setup();
@@ -924,11 +1124,12 @@ describe("AbiFunctionExplorer", () => {
     await user.type(card.getByLabelText(/^newImplementation/u), OTHER);
     await user.type(card.getByLabelText(/^data/u), "0x");
     await user.click(card.getByRole("button", { name: "Send transaction" }));
+    await respondToManagement(user, true);
 
     const alert = await card.findByRole("alert");
     expect(alert).toHaveTextContent(/outcome is unknown/u);
     expect(alert).toHaveTextContent(`Unauthorized(address): ${ACCOUNT}`);
-    expect(getContractProxyResponse).toHaveBeenCalledOnce();
+    expect(getContractProxyResponse).toHaveBeenCalledTimes(2);
     expect(sendTransaction).toHaveBeenCalledOnce();
   });
 
@@ -941,6 +1142,7 @@ describe("AbiFunctionExplorer", () => {
     const sendTransaction = vi.fn(async () => {
       throw new WalletBoundaryError("USER_REJECTED", revertData);
     });
+
     mockWallet({ sendTransaction });
     renderExplorer(uupsABIWithCustomError, "write", implementationTargets());
     const user = userEvent.setup();
@@ -948,6 +1150,7 @@ describe("AbiFunctionExplorer", () => {
     await user.type(card.getByLabelText(/^newImplementation/u), OTHER);
     await user.type(card.getByLabelText(/^data/u), "0x");
     await user.click(card.getByRole("button", { name: "Send transaction" }));
+    await respondToManagement(user, true);
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/wallet request was rejected/iu);
@@ -964,6 +1167,7 @@ function renderExplorer(
   targets: readonly ContractInteractionTarget[],
   onBindingChanged?: () => void,
   invalidBrowsing = false,
+  lastWrite?: Hex,
 ) {
   const client = new QueryClient();
   if (invalidBrowsing) {
@@ -999,6 +1203,7 @@ function renderExplorer(
         <AbiFunctionExplorer
           abi={abi}
           mode={mode}
+          lastWrite={lastWrite}
           onBindingChanged={onBindingChanged}
           targets={targets}
         />
@@ -1006,6 +1211,14 @@ function renderExplorer(
     </QueryClientProvider>,
   );
   return { history };
+}
+
+async function respondToManagement(user: ReturnType<typeof userEvent.setup>, confirmed: boolean) {
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent(PROXY);
+  expect(dialog).toHaveTextContent(ACCOUNT);
+  expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.click(within(dialog).getByRole("button", { name: confirmed ? "Confirm" : "Cancel" }));
 }
 
 async function openFunctionCard(user: ReturnType<typeof userEvent.setup>, signature: string) {
@@ -1022,8 +1235,29 @@ async function openFunctionCard(user: ReturnType<typeof userEvent.setup>, signat
   return within(details);
 }
 
+function directArtifact(address = PROXY) {
+  return {
+    resolution: "exact_address" as const,
+    target: {
+      address,
+      chain_id: "31337",
+      block_number: "20",
+      block_hash: BLOCK_HASH,
+      code_hash: PROXY_HASH,
+    },
+    source: {
+      address,
+      valid_from_block: "1",
+      code_hash: PROXY_HASH,
+      created_at: "2026-01-01T00:00:00Z",
+    },
+  };
+}
+
 function directTargets(address = PROXY): readonly ContractInteractionTarget[] {
-  return buildContractInteractionTargets(address).filter((target) => target.kind === "contract");
+  return buildContractInteractionTargets(address, uupsDetails(), directArtifact(address)).filter(
+    (target) => target.kind === "contract",
+  );
 }
 
 function implementationTargets(): readonly ContractInteractionTarget[] {
@@ -1078,6 +1312,8 @@ function uupsDetails(overrides: Partial<ProxyDetails> = {}): ProxyDetails {
   return {
     address: PROXY,
     status: "verified",
+    interaction_id: "preview",
+    interaction_code_hash: PROXY_HASH,
     snapshot: {
       chain_id: "31337",
       block_number: "20",

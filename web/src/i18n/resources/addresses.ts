@@ -112,8 +112,7 @@ export const addressesResources = {
       address: "Address",
       contract: "Contract",
       token: "Token",
-      nft: "NFT",
-      label: "Label",
+      nft: "NFT collection",
     },
   },
   zh: {
@@ -224,8 +223,7 @@ export const addressesResources = {
       address: "地址",
       contract: "合约",
       token: "代币",
-      nft: "NFT",
-      label: "标签",
+      nft: "NFT 合集",
     },
   },
 } as const;

@@ -1,540 +1,273 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"math/big"
+	"slices"
 	"strconv"
-	"strings"
-
-	"github.com/islishude/etherview/internal/decimal"
-	"github.com/jackc/pgx/v5/pgtype"
-
-	dbaccess "github.com/islishude/etherview/internal/db"
-	pgx "github.com/jackc/pgx/v5"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/islishude/etherview/internal/chaininput"
+	"github.com/islishude/etherview/internal/config"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/ethrpc"
-	"github.com/islishude/etherview/internal/stagecontract"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
-
-var HolderStage = stagecontract.Holder
-
-const holderRPCBatchSize = 200
 
 var (
 	erc20BalanceOfSelector   = hexutil.Bytes{0x70, 0xa0, 0x82, 0x31}
 	erc20TotalSupplySelector = hexutil.Bytes{0x18, 0x16, 0x0d, 0xdd}
+	errHolderClaimLost       = errors.New("holder_claim_lost")
 )
 
-type PostgresHolderProcessor struct {
-	db   dbaccess.Database
-	pool *ethrpc.Pool
+// HolderPublisher schedules one fixed, confirmed target per reviewed asset.
+// A claim only covers one bounded page. The release survives process loss.
+type HolderPublisher struct {
+	DB                          dbaccess.Database
+	ChainID                     uint64
+	Rules                       []config.HolderRule
+	LeaseDuration, PollInterval time.Duration
+	Logger                      *slog.Logger
 }
 
-type holderTokenInput struct {
-	token            common.Address
-	holders          []common.Address
-	previousBalances []*big.Int
-	previousSum      *big.Int
-	previousCount    uint64
-	full             bool
-}
+func (*HolderPublisher) Name() string { return "holder-releases" }
 
-type holderBalance struct {
-	holder  common.Address
-	balance *big.Int
-}
-
-type holderTokenReconciliation struct {
-	token       common.Address
-	balances    []holderBalance
-	totalSupply *big.Int
-	balanceSum  *big.Int
-	holderCount uint64
-	state       string
-}
-
-func NewPostgresHolderProcessor(db dbaccess.Database, pool *ethrpc.Pool) (*PostgresHolderProcessor, error) {
-	if db == nil {
-		return nil, errors.New("holder processor requires PostgreSQL")
+func (p *HolderPublisher) Run(ctx context.Context) error {
+	if err := p.Register(ctx); err != nil {
+		return err
 	}
-	return &PostgresHolderProcessor{db: db, pool: pool}, nil
-}
-
-func (*PostgresHolderProcessor) Stage() StageID { return HolderStage }
-
-func (processor *PostgresHolderProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
-
-func (processor *PostgresHolderProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
-	if err := job.Validate(); err != nil {
-		return StageResult{}, Permanent(err)
-	}
-	if job.Stage != HolderStage {
-		return StageResult{}, Permanent(fmt.Errorf("holder processor received stage %s", job.Stage))
-	}
-	inputs, stale, err := processor.readInputs(ctx, job)
-	if err != nil {
-		return StageResult{}, err
-	}
-	if stale {
-		return runStageTransaction(ctx, processor.db, job, func(context.Context, pgx.Tx) (StageResult, error) {
-			return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "stale_canonical_skipped"}}, nil
-		})
-	}
-	reconciliations := make([]holderTokenReconciliation, 0, len(inputs))
-	if len(inputs) > 0 {
-		endpoint, acquireErr := openStageState(ctx, processor.db, processor.pool, job)
-		if acquireErr != nil {
-			return StageResult{}, acquireErr
+	// Bound cleanup independently of the number of configured assets.
+	q := dbgen.New(p.DB)
+	nextCleanup := time.Time{}
+	// One bounded deletion per turn. Back off when idle, but let an
+	// instance with no active rules continue draining retired work.
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for ctx.Err() == nil {
+		if !time.Now().Before(nextCleanup) {
+			n, err := q.HolderCleanupFailed(ctx, dbaccess.NumericFromUint64(p.ChainID))
+			if err != nil && p.Logger != nil && ctx.Err() == nil {
+				p.Logger.WarnContext(ctx, "holder cleanup deferred", "error_code", "holder_cleanup_unavailable")
+			}
+			delay := time.Minute
+			if err == nil && n > 0 {
+				delay = 250 * time.Millisecond
+			}
+			nextCleanup = time.Now().Add(delay)
 		}
-		var pending pendingInputs
-		for _, input := range inputs {
-			reconciliation, reconcileErr := reconcileHolderToken(ctx, endpoint, job, input)
-			if pending.deferPending(reconcileErr) {
+		delay := time.Until(nextCleanup)
+		if len(p.Rules) > 0 {
+			worked, err := p.Step(ctx)
+			if err == nil && worked {
 				continue
 			}
-			if reconcileErr != nil {
-				if _, tokenUnavailable := errors.AsType[holderTokenUnavailableError](reconcileErr); tokenUnavailable {
-					reconciliations = append(reconciliations, holderTokenReconciliation{
-						token: input.token, balances: []holderBalance{}, totalSupply: new(big.Int),
-						balanceSum: new(big.Int), state: "unavailable",
-					})
-					continue
-				}
-				return StageResult{}, endpoint.check(reconcileErr)
+			if err != nil && ctx.Err() == nil && p.Logger != nil {
+				p.Logger.WarnContext(ctx, "holder release deferred", "error_code", "holder_release_unavailable")
 			}
-			reconciliations = append(reconciliations, reconciliation)
+			delay = min(delay, p.PollInterval)
 		}
-		if pending.err != nil {
-			return StageResult{}, endpoint.check(pending.err)
-		}
-		if err := endpoint.check(nil); err != nil {
-			return StageResult{}, err
+		timer.Reset(delay)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
 		}
 	}
-	return runStageTransaction(ctx, processor.db, job, func(ctx context.Context, tx pgx.Tx) (StageResult, error) {
-		return persistHolderReconciliations(ctx, tx, job, reconciliations)
+	return nil
+}
+
+// Register atomically withdraws obsolete reviews before installing the
+// configured set. Reordering accounts or restarting preserves valid releases.
+func (p *HolderPublisher) Register(ctx context.Context) error {
+	type rule struct {
+		Token   string   `json:"token"`
+		Code    string   `json:"code"`
+		Review  string   `json:"review"`
+		Initial []string `json:"initial"`
+	}
+	rules := make([]rule, 0, len(p.Rules))
+	for _, r := range p.Rules {
+		initial := make([]string, 0, len(r.InitialHolders))
+		for _, a := range r.InitialHolders {
+			initial = append(initial, hex.EncodeToString(a[:]))
+		}
+		slices.Sort(initial)
+		rules = append(rules, rule{Token: hex.EncodeToString(r.Token[:]), Code: hex.EncodeToString(r.RuntimeCodeHash[:]), Review: r.Review, Initial: initial})
+	}
+	encoded, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	chain := dbaccess.NumericFromUint64(p.ChainID)
+	return dbaccess.WithTransaction(ctx, p.DB, func(q *dbgen.Queries) error {
+		if err := q.HolderLockRules(ctx, chain); err != nil {
+			return err
+		}
+		if err := q.HolderRetireRules(ctx, chain, encoded); err != nil {
+			return err
+		}
+		return q.HolderRegisterRules(ctx, chain, encoded)
 	})
 }
 
-type holderTokenUnavailableError struct{ reason string }
-
-func (err holderTokenUnavailableError) Error() string { return err.reason }
-
-func holderCallError(ctx context.Context, err error) error {
-	if rpcError, ok := errors.AsType[rpc.Error](err); ok {
-		message := strings.ToLower(rpcError.Error())
-		if strings.Contains(message, "revert") || strings.Contains(message, "invalid opcode") {
-			return holderTokenUnavailableError{reason: "ERC-20 holder state call is unavailable"}
-		}
-	}
-	return exactStateRPCError(ctx, "eth_call", err)
-}
-
-func (processor *PostgresHolderProcessor) readInputs(
-	ctx context.Context,
-	job Job,
-) ([]holderTokenInput, bool, error) {
-	var configuredStart string
-	var canonical, tokenComplete, proxyTerminal bool
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
+func (p *HolderPublisher) Step(ctx context.Context) (bool, error) {
+	q := dbgen.New(p.DB)
+	chain := dbaccess.NumericFromUint64(p.ChainID)
+	if rule, err := q.HolderDueRule(ctx, chain, topicTransfer[:]); err == nil {
+		// Admit under the same short fence as a Core correction. No scanning
+		// or external work is part of this transaction.
+		err = dbaccess.WithTransaction(ctx, p.DB, func(tx *dbgen.Queries) error {
+			if err := tx.HolderLockRules(ctx, chain); err != nil {
+				return err
+			}
+			if err := tx.StoreLegacyLockChainStatement1(ctx, new(strconv.FormatUint(p.ChainID, 10))); err != nil {
+				return err
+			}
+			_, err := tx.HolderStart(ctx, rule.ID, rule.PreviousID)
 			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(processor.db).HolderSourcePrerequisites(ctx, queryValue0, queryValue1, job.BlockHash[:])
+		})
 		if err != nil {
-			return err
+			return false, err
 		}
-		configuredStart = queryRow.ConfigurationConfiguredStart
-		canonical = queryRow.Canonical
-		tokenComplete = queryRow.TokenComplete
-		proxyTerminal = queryRow.ProxyTerminal
-		return nil
-	}()
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	task, err := q.HolderClaim(ctx, p.LeaseDuration.Milliseconds(), chain)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, Permanent(errors.New("holder chain configuration is missing"))
+		return false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("read holder prerequisites: %w", err)
+		return false, err
 	}
-	if !canonical {
-		return nil, true, nil
+	err = dbaccess.WithTransaction(ctx, p.DB, func(tx *dbgen.Queries) error {
+		if task.State == "scan" {
+			n, err := tx.HolderScan(ctx, task.ID, task.ClaimToken, topicTransfer[:])
+			if err := checkHolderClaim(n, err); err != nil {
+				return err
+			}
+		} else if err := p.balancePage(ctx, tx, task); err != nil {
+			return err
+		}
+		// Publishing retires the page's inputs. That cleanup can wait beyond
+		// the original claim even after HolderPublish clears its token.
+		return dbaccess.CheckPublicationDeadline(ctx, tx, task.DueAt, errHolderClaimLost)
+	})
+	return true, err
+}
+
+func checkHolderClaim(n int64, err error) error {
+	if err == nil && n == 0 {
+		return errHolderClaimLost
 	}
-	if configuredStart != "0" {
-		return nil, false, Unavailable(errors.New("holder coverage does not start at genesis"))
-	}
-	if !tokenComplete || !proxyTerminal {
-		return nil, false, errors.New("holder stage dependencies are not terminal")
-	}
-	rows, err := func() ([]dbgen.HolderAffectedTokensRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
+	return err
+}
+
+// The ordered request keys identify code, supply and each balance in the
+// page. Only the Sync role issues RPC requests, after the page commits.
+func holderInputs(token common.Address, addresses [][]byte) ([][]byte, error) {
+	requests := make([][]byte, 2+len(addresses))
+	for i := range requests {
+		r := chaininput.Request{Kind: "call", Address: token}
+		switch i {
+		case 0:
+			r.Kind = "code"
+		case 1:
+			r.Data = erc20TotalSupplySelector
+		default:
+			r.Data = make(hexutil.Bytes, 36)
+			copy(r.Data, erc20BalanceOfSelector)
+			copy(r.Data[16:], addresses[i-2])
+		}
+		key, err := json.Marshal(r)
+		if err != nil {
 			return nil, err
 		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(processor.db).HolderAffectedTokens(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}()
+		requests[i] = key
+	}
+	return requests, nil
+}
+
+func (p *HolderPublisher) balancePage(ctx context.Context, q *dbgen.Queries, task dbgen.HolderClaimRow) error {
+	group, err := q.HolderStateInputGroup(ctx, task.ID, task.ClaimToken)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errHolderClaimLost
+	}
 	if err != nil {
-		return nil, false, fmt.Errorf("query holder affected tokens: %w", err)
+		return err
 	}
-	var tokens []common.Address
-	var fullReconciliations []bool
-	for _, storedRow := range rows {
-		var encoded []byte
-		var full bool
-		{
-			encoded = storedRow.TokenAddress
-			full = storedRow.FullReconciliation
-		}
-		if len(encoded) != common.AddressLength {
-
-			return nil, false, Permanent(errors.New("holder token address has invalid length"))
-		}
-		tokens = append(tokens, common.BytesToAddress(encoded))
-		fullReconciliations = append(fullReconciliations, full)
-	}
-
-	inputs := make([]holderTokenInput, 0, len(tokens))
-	for index, token := range tokens {
-		input, err := processor.readTokenInput(ctx, job, token, fullReconciliations[index])
-		if errors.Is(err, errHolderTokenNotApplicable) {
-			continue
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		inputs = append(inputs, input)
-	}
-	return inputs, false, nil
-}
-
-var errHolderTokenNotApplicable = errors.New("holder token is not an authoritative ERC-20")
-
-func (processor *PostgresHolderProcessor) readTokenInput(
-	ctx context.Context,
-	job Job,
-	token common.Address,
-	full bool,
-) (holderTokenInput, error) {
-	var standard, confidence string
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(processor.db).HolderTokenIdentity(ctx, queryValue0, token[:], queryValue1)
-		if err != nil {
-			return err
-		}
-		standard = queryRow.Standard
-		confidence = queryRow.Confidence
-		return nil
-	}()
+	addresses, err := q.HolderPendingBalances(ctx, task.ID)
 	if err != nil {
-		return holderTokenInput{}, fmt.Errorf("read holder token identity: %w", err)
+		return err
 	}
-	if standard != string(TokenERC20) || confidence != string(ConfidenceHigh) && confidence != string(ConfidenceVerified) {
-		return holderTokenInput{}, errHolderTokenNotApplicable
-	}
-	previousSum, previousCount := new(big.Int), uint64(0)
-	previousBlock := "0"
-	if !full {
-		var state, countText, totalSupplyText, sumText string
-		err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(job.ChainID); err != nil {
-				return err
-			}
-			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-			queryRow, err := dbgen.New(processor.db).HolderPreviousSnapshot(ctx, queryValue0, token[:], queryValue1)
-			if err != nil {
-				return err
-			}
-			previousBlock = queryRow.SnapshotBlockNumber
-			state = queryRow.State
-			countText = queryRow.SnapshotHolderCount
-			totalSupplyText = queryRow.SnapshotTotalSupply
-			sumText = queryRow.SnapshotReconciledBalanceSum
-			return nil
-		}()
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && state != "complete" {
-			full = true
-		} else if err != nil {
-			return holderTokenInput{}, fmt.Errorf("read previous holder snapshot: %w", err)
-		} else {
-			count, parseErr := strconv.ParseUint(countText, 10, 64)
-			sum, sumOK := new(big.Int).SetString(sumText, 10)
-			if parseErr != nil || !sumOK || sum.Sign() < 0 || sum.BitLen() > 256 ||
-				totalSupplyText != sumText {
-				return holderTokenInput{}, Permanent(errors.New("previous holder snapshot is invalid"))
-			}
-			previousCount, previousSum = count, sum
-			var gap bool
-			if err := func() error {
-				var queryValue0 pgtype.Numeric
-				if err := queryValue0.Scan(job.ChainID); err != nil {
-					return err
-				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(previousBlock); err != nil {
-					return err
-				}
-				queryValue2 := dbaccess.NumericFromUint64(job.BlockNumber)
-				queryRow, err := dbgen.New(processor.db).HolderHasUnreconciledEvents(ctx, dbgen.HolderHasUnreconciledEventsParams{ChainID: queryValue0, TokenAddress: token[:], PreviousBlock: queryValue1, BlockNumber: queryValue2})
-				if err != nil {
-					return err
-				}
-				gap = queryRow
-				return nil
-			}(); err != nil {
-				return holderTokenInput{}, fmt.Errorf("read holder reconciliation gap: %w", err)
-			}
-			full = gap
-		}
-	}
-	if full {
-		previousSum, previousCount = new(big.Int), 0
-	}
-	holders, err := processor.readHolderCandidates(ctx, job, token, full)
+	keys, err := holderInputs(common.BytesToAddress(task.TokenAddress), addresses)
 	if err != nil {
-		return holderTokenInput{}, err
+		return err
 	}
-
-	previousBalances := make([]*big.Int, len(holders))
-	if !full {
-		for index, holder := range holders {
-			var balanceText string
-			err := func() error {
-				var queryValue0 pgtype.Numeric
-				if err := queryValue0.Scan(job.ChainID); err != nil {
-					return err
-				}
-				var queryValue1 pgtype.Numeric
-				if err := queryValue1.Scan(previousBlock); err != nil {
-					return err
-				}
-				queryRow, err := dbgen.New(processor.db).HolderPreviousBalance(ctx, dbgen.HolderPreviousBalanceParams{ChainID: queryValue0, TokenAddress: token[:], HolderAddress: holder[:], BlockNumber: queryValue1})
-				if err != nil {
-					return err
-				}
-				balanceText = queryRow
-				return nil
-			}()
-			if errors.Is(err, pgx.ErrNoRows) {
-				previousBalances[index] = new(big.Int)
-				continue
-			}
-			if err != nil {
-				return holderTokenInput{}, fmt.Errorf("read previous holder balance: %w", err)
-			}
-			balance, ok := decimal.ParseUint256(balanceText)
-			if !ok {
-				return holderTokenInput{}, Permanent(errors.New("previous holder balance is invalid"))
-			}
-			previousBalances[index] = balance
-		}
-	}
-	return holderTokenInput{
-		token: token, holders: holders, previousBalances: previousBalances,
-		previousSum: previousSum, previousCount: previousCount, full: full,
-	}, nil
-}
-
-func reconcileHolderToken(
-	ctx context.Context,
-	endpoint stageStateCaller,
-	job Job,
-	input holderTokenInput,
-) (holderTokenReconciliation, error) {
-	block := rpc.BlockNumberOrHashWithHash(job.BlockHash, true)
-	var pending pendingInputs
-	totalSupply, err := callHolderUint256(ctx, endpoint, input.token, erc20TotalSupplySelector, block)
-	if err != nil && !pending.deferPending(err) {
-		return holderTokenReconciliation{}, err
-	}
-	balances := make([]holderBalance, 0, len(input.holders))
-	sum := new(big.Int)
-	if input.previousSum != nil {
-		sum.Set(input.previousSum)
-	}
-	count := input.previousCount
-	for start := 0; start < len(input.holders); start += holderRPCBatchSize {
-		end := min(start+holderRPCBatchSize, len(input.holders))
-		batch, err := callHolderBalanceBatch(ctx, endpoint, input.token, input.holders[start:end], block)
-		if pending.deferPending(err) {
-			continue
-		}
-		if err != nil {
-			return holderTokenReconciliation{}, err
-		}
-		if pending.err != nil {
-			continue
-		}
-		for _, balance := range batch {
-			balances = append(balances, balance)
-			previous := new(big.Int)
-			if !input.full {
-				previous = input.previousBalances[len(balances)-1]
-				sum.Sub(sum, previous)
-				if previous.Sign() > 0 {
-					if count == 0 {
-						return holderTokenReconciliation{}, Permanent(errors.New("previous holder count underflow"))
-					}
-					count--
-				}
-			}
-			sum.Add(sum, balance.balance)
-			if balance.balance.Sign() > 0 {
-				count++
-			}
-		}
-	}
-	if pending.err != nil {
-		return holderTokenReconciliation{}, pending.err
-	}
-	state := "complete"
-	// Mint/burn logs do not account for constructor or genesis allocations.
-	// Availability depends on exact balances covering the exact supply.
-	if sum.Cmp(totalSupply) != 0 {
-		state = "unavailable"
-	}
-	return holderTokenReconciliation{
-		token: input.token, balances: balances, totalSupply: totalSupply,
-		balanceSum: sum, holderCount: count, state: state,
-	}, nil
-}
-
-func callHolderUint256(
-	ctx context.Context,
-	endpoint stageStateCaller,
-	token common.Address,
-	data hexutil.Bytes,
-	block rpc.BlockNumberOrHash,
-) (*big.Int, error) {
-	var result hexutil.Bytes
-	if err := endpoint.CallContext(ctx, &result, "eth_call", map[string]any{"to": token, "data": data}, block); err != nil {
-		return nil, holderCallError(ctx, err)
-	}
-	if len(result) != 32 {
-		return nil, holderTokenUnavailableError{reason: "ERC-20 holder state call returned malformed uint256"}
-	}
-	return new(big.Int).SetBytes(result), nil
-}
-
-func callHolderBalanceBatch(
-	ctx context.Context,
-	endpoint stageStateCaller,
-	token common.Address,
-	holders []common.Address,
-	block rpc.BlockNumberOrHash,
-) ([]holderBalance, error) {
-	results := make([]hexutil.Bytes, len(holders))
-	elements := make([]rpc.BatchElem, len(holders))
-	for index, holder := range holders {
-		data := make(hexutil.Bytes, 36)
-		copy(data, erc20BalanceOfSelector)
-		copy(data[16:], holder[:])
-		elements[index] = rpc.BatchElem{
-			Method: "eth_call",
-			Args:   []any{map[string]any{"to": token, "data": data}, block},
-			Result: &results[index],
-		}
-	}
-	if err := endpoint.BatchCallContext(ctx, elements); err != nil {
-		return nil, holderCallError(ctx, err)
-	}
-	balances := make([]holderBalance, len(holders))
-	for index := range elements {
-		if elements[index].Error != nil {
-			return nil, holderCallError(ctx, elements[index].Error)
-		}
-		if len(results[index]) != 32 {
-			return nil, holderTokenUnavailableError{reason: "ERC-20 balanceOf returned malformed uint256"}
-		}
-		balances[index] = holderBalance{holder: holders[index], balance: new(big.Int).SetBytes(results[index])}
-	}
-	return balances, nil
-}
-
-func persistHolderReconciliations(
-	ctx context.Context,
-	tx pgx.Tx,
-	job Job,
-	reconciliations []holderTokenReconciliation,
-) (StageResult, error) {
-	canonical, err := lockCanonicalBlock(ctx, tx, job)
+	rows, err := q.HolderPageInputs(ctx, group, keys)
 	if err != nil {
-		return StageResult{}, err
+		return err
 	}
-	if !canonical {
-		return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "stale_canonical_skipped"}}, nil
+	release := func(failure string) error {
+		return checkHolderClaim(q.HolderReleaseClaim(ctx, dbgen.HolderReleaseClaimParams{
+			Failure: failure, DelayMs: p.PollInterval.Milliseconds(), ReleaseID: task.ID, ClaimToken: task.ClaimToken,
+		}))
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).HolderDeleteBlockOutput(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}(); err != nil {
-		return StageResult{}, fmt.Errorf("delete holder replay output: %w", err)
-	}
-	available := 0
-	for _, reconciliation := range reconciliations {
-		if err := func() error {
-			var queryValue0 pgtype.Numeric
-			if err := queryValue0.Scan(job.ChainID); err != nil {
-				return err
-			}
-			queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-			queryValue2 := dbaccess.NumericFromUint64(reconciliation.holderCount)
-			var queryValue3 pgtype.Numeric
-			if err := queryValue3.Scan(reconciliation.totalSupply.String()); err != nil {
-				return err
-			}
-			var queryValue4 pgtype.Numeric
-			if err := queryValue4.Scan(reconciliation.balanceSum.String()); err != nil {
-				return err
-			}
-			return dbgen.New(tx).HolderInsertSnapshot(ctx, dbgen.HolderInsertSnapshotParams{ChainID: queryValue0, TokenAddress: reconciliation.token[:], BlockNumber: queryValue1, BlockHash: job.BlockHash[:], State: reconciliation.state, HolderCount: queryValue2, TotalSupply: queryValue3, ReconciledBalanceSum: queryValue4})
-		}(); err != nil {
-			return StageResult{}, fmt.Errorf("persist holder snapshot: %w", err)
-		}
-		for _, balance := range reconciliation.balances {
-			if err := func() error {
-				var queryValue0 pgtype.Numeric
-				if err := queryValue0.Scan(job.ChainID); err != nil {
-					return err
+	for i, row := range rows {
+		switch row.Outcome {
+		case "":
+			return release("")
+		case "ready":
+			if i == 0 {
+				if len(row.Result) == 0 || !bytes.Equal(crypto.Keccak256(row.Result), task.CodeHash) {
+					return release("holder_code_mismatch")
 				}
-				queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-				var queryValue2 pgtype.Numeric
-				if err := queryValue2.Scan(balance.balance.String()); err != nil {
-					return err
-				}
-				return dbgen.New(tx).HolderInsertBalance(ctx, dbgen.HolderInsertBalanceParams{ChainID: queryValue0, TokenAddress: reconciliation.token[:], HolderAddress: balance.holder[:], BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Balance: queryValue2})
-			}(); err != nil {
-				return StageResult{}, fmt.Errorf("persist holder balance: %w", err)
+			} else if len(row.Result) != 32 {
+				return release("holder_state_invalid")
 			}
-		}
-		if reconciliation.state == "complete" {
-			available++
+		case "reverted":
+			return release("holder_state_invalid")
+		default:
+			return release("holder_state_unavailable")
 		}
 	}
-	return StageResult{State: ResultComplete, Details: map[string]string{
-		"tokens": strconv.Itoa(len(reconciliations)), "available_tokens": strconv.Itoa(available),
-	}}, nil
+	endpoint, err := q.StateInputEndpoint(ctx, group)
+	if err != nil {
+		return err
+	}
+	// A replacement endpoint may finish the new group before any of its
+	// responses pinned it. Keep discovery, but never mix the old balances.
+	if task.Endpoint != nil && *task.Endpoint != endpoint {
+		return release("holder_endpoint_changed")
+	}
+	supply := new(big.Int).SetBytes(rows[1].Result)
+	if task.TotalSupply != "" && task.TotalSupply != supply.String() {
+		return release("holder_supply_conflict")
+	}
+	amounts := make([]pgtype.Numeric, len(addresses))
+	for i := range addresses {
+		amounts[i] = pgtype.Numeric{Int: new(big.Int).SetBytes(rows[i+2].Result), Valid: true}
+	}
+	err = checkHolderClaim(q.HolderWritePage(ctx, dbgen.HolderWritePageParams{
+		ReleaseID: task.ID, ClaimToken: task.ClaimToken, Addresses: addresses, Amounts: amounts, Endpoint: endpoint,
+		TotalSupply: pgtype.Numeric{Int: supply, Valid: true},
+	}))
+	if err != nil {
+		return err
+	}
+	state, err := q.HolderPublish(ctx, task.ID, task.ClaimToken)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errHolderClaimLost
+	}
+	if err != nil || state != "balances" {
+		return err
+	}
+	return q.HolderForgetPage(ctx, group, keys[2:])
 }

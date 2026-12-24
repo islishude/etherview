@@ -3,8 +3,10 @@ package enrich
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/abicontract"
 	"github.com/islishude/etherview/internal/abidecode"
 	pgx "github.com/jackc/pgx/v5"
 )
@@ -32,6 +34,12 @@ func (processor *PostgresABIProcessor) decodeObservations(
 	routeCache := make(map[diamondABIRouteKey]diamondABIRoute)
 	facetBindingCache := make(map[diamondABIRouteKey]*persistedABIBinding)
 	var err error
+	mutable := make(map[abidecode.Identity]bool, len(baseBindings))
+	for identity, bindings := range baseBindings {
+		mutable[identity] = slices.ContainsFunc(bindings, func(b persistedABIBinding) bool {
+			return b.binding.Source == abicontract.SourceProxyImplementation && !b.fixedImplementation
+		})
+	}
 	for _, observation := range observations {
 		if !observation.identityResolved {
 			unbound++
@@ -102,7 +110,14 @@ func (processor *PostgresABIProcessor) decodeObservations(
 				activeRegistry = routeRegistry
 			}
 		}
-		result := decodeABIObservation(activeRegistry, identity, observation)
+		// Keep the selector route for Diamond calls whose position within a
+		// block determines the facet. Ordinary frames and revert payloads
+		// are displayed only in trace details. Their ABI bindings above
+		// suffice, so do not decode and store every frame here.
+		if observation.objectKind == abiObjectTraceRevert || (observation.objectKind == abiObjectTraceCalldata && activeRegistry == registry) {
+			continue
+		}
+		result := decodeABIObservation(activeRegistry, identity, observation, mutable[identity])
 		appendDecodeWarning(&result, routeWarning)
 		if err := persistABIDecoding(ctx, tx, job, identity, observation, result); err != nil {
 			return abiDecodeSummary{}, err

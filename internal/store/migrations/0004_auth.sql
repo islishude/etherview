@@ -19,6 +19,19 @@ CREATE TABLE users (
     CONSTRAINT users_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
 
+-- The CLI acts under the database login. Browser actions also retain the
+-- administrator identity independently of disposable session records.
+CREATE TABLE user_admin_actions (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_user_id uuid NOT NULL REFERENCES users(id),
+    admin_user_id uuid REFERENCES users(id),
+    database_actor text NOT NULL DEFAULT session_user,
+    requested_role text,
+    requested_status text,
+    revoke_sessions boolean NOT NULL,
+    occurred_at timestamptz NOT NULL
+);
+
 CREATE TABLE api_keys (
     prefix text NOT NULL,
     digest bytea NOT NULL,

@@ -13,7 +13,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/islishude/etherview/internal/abicalldata"
 	"github.com/islishude/etherview/internal/abicontract"
 	"github.com/islishude/etherview/internal/abidecode"
 	dbaccess "github.com/islishude/etherview/internal/db"
@@ -28,7 +27,6 @@ const (
 	abiObjectTransactionCalldata = "transaction_calldata"
 	abiObjectLog                 = "log"
 	abiObjectTraceCalldata       = "trace_calldata"
-	abiObjectTraceConstructor    = "trace_constructor"
 	abiObjectTraceRevert         = "trace_revert"
 	abiSignatureCandidatesPerID  = 64
 )
@@ -156,19 +154,33 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 		return StageResult{}, Permanent(err)
 	}
 	identities := make(map[abidecode.Identity]abiBlockRange)
+	grouped := make(map[abidecode.Identity][]*abiObservation)
+	// Only the block's address observation is shared. Execution code and
+	// transaction position can differ for every call at this address.
+	codes := make(map[common.Address]abiBlockCode)
 	baseBindings := make(map[abidecode.Identity][]persistedABIBinding)
 	persistedBindings := make(map[string]struct{})
 	bindingsCount, invalidSignatures := 0, 0
 	for index := range observations {
-		identity, codeRange, found, err := resolveABIObservationIdentity(ctx, tx, job, observations[index])
+		observation := &observations[index]
+		code, seen := codes[observation.target]
+		if !seen {
+			code.identity, code.valid, code.found, err = resolveABICodeIdentity(ctx, tx, job, observation.target)
+			if err != nil {
+				return StageResult{}, err
+			}
+			codes[observation.target] = code
+		}
+		identity, codeRange, found, err := code.execution(job, observation)
 		if err != nil {
 			return StageResult{}, err
 		}
 		if !found {
 			continue
 		}
-		observations[index].identity = identity
-		observations[index].identityResolved = true
+		observation.identity = identity
+		observation.identityResolved = true
+		grouped[identity] = append(grouped[identity], observation)
 		if existing, exists := identities[identity]; exists {
 			intersection, ok := intersectABIRanges(existing, codeRange)
 			if !ok {
@@ -180,11 +192,11 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 		}
 	}
 	for identity, codeRange := range identities {
-		bindings, invalid, err := loadABIBindings(ctx, tx, identity, codeRange, observationsForIdentity(observations, identity), processor.limits)
+		bindings, invalid, err := loadABIBindings(ctx, tx, identity, codeRange, grouped[identity], processor.limits)
 		if err != nil {
 			return StageResult{}, err
 		}
-		baseBindings[identity] = append([]persistedABIBinding(nil), bindings...)
+		baseBindings[identity] = bindings
 		invalidSignatures += invalid
 		for _, candidate := range bindings {
 			if err := registry.RegisterJSON(candidate.binding, candidate.abi); err != nil {
@@ -199,7 +211,7 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 	}
 	diamondAuxiliaryWarnings := make(map[abidecode.Identity]string)
 	for identity := range identities {
-		if !hasDiamondAuxiliaryObservation(observations, identity) {
+		if !hasDiamondAuxiliaryObservation(grouped[identity]) {
 			continue
 		}
 		bindings, warning, err := loadDiamondAuxiliaryABIBindings(
@@ -258,10 +270,9 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 	}, nil
 }
 
-func hasDiamondAuxiliaryObservation(observations []abiObservation, identity abidecode.Identity) bool {
+func hasDiamondAuxiliaryObservation(observations []*abiObservation) bool {
 	for _, observation := range observations {
-		if observation.identityResolved && observation.identity == identity &&
-			(observation.objectKind == abiObjectLog || observation.objectKind == abiObjectTraceRevert) {
+		if observation.objectKind == abiObjectLog || observation.objectKind == abiObjectTraceRevert {
 			return true
 		}
 	}
@@ -311,8 +322,8 @@ type abiObservation struct {
 	data              []byte
 	output            []byte
 	directReverted    bool
-	malformed         string
 	executionCodeHash *common.Hash
+	delegate          abidecode.DelegateRoute
 	identity          abidecode.Identity
 	identityResolved  bool
 }
@@ -332,66 +343,22 @@ func loadABIObservations(
 	if err != nil {
 		return nil, err
 	}
-	constructors, err := loadABIConstructors(ctx, tx, job)
-	if err != nil {
-		return nil, err
+	roots := make(map[uint64]*abiObservation, len(transactions))
+	for i := range transactions {
+		roots[transactions[i].transactionIndex] = &transactions[i]
 	}
-	result := make([]abiObservation, 0, len(transactions)+len(logs)+len(traces)+len(constructors))
+	for _, trace := range traces {
+		if trace.objectKind == abiObjectTraceCalldata && trace.objectIndex == "" {
+			if root := roots[trace.transactionIndex]; root != nil && root.target == trace.target {
+				root.delegate = trace.delegate
+			}
+		}
+	}
+	result := make([]abiObservation, 0, len(transactions)+len(logs)+len(traces))
 	result = append(result, transactions...)
 	result = append(result, logs...)
 	result = append(result, traces...)
-	result = append(result, constructors...)
 	return result, nil
-}
-
-func loadABIConstructors(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, error) {
-	rows, err := func() ([]dbgen.EnrichInlineLoadABIConstructorsStatement1Row, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichInlineLoadABIConstructorsStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}()
-	if err != nil {
-		return nil, fmt.Errorf("query exact constructor observations: %w", err)
-	}
-
-	var observations []abiObservation
-	for _, storedRow := range rows {
-		var transactionHashBytes, targetBytes, initcode, arguments, abiJSON, codeHashBytes []byte
-		var transactionIndex int64
-		var tracePath string
-		{
-			transactionHashBytes = storedRow.TransactionHash
-			transactionIndex = storedRow.TransactionIndex
-			tracePath = storedRow.TracePath
-			targetBytes = storedRow.CreatedAddress
-			initcode = storedRow.Input
-			arguments = storedRow.ConstructorArguments
-			abiJSON = storedRow.Abi
-			codeHashBytes = storedRow.CodeHash
-		}
-		transactionHash, err := WordFromBytes(transactionHashBytes)
-		if err != nil || transactionIndex < 0 || len(targetBytes) != common.AddressLength || len(codeHashBytes) != common.HashLength {
-			return nil, Permanent(errors.New("exact constructor identity is invalid"))
-		}
-		observation := abiObservation{
-			objectKind: abiObjectTraceConstructor, transactionHash: transactionHash,
-			transactionIndex: uint64(transactionIndex),
-			objectIndex:      tracePath, target: common.BytesToAddress(targetBytes), input: common.CopyBytes(arguments),
-		}
-		codeHash := common.BytesToHash(codeHashBytes)
-		observation.executionCodeHash = &codeHash
-		if !bytes.HasSuffix(initcode, arguments) {
-			observation.malformed = "verified constructor arguments are not an exact initcode suffix"
-		} else if err := abicalldata.ValidateConstructor(abiJSON, arguments); err != nil {
-			observation.malformed = "verified constructor arguments do not re-encode exactly"
-		}
-		observations = append(observations, observation)
-	}
-
-	return observations, nil
 }
 
 func loadABITransactions(executions []effectiveTransactionExecution) []abiObservation {
@@ -460,14 +427,11 @@ func storedTransactionInclusion(
 }
 
 func loadABILogs(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, error) {
-	rows, err := func() ([]dbgen.EnrichInlineLoadABILogsStatement1Row, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichInlineLoadABILogsStatement1(ctx, dbgen.EnrichInlineLoadABILogsStatement1Params{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: TraceStage.Name, StageVersion: int32(TraceStage.Version)})
-	}()
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return nil, err
+	}
+	rows, err := dbgen.New(tx).EnrichInlineLoadABILogsStatement1(ctx, chain, dbaccess.NumericFromUint64(job.BlockNumber), job.BlockHash[:])
 	if err != nil {
 		return nil, fmt.Errorf("query ABI logs: %w", err)
 	}
@@ -517,13 +481,16 @@ func loadABILogs(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, err
 				continue
 			} // Receipt processing identifies this protocol log independently of contract ABIs.
 		}
-		data := common.CopyBytes(wire.Data)
-		topics := append([]common.Hash(nil), wire.Topics...)
-		result = append(result, abiObservation{
+		observation := abiObservation{
 			objectKind: abiObjectLog, transactionHash: transactionHash,
 			transactionIndex: uint64(wire.TxIndex),
-			objectIndex:      strconv.FormatInt(logIndex, 10), target: target, topics: topics, data: data,
-		})
+			objectIndex:      strconv.FormatInt(logIndex, 10), target: target,
+			topics: wire.Topics, data: wire.Data,
+		}
+		if storedRow.ExecutionCodeHash != nil {
+			observation.executionCodeHash = new(common.BytesToHash(storedRow.ExecutionCodeHash))
+		}
+		result = append(result, observation)
 	}
 
 	return result, nil
@@ -563,6 +530,9 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 	}
 
 	var result []abiObservation
+	// Paths sort after their own parent. Index only the current transaction.
+	parents := make(map[string]int)
+	var transaction int64
 	for _, storedRow := range rows {
 		var transactionHashBytes, targetBytes, codeHashBytes, input, output []byte
 		var transactionIndex int64
@@ -577,6 +547,18 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 			input = storedRow.Input
 			output = storedRow.Output
 			directReverted = storedRow.DirectReverted
+		}
+		if transaction != transactionIndex {
+			clear(parents)
+			transaction = transactionIndex
+		}
+		if storedRow.CallType == "DELEGATECALL" && !storedRow.Reverted && storedRow.ParentPath != nil {
+			if i, ok := parents[*storedRow.ParentPath]; ok {
+				parent := &result[i]
+				if bytes.Equal(storedRow.ToAddress, parent.target[:]) {
+					parent.delegate.Observe(common.BytesToAddress(targetBytes), common.BytesToHash(codeHashBytes), bytes.Equal(input, parent.input))
+				}
+			}
 		}
 		if len(targetBytes) == 0 {
 			continue
@@ -605,16 +587,14 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 			codeHash := common.BytesToHash(codeHashBytes)
 			observation.executionCodeHash = &codeHash
 		}
+		parents[tracePath] = len(result)
 		result = append(result, observation)
 		if directReverted && len(output) > 0 {
 			revert := abiObservation{
 				objectKind: abiObjectTraceRevert, transactionHash: transactionHash,
 				transactionIndex: uint64(transactionIndex),
-				objectIndex:      tracePath, target: target, input: append([]byte(nil), output...),
-			}
-			if observation.executionCodeHash != nil {
-				codeHash := *observation.executionCodeHash
-				revert.executionCodeHash = &codeHash
+				objectIndex:      tracePath, target: target, input: observation.output,
+				executionCodeHash: observation.executionCodeHash,
 			}
 			result = append(result, revert)
 		}
@@ -623,56 +603,31 @@ func loadABITraces(ctx context.Context, tx pgx.Tx, job Job) ([]abiObservation, e
 	return result, nil
 }
 
-func observationsForIdentity(observations []abiObservation, identity abidecode.Identity) []abiObservation {
-	result := make([]abiObservation, 0)
-	for _, observation := range observations {
-		if observation.identityResolved && observation.identity == identity {
-			result = append(result, observation)
-		}
-	}
-	return result
+type abiBlockCode struct {
+	identity abidecode.Identity
+	valid    abiBlockRange
+	found    bool
 }
 
-func resolveABIObservationIdentity(
-	ctx context.Context,
-	tx pgx.Tx,
-	job Job,
-	observation abiObservation,
-) (abidecode.Identity, abiBlockRange, bool, error) {
-	if observation.executionCodeHash == nil {
-		identity, codeRange, found, err := resolveABICodeIdentity(ctx, tx, job, observation.target)
-		if found {
-			identity.TransactionHash = observation.transactionHash
-			identity.TransactionIndex = observation.transactionIndex
+func (code abiBlockCode) execution(job Job, observation *abiObservation) (abidecode.Identity, abiBlockRange, bool, error) {
+	identity := code.identity
+	valid := code.valid
+	if hash := observation.executionCodeHash; hash != nil && (!code.found || *hash != identity.CodeHash) {
+		identity = abidecode.Identity{
+			ChainID: job.ChainID, Address: observation.target, CodeHash: *hash,
+			BlockNumber: job.BlockNumber, BlockHash: job.BlockHash,
 		}
-		return identity, codeRange, found, err
+		if err := identity.Validate(); err != nil {
+			return abidecode.Identity{}, abiBlockRange{}, false, Permanent(err)
+		}
+		block := job.BlockNumber
+		valid = abiBlockRange{from: block, to: &block}
+	} else if !code.found {
+		return abidecode.Identity{}, abiBlockRange{}, false, nil
 	}
-	if *observation.executionCodeHash == (common.Hash{}) {
-		return abidecode.Identity{}, abiBlockRange{}, false,
-			Permanent(errors.New("ABI observation code hash is zero"))
-	}
-	identity := abidecode.Identity{
-		ChainID: job.ChainID, Address: observation.target,
-		CodeHash:         *observation.executionCodeHash,
-		BlockNumber:      job.BlockNumber,
-		BlockHash:        job.BlockHash,
-		TransactionHash:  observation.transactionHash,
-		TransactionIndex: observation.transactionIndex,
-	}
-	if err := identity.Validate(); err != nil {
-		return abidecode.Identity{}, abiBlockRange{}, false, Permanent(err)
-	}
-	resolved, codeRange, found, err := resolveABICodeIdentity(ctx, tx, job, observation.target)
-	if err != nil {
-		return abidecode.Identity{}, abiBlockRange{}, false, err
-	}
-	if found && resolved.CodeHash == identity.CodeHash {
-		resolved.TransactionHash = observation.transactionHash
-		resolved.TransactionIndex = observation.transactionIndex
-		return identity, codeRange, true, nil
-	}
-	block := job.BlockNumber
-	return identity, abiBlockRange{from: block, to: &block}, true, nil
+	identity.TransactionHash = observation.transactionHash
+	identity.TransactionIndex = observation.transactionIndex
+	return identity, valid, true, nil
 }
 
 func countEffectiveExecutionSource(
@@ -767,8 +722,9 @@ func resolveABICodeIdentity(ctx context.Context, tx pgx.Tx, job Job, address com
 }
 
 type persistedABIBinding struct {
-	binding abidecode.Binding
-	abi     []byte
+	fixedImplementation bool
+	binding             abidecode.Binding
+	abi                 []byte
 }
 
 func loadABIBindings(
@@ -776,7 +732,7 @@ func loadABIBindings(
 	tx pgx.Tx,
 	identity abidecode.Identity,
 	codeRange abiBlockRange,
-	observations []abiObservation,
+	observations []*abiObservation,
 	limits abidecode.Limits,
 ) ([]persistedABIBinding, int, error) {
 	result := make([]persistedABIBinding, 0, 3)
@@ -904,7 +860,7 @@ func loadVerifiedABIBinding(
 
 func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target abidecode.Identity, codeRange abiBlockRange) (persistedABIBinding, bool, error) {
 	var implementationAddressBytes, implementationCodeHashBytes []byte
-	var allowCodeHashArtifact bool
+	var allowCodeHashArtifact, fixedImplementation bool
 	err := func() error {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(target.ChainID); err != nil {
@@ -918,6 +874,7 @@ func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target abidecode.Identi
 		implementationAddressBytes = queryRow.ImplementationAddress
 		implementationCodeHashBytes = queryRow.ImplementationCodeHash
 		allowCodeHashArtifact = queryRow.ExactCwiaEvidence
+		fixedImplementation = queryRow.FixedImplementation
 		return nil
 	}()
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -947,12 +904,13 @@ func loadProxyABIBinding(ctx context.Context, tx pgx.Tx, target abidecode.Identi
 	exact, found, err := loadVerifiedABIBinding(
 		ctx, tx, target, implementationAddress, implementationCodeHash, baseRange, abicontract.SourceProxyImplementation,
 	)
-	if err != nil || found || !allowCodeHashArtifact {
-		return exact, found, err
+	if err == nil && !found && allowCodeHashArtifact {
+		exact, found, err = loadProxyCodeHashABIBinding(
+			ctx, tx, target, implementationAddress, implementationCodeHash, baseRange,
+		)
 	}
-	return loadProxyCodeHashABIBinding(
-		ctx, tx, target, implementationAddress, implementationCodeHash, baseRange,
-	)
+	exact.fixedImplementation = fixedImplementation
+	return exact, found, err
 }
 
 func loadProxyCodeHashABIBinding(
@@ -1007,7 +965,7 @@ func loadSignatureABIBinding(
 	tx pgx.Tx,
 	identity abidecode.Identity,
 	codeRange abiBlockRange,
-	observations []abiObservation,
+	observations []*abiObservation,
 	limits abidecode.Limits,
 ) (persistedABIBinding, int, error) {
 	identifiers := observedABIIdentifiers(observations)
@@ -1070,7 +1028,7 @@ func loadSignatureABIBinding(
 	return persistedABIBinding{binding: binding, abi: abi}, invalid, nil
 }
 
-func observedABIIdentifiers(observations []abiObservation) []abiIdentifier {
+func observedABIIdentifiers(observations []*abiObservation) []abiIdentifier {
 	seen := make(map[string]struct{})
 	result := make([]abiIdentifier, 0)
 	for _, observation := range observations {
@@ -1191,14 +1149,19 @@ type decodedABIObservation struct {
 	returns      []abidecode.DecodedArgument
 }
 
-func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Identity, observation abiObservation) decodedABIObservation {
+func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Identity, observation abiObservation, mutableProxy bool) decodedABIObservation {
 	switch observation.objectKind {
 	case abiObjectTransactionCalldata:
-		return decodedABIObservation{
-			result: registry.DecodeCalldata(identity, observation.input), returnStatus: abidecode.ReturnNotApplicable,
+		decoded := registry.MatchCalldata(identity, observation.input)
+		if mutableProxy && decoded.NeedsDelegate() {
+			decoded = observation.delegate.Decode(registry, identity, observation.input, nil).Input
 		}
+		return decodedABIObservation{result: decoded, returnStatus: abidecode.ReturnNotApplicable}
 	case abiObjectTraceCalldata:
 		decoded := registry.DecodeCall(identity, observation.input, observation.output, observation.directReverted)
+		if mutableProxy && decoded.Input.NeedsDelegate() {
+			decoded = observation.delegate.Decode(registry, identity, observation.input, observation.output)
+		}
 		if decoded.Warning != "" {
 			if decoded.Input.Warning == "" {
 				decoded.Input.Warning = decoded.Warning
@@ -1207,19 +1170,15 @@ func decodeABIObservation(registry *abidecode.Registry, identity abidecode.Ident
 			}
 		}
 		return decodedABIObservation{result: decoded.Input, returnStatus: decoded.ReturnStatus, returns: decoded.Returns}
-	case abiObjectTraceConstructor:
-		if observation.malformed != "" {
-			return decodedABIObservation{result: abidecode.DecodeResult{
-				Status: abidecode.DecodeMalformed, Kind: abidecode.KindConstructor, Warning: observation.malformed,
-			}, returnStatus: abidecode.ReturnNotApplicable}
-		}
-		return decodedABIObservation{
-			result: registry.DecodeConstructor(identity, observation.input), returnStatus: abidecode.ReturnNotApplicable,
-		}
-	case abiObjectTraceRevert:
-		return decodedABIObservation{result: registry.DecodeRevert(identity, observation.input), returnStatus: abidecode.ReturnNotApplicable}
 	case abiObjectLog:
-		return decodedABIObservation{result: registry.DecodeLog(identity, observation.topics, observation.data), returnStatus: abidecode.ReturnNotApplicable}
+		decoded := registry.MatchLog(identity, observation.topics, observation.data)
+		if mutableProxy && decoded.Source == abicontract.SourceProxyImplementation {
+			decoded = abidecode.DecodeResult{
+				Kind: abidecode.KindEvent, Status: abidecode.DecodeAmbiguous,
+				Warning: "no execution frame identifies the implementation for this log",
+			}
+		}
+		return decodedABIObservation{result: decoded, returnStatus: abidecode.ReturnNotApplicable}
 	default:
 		return decodedABIObservation{
 			result:       abidecode.DecodeResult{Status: abidecode.DecodeUnknown, Warning: "unsupported ABI observation kind"},
@@ -1244,6 +1203,11 @@ func persistABIDecoding(
 		if err != nil {
 			return Permanent(fmt.Errorf("encode event definition: %w", err))
 		}
+	}
+	// Keep exact routing evidence for Diamond frames. Ordinary method and
+	// event indexes need identity and attribution only.
+	if observation.objectKind == abiObjectTransactionCalldata || observation.objectKind == abiObjectLog {
+		result.Arguments = []abidecode.DecodedArgument{}
 	}
 	arguments, err := json.Marshal(result.Arguments)
 	if err != nil {

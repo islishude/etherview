@@ -22,7 +22,7 @@ func TestTransactionCalldataUsesFinalEIP7702ExecutionIdentity(t *testing.T) {
 	wire, raw := catalogSetCodeTransaction(t, []common.Address{delegateA, delegateB})
 	blockHash := bytesOf(0xaa, common.HashLength)
 	codeHash := bytesOf(0xbb, common.HashLength)
-	arguments := []byte(`[{"name":"value","type":"uint256","value":"42"}]`)
+	arguments := []byte(`[]`)
 	abiJSON := []byte(`[{"type":"function","name":"setValue","inputs":[{"name":"value","type":"uint256"}],"outputs":[]}]`)
 	contextAddress := *wire.To()
 
@@ -34,7 +34,7 @@ func TestTransactionCalldataUsesFinalEIP7702ExecutionIdentity(t *testing.T) {
 			[]any{"complete", int64(7)},
 		)},
 		catalogQueryStep{
-			contains: "FROM transaction_execution_code_resolutions",
+			contains: "FROM canonical_transaction_execution_code_resolutions",
 			check: func(arguments []any) error {
 				if len(arguments) != 6 || arguments[5] != int64(3) {
 					return fmt.Errorf("effective execution arguments = %+v", arguments)
@@ -59,8 +59,8 @@ func TestTransactionCalldataUsesFinalEIP7702ExecutionIdentity(t *testing.T) {
 				delegateB[:], codeHash, "not_applicable", []byte(`[]`),
 			}),
 		},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, abiJSON, "verified", "exact_address", delegateB[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, abiJSON, "verified", "exact_address", delegateB[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 
@@ -91,7 +91,7 @@ func TestTransactionCalldataUsesPublishedRootTraceExecutionIdentity(t *testing.T
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{
 				contextAddress[:], delegate[:], codeHash, "eip7702_delegate",
 				"root_trace_code_observation",
@@ -103,10 +103,10 @@ func TestTransactionCalldataUsesPublishedRootTraceExecutionIdentity(t *testing.T
 				delegate[:], codeHash, delegate[:], codeHash, "not_applicable", []byte(`[]`),
 			},
 		)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
 			[]any{
 				codeHash, abiJSON, "verified", "exact_address", delegate[:], codeHash,
-				make([]byte, 32), "100", "100",
+				make([]byte, 32), "100", "100", false,
 			},
 		)},
 	)
@@ -136,7 +136,7 @@ func TestTransactionCalldataUsesDelegatedExecutionForTypeTwoCall(t *testing.T) {
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{contextAddress[:], delegate[:], codeHash, "eip7702_delegate", "prestate_tracer"},
 		)},
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13,
@@ -145,8 +145,8 @@ func TestTransactionCalldataUsesDelegatedExecutionForTypeTwoCall(t *testing.T) {
 				delegate[:], codeHash, delegate[:], codeHash, "not_applicable", []byte(`[]`),
 			},
 		)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, abiJSON, "verified", "exact_address", delegate[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, abiJSON, "verified", "exact_address", delegate[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 	result, err := catalog.TransactionCalldata(context.Background(), "1", wire.Hash().Hex())
@@ -170,7 +170,7 @@ func TestTransactionCalldataClearedBindingHasNoExecutableCode(t *testing.T) {
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(1)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{contextAddress[:], nil, nil, "empty", "prestate_tracer"},
 		)},
 	)
@@ -213,7 +213,7 @@ func TestTransactionCalldataMissingExecutionResolutionFailsClosed(t *testing.T) 
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5)},
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5)},
 		catalogQueryStep{contains: "FROM verified_function_selector_sets AS indexed", rows: catalogRows(3)},
 	)
 	result, err := catalog.TransactionCalldata(context.Background(), "1", wire.Hash().Hex())
@@ -242,7 +242,7 @@ func TestTransactionCalldataUsesVerifiedAddressSelectorWhenExecutionResolutionIs
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5)},
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5)},
 		catalogQueryStep{contains: "FROM verified_function_selector_sets AS indexed", rows: catalogRows(3,
 			[]any{codeHash, "setValue(uint256)", abiEntry},
 		)},
@@ -287,7 +287,7 @@ func TestTransactionCalldataPreservesPublishedDecodingStates(t *testing.T) {
 				catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 					[]any{"complete", int64(8)},
 				)},
-				catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+				catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 					[]any{contextAddress[:], contextAddress[:], codeHash, "direct", "prestate_tracer"},
 				)},
 				catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13,
@@ -296,7 +296,7 @@ func TestTransactionCalldataPreservesPublishedDecodingStates(t *testing.T) {
 						contextAddress[:], codeHash, nil, nil, "not_applicable", []byte(`[]`),
 					},
 				)},
-				catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9)},
+				catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10)},
 			)
 			result, err := catalog.TransactionCalldata(context.Background(), "1", wire.Hash().Hex())
 			if err != nil {
@@ -328,19 +328,19 @@ func TestTransactionCalldataUsesExactReadTimeABIWhenPublicationIsWeak(t *testing
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{contextAddress[:], contextAddress[:], codeHash, "direct", "prestate_tracer"},
 		)},
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13,
 			[]any{
 				"decoded", "setValue(uint256)", "signature_database", "guess",
-				[]byte(`[{"name":"value","type":"uint256","value":"42"}]`), []byte(`[]`), "",
+				[]byte(`[]`), []byte(`[]`), "",
 				contextAddress[:], codeHash, nil, nil, "not_applicable", []byte(`[]`),
 			},
 		)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, abiJSON, "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil},
-			[]any{codeHash, abiJSON, "signature_database", "signature_database", contextAddress[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, abiJSON, "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil, false},
+			[]any{codeHash, abiJSON, "signature_database", "signature_database", contextAddress[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 	result, err := catalog.TransactionCalldata(context.Background(), "1", wire.Hash().Hex())
@@ -381,12 +381,12 @@ func TestTransactionCalldataProjectsExactRecursiveParameterStructure(t *testing.
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{contextAddress[:], contextAddress[:], codeHash, "direct", "prestate_tracer"},
 		)},
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, []byte(abiJSON), "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, []byte(abiJSON), "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 	result, err := catalog.TransactionCalldata(context.Background(), "1", wire.Hash().Hex())
@@ -427,7 +427,7 @@ func TestTransactionCalldataSelectorFallbackProjectsStoredABIEntryStructure(t *t
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5)},
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5)},
 		catalogQueryStep{contains: "FROM verified_function_selector_sets AS indexed", rows: catalogRows(3,
 			[]any{codeHash, "setConfig((uint256,address))", []byte(abiEntry)},
 		)},
@@ -459,21 +459,21 @@ func TestTransactionCalldataFailsClosedWhenPersistedDecodeSourceHasNoExactABI(t 
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{contextAddress[:], contextAddress[:], codeHash, "direct", "prestate_tracer"},
 		)},
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13,
 			[]any{
 				"decoded", "setValue(uint256)", "signature_database", "guess",
-				[]byte(`[{"name":"value","type":"uint256","value":"42"}]`), []byte(`[]`), "",
+				[]byte(`[]`), []byte(`[]`), "",
 				contextAddress[:], codeHash, nil, nil, "not_applicable", []byte(`[]`),
 			},
 		)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
 			[]any{
 				codeHash,
 				[]byte(`[{"type":"function","name":"setValue","inputs":[{"name":"value","type":"uint256"}],"outputs":[]}]`),
-				"verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil,
+				"verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil, false,
 			},
 		)},
 	)
@@ -499,7 +499,7 @@ func TestTransactionCalldataFailsClosedOnSameSourceValueContradiction(t *testing
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{contextAddress[:], contextAddress[:], codeHash, "direct", "prestate_tracer"},
 		)},
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13,
@@ -509,8 +509,8 @@ func TestTransactionCalldataFailsClosedOnSameSourceValueContradiction(t *testing
 				contextAddress[:], codeHash, contextAddress[:], codeHash, "not_applicable", []byte(`[]`),
 			},
 		)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, abiJSON, "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, abiJSON, "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 	_, err := catalog.TransactionCalldata(context.Background(), "1", wire.Hash().Hex())
@@ -533,12 +533,12 @@ func TestTransactionCalldataDecodesSelectorlessReceiveFromExactABI(t *testing.T)
 		catalogQueryStep{contains: "FROM published_block_stage_results", rows: catalogRows(2,
 			[]any{"complete", int64(8)},
 		)},
-		catalogQueryStep{contains: "FROM transaction_execution_code_resolutions", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_execution_code_resolutions", rows: catalogRows(5,
 			[]any{contextAddress[:], contextAddress[:], codeHash, "direct", "prestate_tracer"},
 		)},
 		catalogQueryStep{contains: "decoding.object_kind = 'transaction_calldata'", rows: catalogRows(13)},
-		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(9,
-			[]any{codeHash, abiJSON, "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil},
+		catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10,
+			[]any{codeHash, abiJSON, "verified", "exact_address", contextAddress[:], codeHash, make([]byte, 32), "0", nil, false},
 		)},
 	)
 	result, err := catalog.TransactionCalldata(context.Background(), "1", wire.Hash().Hex())

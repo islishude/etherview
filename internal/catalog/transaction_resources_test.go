@@ -11,12 +11,30 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
+func TestRepeatedLogABIDecodingIsScopedToExecutionIdentity(t *testing.T) {
+	address := common.Address{1}
+	abi := []byte(`[{"type":"event","name":"Ping","anonymous":false,"inputs":[]}]`)
+	var steps []catalogQueryStep
+	for _, hash := range []common.Hash{{2}, {3}} {
+		steps = append(steps, catalogQueryStep{contains: "WITH target_code AS", rows: catalogRows(10, []any{hash[:], abi, "verified", "exact_address", address[:], hash[:], make([]byte, 32), "0", nil, false})})
+	}
+	tx := &catalogSQLConn{backend: &catalogSQLBackend{steps: steps}}
+	budget := &logReadBudget{bytes: 2 * len(abi), candidates: 2}
+	for _, hash := range []common.Hash{{2}, {2}, {3}, {2}} {
+		decoded, err := resolveTransactionLogDecodingBudget(t.Context(), tx, "1", 10, bytesOf(1, 32), address, []common.Hash{crypto.Keccak256Hash([]byte("Ping()"))}, nil, dbgen.CatalogTransactionLogsRow{ExecutionCodeHash: hash[:]}, budget)
+		if err != nil || decoded.Status != "decoded" || decoded.ABISource == nil || decoded.ABISource.CodeHash != hash.Hex() {
+			t.Fatalf("execution %s decoded %+v: %v", hash, decoded, err)
+		}
+	}
+}
 func transactionResourceIdentityStep(blockHash []byte) catalogQueryStep {
 	return catalogQueryStep{
 		contains: "FROM transaction_inclusions AS inclusion",
-		rows:     catalogRows(4, []any{"100", blockHash, int64(7), true}),
+		rows:     catalogRows(6, []any{"100", blockHash, int64(7), true, int64(10), int64(1)}),
 	}
 }
 
@@ -112,7 +130,7 @@ func TestTransactionInternalTransactionsPreserveUnavailableAndEmptyStates(t *tes
 				transactionResourceStageStep(test.state, 3),
 			}
 			if test.query {
-				steps = append(steps, catalogQueryStep{contains: "FROM normalized_traces AS trace", rows: catalogRows(7)})
+				steps = append(steps, catalogQueryStep{contains: "FROM canonical_normalized_traces AS trace", rows: catalogRows(7)})
 			}
 			catalog, backend := openCatalog(t, steps...)
 			page, err := catalog.TransactionInternalTransactions(context.Background(), TransactionResourceRequest{
@@ -131,7 +149,7 @@ func TestTransactionStateChangesPreserveNullableValuesAndBindInclusion(t *testin
 	txHash := bytesOf(0xbb, 32)
 	reader, backend := openCatalog(t,
 		transactionResourceIdentityStep(blockHash), transactionResourceStageStep("complete", 9),
-		catalogQueryStep{contains: "FROM transaction_state_changes", rows: catalogRows(5,
+		catalogQueryStep{contains: "FROM canonical_transaction_state_changes", rows: catalogRows(5,
 			[]any{bytesOf(1, 20), "balance", nil, nil, "0"},
 			[]any{bytesOf(2, 20), "storage", bytesOf(3, 32), "", nil},
 		), check: func(args []any) error {
@@ -168,7 +186,8 @@ func TestTransactionStateChangesRejectMissingEvidence(t *testing.T) {
 		want        error
 		wantMessage string
 	}{
-		{"unknown transaction", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(4)}}, ErrNotFound, ""},
+		{"gap", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(6)}, {contains: "CoreHistoryComplete", rows: catalogRows(1, []any{false})}}, ErrUnavailable, ""},
+		{"unknown transaction", []catalogQueryStep{{contains: "CatalogTransactionResourceIdentity", rows: catalogRows(6)}, {contains: "CoreHistoryComplete", rows: catalogRows(1, []any{true})}}, ErrNotFound, ""},
 		{"missing generation", []catalogQueryStep{transactionResourceIdentityStep(bytesOf(1, 32)),
 			{contains: "CatalogTransactionStageState", rows: catalogRows(2, []any{"complete", nil})}}, nil, "read transaction stage state: invalid stored query value"},
 		{"both values null", []catalogQueryStep{transactionResourceIdentityStep(bytesOf(1, 32)), transactionResourceStageStep("complete", 1),
@@ -206,10 +225,14 @@ func TestTransactionLogsRequireMatchingWireIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row := []any{int64(0), raw, log.Address.Bytes(), "decoded", nil, nil, "high", nil, nil, nil, log.Address.Bytes(), nil, nil, nil, nil, nil, false, nil, int64(len(raw))}
-			reader, backend := openCatalog(t, transactionResourceIdentityStep(block.Bytes()),
-				catalogQueryStep{contains: "CatalogTransactionLogIndices", rows: catalogRows(1, []any{int64(0)})},
-				catalogQueryStep{contains: "CatalogTransactionLogs", rows: catalogRows(len(row), row)})
+			row := []any{int64(0), raw, log.Address.Bytes(), "decoded", nil, nil, "high", nil, nil, nil, log.Address.Bytes(), nil, nil, nil, nil, nil, nil, false, nil, int64(len(raw))}
+			steps := []catalogQueryStep{transactionResourceIdentityStep(block.Bytes()),
+				{contains: "CatalogTransactionLogIndices", rows: catalogRows(1, []any{int64(0)})},
+				{contains: "CatalogTransactionLogs", rows: catalogRows(len(row), row)}}
+			if tc.change == nil {
+				steps = append(steps, catalogQueryStep{contains: "CatalogTransactionLogABICandidates", rows: catalogRows(10)})
+			}
+			reader, backend := openCatalog(t, steps...)
 			page, err := reader.TransactionLogs(context.Background(), TransactionResourceRequest{ChainID: "1", TransactionHash: transaction.Hex()})
 			if tc.change != nil {
 				if !errors.Is(err, ErrCorruptData) || page.Items != nil {

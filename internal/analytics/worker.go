@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/polling"
@@ -105,7 +103,7 @@ func (worker *RollupWorker) Run(ctx context.Context) error {
 			worker.options.Logger.InfoContext(ctx, "analytics rollup recompute completed",
 				"event", "analytics_rollup_completed", "component", worker.Name(),
 				"bucket_start", result.BucketStart.UTC().Format(time.RFC3339),
-				"source_generation", result.Generation,
+				"dirty_generation", result.Generation,
 			)
 			if worker.options.Observer != nil {
 				worker.options.Observer.RecordAnalyticsRollup("succeeded")
@@ -113,9 +111,9 @@ func (worker *RollupWorker) Run(ctx context.Context) error {
 			delay = 0
 		} else if !result.BucketStart.IsZero() {
 			if worker.options.Observer != nil {
-				worker.options.Observer.RecordAnalyticsRollup("retry")
+				worker.options.Observer.RecordAnalyticsRollup("pending")
 			}
-			delay = worker.options.RetryInterval
+			delay = 0
 		} else {
 			delay = worker.options.PollInterval
 		}
@@ -125,7 +123,6 @@ func (worker *RollupWorker) Run(ctx context.Context) error {
 type RollupResult struct {
 	Locked             bool
 	Published          bool
-	SourceReady        bool
 	BucketStart        time.Time
 	Generation         int64
 	DirtyHours         int64
@@ -141,142 +138,52 @@ func (worker *RollupWorker) RunOnce(ctx context.Context) (RollupResult, error) {
 	}
 	defer dbaccess.Rollback(ctx, tx)
 	chainID := dbaccess.NumericFromUint64(worker.options.ChainID)
-	var locked bool
-	if err := func() error {
-
-		queryRow, err := dbgen.New(tx).AnalyticsWriteRollupLock(ctx, new(strconv.FormatUint(worker.options.ChainID, 10)))
-		if err != nil {
-			return err
-		}
-		locked = queryRow
-		return nil
-	}(); err != nil {
+	q := dbgen.New(tx)
+	locked, err := q.AnalyticsWriteRollupLock(ctx, new(strconv.FormatUint(worker.options.ChainID, 10)))
+	if err != nil {
 		return RollupResult{}, fmt.Errorf("lock analytics rollup: %w", err)
 	}
 	if !locked {
 		return RollupResult{}, nil
 	}
-	if err := dbgen.New(tx).AnalyticsWriteReconcile(ctx, chainID); err != nil {
+	if err := q.AnalyticsWriteReconcile(ctx, chainID); err != nil {
 		return RollupResult{}, fmt.Errorf("reconcile analytics sources: %w", err)
 	}
 	result := RollupResult{Locked: true}
-	err = func() error {
-		queryRow, err := dbgen.New(tx).AnalyticsWriteNextDirty(ctx, chainID, pgtype.Timestamptz{Time: now, Valid: true})
-		if err != nil {
-			return err
-		}
-		if !queryRow.BucketStart.Valid {
-			return errors.New("invalid stored query value")
-		}
-		if queryRow.BucketStart.InfinityModifier != pgtype.Finite {
-			return errors.New("invalid stored query value")
-		}
-		result.BucketStart = queryRow.BucketStart.Time
-		result.Generation = queryRow.Generation
-		return nil
-	}()
-	if errors.Is(err, pgx.ErrNoRows) {
-		if err := refreshBackfillState(ctx, tx, chainID); err != nil {
-			return RollupResult{}, err
-		}
-		if err := readRollupMetrics(ctx, tx, chainID, now, &result); err != nil {
-			return RollupResult{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return RollupResult{}, fmt.Errorf("commit analytics idle state: %w", err)
-		}
-		return result, nil
-	}
-	if err != nil {
+	dirty, err := q.AnalyticsWriteNextDirty(ctx, chainID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
 		return RollupResult{}, fmt.Errorf("select analytics dirty hour: %w", err)
-	}
-	var canonicalCount, readyCount int64
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).AnalyticsWriteSourceReadiness(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true})
-		if err != nil {
-			return err
-		}
-		canonicalCount = queryRow.Count
-		readyCount = queryRow.Count_2
-		return nil
-	}(); err != nil {
-		return RollupResult{}, fmt.Errorf("check analytics source readiness: %w", err)
-	}
-	if canonicalCount == 0 {
-		if err := dbgen.New(tx).AnalyticsWriteDeleteRollup(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}); err != nil {
-			return RollupResult{}, fmt.Errorf("delete empty analytics rollup: %w", err)
-		}
-		if err := deleteDirtyGeneration(ctx, tx, chainID, result); err != nil {
-			return RollupResult{}, err
-		}
-		result.Published, result.SourceReady = true, true
-	} else if readyCount != canonicalCount {
-		if err := dbgen.New(tx).AnalyticsWriteDeferDirty(ctx, dbgen.AnalyticsWriteDeferDirtyParams{ChainID: chainID, BucketStart: pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, Generation: result.Generation, NextAttemptAt: pgtype.Timestamptz{Time: now.Add(worker.options.RetryInterval), Valid: true}}); err != nil {
-			return RollupResult{}, fmt.Errorf("defer incomplete analytics hour: %w", err)
-		}
-	} else {
-		write, err := dbgen.New(tx).AnalyticsWriteRecomputeRollup(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, result.Generation)
+	default:
+		result.BucketStart, result.Generation = dirty.BucketStart.Time.UTC(), dirty.Generation
+		written, err := q.AnalyticsWriteRecomputeRollup(ctx, chainID, dirty.BucketStart)
 		if err != nil {
 			return RollupResult{}, fmt.Errorf("recompute analytics hour: %w", err)
 		}
-		affected := write
-		if affected != 1 {
-			return RollupResult{}, fmt.Errorf("%w: analytics recompute affected %d rows", ErrCorruptData, affected)
+		// Missing sources stay unpublished. A later publication wakes this
+		// hour in its own transaction, including when the result is empty.
+		deleted, err := q.AnalyticsWriteDeleteDirty(ctx, chainID, dirty.BucketStart, dirty.Generation)
+		if err != nil {
+			return RollupResult{}, fmt.Errorf("consume analytics dirty hour: %w", err)
 		}
-		if err := deleteDirtyGeneration(ctx, tx, chainID, result); err != nil {
-			return RollupResult{}, err
+		if deleted != 1 {
+			return RollupResult{}, ErrCorruptData
 		}
-		result.Published, result.SourceReady = true, true
+		result.Published = written > 0
 	}
-	if err := refreshBackfillState(ctx, tx, chainID); err != nil {
-		return RollupResult{}, err
+	if err := q.AnalyticsWriteRefreshBackfill(ctx, chainID); err != nil {
+		return RollupResult{}, fmt.Errorf("refresh analytics backfill state: %w", err)
 	}
-	if err := readRollupMetrics(ctx, tx, chainID, now, &result); err != nil {
-		return RollupResult{}, err
+	metrics, err := q.AnalyticsWriteRollupMetrics(ctx, analyticsTime(now), chainID)
+	if err != nil {
+		return RollupResult{}, fmt.Errorf("read analytics rollup metrics: %w", err)
 	}
+	result.DirtyHours = metrics.Count
+	result.OldestDirtySeconds = metrics.OldestDirtySeconds
+	result.BackfillProgress = metrics.BackfillPercent
 	if err := tx.Commit(ctx); err != nil {
 		return RollupResult{}, fmt.Errorf("commit analytics rollup: %w", err)
 	}
 	return result, nil
-}
-
-func readRollupMetrics(
-	ctx context.Context,
-	tx pgx.Tx,
-	chainID pgtype.Numeric,
-	now time.Time,
-	result *RollupResult,
-) error {
-	if err := func() error {
-		queryRow, err := dbgen.New(tx).AnalyticsWriteRollupMetrics(ctx, pgtype.Timestamptz{Time: now, Valid: true}, chainID)
-		if err != nil {
-			return err
-		}
-		result.DirtyHours = queryRow.Count
-		result.OldestDirtySeconds = queryRow.OldestDirtySeconds
-		result.BackfillProgress = queryRow.BackfillPercent
-		return nil
-	}(); err != nil {
-		return fmt.Errorf("read analytics rollup metrics: %w", err)
-	}
-	return nil
-}
-
-func deleteDirtyGeneration(ctx context.Context, tx pgx.Tx, chainID pgtype.Numeric, result RollupResult) error {
-	deleted, err := dbgen.New(tx).AnalyticsWriteDeleteDirty(ctx, chainID, pgtype.Timestamptz{Time: result.BucketStart, Valid: true}, result.Generation)
-	if err != nil {
-		return fmt.Errorf("delete analytics dirty generation: %w", err)
-	}
-	affected := deleted
-	if affected != 1 {
-		return fmt.Errorf("%w: analytics dirty generation changed during recompute", ErrCorruptData)
-	}
-	return nil
-}
-
-func refreshBackfillState(ctx context.Context, tx pgx.Tx, chainID pgtype.Numeric) error {
-	if err := dbgen.New(tx).AnalyticsWriteRefreshBackfill(ctx, chainID); err != nil {
-		return fmt.Errorf("refresh analytics backfill state: %w", err)
-	}
-	return nil
 }

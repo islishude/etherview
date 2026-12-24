@@ -45,33 +45,41 @@ type Range struct {
 	SqrtPriceX96 string `json:"sqrt_price_x96"`
 	InRange      bool   `json:"in_range"`
 }
+type WithdrawalClaim struct {
+	Receiver        string `json:"receiver"`
+	AmountWei       string `json:"amount_wei"`
+	TransactionHash string `json:"transaction_hash"`
+	BlockHash       string `json:"block_hash"`
+	LogIndex        string `json:"log_index"`
+}
 type Position struct {
-	ID             string   `json:"id"`
-	Protocol       Protocol `json:"protocol"`
-	Deployment     string   `json:"deployment"`
-	Owner          string   `json:"owner"`
-	Kind           string   `json:"kind"`
-	Contract       string   `json:"contract"`
-	TokenID        string   `json:"token_id,omitempty"`
-	Pool           string   `json:"pool,omitempty"`
-	PoolID         string   `json:"pool_id,omitempty"`
-	Hook           string   `json:"hook,omitempty"`
-	Fee            *uint32  `json:"fee,omitempty"`
-	TickSpacing    *int32   `json:"tick_spacing,omitempty"`
-	Liquidity      string   `json:"liquidity,omitempty"`
-	RequestedAsset *Asset   `json:"requested_asset,omitempty"`
-	ReceiptAsset   *Asset   `json:"receipt_asset,omitempty"`
-	ReceiptAmount  string   `json:"receipt_amount,omitempty"`
-	Range          *Range   `json:"range,omitempty"`
-	Collateral     *bool    `json:"collateral,omitempty"`
-	Assets         []Asset  `json:"assets"`
-	Debts          []Asset  `json:"debts"`
-	Claimable      []Asset  `json:"claimable"`
-	UnsettledFees  []Asset  `json:"unsettled_fees"`
-	State          string   `json:"state"`
-	Limitations    []string `json:"limitations"`
-	BlockNumber    string   `json:"block_number"`
-	BlockHash      string   `json:"block_hash"`
+	Claim          *WithdrawalClaim `json:"claim,omitempty"`
+	ID             string           `json:"id"`
+	Protocol       Protocol         `json:"protocol"`
+	Deployment     string           `json:"deployment"`
+	Owner          string           `json:"owner"`
+	Kind           string           `json:"kind"`
+	Contract       string           `json:"contract"`
+	TokenID        string           `json:"token_id,omitempty"`
+	Pool           string           `json:"pool,omitempty"`
+	PoolID         string           `json:"pool_id,omitempty"`
+	Hook           string           `json:"hook,omitempty"`
+	Fee            *uint32          `json:"fee,omitempty"`
+	TickSpacing    *int32           `json:"tick_spacing,omitempty"`
+	Liquidity      string           `json:"liquidity,omitempty"`
+	RequestedAsset *Asset           `json:"requested_asset,omitempty"`
+	ReceiptAsset   *Asset           `json:"receipt_asset,omitempty"`
+	ReceiptAmount  string           `json:"receipt_amount,omitempty"`
+	Range          *Range           `json:"range,omitempty"`
+	Collateral     *bool            `json:"collateral,omitempty"`
+	Assets         []Asset          `json:"assets"`
+	Debts          []Asset          `json:"debts"`
+	Claimable      []Asset          `json:"claimable"`
+	UnsettledFees  []Asset          `json:"unsettled_fees"`
+	State          string           `json:"state"`
+	Limitations    []string         `json:"limitations"`
+	BlockNumber    string           `json:"block_number"`
+	BlockHash      string           `json:"block_hash"`
 }
 type DeploymentStatus struct {
 	Protocol      Protocol `json:"protocol"`

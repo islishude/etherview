@@ -25,14 +25,17 @@ type MemoryRepository struct {
 }
 
 type memoryChain struct {
+	halted          bool
+	seq             int64
+	slots           map[uint64]int64
 	blocks          map[string]chainbundle.Bundle
 	canonical       map[uint64]common.Hash
 	checkpoints     map[string]Checkpoint
 	finality        *Finality
 	journals        map[string][]JournalEntry
 	configuredStart *uint64
-	coverage        []BlockRange
-	backfillLeases  map[string]BackfillLease
+	coverage        *BlockRange
+	backfillLease   *BackfillLease
 }
 
 func NewMemoryRepository() *MemoryRepository {
@@ -59,6 +62,20 @@ func (r *MemoryRepository) CanonicalTip(_ context.Context, chainID string) (Bloc
 		}
 	}
 	return memoryCanonicalRef(chain, height)
+}
+
+func (r *MemoryRepository) CanonicalAnchor(_ context.Context, chainID string, number uint64) (Anchor, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	chain := r.chains[chainID]
+	if chain == nil || chain.slots[number] == 0 {
+		return Anchor{}, ErrConflict
+	}
+	return chain.anchor(number), nil
+}
+
+func (chain *memoryChain) anchor(number uint64) Anchor {
+	return Anchor{Number: number, Hash: chain.canonical[number], Attachment: chain.slots[number]}
 }
 
 func (r *MemoryRepository) CanonicalBlock(_ context.Context, chainID string, number uint64) (BlockRef, bool, error) {
@@ -97,49 +114,6 @@ func (r *MemoryRepository) BundleByHash(_ context.Context, chainID string, hash 
 	return copy, true, err
 }
 
-func (r *MemoryRepository) CommitCanonical(_ context.Context, chainID string, bundle chainbundle.Bundle, checkpoint Checkpoint) error {
-	chainID, err := normalizeChainID(chainID)
-	if err != nil {
-		return err
-	}
-	copy, err := cloneBundle(bundle)
-	if err != nil {
-		return err
-	}
-	reference, err := RefFromBundle(copy)
-	if err != nil {
-		return err
-	}
-	if err := ValidateCheckpoint(checkpoint, reference); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	chain := r.chain(chainID)
-	if err := checkMemoryCheckpoint(chain, checkpoint, false); err != nil {
-		return err
-	}
-	if existingHash, exists := chain.canonical[reference.Number]; exists {
-		if existingHash != reference.Hash {
-			return fmt.Errorf("%w: height %d is already canonical with another hash", ErrConflict, reference.Number)
-		}
-		chain.blocks[memoryHashKey(reference.Hash)] = copy
-		setMemoryCheckpoint(chain, checkpoint)
-		return nil
-	}
-	if tip, exists, err := memoryTip(chain); err != nil {
-		return err
-	} else if exists {
-		if reference.Number != tip.Number+1 || reference.ParentHash != tip.Hash {
-			return fmt.Errorf("%w: block does not extend canonical tip", ErrConflict)
-		}
-	}
-	chain.blocks[memoryHashKey(reference.Hash)] = copy
-	chain.canonical[reference.Number] = reference.Hash
-	setMemoryCheckpoint(chain, checkpoint)
-	return nil
-}
-
 func (r *MemoryRepository) RefreshCanonical(
 	_ context.Context,
 	chainID string,
@@ -168,6 +142,9 @@ func (r *MemoryRepository) RefreshCanonical(
 	if !exists || canonicalHash != reference.Hash {
 		return fmt.Errorf("%w: block %d hash %s is not canonical", ErrConflict, reference.Number, reference.Hash)
 	}
+	if options.Expected != nil && chain.anchor(reference.Number) != *options.Expected {
+		return ErrConflict
+	}
 	if err := validateMemoryRefreshParent(chain, reference); err != nil {
 		return err
 	}
@@ -188,9 +165,15 @@ func (r *MemoryRepository) ApplyReorg(_ context.Context, chainID string, reorg R
 	if err != nil {
 		return err
 	}
-	reorg, err = ownReorg(reorg)
+	reorg, err = planReorg(reorg)
 	if err != nil {
 		return err
+	}
+	for i, bundle := range reorg.Attached {
+		reorg.Attached[i], err = cloneBundle(bundle)
+		if err != nil {
+			return fmt.Errorf("own attached block %d: %w", i, err)
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -199,7 +182,7 @@ func (r *MemoryRepository) ApplyReorg(_ context.Context, chainID string, reorg R
 	if err != nil {
 		return err
 	}
-	if !exists || ancestor.Hash != reorg.Ancestor.Hash {
+	if len(reorg.BeforeWindow) == 0 && (!exists || ancestor.Hash != reorg.Ancestor.Hash) {
 		return fmt.Errorf("%w: common ancestor is not canonical", ErrConflict)
 	}
 	tip, exists, err := memoryTip(chain)
@@ -213,21 +196,28 @@ func (r *MemoryRepository) ApplyReorg(_ context.Context, chainID string, reorg R
 		return fmt.Errorf("%w: detached branch does not start at canonical tip", ErrConflict)
 	}
 	for _, reference := range reorg.Detached {
-		hash, canonical := chain.canonical[reference.Number]
-		if !canonical || hash != reference.Hash {
+		stored, canonical, err := memoryCanonicalRef(chain, reference.Number)
+		if err != nil {
+			return err
+		}
+		if !canonical || stored != reference {
 			return fmt.Errorf("%w: detached block %d is not canonical", ErrConflict, reference.Number)
 		}
 	}
 	if chain.finality != nil && chain.finality.Finalized != nil && reorg.Ancestor.Number < chain.finality.Finalized.Number {
 		return fmt.Errorf("%w: reorg ancestor is below finalized height", ErrConflict)
 	}
-	var nextRanges []BlockRange
-	if chain.configuredStart != nil {
-		nextRanges, err = coverageRangesAfterReorg(chain.coverage, reorg)
-		if err != nil {
-			return err
-		}
+	if chain.configuredStart == nil {
+		return ErrIndexNotConfigured
 	}
+	next, err := reorgWindow(chain.coverage, *chain.configuredStart, reorg)
+	if err != nil {
+		return err
+	}
+	if reorg.ExpectedTip != nil && chain.anchor(tip.Number) != *reorg.ExpectedTip {
+		return ErrConflict
+	}
+	chain.seq++
 	nextBlocks := make(map[string]chainbundle.Bundle, len(chain.blocks)+len(reorg.Attached))
 	maps.Copy(nextBlocks, chain.blocks)
 	nextCanonical := make(map[uint64]common.Hash, len(chain.canonical)+len(reorg.Attached))
@@ -238,29 +228,20 @@ func (r *MemoryRepository) ApplyReorg(_ context.Context, chainID string, reorg R
 	}
 	for _, reference := range reorg.Detached {
 		delete(nextCanonical, reference.Number)
+		delete(chain.slots, reference.Number)
 	}
 	for _, bundle := range reorg.Attached {
 		reference, _ := RefFromBundle(bundle)
 		nextCanonical[reference.Number] = reference.Hash
-	}
-	checkpoint := reorg.Checkpoint
-	checkpointExists := true
-	if chain.configuredStart != nil {
-		shadow := *chain
-		shadow.blocks, shadow.canonical, shadow.coverage = nextBlocks, nextCanonical, nextRanges
-		coverage, coverageErr := memoryCoverageLocked(&shadow)
-		if coverageErr != nil {
-			return coverageErr
-		}
-		if coverage.Contiguous == nil {
-			checkpointExists = false
-		} else {
-			checkpoint = NewCoreCheckpoint(*coverage.Contiguous)
-		}
+		chain.slots[reference.Number] = chain.seq
 	}
 	chain.blocks, chain.canonical = nextBlocks, nextCanonical
-	if chain.configuredStart != nil {
-		chain.coverage = nextRanges
+	chain.coverage = &next
+	if len(reorg.BeforeWindow) > 0 {
+		chain.backfillLease = nil
+	}
+	if chain.finality != nil && chain.finality.Safe != nil && chain.finality.Safe.Number > reorg.Ancestor.Number {
+		chain.finality.Safe = nil
 	}
 	for _, reference := range reorg.Detached {
 		markMemoryJournals(chain, reference.Hash, false)
@@ -269,11 +250,11 @@ func (r *MemoryRepository) ApplyReorg(_ context.Context, chainID string, reorg R
 		reference, _ := RefFromBundle(bundle)
 		markMemoryJournals(chain, reference.Hash, true)
 	}
-	if !checkpointExists {
+	if next.Start != *chain.configuredStart {
 		delete(chain.checkpoints, CoreCheckpoint)
 		return nil
 	}
-	setMemoryCheckpoint(chain, checkpoint)
+	setMemoryCheckpoint(chain, reorg.Checkpoint)
 	return nil
 }
 
@@ -405,11 +386,10 @@ func (r *MemoryRepository) chain(chainID string) *memoryChain {
 	chain := r.chains[chainID]
 	if chain == nil {
 		chain = &memoryChain{
-			blocks:         make(map[string]chainbundle.Bundle),
-			canonical:      make(map[uint64]common.Hash),
-			checkpoints:    make(map[string]Checkpoint),
-			journals:       make(map[string][]JournalEntry),
-			backfillLeases: make(map[string]BackfillLease),
+			blocks:    make(map[string]chainbundle.Bundle),
+			canonical: make(map[uint64]common.Hash), slots: make(map[uint64]int64),
+			checkpoints: make(map[string]Checkpoint),
+			journals:    make(map[string][]JournalEntry),
 		}
 		r.chains[chainID] = chain
 	}
@@ -526,31 +506,42 @@ func cloneFinality(finality Finality) Finality {
 }
 
 func checkFinalityRegression(previous, next Finality) error {
-	for name, pair := range map[string][2]*BlockRef{
-		"safe":      {previous.Safe, next.Safe},
-		"finalized": {previous.Finalized, next.Finalized},
-	} {
-		if pair[0] == nil {
-			continue
-		}
-		if pair[1] == nil {
-			return fmt.Errorf("%w: %s marker was cleared", ErrFinalityRegress, name)
-		}
-		if pair[1].Number < pair[0].Number {
-			return fmt.Errorf("%w: %s height moved from %d to %d", ErrFinalityRegress, name, pair[0].Number, pair[1].Number)
-		}
-		if pair[1].Number == pair[0].Number && pair[1].Hash != pair[0].Hash {
-			return fmt.Errorf("%w: %s hash changed at height %d", ErrFinalityRegress, name, pair[1].Number)
-		}
+	before, after := previous.Finalized, next.Finalized
+	if before == nil {
+		return nil
+	}
+	if after == nil || after.Number < before.Number ||
+		after.Number == before.Number && after.Hash != before.Hash {
+		return ErrFinalityRegress
 	}
 	return nil
 }
 
-// WithLiveHead models exclusive live polling for deterministic unit tests.
-func (r *MemoryRepository) WithLiveHead(_ context.Context, _ string, work func(Repository) error) (bool, error) {
+func (r *MemoryRepository) WriterIdentity() (string, int64) { return "", 0 }
+
+func (r *MemoryRepository) HaltWriter(_ context.Context, chainID, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.chain(chainID).halted = true
+	return nil
+}
+
+// WithChainWriter models exclusive selection for deterministic unit tests.
+func (r *MemoryRepository) WithChainWriter(ctx context.Context, chainID string, _ time.Duration, work func(context.Context, Repository) error) (bool, error) {
 	if !r.liveMu.TryLock() {
 		return false, nil
 	}
 	defer r.liveMu.Unlock()
-	return true, work(r)
+	r.mu.Lock()
+	halted := r.chain(chainID).halted
+	r.mu.Unlock()
+	if halted {
+		return false, nil
+	}
+	return true, work(ctx, r)
+}
+
+// The in-memory test store has no durable preparation across restarts.
+func (r *MemoryRepository) ResumePrepared(context.Context, string, BlockRange, common.Hash, *Anchor, *BackfillLease) (bool, error) {
+	return false, nil
 }

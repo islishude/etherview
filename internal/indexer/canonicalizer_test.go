@@ -120,29 +120,23 @@ func TestCanonicalizerStopsReorgAcrossFinalized(t *testing.T) {
 	}
 }
 
-func TestCanonicalizerRejectsFinalityAcrossSparseCanonicalGap(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	repository := store.NewMemoryRepository()
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
+func TestCanonicalizerRejectsFinalityOutsideWindow(t *testing.T) {
+	ctx := t.Context()
+	repo := store.NewMemoryRepository()
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
 		t.Fatal(err)
 	}
-	genesis := indexerTestBundle(0, common.Hash{}, 1)
-	island := indexerTestBundle(3, indexerTestHash(3), 4)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{genesis}); err != nil {
+	chain := indexerTestChain(t, 4)
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", chain[2:]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{island}); err != nil {
-		t.Fatal(err)
+	safe, finalized := mustIndexerTestRef(t, chain[3]), mustIndexerTestRef(t, chain[1])
+	c := testCanonicalizer(repo, nil)
+	if err := c.UpdateFinality(ctx, &safe, &finalized); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("unknown finality=%v", err)
 	}
-	finalized, _, _ := repository.CanonicalBlock(ctx, "1", 0)
-	safe, _, _ := repository.CanonicalBlock(ctx, "1", 3)
-	canonicalizer := testCanonicalizer(repository, nil)
-	if err := canonicalizer.UpdateFinality(ctx, &safe, &finalized); !errors.Is(err, ErrGap) {
-		t.Fatalf("sparse finality error=%v", err)
-	}
-	if _, exists, err := repository.Finality(ctx, "1"); err != nil || exists {
-		t.Fatalf("rejected sparse finality was persisted: exists=%v error=%v", exists, err)
+	if _, ok, err := repo.Finality(ctx, "1"); err != nil || ok {
+		t.Fatalf("finality persisted=%v err=%v", ok, err)
 	}
 }
 
@@ -240,6 +234,7 @@ func TestCanonicalizerRejectsOversizedDetachBeforeCanonicalTraversal(t *testing.
 		ctx,
 		store.BlockRef{Number: 1_000, Hash: indexerTestHash(1)},
 		store.BlockRef{Number: 1, Hash: indexerTestHash(2)},
+		store.Anchor{Number: 1000, Hash: indexerTestHash(1), Attachment: 1},
 	)
 	if !errors.Is(err, ErrReorgTooDeep) {
 		t.Fatalf("truncateHead() error = %v, want ErrReorgTooDeep", err)
@@ -247,19 +242,7 @@ func TestCanonicalizerRejectsOversizedDetachBeforeCanonicalTraversal(t *testing.
 	if counting.CallCount() != 0 {
 		t.Fatalf("canonical row calls = %d, want 0", counting.CallCount())
 	}
-	_, err = canonicalizer.replaceSparseHead(
-		ctx,
-		store.BlockRef{Number: 1_000, Hash: indexerTestHash(3)},
-		store.BlockRef{Number: 1_001, Hash: indexerTestHash(4)},
-		store.BlockRange{Start: 10, End: 1_000},
-		nil,
-	)
-	if !errors.Is(err, ErrReorgTooDeep) {
-		t.Fatalf("replaceSparseHead() error = %v, want ErrReorgTooDeep", err)
-	}
-	if counting.CallCount() != 0 {
-		t.Fatalf("canonical row calls after sparse rejection = %d, want 0", counting.CallCount())
-	}
+
 }
 
 func TestCanonicalizerRejectsStaleAlternateHead(t *testing.T) {
@@ -309,127 +292,45 @@ func TestCanonicalizerAllowsAuthoritativeHeadToMoveBackward(t *testing.T) {
 	}
 }
 
-func TestCanonicalizerRepairsKnownSparseHeadAcrossShallowLowerFork(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	repository := store.NewMemoryRepository()
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
+func TestCanonicalizerForkBeforeRecentWindow(t *testing.T) {
+	ctx := t.Context()
+	repo := store.NewMemoryRepository()
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
 		t.Fatal(err)
 	}
-	oldChain := indexerTestChain(t, 101)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", oldChain); err != nil {
+	old := indexerTestChain(t, 6)
+	if _, err := repo.CommitCanonicalSegment(ctx, "1", old[4:]); err != nil {
 		t.Fatal(err)
 	}
-	ancestor, _ := store.RefFromBundle(oldChain[98])
-	newNinetyNine := indexerTestBundle(99, ancestor.Hash, 209)
-	newHundred := indexerTestBundle(
-		100,
-		mustIndexerTestRef(t, newNinetyNine).Hash,
-		210,
-	)
-	newHundredOne := indexerTestBundle(
-		101,
-		mustIndexerTestRef(t, newHundred).Hash,
-		211,
-	)
-	newHundredTwo := indexerTestBundle(
-		102,
-		mustIndexerTestRef(t, newHundredOne).Hash,
-		212,
-	)
-	newHundredTwoRef := mustIndexerTestRef(t, newHundredTwo)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{newHundredTwo}); err != nil {
-		t.Fatal(err)
+	alternate := indexerTestBundle(3, old[2].Block.Hash(), 151)
+	four := indexerTestBundle(4, alternate.Block.Hash(), 152)
+	five := indexerTestBundle(5, four.Block.Hash(), 153)
+	c := testCanonicalizer(repo, newMapSource(old[2], old[3], alternate, four))
+	conflict := mustIndexerTestRef(t, indexerTestBundle(2, old[1].Block.Hash(), 199))
+	if _, err := c.ApplyHead(ctx, five, &conflict); !errors.Is(err, ErrFinalizedReorg) {
+		t.Fatalf("ancestor conflict: %v", err)
 	}
-	source := newMapSource(newNinetyNine, newHundred, newHundredOne)
-	canonicalizer := testCanonicalizer(repository, nil)
-	canonicalizer.HeadSource = source
-	result, err := canonicalizer.ApplyHead(ctx, newHundredTwo)
+	if coverage, _, err := repo.Coverage(ctx, "1"); err != nil || coverage.Lowest.Hash != old[4].Block.Hash() {
+		t.Fatalf("published before marker validation: %+v %v", coverage, err)
+	}
+	result, err := c.ApplyHead(ctx, five)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Disposition != DispositionReorganized || result.Ancestor == nil ||
-		result.Ancestor.Number != 98 || len(result.Detached) != 3 || len(result.Attached) != 4 {
-		t.Fatalf("result=%+v", result)
+	if result.Ancestor.Number != 2 || len(result.Detached) != 2 || len(result.Attached) != 4 {
+		t.Fatalf("replacement=%+v", result)
 	}
-	coverage, exists, err := repository.Coverage(ctx, "1")
-	if err != nil || !exists || len(coverage.Ranges) != 1 || coverage.Ranges[0] != (store.BlockRange{Start: 0, End: 102}) ||
-		coverage.Contiguous == nil ||
-		coverage.Contiguous.Hash != newHundredTwoRef.Hash {
-		t.Fatalf("coverage=%+v exists=%v error=%v", coverage, exists, err)
+	for n, block := range []chainbundle.Bundle{old[2], alternate, four, five} {
+		ref, ok, err := repo.CanonicalBlock(ctx, "1", uint64(n+2))
+		if err != nil || !ok || ref.Hash != block.Block.Hash() {
+			t.Fatalf("invalid slot %d: %v, %v", n+2, ref, err)
+		}
 	}
-}
-
-func TestCanonicalizerSparseHeadRollbackDropsIslandWithoutAdvancingCheckpoint(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	repository := store.NewMemoryRepository()
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
+	if _, ok, err := repo.BundleByHash(ctx, "1", old[3].Block.Hash()); err != nil || ok {
+		t.Fatalf("unselected fork proof became public: %v", err)
 	}
-	chain := indexerTestChain(t, 101)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", chain); err != nil {
-		t.Fatal(err)
-	}
-	island := indexerTestBundle(102, indexerTestHash(211), 212)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{island}); err != nil {
-		t.Fatal(err)
-	}
-	canonicalizer := testCanonicalizer(repository, nil)
-	result, err := canonicalizer.ApplyHead(ctx, chain[100])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Disposition != DispositionReorganized || result.NewTip.Number != 100 || len(result.Detached) != 1 {
-		t.Fatalf("result=%+v", result)
-	}
-	coverage, exists, err := repository.Coverage(ctx, "1")
-	if err != nil || !exists || len(coverage.Ranges) != 1 || coverage.Ranges[0].End != 100 ||
-		coverage.Contiguous == nil || coverage.Contiguous.Number != 100 || coverage.Highest == nil || coverage.Highest.Number != 100 {
-		t.Fatalf("coverage=%+v exists=%v error=%v", coverage, exists, err)
-	}
-	checkpoint, exists, err := repository.Checkpoint(ctx, "1", store.CoreCheckpoint)
-	if err != nil || !exists || checkpoint.ContiguousThrough != 100 {
-		t.Fatalf("checkpoint=%+v exists=%v error=%v", checkpoint, exists, err)
-	}
-}
-
-func TestCanonicalizerSparseReplacementAllowsAuthoritativeHeadAboveOldIsland(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	repository := store.NewMemoryRepository()
-	if err := repository.ConfigureIndex(ctx, "1", 0); err != nil {
-		t.Fatal(err)
-	}
-	oldHundred := indexerTestBundle(100, indexerTestHash(99), 100)
-	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{oldHundred}); err != nil {
-		t.Fatal(err)
-	}
-	newHundred := indexerTestBundle(100, indexerTestHash(208), 210)
-	newHundredOne := indexerTestBundle(
-		101,
-		mustIndexerTestRef(t, newHundred).Hash,
-		211,
-	)
-	newHundredTwo := indexerTestBundle(
-		102,
-		mustIndexerTestRef(t, newHundredOne).Hash,
-		212,
-	)
-	canonicalizer := testCanonicalizer(repository, nil)
-	canonicalizer.HeadSource = newMapSource(newHundred, newHundredOne)
-	result, err := canonicalizer.ApplyHead(ctx, newHundredTwo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Disposition != DispositionReorganized || result.NewTip.Number != 102 ||
-		len(result.Detached) != 1 || len(result.Attached) != 3 {
-		t.Fatalf("result=%+v", result)
-	}
-	coverage, _, _ := repository.Coverage(ctx, "1")
-	if len(coverage.Ranges) != 1 || coverage.Ranges[0] != (store.BlockRange{Start: 100, End: 102}) ||
-		coverage.Contiguous != nil || coverage.Highest == nil || coverage.Highest.Number != 102 {
-		t.Fatalf("coverage=%+v", coverage)
+	if _, ok, err := repo.Checkpoint(ctx, "1", store.CoreCheckpoint); err != nil || ok {
+		t.Fatalf("history declared complete: %v", err)
 	}
 }
 

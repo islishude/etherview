@@ -18,6 +18,7 @@ func TestAddressTransactionsUseSnapshotCursorAndIndexedCandidateBranches(t *test
 			columns:  columns(2),
 			rows:     [][]any{{"2", testHashBytes(3)}},
 		},
+		positionRangeExpectation(),
 		queryExpectation{
 			contains: "lower(raw->>'contractAddress') = $4",
 			columns:  columns(18),
@@ -38,8 +39,8 @@ func TestAddressTransactionsUseSnapshotCursorAndIndexedCandidateBranches(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || next == "" || items[0].BlockTimestamp == nil {
-		t.Fatalf("items=%+v next=%q", items, next)
+	if len(items) != 1 || next.NextCursor == "" || items[0].BlockTimestamp == nil {
+		t.Fatalf("items=%+v next=%q", items, next.NextCursor)
 	}
 }
 

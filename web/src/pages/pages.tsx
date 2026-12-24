@@ -52,7 +52,6 @@ import { TransactionMethodCell } from "@/components/TransactionMethodCell";
 import { IncludedTransactionStatus, finalityLabel } from "@/components/TransactionStatus";
 
 export const CORE_PAGE_SIZE = 25;
-const SEARCH_PAGE_SIZE = 20;
 
 export function formatTokenEventAmount(
   event: { amount?: string; decimals?: number; standard: string },
@@ -107,11 +106,13 @@ export function BlocksPage() {
   return (
     <Page title={t("page.blocks")} description={t("page.blocksDescription")}>
       <QueryNotice loading={blocks.isLoading} error={blocks.error} onReset={pager.reset} />
-      {blocks.data?.items.length === 0 && (
-        <p className="empty-result" role="status">
-          {t("state.noBlocks")}
-        </p>
-      )}
+      <BrowsingScope status={blocks.data?.meta.browsing} count={blocks.data?.items.length}>
+        {blocks.data?.items.length === 0 && (
+          <p className="empty-result" role="status">
+            <BrowsingEmpty>{t("state.noBlocks")}</BrowsingEmpty>
+          </p>
+        )}
+      </BrowsingScope>
       {blocks.data && blocks.data.items.length > 0 && (
         <div className="table-scroll" tabIndex={0} aria-label={t("page.blocks")}>
           <Table className="blocks-table">
@@ -258,11 +259,16 @@ export function TransactionsPage() {
         error={transactions.error}
         onReset={pager.reset}
       />
-      {transactions.data?.items.length === 0 && (
-        <p className="empty-result" role="status">
-          {t("state.noTransactions")}
-        </p>
-      )}
+      <BrowsingScope
+        status={transactions.data?.meta.browsing}
+        count={transactions.data?.items.length}
+      >
+        {transactions.data?.items.length === 0 && (
+          <p className="empty-result" role="status">
+            <BrowsingEmpty>{t("state.noTransactions")}</BrowsingEmpty>
+          </p>
+        )}
+      </BrowsingScope>
       {transactions.data && transactions.data.items.length > 0 && (
         <div className="table-scroll" tabIndex={0} aria-label={t("page.transactions")}>
           <Table>
@@ -554,34 +560,20 @@ export function Detail({
 export function SearchPage({ query }: { query: string }) {
   const { t } = useTranslation();
   const normalizedQuery = query.trim();
-  const pager = useCursorHistory(`search:${normalizedQuery}`);
-  const search = useSearchResults(normalizedQuery, pager.request, SEARCH_PAGE_SIZE);
-  const names = useNameFreshness(search.data?.items, [
-    "search",
-    normalizedQuery,
-    pager.request.cursor ?? null,
-    SEARCH_PAGE_SIZE,
-    pager.request.refreshGeneration,
-  ]);
+  const search = useSearchResults(normalizedQuery);
+  const names = useNameFreshness(search.data, ["search", normalizedQuery]);
   return (
     <Page title={t("page.search")} description={query} mono>
       {normalizedQuery.length === 0 && <p className="empty-result">{t("search.prompt")}</p>}
-      <QueryNotice
-        loading={search.isPending && normalizedQuery.length > 0}
-        error={search.error}
-        onReset={pager.reset}
-      />
-      {names.withdrawn && (
+      <QueryNotice loading={search.isPending && normalizedQuery.length > 0} error={search.error} />
+      {names.withdrawn && names.items?.some((item) => item.kind === "name") && (
         <Alert asChild>
           <p className="context-note" role="status">
-            {t("state.nameExpired")}{" "}
-            <Button variant="outline" type="button" onClick={pager.reset}>
-              {t("actions.restartPagination")}
-            </Button>
+            {t("state.nameExpired")}
           </p>
         </Alert>
       )}
-      {!search.error && search.data && search.data.items.length === 0 && (
+      {!search.error && search.data && search.data.length === 0 && (
         <Card className="grid justify-items-center gap-2 p-8 text-center" role="status">
           <h2 className="m-0 text-base font-semibold">{t("state.noResults")}</h2>
           <p className="m-0 text-sm text-muted-foreground">{t("search.prompt")}</p>
@@ -593,18 +585,8 @@ export function SearchPage({ query }: { query: string }) {
             <SearchResultLink key={`${result.kind}:${result.key}`} result={result} />
           ))}
       </div>
-      {search.data && !search.error && (
-        <CursorPagination
-          itemCount={names.items?.length ?? 0}
-          onReset={pager.reset}
-          busy={search.isFetching}
-          hasNext={Boolean(search.data.next_cursor)}
-          hasPrevious={pager.hasPrevious}
-          label={t("pagination.search")}
-          onNext={() => pager.next(search.data?.next_cursor)}
-          onPrevious={pager.previous}
-          page={pager.page}
-        />
+      {!search.error && search.data?.length === 20 && (
+        <p className="context-note">{t("search.refine")}</p>
       )}
     </Page>
   );
@@ -621,7 +603,8 @@ function SearchResultLink({ result }: { result: SearchResult }) {
         <strong>
           <bdi>{result.label}</bdi>
         </strong>
-        {result.key !== result.label && <small>{result.key}</small>}
+        {result.key !== result.label && <small className="font-mono">{result.key}</small>}
+        <small>{t(`search.source.${result.source}`)}</small>
       </span>
       <span className="search-result-tail">
         {result.canonical !== undefined && (
@@ -702,17 +685,12 @@ function SearchResultLink({ result }: { result: SearchResult }) {
           {content}
         </Link>
       );
+    case "nft":
     case "token":
       return (
         <Link className="search-result" to="/token/$address" params={{ address: result.key }}>
           {content}
         </Link>
-      );
-    default:
-      return (
-        <a className="search-result" href={`/search?q=${encodeURIComponent(result.key)}`}>
-          {content}
-        </a>
       );
   }
 }

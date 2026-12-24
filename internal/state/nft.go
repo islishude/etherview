@@ -15,7 +15,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/catalog"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -187,9 +186,14 @@ func (reconciler *TokenReconciler) Balances(
 		}
 		reconciler.pool.ReportSuccess(endpoint.Name)
 	}
+	verified := missing[:0]
 	ownerObservations := make(map[int]catalog.NFTOwnerObservation)
 	for _, result := range batchResults {
 		results[result.index] = result.balance
+		if result.balance.Confidence == catalog.BalanceUnverified {
+			continue
+		}
+		verified = append(verified, result.index)
 		if result.ownerObservation != nil {
 			ownerObservations[result.index] = *result.ownerObservation
 		}
@@ -197,7 +201,10 @@ func (reconciler *TokenReconciler) Balances(
 	if err := reconciler.requireCanonical(ctx, reference); err != nil {
 		return nil, err
 	}
-	if err := reconciler.persistBalances(ctx, chainID, ownerAddress, parsed, results, missing, ownerObservations, reference); err != nil {
+	if len(verified) == 0 {
+		return results, nil
+	}
+	if err := reconciler.persistBalances(ctx, chainID, ownerAddress, parsed, results, verified, ownerObservations, reference); err != nil {
 		return nil, err
 	}
 	if err := reconciler.requireCanonical(ctx, reference); err != nil {
@@ -264,9 +271,6 @@ func erc721OwnerCallData(tokenID *big.Int) []byte {
 
 func decodeERC721Owner(result []byte, err error) (catalog.NFTOwnerObservation, error) {
 	if err != nil {
-		if ethrpc.IsExecutionReverted(err) {
-			return catalog.NFTOwnerObservation{Confidence: catalog.NFTStateConfidenceRPCExact}, nil
-		}
 		return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
 	}
 	if len(result) != 32 {
@@ -323,37 +327,9 @@ func callNFTBalanceBatch(
 	candidates []parsedNFTCandidate,
 	missing []int,
 ) ([]nftBalanceBatchResult, error) {
-	rpcResults := make([]hexutil.Bytes, len(missing))
-	elements := make([]rpc.BatchElem, len(missing))
-	for batchIndex, candidateIndex := range missing {
-		candidate := candidates[candidateIndex]
-		var callData []byte
-		switch candidate.standard {
-		case standardERC721:
-			callData = erc721OwnerCallData(candidate.tokenID)
-		case standardERC1155:
-			callData = erc1155BalanceCallData(owner, candidate.tokenID)
-		default:
-			return nil, errors.New("NFT balance candidate has an unsupported standard")
-		}
-		elements[batchIndex] = rpc.BatchElem{
-			Method: "eth_call",
-			Args: []any{
-				fixedNFTCallObject(candidate.address, callData),
-				canonicalSelector(reference),
-			},
-			Result: &rpcResults[batchIndex],
-		}
-	}
-	if err := endpoint.BatchCallContext(ctx, elements); err != nil {
+	values, err := fetchTokenInputs(ctx, endpoint, reference, owner, tokenCandidates(candidates, missing))
+	if err != nil {
 		return nil, nftRPCUnavailable()
-	}
-	values := make([]tokenResult, len(missing))
-	for i, elem := range elements {
-		if elem.Error != nil && !ethrpc.IsExecutionReverted(elem.Error) {
-			return nil, nftRPCUnavailable()
-		}
-		values[i] = tokenResult{Value: rpcResults[i], Reverted: elem.Error != nil}
 	}
 	return decodeNFTBatch(values, owner, candidates, missing)
 }
@@ -362,6 +338,7 @@ func decodeNFTBatch(values []tokenResult, owner common.Address, candidates []par
 	for batchIndex, candidateIndex := range missing {
 		candidate := candidates[candidateIndex]
 		result := nftBalanceBatchResult{index: candidateIndex}
+		results[batchIndex] = nftBalanceBatchResult{index: candidateIndex, balance: catalog.NFTBalanceObservation{Confidence: catalog.BalanceUnverified}}
 		var callErr error
 		if values[batchIndex].Reverted {
 			callErr = tokenRevert{}
@@ -370,7 +347,7 @@ func decodeNFTBatch(values []tokenResult, owner common.Address, candidates []par
 		case standardERC721:
 			observation, err := decodeERC721Owner(values[batchIndex].Value, callErr)
 			if err != nil {
-				return nil, err
+				continue
 			}
 			balance := "0"
 			if observation.Exists {
@@ -387,7 +364,7 @@ func decodeNFTBatch(values []tokenResult, owner common.Address, candidates []par
 		case standardERC1155:
 			balance, err := decodeERC1155Balance(values[batchIndex].Value, callErr)
 			if err != nil {
-				return nil, err
+				continue
 			}
 			result.balance = exactNFTBalance(balance)
 		}

@@ -82,6 +82,7 @@ func contractProxy(address string) (map[string]any, bool) {
 	}
 	detail := map[string]any{
 		"address": address, "status": status, "snapshot": contractSnapshot(),
+		"interaction_id": "current", "interaction_code_hash": testHash,
 		"mechanism": mechanism, "pattern": pattern,
 		"evidence_state": "exact", "confidence": confidence,
 		"proxy":          proxyIdentity,

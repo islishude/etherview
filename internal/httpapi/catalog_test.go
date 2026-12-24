@@ -13,37 +13,47 @@ import (
 	"github.com/islishude/etherview/internal/browsing"
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/config"
+	"github.com/islishude/etherview/internal/publicquery"
 )
 
 type fakeCatalog struct {
-	logRequest   catalog.AddressLogRequest
-	tokenPage    catalog.TokenPage
-	token        catalog.TokenContract
-	tokenErr     error
-	nftOwner     catalog.NFTOwnership
-	nftBalance   catalog.NFTBalancePage
-	erc20Balance catalog.ERC20BalancePage
-	holderPage   catalog.TokenHolderPage
-	holderCount  catalog.TokenHolderSummary
-	nftErr       error
-	trace        catalog.TransactionTrace
-	traceErr     error
-	calldata     catalog.TransactionCalldata
-	calldataErr  error
-	failure      catalog.TransactionFailure
-	failureErr   error
-	txTokens     catalog.TransactionTokenEventPage
-	txInternal   catalog.TransactionInternalTransactionPage
-	txLogs       catalog.TransactionLogPage
-	txState      catalog.TransactionStateChangePage
-	txRequest    catalog.TransactionResourceRequest
-	blockStats   []catalog.BlockStat
-	aggregate    catalog.AggregateStats
-	statsErr     error
-	internal     catalog.AddressInternalTransactionPage
-	erc20        catalog.AddressTokenTransferPage
-	nftEvents    catalog.AddressTokenTransferPage
-	addressReq   catalog.AddressActivityRequest
+	logRequest    catalog.AddressLogRequest
+	tokenPage     catalog.TokenPage
+	token         catalog.TokenContract
+	tokenErr      error
+	nftOwner      catalog.NFTOwnership
+	nftBalance    catalog.NFTBalancePage
+	erc20Balance  catalog.ERC20BalancePage
+	holderRelease int64
+	holderPage    catalog.TokenHolderPage
+	holderCount   catalog.TokenHolderSummary
+	nftErr        error
+	trace         catalog.TransactionTrace
+	traceErr      error
+	calldata      catalog.TransactionCalldata
+	calldataErr   error
+	failure       catalog.TransactionFailure
+	failureErr    error
+	txTokens      catalog.TransactionTokenEventPage
+	txInternal    catalog.TransactionInternalTransactionPage
+	txLogs        catalog.TransactionLogPage
+	txState       catalog.TransactionStateChangePage
+	txRequest     catalog.TransactionResourceRequest
+	blockStats    []catalog.BlockStat
+	aggregate     catalog.AggregateStats
+	statsErr      error
+	internal      catalog.AddressInternalTransactionPage
+	erc20         catalog.AddressTokenTransferPage
+	nftEvents     catalog.AddressTokenTransferPage
+	addressReq    catalog.AddressActivityRequest
+}
+
+func (*fakeCatalog) Holdings(context.Context, catalog.HoldingRequest) (catalog.HoldingPage, error) {
+	panic("unexpected holdings lookup")
+}
+
+func (*fakeCatalog) TokenInformation(context.Context, string, string, catalog.TokenSupplyReader) (catalog.TokenContract, catalog.Snapshot, error) {
+	panic("unexpected token information lookup")
 }
 
 func (fake *fakeCatalog) TokenContract(context.Context, string, string) (catalog.TokenContract, error) {
@@ -58,11 +68,13 @@ func (*fakeCatalog) TokenEvents(context.Context, catalog.TokenEventRequest) (cat
 	return catalog.TokenEventPage{}, nil
 }
 
-func (fake *fakeCatalog) TokenHolders(context.Context, catalog.TokenHolderRequest) (catalog.TokenHolderPage, error) {
+func (fake *fakeCatalog) TokenHolders(_ context.Context, r catalog.TokenHolderRequest) (catalog.TokenHolderPage, error) {
+	fake.holderRelease = r.ReleaseID
 	return fake.holderPage, fake.tokenErr
 }
 
-func (fake *fakeCatalog) TokenHolderCount(context.Context, string, string) (catalog.TokenHolderSummary, error) {
+func (fake *fakeCatalog) TokenHolderCount(_ context.Context, _ string, _ string, release int64) (catalog.TokenHolderSummary, error) {
+	fake.holderRelease = release
 	return fake.holderCount, fake.tokenErr
 }
 
@@ -149,10 +161,10 @@ func (fake *fakeAddressActivityReader) AddressWithdrawals(
 	address string,
 	cursor string,
 	limit int,
-) ([]gen.AddressWithdrawal, string, error) {
+) ([]gen.AddressWithdrawal, publicquery.PageInfo, error) {
 	fake.address, fake.cursor, fake.limit = address, cursor, limit
 	fake.withdrawalCalled = true
-	return fake.withdrawals, fake.withdrawalsNext, nil
+	return fake.withdrawals, publicquery.PageInfo{NextCursor: fake.withdrawalsNext}, nil
 }
 
 func (fake *fakeAddressActivityReader) AddressTransactions(
@@ -160,9 +172,9 @@ func (fake *fakeAddressActivityReader) AddressTransactions(
 	address string,
 	cursor string,
 	limit int,
-) ([]gen.Transaction, string, error) {
+) ([]gen.Transaction, publicquery.PageInfo, error) {
 	fake.address, fake.cursor, fake.limit = address, cursor, limit
-	return fake.items, fake.next, nil
+	return fake.items, publicquery.PageInfo{NextCursor: fake.next}, nil
 }
 
 func testCatalogHandler(t *testing.T, catalogReader catalog.Reader) http.Handler {
@@ -385,7 +397,7 @@ func TestTokenHolderListAndCountExposeExactSnapshot(t *testing.T) {
 	hash := "0x" + strings.Repeat("33", 32)
 	summary := catalog.TokenHolderSummary{
 		ChainID: "11155111", TokenAddress: token, HolderCount: "1",
-		TotalSupply: "9", ReconciledBalanceSum: "9", PublicationEpoch: "7",
+		TotalSupply: "9", ReconciledBalanceSum: "9", ReleaseID: 9007199254740993,
 		ObservedBlockNumber: "12", ObservedBlockHash: hash,
 		Snapshot: catalog.Snapshot{ChainID: "11155111", BlockNumber: "12", BlockHash: hash},
 	}
@@ -403,7 +415,7 @@ func TestTokenHolderListAndCountExposeExactSnapshot(t *testing.T) {
 	handler := testCatalogHandler(t, fake)
 
 	listRecorder := httptest.NewRecorder()
-	handler.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/tokens/"+token+"/holders?limit=50", nil))
+	handler.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/tokens/"+token+"/holders?limit=50&release_id=9007199254740993", nil))
 	if listRecorder.Code != http.StatusOK {
 		t.Fatalf("holder list status=%d body=%s", listRecorder.Code, listRecorder.Body.String())
 	}
@@ -412,13 +424,14 @@ func TestTokenHolderListAndCountExposeExactSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(list.Data) != 1 || list.Data[0].HolderAddress != holder || list.Data[0].Balance != "9" ||
-		list.Meta.HolderCount != "1" || list.Meta.NextCursor == nil || *list.Meta.NextCursor != "next-holder" ||
+		fake.holderRelease != summary.ReleaseID || list.Meta.ReleaseId != "9007199254740993" || list.Meta.HolderCount != "1" || list.Meta.NextCursor == nil || *list.Meta.NextCursor != "next-holder" ||
 		list.Meta.SnapshotBlockHash != hash {
 		t.Fatalf("holder list=%+v", list)
 	}
 
+	fake.holderRelease = 0
 	countRecorder := httptest.NewRecorder()
-	handler.ServeHTTP(countRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/tokens/"+token+"/holders/count", nil))
+	handler.ServeHTTP(countRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/tokens/"+token+"/holders/count?release_id="+list.Meta.ReleaseId, nil))
 	if countRecorder.Code != http.StatusOK {
 		t.Fatalf("holder count status=%d body=%s", countRecorder.Code, countRecorder.Body.String())
 	}
@@ -426,8 +439,20 @@ func TestTokenHolderListAndCountExposeExactSnapshot(t *testing.T) {
 	if err := json.Unmarshal(countRecorder.Body.Bytes(), &count); err != nil {
 		t.Fatal(err)
 	}
-	if count.Data.HolderCount != "1" || count.Meta.TotalSupply != "9" {
+	if fake.holderRelease != summary.ReleaseID || count.Meta.ReleaseId != list.Meta.ReleaseId || count.Data.HolderCount != "1" || count.Meta.TotalSupply != "9" {
 		t.Fatalf("holder count=%+v", count)
+	}
+}
+
+func TestTokenHolderRejectsAmbiguousRelease(t *testing.T) {
+	t.Parallel()
+	h := testCatalogHandler(t, &fakeCatalog{})
+	for _, raw := range []string{"", "0", "01", "-1", "9223372036854775808", "1&release_id=2"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tokens/0x1111111111111111111111111111111111111111/holders/count?release_id="+raw, nil))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"invalid_release_id"`) {
+			t.Fatalf("release_id=%s status=%d body=%s", raw, rec.Code, rec.Body)
+		}
 	}
 }
 
@@ -853,14 +878,14 @@ func TestStatsV2ResponsesExposeBlobTokenAndNullableIntervalSemantics(t *testing.
 			TransactionCount: "3", GasUsed: "21000", GasLimit: "30000000",
 			BlockTimestamp: "1700000012", BlockIntervalSeconds: &interval,
 			TransactionsPerSecond: &tps, BlobBaseFeePerGas: &blobPrice,
-			BlobBurnedWei: new("393216"), TokenEventCount: "4",
-			TokenTransferCount: "2", NFTTransferCount: "1", ComputedAt: time.Unix(20, 0).UTC(),
+			BlobBurnedWei: new("393216"), TokenEventCount: new("4"),
+			TokenTransferCount: new("2"), NFTTransferCount: new("1"), ComputedAt: time.Unix(20, 0).UTC(),
 		}},
 		aggregate: catalog.AggregateStats{
 			ChainID: "11155111", FromBlock: "0", ToBlock: "0",
 			Snapshot:   catalog.Snapshot{ChainID: "11155111", BlockNumber: "12", BlockHash: hash},
 			BlockCount: "1", TransactionCount: "1", GasUsed: "21000", BurnedWei: "0",
-			BlobBurnedWei: "0", TokenEventCount: "0", TokenTransferCount: "0", NFTTransferCount: "0",
+			BlobBurnedWei: "0", TokenEventCount: new("0"), TokenTransferCount: new("0"), NFTTransferCount: new("0"),
 			CoreComplete: true, StatsComplete: true, TokenComplete: true,
 		},
 	}
@@ -874,7 +899,7 @@ func TestStatsV2ResponsesExposeBlobTokenAndNullableIntervalSemantics(t *testing.
 	if err := json.Unmarshal(recorder.Body.Bytes(), &blocks); err != nil {
 		t.Fatal(err)
 	}
-	if len(blocks.Data) != 1 || blocks.Data[0].TransactionsPerSecond == nil || *blocks.Data[0].TransactionsPerSecond != "0.25" || blocks.Data[0].NftTransferCount != "1" {
+	if len(blocks.Data) != 1 || blocks.Data[0].TransactionsPerSecond == nil || *blocks.Data[0].TransactionsPerSecond != "0.25" || blocks.Data[0].NftTransferCount == nil || *blocks.Data[0].NftTransferCount != "1" {
 		t.Fatalf("blocks=%+v", blocks.Data)
 	}
 

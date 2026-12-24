@@ -58,7 +58,6 @@ const (
 	parentHash                 = "0x0000000000000000000000000000000000000000000000000000000000000000"
 	blockCursor                = "blocks/snapshot + page=2"
 	transactionCursor          = "transactions/snapshot?generation=7 + page=2&exact=true/#"
-	searchCursor               = "search/snapshot + page=2"
 	testVerificationJobID      = "123e4567-e89b-42d3-a456-426614174000"
 	testReadAPIKey             = "ev_e2e_read"
 )
@@ -303,6 +302,8 @@ func userOperationDetail() map[string]any {
 	return result
 }
 
+const eventPrefix = "f1c13d90-62df-4502-811a-a777f38bce24."
+
 type homeStreamHub struct {
 	mu      sync.Mutex
 	streams map[string]*homeTestStream
@@ -323,9 +324,8 @@ func (hub *homeStreamHub) stream(session string) *homeTestStream {
 }
 
 type homeTestUpdate struct {
-	kind    string
-	id      uint64
-	payload []byte
+	kind string
+	id   uint64
 }
 
 type homeTestStream struct {
@@ -337,28 +337,11 @@ type homeTestStream struct {
 	subscribers     map[uint64]chan homeTestUpdate
 }
 
-func (stream *homeTestStream) current() homeTestUpdate {
-	stream.mu.Lock()
-	defer stream.mu.Unlock()
-	return stream.updateLocked()
-}
-
 func (stream *homeTestStream) subscribe() (<-chan homeTestUpdate, func()) {
-	return stream.subscribeWithCurrent(true)
-}
-
-func (stream *homeTestStream) subscribeFuture() (<-chan homeTestUpdate, func()) {
-	return stream.subscribeWithCurrent(false)
-}
-
-func (stream *homeTestStream) subscribeWithCurrent(current bool) (<-chan homeTestUpdate, func()) {
 	stream.mu.Lock()
 	stream.nextID++
 	id := stream.nextID
 	channel := make(chan homeTestUpdate, 1)
-	if current {
-		channel <- stream.updateLocked()
-	}
 	stream.subscribers[id] = channel
 	stream.mu.Unlock()
 	return channel, func() {
@@ -376,9 +359,10 @@ func (stream *homeTestStream) advance() { stream.publish("head") }
 func (stream *homeTestStream) publish(kind string) {
 	stream.mu.Lock()
 	stream.eventID++
-	stream.head++
-	update := stream.updateLocked()
-	update.kind = kind
+	if kind == "head" {
+		stream.head++
+	}
+	update := homeTestUpdate{kind: kind, id: stream.eventID}
 	for id, subscriber := range stream.subscribers {
 		select {
 		case subscriber <- update:
@@ -390,16 +374,18 @@ func (stream *homeTestStream) publish(kind string) {
 	stream.mu.Unlock()
 }
 
-func (stream *homeTestStream) updateLocked() homeTestUpdate {
+func (stream *homeTestStream) current() []byte {
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
 	number := strconv.FormatUint(stream.head, 10)
-	hash := fmt.Sprintf("0x%064x", stream.head)
+	hash := fmt.Sprintf("0x%064x", stream.eventID+1)
 	parent := fmt.Sprintf("0x%064x", stream.head-1)
-	transactionID := fmt.Sprintf("0x%064x", stream.head+1000)
-	if stream.head == 2 {
+	transactionID := fmt.Sprintf("0x%064x", stream.eventID+1001)
+	if stream.eventID == 1 {
 		hash, parent, transactionID = secondHash, testHash, testTransactionHash
 	}
 	payload, err := json.Marshal(map[string]any{
-		"event_id": strconv.FormatUint(stream.eventID, 10),
+		"event_id": eventPrefix + strconv.FormatUint(stream.eventID, 10),
 		"data": map[string]any{
 			"status": map[string]any{
 				"chain_id": "1", "core_ready": true,
@@ -427,7 +413,7 @@ func (stream *homeTestStream) updateLocked() homeTestUpdate {
 	if err != nil {
 		panic(err)
 	}
-	return homeTestUpdate{id: stream.eventID, payload: payload}
+	return payload
 }
 
 func homeStreamSession(request *http.Request) string {

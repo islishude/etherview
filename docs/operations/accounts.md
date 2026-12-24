@@ -22,8 +22,9 @@ etherview admin api-key list --config /etc/etherview/config.yaml
 ```
 
 Omitting `--scope` grants both maintained scopes. `api:read` covers keyed read
-quota, NFT media, and configured API-key billing bypass;
-`contract:verify` covers the native and Etherscan verification workflow.
+quota, NFT media, developer reads and priced verification preflights.
+`contract:verify` covers native and tool-based job submission and polling.
+Give Forge and Hardhat both scopes when billing is enabled.
 Self-service keys are separately controlled by `features.user_api_keys` and
 the fixed policy under `user_auth`; the CLI remains able to inspect and revoke
 all operator and user-owned keys.
@@ -72,10 +73,16 @@ etherview admin user revoke-sessions \
   --address 0x0000000000000000000000000000000000000001
 ```
 
-Disabling a user atomically revokes active sessions; re-enabling that user does
-not revive them. Role changes keep sessions but take effect on their next
-writer-backed authorization check across every API replica. Command output is
-bounded JSON and never contains session or CSRF material.
+Review `user_admin_actions` on the writer for the target, requested changes,
+session revocation and time. CLI actions including the first administrator
+grant record the database login. Browser actions also record the authenticated
+administrator ID. Keep operator database logins attributable.
+
+Disabling a user atomically revokes active sessions and API keys.
+Re-enabling that user does not revive them. Role changes keep sessions and
+take effect on the next writer-backed authorization check across every API
+replica. Command output is bounded JSON and never contains session or CSRF
+material.
 The `admin user` commands force a non-API maintenance configuration before
 environment Secret-file loading. Their runtime operation uses only the
 PostgreSQL writer, and configuration loading never opens session, x402
@@ -98,8 +105,10 @@ Cookie, rotate the session pepper as part of the rollback before restarting.
 
 With `features.user_auth` enabled, users manage Watchlist in `/account` and on
 address pages. Watches remain private and durable, with a 5-address limit
-including paused entries. Enrollment/re-enablement starts after the current
-canonical tip. CSV export remains available without browser push.
+including paused entries. Wait for the watch and device to show their start
+heights. If either is pending, check sync readiness and recent successful
+head observations. Changing filters or resuming resets the watch boundary.
+CSV export remains available without browser push.
 
 Browser push is optional and disabled by default. Set `push.enabled`,
 `push.public_key` and `push.contact` (mailto or HTTPS operator contact), or
@@ -148,30 +157,39 @@ limits, checked-IP dialing, timeouts and response size limits remain enforced.
 Use this unsafe exception only in a trusted development environment. Helm uses
 `config.push.unsafe_allow_private_networks`; Compose passes the environment
 setting only to maintenance/all. Build the updated image and recreate maintenance
-to apply it, then trigger a new matching transaction: restart discards backlog.
+to apply it, then wait for a new matching transaction to finalize.
 
 Maintenance runs `43-browser-push` only when enabled. One PostgreSQL session lock
-per chain selects the sender. It uses first-canonical and first successful Token
-publications, volatile cursors and bounded work. Restart/recovery discards backlog;
-replay and reattachment do not resend. Failed top-level transactions and token
-mint/burn are included, self-transfers once. Token activity waits for publication.
+per chain selects the sender. Check the finalized hash and the next height in
+`push_scans` if alerts lag. Ordinary transactions, including failed ones,
+advance independently of Token transfers, mints and burns. Self-transfers
+match once. Restart resumes eligible work. Replaying a publication cannot
+resend an attempted event.
 
-Every message is attempted once with TTL 0; offline devices, provider failures,
-timeouts and overload lose that alert. There is no history, unread count, retry
-queue or delivery guarantee. An already sent system notification cannot be
-retracted after a reorg. HTTP 404/410 removes expired endpoints. Inspect
-`etherview_browser_push_total{result="sent|failed|dropped|expired"}` and the stable
-`browser_push_unavailable` warning; no endpoint, credentials or activity payload
-is logged. Public SSE carries no private watch data. Provider failures do not
-withdraw core readiness. Normal authentication housekeeping removes invalid
-subscriptions and export admissions even when browser push is disabled.
+Each send has TTL 0. Offline delivery is best effort. Inspect
+`push_deliveries` for pending, cancelled and terminal outcomes. A timeout or
+interrupted attempt remains `unknown`. Do not reset or resend it. HTTP 404/410
+removes the expired endpoint. The user has no notification inbox.
+Inspect `etherview_browser_push_total{result="sent|failed|dropped|expired|unknown"}`
+and the stable `browser_push_unavailable` warning. No endpoint, credentials
+or activity payload is logged. Public SSE carries no private watch data.
+Provider failures leave core readiness unchanged. Normal authentication
+housekeeping removes invalid subscriptions and export admissions even
+when browser push is disabled.
 
 CSV downloads require SIWE and CSRF and do not debit API credit. Choose one
-address, transaction/ERC-20/NFT type, direction and UTC `[from,to)` range. Files
-are as of the returned canonical snapshot: `X-Snapshot-Block-Number` and
-`X-Snapshot-Block-Hash` are also set for an empty file. Nonempty rows repeat the
-snapshot identity. Amounts remain raw exact decimal integers; import numeric
-columns as text in spreadsheet programs to avoid their precision coercion.
+address, activity type, direction and UTC `[from,to)` range. Files include
+only complete finalized ranges. `X-Snapshot-Block-Number`,
+`X-Snapshot-Block-Hash` and `X-Finalized-Through` identify the finalized
+cutoff even for an empty file. Nonempty rows repeat the block identity.
+Import numeric columns as text to preserve raw decimal integers.
+
+For HTTP 422 `export_range_unavailable`, choose a start at or after
+`available_from` and an exclusive end at or before `available_to` in the
+error details. The upper bound is one second after the finalized block
+timestamp. HTTP 503 `export_coverage_gap` gives the first missing Token
+block and time. Retry after publication, export a complete subrange or
+request only transactions. The server never shortens the request.
 
 Limits are 31 days, 10,000 rows, 16 MiB, 15 seconds of generation, five starts per
 rolling minute per account, one active generation per account and four per

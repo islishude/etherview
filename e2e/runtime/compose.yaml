@@ -33,7 +33,6 @@ x-runtime-e2e-environment: &runtime-e2e-environment
   ETHERVIEW_FEATURE_VERIFICATION: "false"
   ETHERVIEW_PUBLIC_VERIFICATION: "false"
   ETHERVIEW_FEATURE_SOURCIFY: "false"
-  ETHERVIEW_FEATURE_PRICING: "false"
   ETHERVIEW_FEATURE_ENS: ${ETHERVIEW_RUNTIME_FEATURE_ENS:-false}
   ETHERVIEW_ENS_POLICY_DIGEST: ${ETHERVIEW_ENS_POLICY_DIGEST:-}
   ETHERVIEW_ENS_MANIFEST: ${ETHERVIEW_ENS_MANIFEST:-}
@@ -101,6 +100,7 @@ services:
     environment:
       <<: *runtime-e2e-environment
       ETHERVIEW_RPC_URLS: ${ETHERVIEW_RUNTIME_RPC_URL:-http://runtime-fixture:8545}
+      ETHERVIEW_API_KEY_PEPPER: ${ETHERVIEW_RUNTIME_API_KEY_PEPPER:-}
       ETHERVIEW_SESSION_PEPPER: ${ETHERVIEW_RUNTIME_SESSION_PEPPER:-}
     depends_on: *runtime-fixture-dependency
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -119,6 +119,7 @@ services:
   api:
     environment:
       <<: *runtime-e2e-environment
+      ETHERVIEW_API_KEY_PEPPER: ${ETHERVIEW_RUNTIME_API_KEY_PEPPER:-}
       ETHERVIEW_SESSION_PEPPER: ${ETHERVIEW_RUNTIME_SESSION_PEPPER:-}
     depends_on: *runtime-fixture-dependency
     extra_hosts: ["host.docker.internal:host-gateway"]

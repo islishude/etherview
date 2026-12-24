@@ -15,6 +15,7 @@ import (
 )
 
 type BALCollector struct {
+	oldest       bool // Alternate the newest height with the oldest due request.
 	DB           dbaccess.Database
 	ChainID      string
 	Fetcher      *ethrpc.BALFetcher
@@ -33,13 +34,15 @@ func (c *BALCollector) CollectOne(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	q := dbgen.New(c.DB)
-	job, err := q.BALDemandClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain)
+	job, err := q.BALDemandClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain, !c.oldest)
 	if errors.Is(err, pgx.ErrNoRows) {
+		c.oldest = false
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	c.oldest = !c.oldest
 	fetchCtx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	raw, err := q.GetRawBlockByIdentity(fetchCtx, chain, job.BlockNumber, job.BlockHash)

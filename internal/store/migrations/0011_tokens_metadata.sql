@@ -14,18 +14,6 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION etherview_guard_erc20_holder_fact() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    IF (to_jsonb(NEW) - 'canonical') IS DISTINCT FROM (to_jsonb(OLD) - 'canonical') THEN
-        RAISE EXCEPTION 'exact ERC-20 holder facts are immutable'
-            USING ERRCODE = 'integrity_constraint_violation';
-    END IF;
-    RETURN NEW;
-END
-$$;
-
 CREATE FUNCTION etherview_guard_exact_nft_metadata() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog'
@@ -149,57 +137,143 @@ CREATE TABLE erc20_balance_reconciliations (
     CONSTRAINT erc20_balance_reconciliations_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
 
+-- Reviewed direct ERC-20 contracts only. Rule identity includes the
+-- supplementary discovery set and remains available after withdrawal.
+CREATE TABLE erc20_holder_rules (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    chain_id numeric(78,0) NOT NULL REFERENCES chains(chain_id),
+    token_address bytea NOT NULL CHECK (octet_length(token_address)=20),
+    code_hash bytea NOT NULL CHECK (octet_length(code_hash)=32),
+    review text NOT NULL,
+    initial_holders bytea[] NOT NULL,
+    active boolean NOT NULL DEFAULT true,
+    refresh_request_id bigint REFERENCES repair_requests(id),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE UNIQUE INDEX erc20_holder_rule_active ON erc20_holder_rules(chain_id,token_address) WHERE active;
+
+-- A release owns its candidates, checkpoints and final aggregates. Its
+-- publication changes one row. Unfinished and withdrawn rows never serve.
 CREATE TABLE erc20_holder_snapshots (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    rule_id bigint NOT NULL REFERENCES erc20_holder_rules(id),
+    refresh_request_id bigint REFERENCES repair_requests(id),
     chain_id numeric(78,0) NOT NULL,
-    token_address bytea NOT NULL,
     block_number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL,
-    state text NOT NULL,
-    holder_count numeric(78,0) NOT NULL,
-    total_supply numeric(78,0) NOT NULL,
-    reconciled_balance_sum numeric(78,0) NOT NULL,
-    canonical boolean NOT NULL,
-    created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-    CONSTRAINT erc20_holder_snapshots_block_hash_check CHECK ((octet_length(block_hash) = 32)),
-    CONSTRAINT erc20_holder_snapshots_check CHECK ((((state = 'complete'::text) AND (total_supply = reconciled_balance_sum)) OR (state = 'unavailable'::text))),
-    CONSTRAINT erc20_holder_snapshots_holder_count_check CHECK ((holder_count >= (0)::numeric)),
-    CONSTRAINT erc20_holder_snapshots_reconciled_balance_sum_check CHECK ((reconciled_balance_sum >= (0)::numeric)),
-    CONSTRAINT erc20_holder_snapshots_state_check CHECK ((state = ANY (ARRAY['complete'::text, 'unavailable'::text]))),
-    CONSTRAINT erc20_holder_snapshots_token_address_check CHECK ((octet_length(token_address) = 20)),
-    CONSTRAINT erc20_holder_snapshots_total_supply_check CHECK ((total_supply >= (0)::numeric)),
-    CONSTRAINT erc20_holder_snapshots_pkey PRIMARY KEY (chain_id, token_address, block_number, block_hash),
-    CONSTRAINT erc20_holder_snapshots_chain_id_block_number_block_hash_fkey FOREIGN KEY (chain_id, block_number, block_hash) REFERENCES blocks(chain_id, number, hash),
-    CONSTRAINT erc20_holder_snapshots_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
-)
-PARTITION BY RANGE (block_number);
+    attachment bigint NOT NULL,
+    bundle_revision bigint NOT NULL,
+    state text NOT NULL DEFAULT 'scan' CHECK (state IN ('scan','balances','published','withdrawn','failed')),
+    base_release_id bigint REFERENCES erc20_holder_snapshots(id),
+    published_at timestamptz,
+    copy_after bytea NOT NULL DEFAULT ''::bytea,
+    reused_count bigint NOT NULL DEFAULT 0,
+    scan_number numeric(78,0) NOT NULL DEFAULT 0,
+    scan_tx bigint NOT NULL DEFAULT -1,
+    scan_log bigint NOT NULL DEFAULT -1,
+    holder_count bigint NOT NULL DEFAULT 0,
+    balance_sum numeric NOT NULL DEFAULT 0,
+    total_supply numeric(78,0),
+    endpoint text,
+    last_error text,
+    claim_token uuid,
+    due_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK (state<>'published' OR (total_supply IS NOT NULL AND balance_sum=total_supply AND endpoint IS NOT NULL)),
+    FOREIGN KEY(chain_id,block_number,block_hash) REFERENCES blocks(chain_id,number,hash)
+);
+-- A withdrawn release may still be referenced by a historical audit.
+CREATE FUNCTION mark_holder_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.published_at := clock_timestamp();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER holder_first_publication BEFORE INSERT OR UPDATE OF state ON erc20_holder_snapshots
+FOR EACH ROW WHEN (NEW.state='published' AND NEW.published_at IS NULL) EXECUTE FUNCTION mark_holder_publication();
 
-CREATE TABLE erc20_holder_snapshots_default PARTITION OF erc20_holder_snapshots DEFAULT;
-
-CREATE TABLE erc20_holder_snapshots_p_0_1000000 PARTITION OF erc20_holder_snapshots FOR VALUES FROM ('0') TO ('1000000');
+CREATE UNIQUE INDEX erc20_holder_work ON erc20_holder_snapshots(rule_id) WHERE state IN ('scan','balances');
+CREATE INDEX erc20_holder_due ON erc20_holder_snapshots(chain_id,due_at,id) WHERE state IN ('scan','balances');
+CREATE INDEX erc20_holder_recent ON erc20_holder_snapshots(rule_id,id DESC);
+CREATE INDEX erc20_holder_current ON erc20_holder_snapshots(rule_id,block_number DESC,id DESC) WHERE state='published';
+CREATE INDEX erc20_holder_affected ON erc20_holder_snapshots(chain_id,block_number) WHERE state IN ('scan','balances','published','failed');
 
 CREATE TABLE erc20_holder_balances (
-    chain_id numeric(78,0) NOT NULL,
-    token_address bytea NOT NULL,
-    holder_address bytea NOT NULL,
-    block_number numeric(78,0) NOT NULL,
-    block_hash bytea NOT NULL,
-    balance numeric(78,0) NOT NULL,
-    confidence text NOT NULL,
-    canonical boolean NOT NULL,
-    observed_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-    CONSTRAINT erc20_holder_balances_balance_check CHECK ((balance >= (0)::numeric)),
-    CONSTRAINT erc20_holder_balances_block_hash_check CHECK ((octet_length(block_hash) = 32)),
-    CONSTRAINT erc20_holder_balances_confidence_check CHECK ((confidence = 'rpc_exact'::text)),
-    CONSTRAINT erc20_holder_balances_holder_address_check CHECK ((octet_length(holder_address) = 20)),
-    CONSTRAINT erc20_holder_balances_token_address_check CHECK ((octet_length(token_address) = 20)),
-    CONSTRAINT erc20_holder_balances_pkey PRIMARY KEY (chain_id, token_address, block_number, block_hash, holder_address),
-    CONSTRAINT erc20_holder_balances_chain_id_token_address_block_number__fkey FOREIGN KEY (chain_id, token_address, block_number, block_hash) REFERENCES erc20_holder_snapshots(chain_id, token_address, block_number, block_hash)
-)
-PARTITION BY RANGE (block_number);
+    release_id bigint NOT NULL REFERENCES erc20_holder_snapshots(id),
+    holder_address bytea NOT NULL CHECK(octet_length(holder_address)=20),
+    balance numeric(78,0) CHECK(balance>=0),
+    PRIMARY KEY(release_id,holder_address)
+);
+CREATE INDEX erc20_holder_pending ON erc20_holder_balances(release_id,holder_address) WHERE balance IS NULL;
+CREATE INDEX erc20_holder_members ON erc20_holder_balances(release_id,holder_address) INCLUDE(balance) WHERE balance>0;
 
-CREATE TABLE erc20_holder_balances_default PARTITION OF erc20_holder_balances DEFAULT;
+-- Never prune a published release. Retain the most recent resumable
+-- failure of each active rule until a successor takes over.
+CREATE INDEX erc20_holder_failed ON erc20_holder_snapshots(chain_id,updated_at,id)
+WHERE state IN ('failed','withdrawn') AND published_at IS NULL;
+CREATE INDEX erc20_holder_copying ON erc20_holder_snapshots(base_release_id) WHERE state IN ('scan','balances');
+CREATE VIEW reclaimable_holder_work AS
+SELECT s.id,s.chain_id,s.updated_at FROM erc20_holder_snapshots s
+WHERE s.state IN ('failed','withdrawn') AND s.published_at IS NULL AND s.updated_at<statement_timestamp()-interval '7 days'
+ AND (s.state='withdrawn' OR EXISTS(SELECT FROM erc20_holder_rules r WHERE r.id=s.rule_id AND NOT r.active)
+      OR EXISTS(SELECT FROM erc20_holder_snapshots n WHERE n.rule_id=s.rule_id AND n.id>s.id))
+ AND NOT EXISTS(SELECT FROM erc20_holder_snapshots n WHERE n.base_release_id=s.id AND n.state IN ('scan','balances'));
 
-CREATE TABLE erc20_holder_balances_p_0_1000000 PARTITION OF erc20_holder_balances FOR VALUES FROM ('0') TO ('1000000');
+-- Check each touched release once per statement, including bulk discovery.
+-- The page owner already holds the parent row. A concurrent writer must
+-- observe the terminal state after that owner commits.
+CREATE FUNCTION guard_holder_members() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM (SELECT DISTINCT release_id FROM changed_members) a
+        WHERE NOT EXISTS (
+            SELECT FROM erc20_holder_snapshots s WHERE s.id=a.release_id
+              AND (s.state IN ('scan','balances') OR (TG_OP='DELETE' AND EXISTS (SELECT FROM reclaimable_holder_work g WHERE g.id=s.id))) FOR SHARE OF s
+        )
+    ) THEN
+        RAISE EXCEPTION 'closed holder membership is immutable' USING ERRCODE='integrity_constraint_violation';
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER holder_member_insert AFTER INSERT ON erc20_holder_balances
+REFERENCING NEW TABLE AS changed_members FOR EACH STATEMENT EXECUTE FUNCTION guard_holder_members();
+CREATE TRIGGER holder_member_update AFTER UPDATE ON erc20_holder_balances
+REFERENCING OLD TABLE AS changed_members FOR EACH STATEMENT EXECUTE FUNCTION guard_holder_members();
+CREATE TRIGGER holder_member_delete AFTER DELETE ON erc20_holder_balances
+REFERENCING OLD TABLE AS changed_members FOR EACH STATEMENT EXECUTE FUNCTION guard_holder_members();
+CREATE TRIGGER holder_member_identity BEFORE UPDATE ON erc20_holder_balances
+FOR EACH ROW WHEN (OLD.balance IS NOT NULL OR OLD.release_id<>NEW.release_id OR OLD.holder_address<>NEW.holder_address)
+EXECUTE FUNCTION etherview_guard_erc20_balance_reconciliation();
+
+-- Closed evidence may be withdrawn. Its identity and amounts cannot change.
+CREATE FUNCTION guard_holder_release() RETURNS trigger LANGUAGE plpgsql SET search_path TO 'pg_catalog' AS $$
+BEGIN
+    IF NEW.state NOT IN (OLD.state,'withdrawn') OR
+       (to_jsonb(NEW)-'state'-'updated_at') IS DISTINCT FROM (to_jsonb(OLD)-'state'-'updated_at') THEN
+        RAISE EXCEPTION 'closed holder release is immutable' USING ERRCODE='integrity_constraint_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER holder_release_immutable BEFORE UPDATE ON erc20_holder_snapshots
+FOR EACH ROW WHEN (OLD.state IN ('published','failed','withdrawn')) EXECUTE FUNCTION guard_holder_release();
+
+-- Discovery reads raw canonical Transfer logs. Only a correction at or
+-- below a release's fixed target can break its history proof.
+CREATE FUNCTION withdraw_holder_history() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+BEGIN
+    IF TG_OP='UPDATE' AND (OLD.block_hash,OLD.attachment,OLD.bundle_revision)
+        IS NOT DISTINCT FROM (NEW.block_hash,NEW.attachment,NEW.bundle_revision) THEN
+        RETURN NULL;
+    END IF;
+    UPDATE erc20_holder_snapshots SET state='withdrawn',claim_token=NULL,updated_at=clock_timestamp()
+    WHERE chain_id=OLD.chain_id AND block_number>=OLD.number AND state IN ('scan','balances','published','failed');
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER withdraw_holder_history AFTER DELETE OR UPDATE OF block_hash,attachment,bundle_revision ON canonical_blocks
+FOR EACH ROW EXECUTE FUNCTION withdraw_holder_history();
 
 CREATE TABLE erc721_owner_reconciliations (
     chain_id numeric(78,0) NOT NULL,
@@ -398,7 +472,6 @@ CREATE TABLE token_events (
     to_address bytea,
     token_id numeric(78,0),
     amount numeric(78,0),
-    canonical boolean NOT NULL,
     confidence text NOT NULL,
     raw jsonb NOT NULL,
     CONSTRAINT token_events_amount_check CHECK (((amount IS NULL) OR (amount >= (0)::numeric))),
@@ -432,7 +505,6 @@ CREATE TABLE token_balance_deltas (
     owner_address bytea NOT NULL,
     token_id numeric(78,0),
     delta numeric(79,0) NOT NULL,
-    canonical boolean NOT NULL,
     CONSTRAINT token_balance_deltas_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT token_balance_deltas_owner_address_check CHECK ((octet_length(owner_address) = 20)),
     CONSTRAINT token_balance_deltas_token_address_check CHECK ((octet_length(token_address) = 20)),
@@ -481,29 +553,21 @@ ALTER SEQUENCE external_adapter_observations_id_seq OWNED BY external_adapter_ob
 
 -- Indexes
 
-CREATE INDEX erc20_holder_balances_default_chain_id_token_address_holder_idx ON erc20_holder_balances_default USING btree (chain_id, token_address, holder_address, block_number DESC, block_hash) WHERE canonical;
+CREATE INDEX token_balance_deltas_default_chain_id_owner_address_token_a_idx ON token_balance_deltas_default USING btree (chain_id, owner_address, token_address, token_id, block_number);
 
-CREATE INDEX erc20_holder_balances_p_0_100_chain_id_token_address_holder_idx ON erc20_holder_balances_p_0_1000000 USING btree (chain_id, token_address, holder_address, block_number DESC, block_hash) WHERE canonical;
+CREATE INDEX token_balance_deltas_p_0_1000_chain_id_owner_address_token__idx ON token_balance_deltas_p_0_1000000 USING btree (chain_id, owner_address, token_address, token_id, block_number);
 
-CREATE INDEX erc20_holder_snapshots_defaul_chain_id_token_address_block__idx ON erc20_holder_snapshots_default USING btree (chain_id, token_address, block_number DESC, block_hash) WHERE canonical;
+CREATE INDEX token_events_default_chain_id_from_address_block_number_idx ON token_events_default USING btree (chain_id, from_address, block_number DESC);
 
-CREATE INDEX erc20_holder_snapshots_p_0_10_chain_id_token_address_block__idx ON erc20_holder_snapshots_p_0_1000000 USING btree (chain_id, token_address, block_number DESC, block_hash) WHERE canonical;
-
-CREATE INDEX token_balance_deltas_default_chain_id_owner_address_token_a_idx ON token_balance_deltas_default USING btree (chain_id, owner_address, token_address, token_id, block_number) WHERE canonical;
-
-CREATE INDEX token_balance_deltas_p_0_1000_chain_id_owner_address_token__idx ON token_balance_deltas_p_0_1000000 USING btree (chain_id, owner_address, token_address, token_id, block_number) WHERE canonical;
-
-CREATE INDEX token_events_default_chain_id_from_address_block_number_idx ON token_events_default USING btree (chain_id, from_address, block_number DESC) WHERE canonical;
-
-CREATE INDEX token_events_default_chain_id_to_address_block_number_idx ON token_events_default USING btree (chain_id, to_address, block_number DESC) WHERE canonical;
+CREATE INDEX token_events_default_chain_id_to_address_block_number_idx ON token_events_default USING btree (chain_id, to_address, block_number DESC);
 
 CREATE INDEX token_events_default_chain_id_token_address_block_number_lo_idx ON token_events_default USING btree (chain_id, token_address, block_number DESC, log_index DESC);
 
 CREATE INDEX token_events_default_chain_id_token_address_token_id_block__idx ON token_events_default USING btree (chain_id, token_address, token_id, block_number DESC, block_hash) WHERE ((token_id IS NOT NULL) AND (standard = ANY (ARRAY['erc721'::text, 'erc1155'::text])));
 
-CREATE INDEX token_events_p_0_1000000_chain_id_from_address_block_number_idx ON token_events_p_0_1000000 USING btree (chain_id, from_address, block_number DESC) WHERE canonical;
+CREATE INDEX token_events_p_0_1000000_chain_id_from_address_block_number_idx ON token_events_p_0_1000000 USING btree (chain_id, from_address, block_number DESC);
 
-CREATE INDEX token_events_p_0_1000000_chain_id_to_address_block_number_idx ON token_events_p_0_1000000 USING btree (chain_id, to_address, block_number DESC) WHERE canonical;
+CREATE INDEX token_events_p_0_1000000_chain_id_to_address_block_number_idx ON token_events_p_0_1000000 USING btree (chain_id, to_address, block_number DESC);
 
 CREATE INDEX token_events_p_0_1000000_chain_id_token_address_block_numbe_idx ON token_events_p_0_1000000 USING btree (chain_id, token_address, block_number DESC, log_index DESC);
 
@@ -512,10 +576,6 @@ CREATE INDEX token_events_p_0_1000000_chain_id_token_address_token_id_bl_idx ON 
 CREATE INDEX erc1155_balance_reconciliations_owner_idx ON erc1155_balance_reconciliations USING btree (chain_id, owner_address, token_address, token_id, block_number DESC);
 
 CREATE INDEX erc20_balance_reconciliations_owner_snapshot_idx ON erc20_balance_reconciliations USING btree (chain_id, owner_address, block_number, block_hash, token_address);
-
-CREATE INDEX erc20_holder_balances_page_idx ON erc20_holder_balances USING btree (chain_id, token_address, holder_address, block_number DESC, block_hash) WHERE canonical;
-
-CREATE INDEX erc20_holder_snapshots_current_idx ON erc20_holder_snapshots USING btree (chain_id, token_address, block_number DESC, block_hash) WHERE canonical;
 
 CREATE INDEX erc721_owner_reconciliations_owner_idx ON erc721_owner_reconciliations USING btree (chain_id, owner_address, token_address, token_id, block_number DESC) WHERE (state = 'owned'::text);
 
@@ -535,13 +595,13 @@ CREATE INDEX nft_metadata_source_candidate_idx ON nft_metadata_source_observatio
 
 CREATE INDEX nft_metadata_update_candidate_idx ON nft_metadata_update_observations USING btree (chain_id, token_address, block_number DESC, block_hash, from_token_id, to_token_id) WHERE (state = 'accepted'::text);
 
-CREATE INDEX token_balance_deltas_owner_idx ON token_balance_deltas USING btree (chain_id, owner_address, token_address, token_id, block_number) WHERE canonical;
+CREATE INDEX token_balance_deltas_owner_idx ON token_balance_deltas USING btree (chain_id, owner_address, token_address, token_id, block_number);
 
 CREATE INDEX token_contracts_canonical_lookup_idx ON token_contracts USING btree (chain_id, address, observed_block_number DESC, observed_block_hash, code_hash);
 
-CREATE INDEX token_events_from_idx ON token_events USING btree (chain_id, from_address, block_number DESC) WHERE canonical;
+CREATE INDEX token_events_from_idx ON token_events USING btree (chain_id, from_address, block_number DESC);
 
-CREATE INDEX token_events_to_idx ON token_events USING btree (chain_id, to_address, block_number DESC) WHERE canonical;
+CREATE INDEX token_events_to_idx ON token_events USING btree (chain_id, to_address, block_number DESC);
 
 CREATE INDEX token_events_token_idx ON token_events USING btree (chain_id, token_address, block_number DESC, log_index DESC);
 
@@ -558,10 +618,6 @@ COMMENT ON COLUMN external_adapter_observations.provider_key IS 'Stable non-secr
 CREATE TRIGGER erc1155_balance_reconciliations_immutable_trigger BEFORE UPDATE ON erc1155_balance_reconciliations FOR EACH ROW EXECUTE FUNCTION reject_exact_nft_observation_mutation();
 
 CREATE TRIGGER erc20_balance_reconciliation_immutable BEFORE UPDATE ON erc20_balance_reconciliations FOR EACH ROW EXECUTE FUNCTION etherview_guard_erc20_balance_reconciliation();
-
-CREATE TRIGGER erc20_holder_balances_immutable BEFORE UPDATE ON erc20_holder_balances FOR EACH ROW EXECUTE FUNCTION etherview_guard_erc20_holder_fact();
-
-CREATE TRIGGER erc20_holder_snapshots_immutable BEFORE UPDATE ON erc20_holder_snapshots FOR EACH ROW EXECUTE FUNCTION etherview_guard_erc20_holder_fact();
 
 CREATE TRIGGER erc721_owner_reconciliations_immutable_trigger BEFORE UPDATE ON erc721_owner_reconciliations FOR EACH ROW EXECUTE FUNCTION reject_exact_nft_observation_mutation();
 

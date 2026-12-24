@@ -1,445 +1,307 @@
--- name: HolderSourcePrerequisites :one
-SELECT configuration.configured_start::text,
-       EXISTS (
-           SELECT 1 FROM canonical_blocks AS canonical
-           WHERE canonical.chain_id = sqlc.arg('chain_id')::numeric
-             AND canonical.number = sqlc.arg('block_number')::numeric
-             AND canonical.block_hash = sqlc.arg('block_hash')::bytea
-       ) AS canonical,
-       EXISTS (
-           SELECT 1 FROM published_block_stage_results AS published
-           WHERE published.chain_id = sqlc.arg('chain_id')::numeric
-             AND published.block_number = sqlc.arg('block_number')::numeric
-             AND published.block_hash = sqlc.arg('block_hash')::bytea
-             AND published.stage = 'token' AND published.stage_version = 2
-             AND published.state = 'complete'
-       ) AS token_complete,
-       EXISTS (
-           SELECT 1 FROM published_block_stage_results AS published
-           WHERE published.chain_id = sqlc.arg('chain_id')::numeric
-             AND published.block_number = sqlc.arg('block_number')::numeric
-             AND published.block_hash = sqlc.arg('block_hash')::bytea
-             AND published.stage = 'proxy' AND published.stage_version = 2
-             AND published.state IN ('complete', 'unavailable')
-       ) AS proxy_terminal
-FROM core_index_configuration AS configuration
-WHERE configuration.chain_id = sqlc.arg('chain_id')::numeric;
+-- name: HolderLockRules :exec
+SELECT pg_advisory_xact_lock(hashtext('etherview:holder-rules'),hashtext(sqlc.arg(chain_id)::numeric::text));
 
--- name: HolderAffectedTokens :many
-WITH event_tokens AS (
-    SELECT DISTINCT event.token_address
-    FROM token_events AS event
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = event.chain_id
-     AND canonical.number = event.block_number
-     AND canonical.block_hash = event.block_hash
-    WHERE event.chain_id = sqlc.arg('chain_id')::numeric
-      AND event.block_number = sqlc.arg('block_number')::numeric
-      AND event.block_hash = sqlc.arg('block_hash')::bytea
-      AND event.canonical AND event.standard = 'erc20'
-      AND event.event_kind IN ('transfer', 'mint', 'burn')
-      AND event.confidence IN ('high', 'verified')
-), latest_tokens AS (
-    SELECT DISTINCT ON (token.address)
-           token.address AS token_address, token.standard, token.confidence
-    FROM token_contracts AS token
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = token.chain_id
-     AND canonical.number = token.observed_block_number
-     AND canonical.block_hash = token.observed_block_hash
-    WHERE token.chain_id = sqlc.arg('chain_id')::numeric
-      AND token.observed_block_number <= sqlc.arg('block_number')::numeric
-    ORDER BY token.address, token.observed_block_number DESC,
-             token.updated_at DESC, token.code_hash DESC
-), eligible_tokens AS (
-    SELECT token_address
-    FROM latest_tokens
-    WHERE standard = 'erc20' AND confidence IN ('high', 'verified')
-), latest_snapshots AS (
-    SELECT token_address, max(block_number) AS block_number
-    FROM erc20_holder_snapshots
-    WHERE chain_id = sqlc.arg('chain_id')::numeric AND canonical
-    GROUP BY token_address
-), generation_tokens AS (
-    SELECT eligible.token_address
-    FROM eligible_tokens AS eligible
-    JOIN contract_code_observations AS code
-      ON code.chain_id = sqlc.arg('chain_id')::numeric
-     AND code.address = eligible.token_address
-     AND code.block_number = sqlc.arg('block_number')::numeric
-     AND code.block_hash = sqlc.arg('block_hash')::bytea
-     AND code.canonical
-    UNION
-    SELECT eligible.token_address
-    FROM eligible_tokens AS eligible
-    JOIN proxy_upgrade_events AS upgrade
-      ON upgrade.chain_id = sqlc.arg('chain_id')::numeric
-     AND upgrade.emitter_address = eligible.token_address
-     AND upgrade.block_number = sqlc.arg('block_number')::numeric
-     AND upgrade.block_hash = sqlc.arg('block_hash')::bytea
-     AND upgrade.canonical AND upgrade.stage_version = 2
-), audit_token AS (
-    SELECT eligible.token_address
-    FROM eligible_tokens AS eligible
-    LEFT JOIN latest_snapshots AS snapshot
-      ON snapshot.token_address = eligible.token_address
-    WHERE NOT EXISTS (
-        SELECT 1 FROM event_tokens WHERE event_tokens.token_address = eligible.token_address
-    ) AND NOT EXISTS (
-        SELECT 1 FROM generation_tokens WHERE generation_tokens.token_address = eligible.token_address
-    )
-    ORDER BY snapshot.block_number ASC NULLS FIRST, eligible.token_address
-    LIMIT 1
+-- name: HolderCleanupFailed :execrows
+WITH oldest AS MATERIALIZED (
+ SELECT w.id FROM reclaimable_holder_work w
+ WHERE w.chain_id=sqlc.arg(chain_id)::numeric
+   AND EXISTS(SELECT FROM erc20_holder_balances b WHERE b.release_id=w.id)
+ ORDER BY w.updated_at,w.id LIMIT 1
+), batch AS MATERIALIZED (
+ SELECT b.release_id,b.holder_address FROM erc20_holder_balances b
+ WHERE b.release_id=(SELECT id FROM oldest)
+ ORDER BY b.holder_address LIMIT 512 FOR UPDATE OF b SKIP LOCKED
 )
-SELECT token_address, bool_or(full_reconciliation) AS full_reconciliation
-FROM (
-    SELECT token_address, FALSE AS full_reconciliation FROM event_tokens
-    UNION ALL
-    SELECT token_address, TRUE AS full_reconciliation FROM generation_tokens
-    UNION ALL
-    SELECT token_address, TRUE AS full_reconciliation FROM audit_token
-) AS work
-GROUP BY token_address
-ORDER BY token_address;
+DELETE FROM erc20_holder_balances b USING batch a
+WHERE (b.release_id,b.holder_address)=(a.release_id,a.holder_address);
 
--- name: HolderTokenIdentity :one
-SELECT token.standard, token.confidence
-FROM token_contracts AS token
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = token.chain_id
- AND canonical.number = token.observed_block_number
- AND canonical.block_hash = token.observed_block_hash
-WHERE token.chain_id = sqlc.arg('chain_id')::numeric
-  AND token.address = sqlc.arg('token_address')::bytea
-  AND token.observed_block_number <= sqlc.arg('block_number')::numeric
-ORDER BY token.observed_block_number DESC, token.updated_at DESC, token.code_hash DESC
-LIMIT 1;
-
--- name: HolderCandidates :many
-SELECT event.block_number::text AS block_number, event.log_index, event.sub_index,
-       event.block_hash, event.from_address, event.to_address
-FROM token_events AS event
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = event.chain_id AND canonical.number = event.block_number
- AND canonical.block_hash = event.block_hash
-WHERE event.chain_id = sqlc.arg('chain_id')::text::numeric
-  AND event.token_address = sqlc.arg('token_address')::bytea
-  AND event.block_number <= sqlc.arg('block_number')::text::numeric
-  AND event.canonical AND event.standard = 'erc20'
-  AND event.event_kind IN ('transfer', 'mint', 'burn')
-  AND event.confidence IN ('high', 'verified')
-  AND (NOT sqlc.arg('has_cursor')::boolean OR
-       (event.block_number, event.log_index, event.sub_index, event.block_hash) <
-       (sqlc.arg('before_number')::text::numeric, sqlc.arg('before_log')::bigint,
-        sqlc.arg('before_sub')::integer, sqlc.arg('before_hash')::bytea))
-ORDER BY event.block_number DESC, event.log_index DESC, event.sub_index DESC, event.block_hash DESC
-LIMIT sqlc.arg('page_limit')::integer;
-
--- name: HolderTouchedCandidates :many
-SELECT event.block_number::text AS block_number, event.log_index, event.sub_index,
-       event.block_hash, event.from_address, event.to_address
-FROM token_events AS event
-WHERE event.chain_id = sqlc.arg('chain_id')::text::numeric
-  AND event.token_address = sqlc.arg('token_address')::bytea
-  AND event.block_number = sqlc.arg('block_number')::text::numeric
-  AND event.block_hash = sqlc.arg('block_hash')::bytea
-  AND event.canonical AND event.standard = 'erc20'
-  AND event.event_kind IN ('transfer', 'mint', 'burn')
-  AND event.confidence IN ('high', 'verified')
-  AND (NOT sqlc.arg('has_cursor')::boolean OR
-       (event.block_number, event.log_index, event.sub_index, event.block_hash) <
-       (sqlc.arg('before_number')::text::numeric, sqlc.arg('before_log')::bigint,
-        sqlc.arg('before_sub')::integer, sqlc.arg('before_hash')::bytea))
-ORDER BY event.block_number DESC, event.log_index DESC, event.sub_index DESC, event.block_hash DESC
-LIMIT sqlc.arg('page_limit')::integer;
-
--- name: HolderPreviousSnapshot :one
-SELECT snapshot.block_number::text, snapshot.state,
-       snapshot.holder_count::text, snapshot.total_supply::text,
-       snapshot.reconciled_balance_sum::text
-FROM erc20_holder_snapshots AS snapshot
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = snapshot.chain_id
- AND canonical.number = snapshot.block_number
- AND canonical.block_hash = snapshot.block_hash
-WHERE snapshot.chain_id = sqlc.arg('chain_id')::numeric
-  AND snapshot.token_address = sqlc.arg('token_address')::bytea
-  AND snapshot.block_number < sqlc.arg('block_number')::numeric
-  AND snapshot.canonical
-ORDER BY snapshot.block_number DESC
-LIMIT 1;
-
--- name: HolderHasUnreconciledEvents :one
-SELECT EXISTS (
-    SELECT 1
-    FROM token_events AS event
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = event.chain_id
-     AND canonical.number = event.block_number
-     AND canonical.block_hash = event.block_hash
-    WHERE event.chain_id = sqlc.arg('chain_id')::numeric
-      AND event.token_address = sqlc.arg('token_address')::bytea
-      AND event.block_number > sqlc.arg('previous_block')::numeric
-      AND event.block_number < sqlc.arg('block_number')::numeric
-      AND event.canonical AND event.standard = 'erc20'
-      AND event.event_kind IN ('transfer', 'mint', 'burn')
-      AND event.confidence IN ('high', 'verified')
-      AND NOT EXISTS (
-          SELECT 1
-          FROM erc20_holder_snapshots AS snapshot
-          WHERE snapshot.chain_id = event.chain_id
-            AND snapshot.token_address = event.token_address
-            AND snapshot.block_number = event.block_number
-            AND snapshot.block_hash = event.block_hash
-            AND snapshot.canonical
-      )
-);
-
--- name: HolderPreviousBalance :one
-SELECT balance.balance::text
-FROM erc20_holder_balances AS balance
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = balance.chain_id
- AND canonical.number = balance.block_number
- AND canonical.block_hash = balance.block_hash
-WHERE balance.chain_id = sqlc.arg('chain_id')::numeric
-  AND balance.token_address = sqlc.arg('token_address')::bytea
-  AND balance.holder_address = sqlc.arg('holder_address')::bytea
-  AND balance.block_number <= sqlc.arg('block_number')::numeric
-  AND balance.canonical
-ORDER BY balance.block_number DESC
-LIMIT 1;
-
--- name: HolderDeleteBlockOutput :exec
-WITH delete_balances AS (
-    DELETE FROM erc20_holder_balances
-    WHERE chain_id = sqlc.arg('chain_id')::numeric
-      AND block_number = sqlc.arg('block_number')::numeric
-      AND block_hash = sqlc.arg('block_hash')::bytea
+-- name: HolderRetireRules :exec
+-- A changed review or allocation set creates a new identity, even if the
+-- asset address and bytecode are unchanged.
+WITH retired AS (
+ UPDATE erc20_holder_rules r SET active=false
+ WHERE r.chain_id=sqlc.arg(chain_id)::numeric AND r.active AND NOT EXISTS(
+    SELECT 1 FROM jsonb_to_recordset(sqlc.arg(rules)::jsonb) AS x(token text,code text,review text,initial jsonb)
+    WHERE r.token_address=decode(x.token,'hex') AND r.code_hash=decode(x.code,'hex') AND r.review=x.review
+      AND r.initial_holders=ARRAY(SELECT decode(a,'hex') FROM jsonb_array_elements_text(x.initial) a)
+ ) RETURNING r.id
 )
-DELETE FROM erc20_holder_snapshots
-WHERE chain_id = sqlc.arg('chain_id')::numeric
-  AND block_number = sqlc.arg('block_number')::numeric
-  AND block_hash = sqlc.arg('block_hash')::bytea;
+UPDATE erc20_holder_snapshots s SET state='withdrawn',claim_token=NULL,updated_at=clock_timestamp()
+FROM retired WHERE s.rule_id=retired.id AND s.state IN ('scan','balances','published');
 
--- name: HolderInsertSnapshot :exec
-INSERT INTO erc20_holder_snapshots (
-    chain_id, token_address, block_number, block_hash, state,
-    holder_count, total_supply, reconciled_balance_sum, canonical
-) VALUES (
-    sqlc.arg('chain_id')::numeric, sqlc.arg('token_address')::bytea,
-    sqlc.arg('block_number')::numeric, sqlc.arg('block_hash')::bytea,
-    sqlc.arg('state')::text, sqlc.arg('holder_count')::numeric,
-    sqlc.arg('total_supply')::numeric, sqlc.arg('reconciled_balance_sum')::numeric, TRUE
+-- name: HolderRegisterRules :exec
+INSERT INTO erc20_holder_rules(chain_id,token_address,code_hash,review,initial_holders)
+SELECT sqlc.arg(chain_id)::numeric,decode(x.token,'hex'),decode(x.code,'hex'),x.review,
+ ARRAY(SELECT decode(a,'hex') FROM jsonb_array_elements_text(x.initial) a)
+FROM jsonb_to_recordset(sqlc.arg(rules)::jsonb) AS x(token text,code text,review text,initial jsonb)
+ON CONFLICT(chain_id,token_address) WHERE active DO NOTHING;
+
+-- The audited maintenance request is the replay key. A range identifies
+-- affected discovery inputs. Each active rule refreshes at the next eligible
+-- finalized target, even if the input range contains many blocks.
+-- name: HolderRequestRefresh :one
+WITH request AS MATERIALIZED (
+ SELECT m.id,m.chain_id,m.holder_refresh_at
+ FROM repair_requests m
+ WHERE m.id=sqlc.arg(request_id)::bigint AND m.chain_id=sqlc.arg(chain_id)::numeric
+   AND m.operation='reindex' AND m.stage='holder' AND m.status='running'
+   AND m.allow_finalized AND (m.holder_refresh_at IS NOT NULL OR EXISTS(
+     SELECT FROM chain_finality f JOIN core_coverage_ranges h ON h.chain_id=f.chain_id
+     WHERE f.chain_id=m.chain_id AND f.finalized_number>=m.to_block
+       AND h.range_start=0 AND h.range_end>=f.finalized_number))
+ FOR UPDATE OF m
+), scheduled AS (
+ UPDATE erc20_holder_rules r SET refresh_request_id=q.id
+ FROM request q WHERE r.chain_id=q.chain_id AND r.active AND q.holder_refresh_at IS NULL
+ RETURNING r.id
+), recorded AS (
+ UPDATE repair_requests m SET holder_refresh_at=clock_timestamp()
+ FROM request q WHERE m.id=q.id AND EXISTS(SELECT FROM scheduled)
+ RETURNING m.id
 )
-ON CONFLICT (chain_id, token_address, block_number, block_hash) DO UPDATE SET canonical = TRUE
-WHERE erc20_holder_snapshots.state = EXCLUDED.state
-  AND erc20_holder_snapshots.holder_count = EXCLUDED.holder_count
-  AND erc20_holder_snapshots.total_supply = EXCLUDED.total_supply
-  AND erc20_holder_snapshots.reconciled_balance_sum = EXCLUDED.reconciled_balance_sum;
+SELECT count(*)>0 AS accepted FROM (
+ SELECT id FROM request WHERE holder_refresh_at IS NOT NULL
+ UNION ALL SELECT id FROM recorded
+) accepted_requests;
 
--- name: HolderInsertBalance :exec
-INSERT INTO erc20_holder_balances (
-    chain_id, token_address, holder_address, block_number, block_hash,
-    balance, confidence, canonical
-) VALUES (
-    sqlc.arg('chain_id')::numeric, sqlc.arg('token_address')::bytea,
-    sqlc.arg('holder_address')::bytea, sqlc.arg('block_number')::numeric,
-    sqlc.arg('block_hash')::bytea, sqlc.arg('balance')::numeric, 'rpc_exact', TRUE
+-- name: HolderDueRule :one
+-- Coalesce updates at finality. Take the latest eligible target only when
+-- its predecessor has finished. Failed work cannot spin on a missing archive.
+-- Events expedite a release after the coalescing interval. A quiet token
+-- still gets a full periodic audit. A Transfer is never proof of a balance.
+SELECT r.id,COALESCE(prev.id,0)::bigint AS previous_id FROM erc20_holder_rules r
+JOIN chain_finality f ON f.chain_id=r.chain_id
+JOIN core_coverage_ranges h ON h.chain_id=r.chain_id AND h.range_start=0 AND h.range_end>=f.finalized_number
+LEFT JOIN LATERAL (
+ SELECT s.id,s.state,s.block_number,s.updated_at,s.last_error FROM erc20_holder_snapshots s
+ WHERE s.rule_id=r.id ORDER BY s.id DESC LIMIT 1
+) prev ON true
+WHERE r.chain_id=sqlc.arg(chain_id)::numeric AND r.active
+ AND CASE
+   WHEN prev.state IS NULL OR prev.state='withdrawn' OR prev.last_error='holder_endpoint_changed' THEN true
+   WHEN prev.state IN ('scan','balances') THEN false
+   WHEN r.refresh_request_id IS NOT NULL THEN true
+   WHEN prev.updated_at>statement_timestamp()-interval '5 minutes' THEN false
+   WHEN prev.last_error IN ('holder_state_unavailable','holder_supply_conflict') THEN true
+   WHEN f.finalized_number<=prev.block_number THEN false
+   WHEN prev.state='failed' OR prev.updated_at<=statement_timestamp()-interval '1 day' THEN true
+   ELSE EXISTS (
+      SELECT FROM logs l JOIN canonical_blocks c
+        ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
+      WHERE l.chain_id=r.chain_id AND l.address=r.token_address AND l.topic0=sqlc.arg(transfer)::bytea
+        AND l.block_number>prev.block_number AND l.block_number<=f.finalized_number
+   )
+ END
+ORDER BY prev.updated_at NULLS FIRST,r.id LIMIT 1;
+
+-- name: HolderStart :execrows
+-- The chain admission fence only compares the selected rule and predecessor.
+-- The log lookup and candidate iteration run outside that fence.
+WITH task AS (
+ SELECT r.id,r.chain_id,r.refresh_request_id FROM erc20_holder_rules r
+ WHERE r.id=sqlc.arg(rule_id)::bigint AND r.active
+   AND COALESCE((SELECT max(p.id) FROM erc20_holder_snapshots p WHERE p.rule_id=r.id),0)=sqlc.arg(previous_id)::bigint
+ FOR UPDATE
+), inserted AS (
+ INSERT INTO erc20_holder_snapshots(rule_id,refresh_request_id,chain_id,block_number,block_hash,attachment,bundle_revision,
+                                   base_release_id,scan_number,endpoint,total_supply)
+ SELECT t.id,t.refresh_request_id,c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision,
+        p.id,COALESCE(p.block_number+1,0),
+        CASE WHEN reuse.allowed THEN p.endpoint END,CASE WHEN reuse.allowed THEN p.total_supply END
+ FROM task t JOIN chain_finality f ON f.chain_id=t.chain_id
+ JOIN canonical_blocks c ON c.chain_id=t.chain_id AND c.number=f.finalized_number AND c.block_hash=f.finalized_hash
+ JOIN core_coverage_ranges h ON h.chain_id=t.chain_id AND h.range_start=0 AND h.range_end>=c.number
+ LEFT JOIN erc20_holder_snapshots p ON p.id=sqlc.arg(previous_id) AND p.rule_id=t.id
+   AND t.refresh_request_id IS NULL AND p.block_number<=c.number
+   AND (p.state='published' OR (p.state='failed' AND p.last_error IN ('holder_state_unavailable','holder_endpoint_changed','holder_supply_conflict')))
+ CROSS JOIN LATERAL (SELECT p.last_error='holder_state_unavailable' AND p.block_hash=c.block_hash AND p.attachment=c.attachment
+   AND p.bundle_revision=c.bundle_revision AND p.reused_count=0 AND p.total_supply IS NOT NULL AS allowed) reuse
+ ON CONFLICT DO NOTHING RETURNING rule_id,refresh_request_id
 )
-ON CONFLICT (chain_id, token_address, block_number, block_hash, holder_address)
-DO UPDATE SET canonical = TRUE
-WHERE erc20_holder_balances.balance = EXCLUDED.balance
-  AND erc20_holder_balances.confidence = EXCLUDED.confidence;
+UPDATE erc20_holder_rules r SET refresh_request_id=NULL FROM inserted i
+WHERE r.id=i.rule_id AND i.refresh_request_id IS NOT NULL;
 
--- name: CatalogHolderCoverage :one
-SELECT configuration.configured_start::text,
-       count(published.block_number)::text AS covered_blocks,
-       count(token_publication.block_number)::text AS token_blocks,
-       count(proxy_publication.block_number)::text AS proxy_blocks,
-       COALESCE(sum(published.job_generation), 0)::text AS publication_epoch
-FROM core_index_configuration AS configuration
-LEFT JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = configuration.chain_id
- AND canonical.number BETWEEN 0 AND sqlc.arg('block_number')::numeric
-LEFT JOIN published_block_stage_results AS published
-  ON published.chain_id = canonical.chain_id
- AND published.block_number = canonical.number
- AND published.block_hash = canonical.block_hash
- AND published.stage = 'holder'
- AND published.stage_version = 1
- AND published.state = 'complete'
-LEFT JOIN published_block_stage_results AS token_publication
-  ON token_publication.chain_id = canonical.chain_id
- AND token_publication.block_number = canonical.number
- AND token_publication.block_hash = canonical.block_hash
- AND token_publication.stage = 'token'
- AND token_publication.stage_version = 2
- AND token_publication.state = 'complete'
-LEFT JOIN published_block_stage_results AS proxy_publication
-  ON proxy_publication.chain_id = canonical.chain_id
- AND proxy_publication.block_number = canonical.number
- AND proxy_publication.block_hash = canonical.block_hash
- AND proxy_publication.stage = 'proxy'
- AND proxy_publication.stage_version = 2
- AND proxy_publication.state IN ('complete', 'unavailable')
-WHERE configuration.chain_id = sqlc.arg('chain_id')::numeric
-GROUP BY configuration.configured_start;
-
--- name: CatalogHolderTokenSnapshot :one
-SELECT snapshot.block_number::text, snapshot.block_hash, snapshot.state,
-       snapshot.holder_count::text, snapshot.total_supply::text,
-       snapshot.reconciled_balance_sum::text,
-       EXISTS (
-           SELECT 1
-           FROM published_block_stage_results AS holder_publication
-           WHERE holder_publication.chain_id = snapshot.chain_id
-             AND holder_publication.block_number = snapshot.block_number
-             AND holder_publication.block_hash = snapshot.block_hash
-             AND holder_publication.stage = 'holder'
-             AND holder_publication.stage_version = 1
-             AND holder_publication.state = 'complete'
-             AND NOT EXISTS (
-                 SELECT 1
-                 FROM published_block_stage_results AS source_publication
-                 JOIN canonical_blocks AS source_canonical
-                   ON source_canonical.chain_id = source_publication.chain_id
-                  AND source_canonical.number = source_publication.block_number
-                  AND source_canonical.block_hash = source_publication.block_hash
-                 WHERE source_publication.chain_id = snapshot.chain_id
-                   AND source_publication.block_number <= snapshot.block_number
-                   AND (
-                       (source_publication.stage = 'token' AND source_publication.stage_version = 2 AND source_publication.state = 'complete') OR
-                       (source_publication.stage = 'proxy' AND source_publication.stage_version = 2 AND source_publication.state IN ('complete', 'unavailable'))
-                   )
-                   AND source_publication.completed_at > holder_publication.completed_at
-             )
-       ) AS coherent
-FROM erc20_holder_snapshots AS snapshot
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = snapshot.chain_id
- AND canonical.number = snapshot.block_number
- AND canonical.block_hash = snapshot.block_hash
-WHERE snapshot.chain_id = sqlc.arg('chain_id')::numeric
-  AND snapshot.token_address = sqlc.arg('token_address')::bytea
-  AND snapshot.block_number <= sqlc.arg('block_number')::numeric
-  AND snapshot.canonical
-ORDER BY snapshot.block_number DESC
-LIMIT 1;
-
--- name: CatalogHolderPage :many
-WITH latest AS (
-    SELECT DISTINCT ON (balance.holder_address)
-           balance.holder_address, balance.balance,
-           balance.block_number, balance.block_hash, balance.confidence
-    FROM erc20_holder_balances AS balance
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = balance.chain_id
-     AND canonical.number = balance.block_number
-     AND canonical.block_hash = balance.block_hash
-    WHERE balance.chain_id = sqlc.arg('chain_id')::numeric
-      AND balance.token_address = sqlc.arg('token_address')::bytea
-      AND balance.block_number <= sqlc.arg('block_number')::numeric
-      AND balance.canonical
-      AND (NOT sqlc.arg('has_after')::boolean OR balance.holder_address > sqlc.arg('after_address')::bytea)
-    ORDER BY balance.holder_address, balance.block_number DESC
+-- name: HolderClaim :one
+WITH next AS (
+ SELECT s.id FROM erc20_holder_snapshots s
+ WHERE s.chain_id=sqlc.arg(chain_id)::numeric AND s.state IN ('scan','balances') AND s.due_at<=statement_timestamp()
+ ORDER BY s.due_at,s.id LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-SELECT latest.holder_address, latest.balance::text,
-       latest.block_number::text, latest.block_hash, latest.confidence
-FROM latest
-WHERE latest.balance > 0
-ORDER BY latest.holder_address
-LIMIT sqlc.arg('row_limit')::bigint;
+UPDATE erc20_holder_snapshots s SET claim_token=gen_random_uuid(),
+ due_at=clock_timestamp()+sqlc.arg(lease_ms)::bigint*interval '1 millisecond'
+FROM next n,erc20_holder_rules r
+WHERE s.id=n.id AND s.rule_id=r.id AND r.active
+RETURNING s.id,s.chain_id,s.block_number,s.block_hash,s.claim_token,s.due_at,s.state,s.endpoint,COALESCE(s.total_supply::text,'')::text AS total_supply,r.token_address,r.code_hash;
 
--- name: EtherscanHolderPage :many
-WITH latest AS (
-    SELECT DISTINCT ON (balance.holder_address)
-           balance.holder_address, balance.balance
-    FROM erc20_holder_balances AS balance
-    JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = balance.chain_id
-     AND canonical.number = balance.block_number
-     AND canonical.block_hash = balance.block_hash
-    WHERE balance.chain_id = sqlc.arg('chain_id')::numeric
-      AND balance.token_address = sqlc.arg('token_address')::bytea
-      AND balance.block_number <= sqlc.arg('block_number')::numeric
-      AND balance.canonical
-    ORDER BY balance.holder_address, balance.block_number DESC
+-- name: HolderScan :execrows
+-- Use the raw address/topic index in execution order. Registration, not
+-- token metadata confidence, certifies the discovery rule.
+WITH task AS MATERIALIZED (
+ SELECT s.*,r.token_address,r.initial_holders FROM erc20_holder_snapshots s
+ JOIN erc20_holder_rules r ON r.id=s.rule_id AND r.active
+ WHERE s.id=sqlc.arg(release_id)::bigint AND s.claim_token=sqlc.arg(claim_token)::uuid
+   AND s.state='scan' AND s.due_at>clock_timestamp() FOR UPDATE OF s
+), prior AS MATERIALIZED (
+ SELECT b.holder_address,CASE WHEN t.endpoint IS NOT NULL THEN b.balance END AS balance
+ FROM task t CROSS JOIN LATERAL (
+    SELECT holder_address,balance FROM erc20_holder_balances
+    WHERE release_id=t.base_release_id AND holder_address>t.copy_after ORDER BY holder_address LIMIT 512
+ ) b WHERE t.scan_log<0 AND t.base_release_id IS NOT NULL
+ UNION ALL
+ -- Registration sorts the bounded allocation. Use the same durable
+ -- checkpoint for both sources and finish the seed before scanning logs.
+ SELECT a.holder_address,NULL::numeric FROM task t CROSS JOIN LATERAL (
+    SELECT holder_address FROM unnest(t.initial_holders) a(holder_address)
+    WHERE holder_address>t.copy_after ORDER BY holder_address LIMIT 512
+ ) a WHERE t.scan_log<0 AND t.base_release_id IS NULL
+), events AS (
+ SELECT e.* FROM task t CROSS JOIN LATERAL (
+   SELECT l.block_number,l.tx_index,l.log_index,l.topic1,l.topic2,
+     (l.topic1 IS NULL OR l.topic2 IS NULL OR l.topic3 IS NOT NULL OR
+      substr(l.topic1,1,12)<>decode(repeat('00',12),'hex') OR substr(l.topic2,1,12)<>decode(repeat('00',12),'hex')
+      OR COALESCE(l.raw->>'data','') !~ '^0x[0-9a-fA-F]{64}$') AS malformed
+   FROM logs l JOIN canonical_blocks c ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
+   WHERE l.chain_id=t.chain_id AND l.address=t.token_address AND l.topic0=sqlc.arg(transfer)::bytea
+    AND (SELECT count(*) FROM prior)<512 AND l.block_number<=t.block_number AND l.block_number>=t.scan_number
+    AND (l.block_number,l.tx_index,l.log_index)>(t.scan_number,t.scan_tx,t.scan_log)
+   ORDER BY l.block_number,l.tx_index,l.log_index LIMIT 512
+ ) e
+), candidates AS (
+ SELECT substr(topic1,13) AS address FROM events
+ UNION SELECT substr(topic2,13) FROM events
+ UNION SELECT holder_address FROM prior
+), seeded AS (
+ INSERT INTO erc20_holder_balances(release_id,holder_address,balance)
+ SELECT t.id,c.address,p.balance FROM task t CROSS JOIN candidates c LEFT JOIN prior p ON p.holder_address=c.address
+ WHERE c.address<>decode(repeat('00',20),'hex') AND NOT EXISTS(SELECT FROM events WHERE malformed)
+ ON CONFLICT DO NOTHING RETURNING balance
+), batch AS (
+ SELECT count(*) n,COALESCE(bool_or(malformed),false) invalid FROM events
+), last_position AS (
+ SELECT * FROM events ORDER BY block_number DESC,tx_index DESC,log_index DESC LIMIT 1
 )
-SELECT latest.holder_address, latest.balance::text
-FROM latest
-WHERE latest.balance > 0
-ORDER BY latest.holder_address
-LIMIT sqlc.arg('row_limit')::bigint OFFSET sqlc.arg('row_offset')::bigint;
+UPDATE erc20_holder_snapshots s SET
+ copy_after=COALESCE((SELECT holder_address FROM prior ORDER BY holder_address DESC LIMIT 1),s.copy_after),
+ reused_count=s.reused_count+(SELECT count(balance) FROM seeded),
+ holder_count=s.holder_count+(SELECT count(*) FROM seeded WHERE balance>0),
+ balance_sum=s.balance_sum+COALESCE((SELECT sum(balance) FROM seeded),0),
+ scan_number=COALESCE(p.block_number,s.scan_number),scan_tx=COALESCE(p.tx_index,s.scan_tx),scan_log=COALESCE(p.log_index,s.scan_log),
+ state=CASE WHEN b.invalid THEN 'failed' WHEN b.n<512 AND (SELECT count(*) FROM prior)<512 THEN 'balances' ELSE 'scan' END,
+ last_error=CASE WHEN b.invalid THEN 'holder_event_invalid' END,
+ claim_token=NULL,due_at=clock_timestamp(),updated_at=clock_timestamp()
+FROM task t CROSS JOIN batch b LEFT JOIN last_position p ON true WHERE s.id=t.id AND s.due_at>clock_timestamp();
+
+-- Keep exactly one pinned endpoint for a release. A stale worker cannot
+-- create inputs after a withdrawal, takeover or successful publication.
+-- name: HolderStateInputGroup :one
+INSERT INTO state_input_groups(chain_id,block_number,block_hash,consumer,endpoint)
+SELECT s.chain_id,s.block_number,s.block_hash,'holder/'||s.id::text,COALESCE(s.endpoint,'')
+FROM erc20_holder_snapshots s WHERE s.id=sqlc.arg(release_id)::bigint
+ AND s.claim_token=sqlc.arg(claim_token)::uuid AND s.state='balances' AND s.due_at>clock_timestamp()
+FOR UPDATE OF s
+ON CONFLICT(chain_id,block_hash,consumer) DO UPDATE SET consumer=EXCLUDED.consumer
+RETURNING id;
+
+-- name: HolderPageInputs :many
+-- Missing requests submitted in this statement appear pending in its
+-- snapshot. Sync processes them after commit, outside our page transaction.
+WITH wanted AS MATERIALIZED (
+ SELECT v.request,v.ord FROM unnest(sqlc.arg(requests)::bytea[]) WITH ORDINALITY AS v(request,ord)
+), submitted AS (
+ INSERT INTO stage_state_inputs(group_id,request)
+ SELECT sqlc.arg(group_id)::bigint,w.request FROM wanted w WHERE NOT EXISTS (
+   SELECT 1 FROM stage_state_inputs i WHERE i.group_id=sqlc.arg(group_id)
+    AND i.request_hash=sha256(w.request))
+ ORDER BY w.ord
+ ON CONFLICT DO NOTHING
+)
+SELECT COALESCE(i.outcome,'')::text AS outcome,
+ (CASE WHEN w.ord=1 THEN i.result ELSE substr(i.result,1,33) END)::bytea AS result
+FROM wanted w LEFT JOIN stage_state_inputs i ON i.group_id=sqlc.arg(group_id)
+ AND i.request_hash=sha256(w.request) AND i.request=w.request
+ORDER BY w.ord;
+
+-- name: HolderForgetPage :exec
+-- Keep the runtime code and supply until the release is terminal. Their
+-- retained results prevent the collector from unpinning between pages.
+DELETE FROM stage_state_inputs WHERE group_id=sqlc.arg(group_id)::bigint
+ AND request=ANY(sqlc.arg(requests)::bytea[]);
+
+-- name: HolderPendingBalances :many
+SELECT holder_address FROM erc20_holder_balances
+WHERE release_id=$1 AND balance IS NULL ORDER BY holder_address LIMIT 200;
+
+-- name: HolderReleaseClaim :execrows
+UPDATE erc20_holder_snapshots SET claim_token=NULL,
+ state=CASE WHEN sqlc.arg(failure)::text='' THEN state ELSE 'failed' END,
+ last_error=NULLIF(sqlc.arg(failure),''),
+ due_at=clock_timestamp()+sqlc.arg(delay_ms)::bigint*interval '1 millisecond',updated_at=clock_timestamp()
+WHERE id=sqlc.arg(release_id)::bigint AND claim_token=sqlc.arg(claim_token)::uuid AND due_at>clock_timestamp();
+
+-- name: HolderWritePage :execrows
+WITH task AS (
+ SELECT s.id FROM erc20_holder_snapshots s WHERE s.id=sqlc.arg(release_id)::bigint AND s.state='balances'
+   AND s.claim_token=sqlc.arg(claim_token)::uuid AND s.due_at>clock_timestamp() FOR UPDATE
+), recorded AS (
+ UPDATE erc20_holder_balances b SET balance=x.amount
+ FROM task t, (SELECT unnest(sqlc.arg(addresses)::bytea[]) AS address,
+                      unnest(sqlc.arg(amounts)::numeric[]) AS amount) x
+ WHERE b.release_id=t.id AND b.holder_address=x.address AND b.balance IS NULL
+ RETURNING b.balance
+)
+UPDATE erc20_holder_snapshots s SET holder_count=s.holder_count+(SELECT count(*) FROM recorded WHERE balance>0),
+ balance_sum=s.balance_sum+COALESCE((SELECT sum(balance) FROM recorded),0),
+ total_supply=sqlc.arg(total_supply)::numeric,endpoint=sqlc.arg(endpoint)::text,updated_at=clock_timestamp()
+FROM task t WHERE s.id=t.id AND s.due_at>clock_timestamp()
+ AND (s.endpoint IS NULL OR s.endpoint=sqlc.arg(endpoint))
+ AND (s.total_supply IS NULL OR s.total_supply=sqlc.arg(total_supply))
+ AND cardinality(sqlc.arg(addresses))=cardinality(sqlc.arg(amounts))
+ AND (SELECT count(*) FROM recorded)=cardinality(sqlc.arg(addresses));
+
+-- name: HolderPublish :one
+-- Run after recording a page in the same transaction so the pending index
+-- includes that page. A repair withdraws an in-progress target as well.
+UPDATE erc20_holder_snapshots s SET claim_token=NULL,due_at=clock_timestamp(),updated_at=clock_timestamp(),
+ state=CASE WHEN EXISTS(SELECT 1 FROM erc20_holder_balances b WHERE b.release_id=s.id AND b.balance IS NULL)
+             THEN 'balances' WHEN s.balance_sum=s.total_supply THEN 'published' ELSE 'failed' END,
+ last_error=CASE WHEN s.balance_sum<>s.total_supply AND NOT EXISTS(
+    SELECT 1 FROM erc20_holder_balances b WHERE b.release_id=s.id AND b.balance IS NULL
+ ) THEN 'holder_supply_mismatch' END
+FROM erc20_holder_rules r,canonical_blocks c,chain_finality f,core_coverage_ranges h
+WHERE s.id=sqlc.arg(release_id)::bigint AND s.state='balances' AND r.id=s.rule_id AND r.active
+  AND s.claim_token=sqlc.arg(claim_token)::uuid AND s.due_at>clock_timestamp()
+  AND c.chain_id=s.chain_id AND c.number=s.block_number AND c.block_hash=s.block_hash
+  AND c.attachment=s.attachment AND c.bundle_revision=s.bundle_revision
+  AND f.chain_id=s.chain_id AND f.finalized_number>=s.block_number
+  AND h.chain_id=s.chain_id AND h.range_start=0 AND h.range_end>=s.block_number
+  AND NOT EXISTS(SELECT FROM erc20_holder_snapshots newer WHERE newer.rule_id=s.rule_id
+    AND newer.state='published' AND newer.block_number>s.block_number)
+RETURNING s.state;
+
+-- name: CatalogReviewedToken :one
+SELECT r.code_hash,s.block_number::text AS number,s.block_hash,
+       s.total_supply::text AS supply,s.updated_at
+FROM erc20_holder_rules r JOIN erc20_holder_snapshots s ON r.id=s.rule_id
+WHERE r.chain_id=$1 AND r.token_address=$2 AND r.active AND s.state='published'
+  AND s.block_number <= $3
+ORDER BY s.block_number DESC,s.id DESC LIMIT 1;
 
 -- name: CatalogHolderReadSnapshot :one
-WITH completed AS (
- SELECT canonical.number, row_number() OVER (ORDER BY canonical.number) AS ordinal
-FROM core_index_configuration AS configuration
-LEFT JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = configuration.chain_id
+SELECT s.block_number::text AS number,s.block_hash,s.id AS release_id,
+ s.holder_count::text AS holder_count,COALESCE(s.total_supply::text,'')::text AS total_supply,s.balance_sum::text AS balance_sum
+FROM erc20_holder_rules r JOIN LATERAL (
+ SELECT p.* FROM erc20_holder_snapshots p WHERE p.rule_id=r.id AND p.state='published'
+ ORDER BY p.block_number DESC,p.id DESC LIMIT 1
+) s ON true
+WHERE r.chain_id=$1 AND r.token_address=$2 AND r.active;
 
-LEFT JOIN published_block_stage_results AS published
-  ON published.chain_id = canonical.chain_id
- AND published.block_number = canonical.number
- AND published.block_hash = canonical.block_hash
- AND published.stage = 'holder'
- AND published.stage_version = 1
- AND published.state = 'complete'
-LEFT JOIN published_block_stage_results AS token_publication
-  ON token_publication.chain_id = canonical.chain_id
- AND token_publication.block_number = canonical.number
- AND token_publication.block_hash = canonical.block_hash
- AND token_publication.stage = 'token'
- AND token_publication.stage_version = 2
- AND token_publication.state = 'complete'
-LEFT JOIN published_block_stage_results AS proxy_publication
-  ON proxy_publication.chain_id = canonical.chain_id
- AND proxy_publication.block_number = canonical.number
- AND proxy_publication.block_hash = canonical.block_hash
- AND proxy_publication.stage = 'proxy'
- AND proxy_publication.stage_version = 2
- AND proxy_publication.state IN ('complete', 'unavailable')
-WHERE configuration.chain_id = sqlc.arg('chain_id')::numeric
- AND configuration.configured_start = 0
- AND published.block_number IS NOT NULL
- AND token_publication.block_number IS NOT NULL
- AND proxy_publication.block_number IS NOT NULL
-), boundary AS (
- SELECT max(number) AS number FROM completed WHERE number = ordinal - 1
-)
-SELECT snapshot.block_number::text AS number, snapshot.block_hash
-FROM erc20_holder_snapshots AS snapshot
-JOIN canonical_blocks AS canonical
- ON canonical.chain_id = snapshot.chain_id AND canonical.number = snapshot.block_number
- AND canonical.block_hash = snapshot.block_hash
-WHERE snapshot.chain_id = sqlc.arg('chain_id')::numeric
- AND snapshot.token_address = sqlc.arg('token_address')::bytea
- AND snapshot.canonical AND snapshot.state = 'complete'
- AND snapshot.block_number <= (SELECT number FROM boundary)
- AND EXISTS (
-           SELECT 1
-           FROM published_block_stage_results AS holder_publication
-           WHERE holder_publication.chain_id = snapshot.chain_id
-             AND holder_publication.block_number = snapshot.block_number
-             AND holder_publication.block_hash = snapshot.block_hash
-             AND holder_publication.stage = 'holder'
-             AND holder_publication.stage_version = 1
-             AND holder_publication.state = 'complete'
-             AND NOT EXISTS (
-                 SELECT 1
-                 FROM published_block_stage_results AS source_publication
-                 JOIN canonical_blocks AS source_canonical
-                   ON source_canonical.chain_id = source_publication.chain_id
-                  AND source_canonical.number = source_publication.block_number
-                  AND source_canonical.block_hash = source_publication.block_hash
-                 WHERE source_publication.chain_id = snapshot.chain_id
-                   AND source_publication.block_number <= snapshot.block_number
-                   AND (
-                       (source_publication.stage = 'token' AND source_publication.stage_version = 2 AND source_publication.state = 'complete') OR
-                       (source_publication.stage = 'proxy' AND source_publication.stage_version = 2 AND source_publication.state IN ('complete', 'unavailable'))
-                   )
-                   AND source_publication.completed_at > holder_publication.completed_at
-             )
-       )
-ORDER BY snapshot.block_number DESC LIMIT 1;
+-- name: CatalogHolderRelease :one
+SELECT s.block_number::text AS number,s.block_hash,s.id AS release_id,
+ s.holder_count::text AS holder_count,COALESCE(s.total_supply::text,'')::text AS total_supply,s.balance_sum::text AS balance_sum
+FROM erc20_holder_snapshots s JOIN erc20_holder_rules r ON r.id=s.rule_id
+WHERE r.chain_id=$1 AND r.token_address=$2 AND s.id=$3 AND r.active AND s.state='published';
+
+-- name: CatalogHolderPage :many
+SELECT b.holder_address,COALESCE(b.balance::text,'')::text AS balance FROM erc20_holder_balances b
+WHERE b.release_id=sqlc.arg(release_id)::bigint AND b.balance>0 AND b.holder_address>sqlc.arg(after_address)::bytea
+ORDER BY b.holder_address LIMIT sqlc.arg(row_limit)::bigint;

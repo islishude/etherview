@@ -71,6 +71,12 @@ CREATE FUNCTION record_proxy_history_publication_epoch() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        INSERT INTO proxy_history_epochs(chain_id,block_number,block_hash,durable_job_id,requested_generation,phase)
+        VALUES (OLD.chain_id, OLD.block_number, OLD.block_hash, OLD.durable_job_id, OLD.job_generation, 'withdrawn')
+        ON CONFLICT (durable_job_id,requested_generation,phase) DO NOTHING;
+        RETURN OLD;
+    END IF;
     IF NEW.stage = 'proxy' AND NEW.stage_version = 2 AND
        NEW.durable_job_id IS NOT NULL AND NEW.job_generation IS NOT NULL THEN
         INSERT INTO proxy_history_epochs (
@@ -593,13 +599,39 @@ CREATE TABLE proxy_history_epochs (
     created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     CONSTRAINT proxy_history_epochs_block_hash_check CHECK ((octet_length(block_hash) = 32)),
     CONSTRAINT proxy_history_epochs_block_number_check CHECK ((block_number >= (0)::numeric)),
-    CONSTRAINT proxy_history_epochs_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'published'::text]))),
+    CONSTRAINT proxy_history_epochs_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'published'::text, 'withdrawn'::text]))),
     CONSTRAINT proxy_history_epochs_requested_generation_check CHECK ((requested_generation > 0)),
     CONSTRAINT proxy_history_epochs_durable_job_id_requested_generation_ph_key UNIQUE (durable_job_id, requested_generation, phase),
     CONSTRAINT proxy_history_epochs_pkey PRIMARY KEY (epoch_id),
     CONSTRAINT proxy_history_epochs_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id),
     CONSTRAINT proxy_history_epochs_durable_job_id_fkey FOREIGN KEY (durable_job_id) REFERENCES durable_jobs(id)
 );
+
+-- Reserve the cursor version only at publication, under a lock held to
+-- commit. A later publication below a frozen tip must advance its version
+-- even when its job or audit record was allocated first.
+CREATE SEQUENCE proxy_publication_seq;
+CREATE TABLE proxy_history_versions (
+    chain_id numeric(78,0) NOT NULL,
+    block_number numeric(78,0) NOT NULL,
+    revision bigint NOT NULL,
+    PRIMARY KEY(chain_id,block_number)
+);
+CREATE INDEX proxy_history_version_idx ON proxy_history_versions(chain_id,revision DESC) INCLUDE (block_number);
+
+CREATE FUNCTION publish_proxy_history_version() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- The same transaction may also publish coverage and runtime events.
+    -- An independent history lock would invert their deferred trigger order.
+    PERFORM pg_advisory_xact_lock(hashtextextended('etherview:proxy-interaction-coverage:'||NEW.chain_id::text,0));
+    INSERT INTO proxy_history_versions(chain_id,block_number,revision)
+    VALUES (NEW.chain_id,NEW.block_number,nextval('proxy_publication_seq'))
+    ON CONFLICT(chain_id,block_number) DO UPDATE SET revision=EXCLUDED.revision;
+    RETURN NULL;
+END
+$$;
+CREATE CONSTRAINT TRIGGER proxy_history_version AFTER INSERT ON proxy_history_epochs
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION publish_proxy_history_version();
 
 CREATE TABLE proxy_interaction_coverage_ranges (
     chain_id numeric(78,0) NOT NULL,
@@ -651,9 +683,7 @@ CREATE TABLE proxy_replay_targets (
 
 -- Indexes
 
-CREATE INDEX proxy_history_epochs_latest_idx ON proxy_history_epochs USING btree (chain_id, epoch_id DESC) INCLUDE (block_number, block_hash);
 
-CREATE INDEX proxy_history_epochs_snapshot_idx ON proxy_history_epochs USING btree (chain_id, block_number, epoch_id DESC);
 
 CREATE INDEX proxy_interaction_coverage_ranges_end_idx ON proxy_interaction_coverage_ranges USING btree (chain_id, end_block, start_block);
 
@@ -663,6 +693,10 @@ CREATE INDEX proxy_replay_targets_verification_source_idx ON proxy_replay_target
 -- Triggers
 
 CREATE TRIGGER block_stage_results_proxy_history_epoch AFTER INSERT OR UPDATE ON block_stage_results FOR EACH ROW EXECUTE FUNCTION record_proxy_history_publication_epoch();
+
+CREATE TRIGGER proxy_history_withdrawal AFTER DELETE ON block_stage_results FOR EACH ROW
+WHEN (OLD.stage='proxy' AND OLD.stage_version=2 AND OLD.durable_job_id IS NOT NULL AND OLD.job_generation IS NOT NULL)
+EXECUTE FUNCTION record_proxy_history_publication_epoch();
 
 CREATE TRIGGER durable_jobs_proxy_history_epoch AFTER INSERT OR UPDATE ON durable_jobs FOR EACH ROW EXECUTE FUNCTION record_proxy_history_job_epoch();
 

@@ -53,13 +53,27 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if err := queries.VerifyConfigureBudget(ctx, dbgen.VerifyConfigureBudgetParams{MaxJobs: repository.options.MaxQueuedJobs, MaxBytes: repository.options.MaxQueuedBytes, MaxUserJobs: repository.options.MaxUserJobs, MaxInputBytes: int64(repository.options.MaxRequestBytes)}); err != nil {
 		return VerificationJob{}, false, err
 	}
-	if request.SourcifyAPIKey != "" {
-		return VerificationJob{}, false, errSourcifyCredential
-	}
+	var operation []byte
 	if request.Kind == JobSourcify || request.Kind == JobSourcifyFromEtherscan {
-		if err := ValidateSourcifyV2Request(request.Kind, request.SourcifyRequest, repository.options.MaxRequestBytes); err != nil {
+		path, body, err := sourcifyOperation(request.Kind, request.SourcifyRequest, repository.options.MaxRequestBytes)
+		if err != nil {
 			return VerificationJob{}, false, err
 		}
+		operation, err = json.Marshal([]any{path, body})
+		if err != nil {
+			return VerificationJob{}, false, err
+		}
+	}
+	// Internal callers may supply an exact block without a resolved origin.
+	// Pin it before hashing. A missing position cannot become valid later.
+	if request.Target != nil && request.Target.Attachment == 0 && request.Kind != JobProxy {
+		target := *request.Target
+		position, err := queries.VerifyTargetPosition(ctx, dbaccess.NumericFromUint64(target.ChainID), common.FromHex(target.AtBlockHash))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return VerificationJob{}, false, err
+		}
+		target.Attachment, target.BundleRevision = position.Attachment, position.BundleRevision
+		request.Target = &target
 	}
 	normalizeSolidityAnalysisVersion(&request)
 	if request.Language == LanguageVyper {
@@ -76,11 +90,10 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if err != nil || len(encoded) > repository.options.MaxRequestBytes {
 		return VerificationJob{}, false, ServiceError{Code: ServiceInvalidRequest}
 	}
-	digestPayload, err := sourcifyDigestPayload(request, encoded)
-	if err != nil {
-		return VerificationJob{}, false, err
+	if operation == nil {
+		operation = encoded
 	}
-	digest := sha256.Sum256(append([]byte("etherview:verification-request:v2\x00"), digestPayload...))
+	digest := sha256.Sum256(append([]byte("etherview:verification-request:v2\x00"), operation...))
 	id, err := randomUUID(repository.random)
 	if err != nil {
 		return VerificationJob{}, false, err
@@ -126,7 +139,7 @@ func (repository *PostgresRepository) submitV2(ctx context.Context, queries *dbg
 	if errors.Is(err, pgx.ErrNoRows) {
 		job, err = func() (VerificationJob, error) {
 
-			row, err := queries.VerifyV2FindActiveJobByDigest(ctx, digest[:])
+			row, err := queries.VerifyV2FindActiveJobByDigest(ctx, digest[:], admissionPrincipal(ctx))
 			if err != nil {
 				return VerificationJob{}, err
 			}
@@ -156,7 +169,7 @@ func (repository *PostgresRepository) Claim(
 	workerID string,
 	leaseFor time.Duration,
 ) (VerificationLease, bool, error) {
-	return repository.claimRunnable(ctx, workerID, leaseFor, CompilerAvailability{SolcJS: true, Geas: true, Vyper: true})
+	return repository.claimRunnable(ctx, workerID, leaseFor, CompilerAvailability{SolcJS: true, Geas: true, Vyper: true, Sourcify: true})
 }
 
 func (repository *PostgresRepository) ClaimRunnable(
@@ -195,7 +208,7 @@ func (repository *PostgresRepository) claimRunnable(
 	}
 	job, err := func() (VerificationJob, error) {
 
-		row, err := dbgen.New(tx).VerifyV2ClaimRunnable(ctx, dbgen.VerifyV2ClaimRunnableParams{LeasedBy: new(workerID), LeaseToken: new(token), LeaseMicroseconds: microseconds, SolidityEnabled: availability.SolcJS, GeasEnabled: availability.Geas, VyperEnabled: availability.Vyper, VyperPreparedEnabled: availability.VyperBound})
+		row, err := dbgen.New(tx).VerifyV2ClaimRunnable(ctx, dbgen.VerifyV2ClaimRunnableParams{LeasedBy: new(workerID), LeaseToken: new(token), LeaseMicroseconds: microseconds, SolidityEnabled: availability.SolcJS, GeasEnabled: availability.Geas, VyperEnabled: availability.Vyper, VyperPreparedEnabled: availability.VyperBound, SourcifyEnabled: availability.Sourcify, Upstream: availability.Upstream})
 		if err != nil {
 			return VerificationJob{}, err
 		}
@@ -382,22 +395,27 @@ func (repository *PostgresRepository) CompleteV2(
 			}
 		}
 	}
-	if err := func() error {
-		var queryValue0 pgtype.UUID
-		if err := queryValue0.Scan(job.ID); err != nil {
-			return err
-		}
-		return dbgen.New(tx).VerifyInlineCompleteV2Statement2(ctx, dbgen.VerifyInlineCompleteV2Statement2Params{ID: queryValue0, LeaseToken: new(lease.Token), OutcomeKind: new(outcomeKind), Outcome: []byte(string(outcome))})
-	}(); err != nil {
+	var id pgtype.UUID
+	if err := id.Scan(job.ID); err != nil {
 		return err
 	}
-	artifactKind, artifactVersion, artifactImmutable, artifactManifest :=
-		proxyArtifactAttestationValues(authenticatedArtifact)
+	deadline, err := dbgen.New(tx).VerifyLeaseDeadline(ctx, id)
+	if err != nil {
+		return err
+	}
+	affected, err := dbgen.New(tx).VerifyInlineCompleteV2Statement2(ctx, dbgen.VerifyInlineCompleteV2Statement2Params{ID: id, LeaseToken: new(lease.Token), OutcomeKind: new(outcomeKind), Outcome: []byte(string(outcome))})
+	if err != nil {
+		return err
+	}
+	if err := requireVerificationLease(affected); err != nil {
+		return err
+	}
 	if err := func() error {
 		var queryValue0 pgtype.UUID
 		if err := queryValue0.Scan(job.ID); err != nil {
 			return err
 		}
+		artifactKind, artifactVersion, artifactImmutable, artifactManifest := proxyArtifactAttestationValues(authenticatedArtifact)
 		return dbgen.New(tx).VerifyInlineCompleteV2Statement3(ctx, dbgen.VerifyInlineCompleteV2Statement3Params{JobID: queryValue0, RequestDigest: job.RequestDigest[:], OutcomeKind: outcomeKind, Outcome: []byte(string(outcome)), FileName: resultFields.FileName, ContractName: resultFields.ContractName, Language: resultFields.Language, CompilerVersion: resultFields.CompilerVersion, MatchType: resultFields.MatchType, Abi: resultFields.ABI, Sources: resultFields.Sources, Settings: resultFields.Settings, CompilationArtifacts: resultFields.CompilationArtifacts, CreationCodeArtifacts: resultFields.CreationArtifacts, RuntimeCodeArtifacts: resultFields.RuntimeArtifacts, ConstructorArguments: resultFields.ConstructorArguments, Libraries: resultFields.Libraries, IsBlueprint: resultFields.Blueprint, ProxyArtifactKind: artifactKind, ProxyStandardVersion: artifactVersion, ProxyRuntimeImmutableAddress: artifactImmutable, ProxySourceManifestSha256: artifactManifest})
 	}(); err != nil {
 		return err
@@ -449,7 +467,7 @@ func (repository *PostgresRepository) CompleteV2(
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	return commitVerification(ctx, tx, deadline)
 }
 
 func (repository *PostgresRepository) persistAuthenticatedCompilationTx(
@@ -542,7 +560,7 @@ func (repository *PostgresRepository) publishVerifiedContractTx(
 		if err := queryValue2.Scan(job.ID); err != nil {
 			return err
 		}
-		return dbgen.New(tx).VerifyInlineCompleteV2Statement4(ctx, dbgen.VerifyInlineCompleteV2Statement4Params{ChainID: chainID, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: blockNumber, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.RuntimeMatch, Abi: fields.ABI, Sources: fields.Sources, Settings: fields.Settings, CompilationArtifacts: fields.CompilationArtifacts, CreationCodeArtifacts: fields.CreationArtifacts, RuntimeCodeArtifacts: fields.RuntimeArtifacts, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint})
+		return dbgen.New(tx).VerifyInlineCompleteV2Statement4(ctx, dbgen.VerifyInlineCompleteV2Statement4Params{ChainID: chainID, Address: publication.Address, CodeHash: publication.CodeHash, ValidFromBlock: blockNumber, VerificationJobID: queryValue2, RequestDigest: job.RequestDigest[:], FileName: fields.FileName, ContractName: fields.ContractName, Language: fields.Language, CompilerVersion: fields.CompilerVersion, MatchType: fields.RuntimeMatch, HasAbi: len(fields.ABI) > 0, ConstructorArguments: fields.ConstructorArguments, Libraries: fields.Libraries, IsBlueprint: fields.Blueprint})
 	}(); err != nil {
 		return err
 	}
@@ -595,17 +613,31 @@ func (repository *PostgresRepository) Fail(
 	if !code.valid() {
 		return errors.New("verification failure code is invalid")
 	}
-	result, err := func() (int64, error) {
-		var queryValue0 pgtype.UUID
-		if err := queryValue0.Scan(lease.Job.ID); err != nil {
-			return 0, err
-		}
-		return dbgen.New(repository.db).VerifyInlineFailStatement1(ctx, new(string(code)), queryValue0, new(lease.Token))
-	}()
+	var id pgtype.UUID
+	if err := id.Scan(lease.Job.ID); err != nil {
+		return err
+	}
+	tx, err := repository.beginCapacityTx(ctx)
 	if err != nil {
 		return err
 	}
-	return requireVerificationLease(result)
+	defer dbaccess.Rollback(ctx, tx)
+	q := dbgen.New(tx)
+	deadline, err := q.VerifyLeaseDeadline(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
+	if err != nil {
+		return err
+	}
+	result, err := q.VerifyInlineFailStatement1(ctx, new(string(code)), id, new(lease.Token))
+	if err != nil {
+		return err
+	}
+	if err := requireVerificationLease(result); err != nil {
+		return err
+	}
+	return commitVerification(ctx, tx, deadline)
 }
 
 func (repository *PostgresRepository) Job(ctx context.Context, id string) (VerificationJob, bool, error) {
@@ -655,6 +687,20 @@ func (repository *PostgresRepository) decodeV2Job(row dbgen.VerifyV2GetJobRow) (
 		generation = pgtype.Int8{Int64: *row.CatalogGenerationID, Valid: true}
 	}
 
+	// A late acknowledgement can reopen a job whose source body has
+	// expired. Only the persisted ticket and original target permit polling.
+	if payload == nil && len(digest) == sha256.Size {
+		if job.Kind == JobSourcify || job.Kind == JobSourcifyFromEtherscan {
+			job.RequestV2 = &SubmissionV2{Kind: job.Kind}
+		} else if job.Status != JobFailed && job.Status != JobCancelled {
+			return VerificationJob{}, errors.New("missing verification input")
+		}
+		copy(job.RequestDigest[:], digest)
+		if errorCode.Valid {
+			job.ErrorCode = ErrorCode(errorCode.String)
+		}
+		return job, nil
+	}
 	var decodeErr error
 	job.RequestV2, decodeErr = decodeSubmission(payload)
 	if len(payload) > repository.options.MaxRequestBytes ||
@@ -927,40 +973,85 @@ func canonicalV2Target(ctx context.Context, tx pgx.Tx, target *VerificationTarge
 	if target == nil {
 		return 0, ErrTargetNotCanonical
 	}
-	address, _ := decodeFixedHex(target.Address, 20)
-	codeHash, _ := decodeFixedHex(target.CodeHash, 32)
-	blockHash, _ := decodeFixedHex(target.AtBlockHash, 32)
-	var blockNumber string
-	if target.GenesisPredeploy {
-		runtime, err := decodeBytecode(target.RuntimeBytecode)
-		if err != nil || len(runtime) == 0 {
-			return 0, ErrTargetNotCanonical
-		}
-		if err := func() error {
-			queryValue0 := dbaccess.NumericFromUint64(target.ChainID)
-			queryRow, err := dbgen.New(tx).VerifyLegacyVerificationCanonicalGenesisTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalGenesisTargetParams{ChainID: queryValue0, Address: address, CodeHash: codeHash, BlockHash: blockHash, Code: runtime})
-			if err != nil {
-				return err
+	runtime, err := decodeBytecode(target.RuntimeBytecode)
+	if err != nil || len(runtime) == 0 {
+		return 0, ErrTargetNotCanonical
+	}
+	q := dbgen.New(tx)
+	chain := dbaccess.NumericFromUint64(target.ChainID)
+	if origin := target.Origin; origin != nil {
+		hash := common.FromHex(origin.BlockHash)
+		if origin.TraceJob != 0 {
+			if _, err := q.VerifyLockCreationTrace(ctx, dbgen.VerifyLockCreationTraceParams{
+				ChainID: chain, BlockHash: hash, JobID: origin.TraceJob, Generation: origin.TraceGeneration,
+			}); err != nil {
+				return 0, err
 			}
-			blockNumber = queryRow
-			return nil
-		}(); err != nil {
+		}
+		if _, err := q.VerifyLockCreation(ctx, dbgen.VerifyLockCreationParams{
+			ChainID: chain, BlockHash: hash, Attachment: origin.Attachment, BundleRevision: origin.BundleRevision,
+		}); err != nil {
 			return 0, err
 		}
-	} else if err := func() error {
-		queryValue0 := dbaccess.NumericFromUint64(target.ChainID)
-		queryRow, err := dbgen.New(tx).VerifyLegacyVerificationCanonicalTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalTargetParams{ChainID: queryValue0, Address: address, CodeHash: codeHash, BlockHash: blockHash})
-		if err != nil {
-			return err
-		}
-		blockNumber = queryRow
-		return nil
-	}(); err != nil {
-		return 0, err
 	}
-	value, err := strconv.ParseUint(blockNumber, 10, 64)
+	params := dbgen.VerifyLegacyVerificationCanonicalTargetParams{
+		ChainID: chain, Address: common.FromHex(target.Address), CodeHash: common.FromHex(target.CodeHash),
+		BlockHash: common.FromHex(target.AtBlockHash), Code: runtime,
+		Attachment: target.Attachment, BundleRevision: target.BundleRevision,
+	}
+	var blockNumber string
+	if target.GenesisPredeploy {
+		blockNumber, err = q.VerifyLegacyVerificationCanonicalGenesisTarget(ctx, dbgen.VerifyLegacyVerificationCanonicalGenesisTargetParams(params))
+	} else {
+		blockNumber, err = q.VerifyLegacyVerificationCanonicalTarget(ctx, params)
+	}
 	if err != nil {
 		return 0, err
 	}
-	return value, nil
+	return strconv.ParseUint(blockNumber, 10, 64)
+}
+
+func (repository *PostgresRepository) startDispatch(ctx context.Context, lease VerificationLease, upstream string) (sourcifyPoll, error) {
+	var id pgtype.UUID
+	if err := id.Scan(lease.Job.ID); err != nil {
+		return sourcifyPoll{}, err
+	}
+	row, err := dbgen.New(repository.db).VerifyStartDispatch(ctx, id, new(lease.Token), upstream)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sourcifyPoll{}, ErrLeaseLost
+	}
+	if err != nil {
+		return sourcifyPoll{}, err
+	}
+	if !row.FirstSend && (row.Ticket == "" || row.Upstream != upstream) {
+		return sourcifyPoll{}, errDispatchUnknown
+	}
+	return sourcifyPoll{ticket: row.Ticket, chain: row.TargetChain, address: row.TargetAddress}, nil
+}
+
+// An acknowledgement belongs to the immutable operation even if its worker
+// has lost the publication lease. Recording it cannot publish a result.
+func (repository *PostgresRepository) acknowledgeDispatch(ctx context.Context, jobID, ticket string) error {
+	var id pgtype.UUID
+	if err := id.Scan(jobID); err != nil {
+		return err
+	}
+	n, err := dbgen.New(repository.db).VerifyAcknowledgeDispatch(ctx, ticket, id)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errDispatchUnknown
+	}
+	return nil
+}
+
+// The job row stays locked from VerifyV2LockRunningJob through COMMIT.
+// Updating terminal status clears its lease. Retain the database deadline
+// until every deferred consistency check and publication lock has finished.
+func commitVerification(ctx context.Context, tx pgx.Tx, deadline pgtype.Timestamptz) error {
+	if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

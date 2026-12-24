@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/islishude/etherview/internal/browsing"
 	"github.com/islishude/etherview/internal/decimal"
@@ -19,7 +20,11 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 )
 
+const DefaultMaxTextBytes = 1 << 20
+
 type Options struct {
+	// PositionDB reads publication-sensitive pages, releases and revisions on the writer.
+	PositionDB        dbaccess.Database
 	DefaultPageSize   int
 	MaxPageSize       int
 	MaxChartPoints    int
@@ -49,7 +54,7 @@ func (options *Options) defaults() {
 		options.MaxTraceDataBytes = 8 << 20
 	}
 	if options.MaxTextBytes <= 0 {
-		options.MaxTextBytes = 1 << 20
+		options.MaxTextBytes = DefaultMaxTextBytes
 	}
 }
 
@@ -67,6 +72,9 @@ func NewPostgres(db dbaccess.Database, options Options) (*Postgres, error) {
 		return nil, errors.New("catalog requires a PostgreSQL database")
 	}
 	options.defaults()
+	if options.PositionDB == nil {
+		options.PositionDB = db
+	}
 	if options.DefaultPageSize > options.MaxPageSize || options.MaxPageSize >= int(^uint(0)>>1) {
 		return nil, errors.New("catalog limits are invalid")
 	}
@@ -81,7 +89,11 @@ func NewPostgres(db dbaccess.Database, options Options) (*Postgres, error) {
 }
 
 func (catalog *Postgres) beginRead(ctx context.Context) (pgx.Tx, error) {
-	tx, err := catalog.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	return beginCatalogRead(ctx, catalog.db)
+}
+
+func beginCatalogRead(ctx context.Context, db dbaccess.Database) (pgx.Tx, error) {
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin catalog snapshot: %w", err)
 	}
@@ -170,51 +182,6 @@ func validateCanonicalSnapshot(ctx context.Context, tx pgx.Tx, snapshot Snapshot
 	return nil
 }
 
-func requireStage(ctx context.Context, tx pgx.Tx, snapshot Snapshot, stage Stage) error {
-	hash, err := decodeFixedHex(snapshot.BlockHash, 32)
-	if err != nil {
-		return ErrCorruptData
-	}
-	var state string
-	err = func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(snapshot.ChainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(snapshot.BlockNumber); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).CatalogLatestStage(ctx, dbgen.CatalogLatestStageParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: hash, Stage: string(stage), StageVersion: int32(stage.Version())})
-		if err != nil {
-			return err
-		}
-		if !queryRow.Valid {
-			return errors.New("invalid stored query value")
-		}
-		state = queryRow.String
-		return nil
-	}()
-	if errors.Is(err, pgx.ErrNoRows) {
-		return StageUnavailableError{
-			Stage: stage, State: StageMissing, BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("read %s catalog stage: %w", stage, err)
-	}
-	switch StageState(state) {
-	case StageComplete:
-		return nil
-	case StageUnavailable, StageFailed:
-		return StageUnavailableError{
-			Stage: stage, State: StageState(state), BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
-		}
-	default:
-		return fmt.Errorf("%w: invalid %s stage state", ErrCorruptData, stage)
-	}
-}
-
 func commitRead(ctx context.Context, tx pgx.Tx) error {
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit catalog snapshot: %w", err)
@@ -222,15 +189,52 @@ func commitRead(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func readBrowsing(ctx context.Context, tx pgx.Tx, snapshot *Snapshot, stage Stage, continuation bool) error {
-	status, err := browsing.Read(ctx, tx, snapshot.ChainID, snapshot.BlockNumber, snapshot.BlockHash, stagecontract.ID{Name: string(stage), Version: uint32(stage.Version())}, "", "")
+func readPositionBrowsing(ctx context.Context, tx pgx.Tx, snapshot *Snapshot, stage Stage, boundary string, continuation bool) error {
+	var from string
+	if continuation {
+		var ok bool
+		from, _, ok = strings.Cut(snapshot.Revision, ":")
+		if !ok || !decimal.ValidUint256(from) || compareUnsignedDecimal(from, boundary) > 0 {
+			return ErrInvalidCursor
+		}
+	}
+	window := browsing.Window{FrozenFrom: from, To: snapshot.BlockNumber}
+	if stage == StageCore {
+		// Beneficiary lookups request the full chain, even when indexing starts later.
+		window.RequestedFrom = "0"
+	}
+	status, err := browsing.ReadPositions(ctx, tx, snapshot.ChainID, snapshot.BlockNumber, snapshot.BlockHash,
+		stagecontract.ID{Name: string(stage), Version: uint32(stage.Version())}, window)
 	if err != nil {
 		return err
 	}
+	return snapshot.bindBrowsing(status, continuation)
+}
+
+func readTokenBrowsing(ctx context.Context, db dbgen.DBTX, snapshot *Snapshot, continuation bool) error {
+	status, err := browsing.Read(ctx, db, snapshot.ChainID, snapshot.BlockNumber, snapshot.BlockHash, stagecontract.Token, "", "")
+	if err != nil {
+		return err
+	}
+	return snapshot.bindBrowsing(status, continuation)
+}
+
+func (snapshot *Snapshot) bindBrowsing(status *browsing.Status, continuation bool) error {
 	revision := status.FromBlock + ":" + status.Revision
-	if continuation && (snapshot.Revision == "" || snapshot.Revision != revision) {
+	if continuation && snapshot.Revision != revision {
 		return ErrInvalidCursor
 	}
 	snapshot.Revision, snapshot.Browsing = revision, status
 	return nil
+}
+
+// The exact observation is reusable by hash, but the directory that selected
+// it can change during the call. One writer statement checks both Core and
+// Token revisions through the original upper bound, including reattachments.
+func (catalog *Postgres) recheckTokenDirectory(ctx context.Context, snapshot Snapshot, continuation bool) error {
+	err := readTokenBrowsing(ctx, catalog.options.PositionDB, &snapshot, true)
+	if errors.Is(err, ErrInvalidCursor) && !continuation {
+		return tokenStateUnavailable(snapshot)
+	}
+	return err
 }

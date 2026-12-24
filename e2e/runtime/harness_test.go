@@ -16,6 +16,7 @@ import (
 type harness struct {
 	statusAdminMu   sync.Mutex
 	statusCookie    *http.Cookie
+	developerKey    string
 	deadlockGuard   *testdbguard.Guard
 	pushURL         string
 	pushHTTP        *http.Client

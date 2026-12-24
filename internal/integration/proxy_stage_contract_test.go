@@ -207,7 +207,7 @@ func TestProxyStageCreationUpgradeBeaconDependencyAndReorg(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertProxyProcessComplete(t, ctx, processor, proxyJob(t, genesis, "genesis-predeploy"))
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM contract_code_observations WHERE chain_id = 1 AND block_hash = $1 AND canonical`, 2, mustBytes(t, genesis.Block.Hash()))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_contract_code_observations WHERE chain_id = 1 AND block_hash = $1`, 2, mustBytes(t, genesis.Block.Hash()))
 
 	commitCanonical(t, ctx, repository, blockOne)
 	blockOneProxyJob := runDurableProxyBlock(t, ctx, db, queue, durableProxyWorker, blockOne)
@@ -248,8 +248,9 @@ func TestProxyStageCreationUpgradeBeaconDependencyAndReorg(t *testing.T) {
 		{version: "2", logIndex: 1, implementation: implementationTwo},
 		{version: "3", logIndex: 3, implementation: implementationThree},
 	})
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM proxy_observations WHERE chain_id = 1 AND block_hash = $1 AND canonical = FALSE`, 1, mustBytes(t, oldTwo.Block.Hash()))
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM contract_code_observations WHERE chain_id = 1 AND block_hash = $1 AND canonical = FALSE`, 2, mustBytes(t, oldTwo.Block.Hash()))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM proxy_observations WHERE chain_id = 1 AND block_hash = $1 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) = FALSE`, 1, mustBytes(t, oldTwo.Block.Hash()))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM contract_code_observations WHERE chain_id = 1 AND block_hash = $1 AND NOT EXISTS (SELECT FROM canonical_blocks WHERE chain_id=1 AND block_hash=$1)`, 2, mustBytes(t, oldTwo.Block.Hash()))
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_journals WHERE chain_id = 1 AND block_hash = $1 AND stage = 'proxy@2' AND canonical = FALSE`, 1, mustBytes(t, oldTwo.Block.Hash()))
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM proxy_observations WHERE chain_id = 1 AND block_hash = $1`, 1, mustBytes(t, newTwo.Block.Hash()))
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM block_journals WHERE chain_id = 1 AND block_hash = $1 AND stage = 'proxy@2' AND canonical`, 1, mustBytes(t, newTwo.Block.Hash()))
@@ -374,7 +375,8 @@ func TestProxyStageCreationUpgradeBeaconDependencyAndReorg(t *testing.T) {
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM beacon_implementation_observations
 		WHERE chain_id = 1 AND block_hash = $1 AND beacon_address = $2
-		  AND stage_version = 2 AND canonical`, 1,
+		  AND stage_version = 2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 1,
 		mustBytes(t, blockThree.Block.Hash()), beacon.Bytes())
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM beacon_observation_generations AS witness
@@ -553,12 +555,14 @@ func TestProxyPoisonCandidateDoesNotBlockValidProxyInSamePostgresBlock(t *testin
 	if err != nil || result.State != enrich.ResultComplete || result.Details["rejected_candidates"] != "2" || result.Details["proxies"] != "1" {
 		t.Fatalf("mixed proxy result=%+v err=%v", result, err)
 	}
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM contract_code_observations WHERE chain_id = 1 AND block_hash = $1 AND canonical`, 4, mustBytes(t, block.Block.Hash()))
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM proxy_observations WHERE chain_id = 1 AND block_hash = $1 AND proxy_address = $2 AND canonical`, 0, mustBytes(t, block.Block.Hash()), mustBytes(t, poison))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM canonical_contract_code_observations WHERE chain_id = 1 AND block_hash = $1`, 4, mustBytes(t, block.Block.Hash()))
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM proxy_observations WHERE chain_id = 1 AND block_hash = $1 AND proxy_address = $2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 0, mustBytes(t, block.Block.Hash()), mustBytes(t, poison))
 	assertCanonicalProxyImplementation(t, ctx, db, block, valid, validImplementation, "eip1967", nil)
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM proxy_detection_evidence
-		WHERE chain_id = 1 AND block_hash = $1 AND stage_version = 2 AND canonical
+		WHERE chain_id = 1 AND block_hash = $1 AND stage_version = 2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 		  AND ((address = $2 AND reason = 'ambiguous_slots') OR
 		       (address = $3 AND reason = 'immutable_args_too_large'))`, 2,
 		mustBytes(t, block.Block.Hash()), poison.Bytes(), oversized.Bytes())
@@ -620,7 +624,8 @@ func TestProxyStagePersistsExactSoladyLegacyCWIA(t *testing.T) {
 		       details->>'cwia_runtime'
 		FROM proxy_observations
 		WHERE chain_id = 1 AND proxy_address = $1 AND block_hash = $2
-		  AND stage_version = 2 AND canonical`, proxy.Bytes(), block.Block.Hash().Bytes()).Scan(
+		  AND stage_version = 2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, proxy.Bytes(), block.Block.Hash().Bytes()).Scan(
 		&kind, &pattern, &storedArgs, &runtimeKind,
 	); err != nil {
 		t.Fatal(err)
@@ -743,7 +748,8 @@ func assertCWIAObservation(
 	var gotImplementation, gotArgs []byte
 	var gotCanonical bool
 	if err := db.QueryRow(ctx, `
-		SELECT implementation_address, immutable_args, canonical
+		SELECT implementation_address, immutable_args, ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 		FROM proxy_observations
 		WHERE chain_id = 1 AND proxy_address = $1 AND block_hash = $2
 		  AND stage_version = 2 AND proxy_kind = 'cwia' AND proxy_pattern = 'clone'`,
@@ -884,13 +890,15 @@ func assertProxyOrderedTimeline(
 			       NULL::text AS version, transaction_hash
 			FROM proxy_upgrade_events
 			WHERE chain_id = 1 AND block_hash = $1 AND emitter_address = $2
-			  AND stage_version = 2 AND canonical
+			  AND stage_version = 2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 			UNION ALL
 			SELECT 'initialization'::text AS kind, log_index, NULL::bytea AS target_address,
 			       version::text, transaction_hash
 			FROM proxy_initialization_events
 			WHERE chain_id = 1 AND block_hash = $1 AND contract_address = $2
-			  AND stage_version = 2 AND canonical
+			  AND stage_version = 2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 		) AS timeline
 		ORDER BY log_index`, mustBytes(t, block.Block.Hash()), contract.Bytes())
 	if err != nil {
@@ -957,7 +965,8 @@ func assertProxyInitializationImplementations(
 			  AND upgrade.block_hash = initialization.block_hash
 			  AND upgrade.emitter_address = initialization.contract_address
 			  AND upgrade.stage_version = initialization.stage_version
-			  AND upgrade.canonical
+			  AND ((upgrade.chain_id, upgrade.block_number, upgrade.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 			  AND upgrade.log_index < initialization.log_index
 			ORDER BY upgrade.log_index DESC
 			LIMIT 1
@@ -966,7 +975,8 @@ func assertProxyInitializationImplementations(
 		  AND initialization.block_hash = $1
 		  AND initialization.contract_address = $2
 		  AND initialization.stage_version = 2
-		  AND initialization.canonical
+		  AND ((initialization.chain_id, initialization.block_number, initialization.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))
 		ORDER BY initialization.log_index`, mustBytes(t, block.Block.Hash()), contract.Bytes())
 	if err != nil {
 		t.Fatalf("query initialization implementations: %v", err)
@@ -1025,7 +1035,8 @@ func assertProxyUpgradeEvent(
 		FROM proxy_upgrade_events
 		WHERE chain_id = 1 AND block_hash = $1 AND stage_version = 2
 		  AND emitter_address = $2 AND event_kind = 'implementation'
-		  AND target_address = $3 AND canonical = $4`, 1,
+		  AND target_address = $3 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) = $4`, 1,
 		mustBytes(t, block.Block.Hash()), emitter.Bytes(), implementation.Bytes(), canonical)
 }
 
@@ -1044,7 +1055,8 @@ func assertProxyInitializationEvent(
 		FROM proxy_initialization_events
 		WHERE chain_id = 1 AND block_hash = $1 AND stage_version = 2
 		  AND contract_address = $2 AND version = $3::numeric
-		  AND canonical = $4`, 1,
+		  AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) = $4`, 1,
 		mustBytes(t, block.Block.Hash()), contract.Bytes(), fmt.Sprint(version), canonical)
 }
 
@@ -1121,7 +1133,8 @@ func assertPublishedProxyObservationGeneration(
 		  AND witness.observation_block_hash = $2
 		  AND witness.durable_job_id = $3
 		  AND witness.job_generation = $4
-		  AND observation.canonical = $5`, 1,
+		  AND ((observation.chain_id, observation.block_number, observation.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) = $5`, 1,
 		proxy.Bytes(), mustBytes(t, block.Block.Hash()), jobID, generation, canonical)
 }
 
@@ -1158,7 +1171,8 @@ func assertCanonicalProxyImplementation(
 	if err := db.QueryRow(ctx, `
 		SELECT implementation_address, beacon_address, proxy_kind
 		FROM proxy_observations
-		WHERE chain_id = 1 AND proxy_address = $1 AND block_hash = $2 AND canonical`,
+		WHERE chain_id = 1 AND proxy_address = $1 AND block_hash = $2 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`,
 		mustBytes(t, proxy), mustBytes(t, block.Block.Hash()),
 	).Scan(&gotImplementation, &gotBeacon, &gotKind); err != nil {
 		t.Fatalf("query proxy observation: %v", err)

@@ -18,7 +18,7 @@ func TestSearchInvalidNameIsAClientError(t *testing.T) {
 	for _, name := range []string{"a..eth", ".eth", "foo..bar.eth"} {
 		t.Run(name, func(t *testing.T) {
 			reader := testReader(t, testDatabase(t), Options{ChainID: 1})
-			_, _, err := reader.Search(t.Context(), name, "", 20)
+			_, err := reader.Search(t.Context(), name, 20)
 			if !errors.Is(err, publicquery.ErrInvalidInput) {
 				t.Fatalf("invalid name error=%v, want ErrInvalidInput", err)
 			}

@@ -41,7 +41,7 @@ func (q *Queries) ActiveDeFiRun(ctx context.Context, sourceID string) (DefiRun, 
 const advanceDeFiRun = `-- name: AdvanceDeFiRun :execrows
 UPDATE defi_runs SET state= $1,instrument_offset= $2,scan_number= $3,scan_index= $4,after_candidate= $5,
  failure_code=CASE WHEN $6::text='' THEN failure_code ELSE $6::text END,
- published_at=CASE WHEN $1::text='complete' THEN clock_timestamp() ELSE published_at END
+ published_at=CASE WHEN $1::text IN ('observations','complete') THEN coalesce(published_at,clock_timestamp()) END
 WHERE id= $7 AND state NOT IN ('complete','invalid')
 `
 
@@ -107,7 +107,7 @@ const countDeFiBlockPublications = `-- name: CountDeFiBlockPublications :one
 SELECT count(*) FROM defi_runs WHERE source_id= $1 AND block_hash= $2 AND attachment= $3 AND state='complete'
 `
 
-func (q *Queries) CountDeFiBlockPublications(ctx context.Context, sourceID string, blockHash []byte, attachment pgtype.Timestamptz) (int64, error) {
+func (q *Queries) CountDeFiBlockPublications(ctx context.Context, sourceID string, blockHash []byte, attachment int64) (int64, error) {
 	row := q.db.QueryRow(ctx, countDeFiBlockPublications, sourceID, blockHash, attachment)
 	var count int64
 	err := row.Scan(&count)
@@ -115,14 +115,89 @@ func (q *Queries) CountDeFiBlockPublications(ctx context.Context, sourceID strin
 }
 
 const deFiCanonicalBlock = `-- name: DeFiCanonicalBlock :one
-SELECT updated_at FROM canonical_blocks WHERE chain_id= $1 AND number= $2 AND block_hash= $3
+SELECT attachment FROM canonical_blocks
+WHERE chain_id= $1 AND number= $2 AND block_hash= $3
+FOR SHARE
 `
 
-func (q *Queries) DeFiCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (pgtype.Timestamptz, error) {
+func (q *Queries) DeFiCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) (int64, error) {
 	row := q.db.QueryRow(ctx, deFiCanonicalBlock, chainID, blockNumber, blockHash)
-	var updated_at pgtype.Timestamptz
-	err := row.Scan(&updated_at)
-	return updated_at, err
+	var attachment int64
+	err := row.Scan(&attachment)
+	return attachment, err
+}
+
+const deFiWithdrawalClaim = `-- name: DeFiWithdrawalClaim :many
+SELECT l.topic3,COALESCE(l.raw->>'data','')::text AS amount,l.tx_hash,l.block_hash,l.log_index
+FROM logs l JOIN canonical_blocks c
+ ON c.chain_id=l.chain_id AND c.number=l.block_number AND c.block_hash=l.block_hash
+WHERE l.chain_id= $1 AND l.address= $2 AND l.topic0= $3
+ AND l.topic1= $4 AND l.topic2= $5 AND l.block_number BETWEEN $6 AND $7
+LIMIT 2
+`
+
+type DeFiWithdrawalClaimParams struct {
+	ChainID    pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Queue      []byte         `db:"queue" json:"queue"`
+	Signature  []byte         `db:"signature" json:"signature"`
+	Request    []byte         `db:"request" json:"request"`
+	Owner      []byte         `db:"owner" json:"owner"`
+	StartBlock pgtype.Numeric `db:"start_block" json:"start_block"`
+	EndBlock   pgtype.Numeric `db:"end_block" json:"end_block"`
+}
+
+type DeFiWithdrawalClaimRow struct {
+	Topic3    []byte `db:"topic3" json:"topic3"`
+	Amount    string `db:"amount" json:"amount"`
+	TxHash    []byte `db:"tx_hash" json:"tx_hash"`
+	BlockHash []byte `db:"block_hash" json:"block_hash"`
+	LogIndex  int64  `db:"log_index" json:"log_index"`
+}
+
+// The queue indexes request, owner and receiver. A duplicate match is
+// ambiguous even if both receipts happen to report the same amount.
+func (q *Queries) DeFiWithdrawalClaim(ctx context.Context, arg DeFiWithdrawalClaimParams) ([]DeFiWithdrawalClaimRow, error) {
+	rows, err := q.db.Query(ctx, deFiWithdrawalClaim,
+		arg.ChainID,
+		arg.Queue,
+		arg.Signature,
+		arg.Request,
+		arg.Owner,
+		arg.StartBlock,
+		arg.EndBlock,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeFiWithdrawalClaimRow{}
+	for rows.Next() {
+		var i DeFiWithdrawalClaimRow
+		if err := rows.Scan(
+			&i.Topic3,
+			&i.Amount,
+			&i.TxHash,
+			&i.BlockHash,
+			&i.LogIndex,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deferDeFiCandidates = `-- name: DeferDeFiCandidates :exec
+UPDATE defi_candidates SET attempted_at=clock_timestamp()
+WHERE run_id= $1 AND key=ANY($2::text[]) AND observed_at IS NULL
+`
+
+func (q *Queries) DeferDeFiCandidates(ctx context.Context, runID string, keys []string) error {
+	_, err := q.db.Exec(ctx, deferDeFiCandidates, runID, keys)
+	return err
 }
 
 const emitDeFiPublication = `-- name: EmitDeFiPublication :exec
@@ -157,33 +232,6 @@ func (q *Queries) FenceDeFiSource(ctx context.Context, iD string, leaseToken *st
 	var id string
 	err := row.Scan(&id)
 	return id, err
-}
-
-const getDeFiRun = `-- name: GetDeFiRun :one
-SELECT id, source_id, previous_run, block_number, block_hash, attachment, coverage_start, state, instrument_offset, scan_number, scan_index, after_candidate, failure_code, created_at, published_at FROM defi_runs WHERE id= $1
-`
-
-func (q *Queries) GetDeFiRun(ctx context.Context, id string) (DefiRun, error) {
-	row := q.db.QueryRow(ctx, getDeFiRun, id)
-	var i DefiRun
-	err := row.Scan(
-		&i.ID,
-		&i.SourceID,
-		&i.PreviousRun,
-		&i.BlockNumber,
-		&i.BlockHash,
-		&i.Attachment,
-		&i.CoverageStart,
-		&i.State,
-		&i.InstrumentOffset,
-		&i.ScanNumber,
-		&i.ScanIndex,
-		&i.AfterCandidate,
-		&i.FailureCode,
-		&i.CreatedAt,
-		&i.PublishedAt,
-	)
-	return i, err
 }
 
 const insertDeFiCandidate = `-- name: InsertDeFiCandidate :exec
@@ -229,7 +277,13 @@ func (q *Queries) InsertDeFiInstrument(ctx context.Context, arg InsertDeFiInstru
 }
 
 const insertDeFiObservation = `-- name: InsertDeFiObservation :exec
-INSERT INTO defi_observations(run_id,key,owner,state,position) VALUES($1,$2,$3,$4,$5) ON CONFLICT(run_id,key) DO UPDATE SET owner=EXCLUDED.owner,state=EXCLUDED.state,position=EXCLUDED.position
+WITH recorded AS (
+ INSERT INTO defi_observations(run_id,key,owner,state,position) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(run_id,key) DO UPDATE SET owner=EXCLUDED.owner,state=EXCLUDED.state,position=EXCLUDED.position
+ RETURNING run_id,key
+)
+UPDATE defi_candidates c SET observed_at=clock_timestamp() FROM recorded r
+WHERE c.run_id=r.run_id AND c.key=r.key AND c.observed_at IS NULL
 `
 
 type InsertDeFiObservationParams struct {
@@ -257,17 +311,17 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 `
 
 type InsertDeFiRunParams struct {
-	ID               string             `db:"id" json:"id"`
-	SourceID         string             `db:"source_id" json:"source_id"`
-	PreviousRun      *string            `db:"previous_run" json:"previous_run"`
-	BlockNumber      pgtype.Numeric     `db:"block_number" json:"block_number"`
-	BlockHash        []byte             `db:"block_hash" json:"block_hash"`
-	Attachment       pgtype.Timestamptz `db:"attachment" json:"attachment"`
-	CoverageStart    pgtype.Numeric     `db:"coverage_start" json:"coverage_start"`
-	ScanNumber       pgtype.Numeric     `db:"scan_number" json:"scan_number"`
-	ScanIndex        int64              `db:"scan_index" json:"scan_index"`
-	InstrumentOffset int64              `db:"instrument_offset" json:"instrument_offset"`
-	State            string             `db:"state" json:"state"`
+	ID               string         `db:"id" json:"id"`
+	SourceID         string         `db:"source_id" json:"source_id"`
+	PreviousRun      *string        `db:"previous_run" json:"previous_run"`
+	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
+	Attachment       int64          `db:"attachment" json:"attachment"`
+	CoverageStart    pgtype.Numeric `db:"coverage_start" json:"coverage_start"`
+	ScanNumber       pgtype.Numeric `db:"scan_number" json:"scan_number"`
+	ScanIndex        int64          `db:"scan_index" json:"scan_index"`
+	InstrumentOffset int64          `db:"instrument_offset" json:"instrument_offset"`
+	State            string         `db:"state" json:"state"`
 }
 
 func (q *Queries) InsertDeFiRun(ctx context.Context, arg InsertDeFiRunParams) error {
@@ -296,23 +350,94 @@ func (q *Queries) InvalidateDeFiRun(ctx context.Context, id string) error {
 	return err
 }
 
-const latestDeFiBlock = `-- name: LatestDeFiBlock :one
-SELECT c.number::text AS number,c.block_hash,c.updated_at FROM canonical_blocks c
-JOIN chains ch ON ch.chain_id=c.chain_id AND ch.genesis_hash= $1
-WHERE c.chain_id= $2 AND c.number>= $3::numeric AND EXISTS (SELECT 1 FROM core_coverage_ranges r WHERE r.chain_id=c.chain_id AND r.range_start<= $3::numeric AND r.range_end>=c.number)
-ORDER BY c.number DESC LIMIT 1
+const lastDeFiRun = `-- name: LastDeFiRun :one
+SELECT r.id,r.block_hash,r.block_number,r.instrument_offset,
+ (r.failure_code<>'' OR EXISTS (
+    SELECT FROM defi_observations o WHERE o.run_id=r.id AND o.state IN ('unsupported','unavailable')
+ ))::boolean AS partial
+FROM defi_runs r WHERE r.source_id= $1 AND r.state='complete'
+ORDER BY r.block_number DESC,r.published_at DESC,r.id DESC LIMIT 1 FOR SHARE OF r
 `
 
-type LatestDeFiBlockRow struct {
-	Number    string             `db:"number" json:"number"`
-	BlockHash []byte             `db:"block_hash" json:"block_hash"`
-	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+type LastDeFiRunRow struct {
+	ID               string         `db:"id" json:"id"`
+	BlockHash        []byte         `db:"block_hash" json:"block_hash"`
+	BlockNumber      pgtype.Numeric `db:"block_number" json:"block_number"`
+	InstrumentOffset int64          `db:"instrument_offset" json:"instrument_offset"`
+	Partial          bool           `db:"partial" json:"partial"`
 }
 
-func (q *Queries) LatestDeFiBlock(ctx context.Context, genesisHash []byte, chainID pgtype.Numeric, startBlock pgtype.Numeric) (LatestDeFiBlockRow, error) {
-	row := q.db.QueryRow(ctx, latestDeFiBlock, genesisHash, chainID, startBlock)
+func (q *Queries) LastDeFiRun(ctx context.Context, sourceID string) (LastDeFiRunRow, error) {
+	row := q.db.QueryRow(ctx, lastDeFiRun, sourceID)
+	var i LastDeFiRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.BlockHash,
+		&i.BlockNumber,
+		&i.InstrumentOffset,
+		&i.Partial,
+	)
+	return i, err
+}
+
+const latestDeFiBlock = `-- name: LatestDeFiBlock :one
+WITH targets AS (
+ SELECT s.id= $4 AS own, t.block_number FROM defi_sources s
+ JOIN LATERAL (
+    SELECT r.block_number FROM defi_runs r
+    WHERE r.source_id=s.id AND r.state<>'invalid'
+    ORDER BY r.block_number DESC LIMIT 1
+ ) t ON true
+ WHERE s.chain_id= $3 AND s.manifest_digest= $5
+), progress AS (
+ SELECT max(block_number) AS furthest,
+        max(CASE WHEN own THEN block_number END) AS previous
+ FROM targets
+)
+SELECT c.number::text AS number,c.block_hash,c.attachment,origin.block_hash AS start_hash
+FROM core_coverage_ranges h
+JOIN canonical_blocks origin ON origin.chain_id=h.chain_id AND origin.number= $1::numeric
+JOIN chains ch ON ch.chain_id=h.chain_id AND ch.genesis_hash= $2
+CROSS JOIN progress p
+JOIN canonical_blocks c ON c.chain_id=h.chain_id AND c.number=CASE
+ WHEN p.furthest>= $1::numeric AND p.furthest>coalesce(p.previous,-1)
+ THEN p.furthest ELSE h.range_end END
+WHERE h.chain_id= $3 AND h.range_start<= $1::numeric AND h.range_end>= $1::numeric
+FOR SHARE OF origin,c NOWAIT
+`
+
+type LatestDeFiBlockParams struct {
+	StartBlock     pgtype.Numeric `db:"start_block" json:"start_block"`
+	GenesisHash    []byte         `db:"genesis_hash" json:"genesis_hash"`
+	ChainID        pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	SourceID       string         `db:"source_id" json:"source_id"`
+	ManifestDigest string         `db:"manifest_digest" json:"manifest_digest"`
+}
+
+type LatestDeFiBlockRow struct {
+	Number     string `db:"number" json:"number"`
+	BlockHash  []byte `db:"block_hash" json:"block_hash"`
+	Attachment int64  `db:"attachment" json:"attachment"`
+	StartHash  []byte `db:"start_hash" json:"start_hash"`
+}
+
+// Reuse the most advanced target for this manifest when catching up. A
+// deployment that has reached it can start a new target at the current tip.
+func (q *Queries) LatestDeFiBlock(ctx context.Context, arg LatestDeFiBlockParams) (LatestDeFiBlockRow, error) {
+	row := q.db.QueryRow(ctx, latestDeFiBlock,
+		arg.StartBlock,
+		arg.GenesisHash,
+		arg.ChainID,
+		arg.SourceID,
+		arg.ManifestDigest,
+	)
 	var i LatestDeFiBlockRow
-	err := row.Scan(&i.Number, &i.BlockHash, &i.UpdatedAt)
+	err := row.Scan(
+		&i.Number,
+		&i.BlockHash,
+		&i.Attachment,
+		&i.StartHash,
+	)
 	return i, err
 }
 
@@ -371,17 +496,32 @@ func (q *Queries) ListDeFiCandidateLogs(ctx context.Context, arg ListDeFiCandida
 }
 
 const listDeFiCandidates = `-- name: ListDeFiCandidates :many
-SELECT key,owner,candidate FROM defi_candidates WHERE run_id= $1 AND key> $2 ORDER BY key LIMIT 201
+WITH pending AS MATERIALIZED (
+ SELECT c.run_id,c.key,c.owner,c.candidate FROM defi_candidates c
+ WHERE c.run_id= $1 AND c.observed_at IS NULL
+ ORDER BY c.attempted_at,c.key LIMIT 11
+)
+SELECT c.key,c.candidate,o.position AS settlement
+FROM pending c
+JOIN defi_runs r ON r.id=c.run_id
+LEFT JOIN defi_runs prior ON c.candidate->>'kind'='withdrawal'
+ AND prior.id=r.previous_run AND prior.source_id=r.source_id
+ AND prior.state='complete' AND prior.coverage_start=r.coverage_start
+LEFT JOIN defi_observations o ON o.run_id=prior.id AND o.key=c.key AND o.owner=c.owner
+ AND o.state='claimed' AND o.position->>'protocol'='lido'
+ AND jsonb_typeof(o.position->'claim')='object'
 `
 
 type ListDeFiCandidatesRow struct {
-	Key       string `db:"key" json:"key"`
-	Owner     []byte `db:"owner" json:"owner"`
-	Candidate []byte `db:"candidate" json:"candidate"`
+	Key        string `db:"key" json:"key"`
+	Candidate  []byte `db:"candidate" json:"candidate"`
+	Settlement []byte `db:"settlement" json:"settlement"`
 }
 
-func (q *Queries) ListDeFiCandidates(ctx context.Context, runID string, afterKey string) ([]ListDeFiCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, listDeFiCandidates, runID, afterKey)
+// Only an already paid withdrawal has immutable settlement facts. A
+// transferred ticket can return to the owner and must be observed again.
+func (q *Queries) ListDeFiCandidates(ctx context.Context, runID string) ([]ListDeFiCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listDeFiCandidates, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +529,7 @@ func (q *Queries) ListDeFiCandidates(ctx context.Context, runID string, afterKey
 	items := []ListDeFiCandidatesRow{}
 	for rows.Next() {
 		var i ListDeFiCandidatesRow
-		if err := rows.Scan(&i.Key, &i.Owner, &i.Candidate); err != nil {
+		if err := rows.Scan(&i.Key, &i.Candidate, &i.Settlement); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -417,8 +557,8 @@ WITH portfolio AS (
    END AS attention
  FROM defi_observations o
  JOIN defi_runs r ON r.id=o.run_id JOIN defi_sources s ON s.id=r.source_id
- JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=r.block_number AND c.block_hash=r.block_hash AND c.updated_at=r.attachment
- WHERE o.run_id=ANY($1::text[]) AND o.owner= $2 AND o.state<>'closed' AND r.state='complete'
+ JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=r.block_number AND c.block_hash=r.block_hash AND c.attachment=r.attachment
+ WHERE o.run_id=ANY($1::text[]) AND o.owner= $2 AND o.state<>'closed' AND r.state IN ('observations','complete')
 ), totals AS (
  SELECT count(DISTINCT protocol) AS protocols, count(*) AS positions,
    count(*) FILTER (WHERE category='liquidity') AS liquidity,
@@ -511,14 +651,47 @@ func (q *Queries) ListDeFiPositions(ctx context.Context, arg ListDeFiPositionsPa
 }
 
 const listDeFiPublications = `-- name: ListDeFiPublications :many
-SELECT s.id AS source_id,s.protocol,s.deployment,s.failure_code AS source_failure,COALESCE(r.id,'')::text AS run_id,COALESCE(r.block_number::text,'')::text AS block_number,r.block_hash,COALESCE(r.coverage_start::text,'')::text AS coverage_start,r.published_at,COALESCE(r.failure_code,'')::text AS failure_code
-FROM defi_sources s
+WITH requested AS MATERIALIZED (
+ SELECT s.id, s.chain_id, s.deployment, s.protocol, s.manifest_digest, s.lease_token, s.lease_until, s.failure_code, s.failures, s.next_run_at, $2::text[] AS pinned, active.id AS ready
+ FROM defi_sources s
+ LEFT JOIN defi_runs active ON active.source_id=s.id AND active.state='observations'
+   AND active.published_at IS NOT NULL AND NOT EXISTS (
+     SELECT FROM defi_candidates c WHERE c.run_id=active.id AND c.owner= $1 AND c.observed_at IS NULL
+   )
+ WHERE s.id=ANY($3::text[])
+), candidates AS (
+ SELECT DISTINCT r.block_number
+ FROM requested s
+ JOIN LATERAL (
+    SELECT dr.block_number FROM defi_runs dr
+    WHERE dr.source_id=s.id AND (dr.state='complete' OR dr.id=s.ready)
+      AND (cardinality(s.pinned)=0 OR dr.id=ANY(s.pinned))
+    ORDER BY dr.block_number DESC LIMIT 1
+ ) r ON true
+), target AS (
+ SELECT t.block_number FROM candidates t
+ JOIN requested s ON EXISTS (
+    SELECT FROM defi_runs dr WHERE dr.source_id=s.id AND (dr.state='complete' OR dr.id=s.ready)
+      AND dr.block_number=t.block_number AND (cardinality(s.pinned)=0 OR dr.id=ANY(s.pinned))
+ )
+ GROUP BY t.block_number ORDER BY count(*) DESC,t.block_number DESC LIMIT 1
+)
+SELECT s.id AS source_id,s.protocol,s.deployment,s.failure_code AS source_failure,
+ COALESCE(r.id,'')::text AS run_id,COALESCE(r.block_number::text,'')::text AS block_number,
+ r.block_hash,COALESCE(r.coverage_start::text,'')::text AS coverage_start,
+ COALESCE((SELECT max(c.observed_at) FROM defi_candidates c WHERE c.run_id=r.id AND c.owner= $1),r.published_at)::timestamptz AS published_at,
+ CASE WHEN EXISTS (SELECT FROM defi_observations o WHERE o.run_id=r.id AND o.owner= $1 AND o.state IN ('unsupported','unavailable'))
+      THEN 'partial' ELSE COALESCE(r.failure_code,'') END::text AS failure_code
+FROM requested s
 LEFT JOIN LATERAL (
- SELECT dr.id, dr.source_id, dr.previous_run, dr.block_number, dr.block_hash, dr.attachment, dr.coverage_start, dr.state, dr.instrument_offset, dr.scan_number, dr.scan_index, dr.after_candidate, dr.failure_code, dr.created_at, dr.published_at FROM defi_runs dr JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=dr.block_number AND c.block_hash=dr.block_hash AND c.updated_at=dr.attachment
- WHERE dr.source_id=s.id AND dr.state='complete' AND (cardinality($1::text[])=0 OR dr.id=ANY($1::text[]))
- ORDER BY dr.block_number DESC,dr.published_at DESC LIMIT 1
+ SELECT dr.id, dr.source_id, dr.previous_run, dr.block_number, dr.block_hash, dr.attachment, dr.coverage_start, dr.state, dr.instrument_offset, dr.scan_number, dr.scan_index, dr.after_candidate, dr.failure_code, dr.created_at, dr.published_at FROM defi_runs dr
+ JOIN canonical_blocks c ON c.chain_id=s.chain_id AND c.number=dr.block_number
+    AND c.block_hash=dr.block_hash AND c.attachment=dr.attachment
+ WHERE dr.source_id=s.id AND (dr.state='complete' OR dr.id=s.ready) AND dr.block_number=(SELECT block_number FROM target)
+   AND (cardinality(s.pinned)=0 OR dr.id=ANY(s.pinned))
+ ORDER BY dr.published_at DESC,dr.id DESC LIMIT 1
 ) r ON true
-WHERE s.id=ANY($2::text[]) ORDER BY s.protocol,s.deployment
+ORDER BY s.protocol,s.deployment
 `
 
 type ListDeFiPublicationsRow struct {
@@ -534,8 +707,13 @@ type ListDeFiPublicationsRow struct {
 	FailureCode   string             `db:"failure_code" json:"failure_code"`
 }
 
-func (q *Queries) ListDeFiPublications(ctx context.Context, runIds []string, sourceIds []string) ([]ListDeFiPublicationsRow, error) {
-	rows, err := q.db.Query(ctx, listDeFiPublications, runIds, sourceIds)
+// At most 32 deployments per manifest. Probe their latest targets, then
+// choose the one covering the most deployments, preferring newer ties.
+// A cursor restricts all probes to its immutable publication IDs.
+// Discovery seals all owner partitions. An owner with no candidates has
+// a proven empty set. Any outstanding key keeps the entire owner private.
+func (q *Queries) ListDeFiPublications(ctx context.Context, owner []byte, runIds []string, sourceIds []string) ([]ListDeFiPublicationsRow, error) {
+	rows, err := q.db.Query(ctx, listDeFiPublications, owner, runIds, sourceIds)
 	if err != nil {
 		return nil, err
 	}

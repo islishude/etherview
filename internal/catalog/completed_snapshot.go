@@ -36,15 +36,6 @@ func readCompletedTokenSnapshot(ctx context.Context, tx pgx.Tx, chainID string) 
 	return completedSnapshot(chainID, row.CanonicalNumber, row.BlockHash, StageToken, err)
 }
 
-func readCompletedHolderSnapshot(ctx context.Context, tx pgx.Tx, chainID string, token []byte) (Snapshot, error) {
-	var chain pgtype.Numeric
-	if err := chain.Scan(chainID); err != nil {
-		return Snapshot{}, err
-	}
-	row, err := dbgen.New(tx).CatalogHolderReadSnapshot(ctx, chain, token)
-	return completedSnapshot(chainID, row.Number, row.BlockHash, StageHolder, err)
-}
-
 func readCompletedStatsSnapshot(ctx context.Context, tx pgx.Tx, chainID, from, to string) (Snapshot, error) {
 	var chain, start, end pgtype.Numeric
 	if err := chain.Scan(chainID); err != nil {

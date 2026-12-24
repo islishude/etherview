@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +19,6 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
-	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/verify"
 )
@@ -27,16 +26,16 @@ import (
 func TestUUPSBindingFencingRejectsNewerPublishedRejection(t *testing.T) {
 	fixture := newUUPSBindingFencingFixture(t, 171_000)
 
-	currentGUID := fixture.submit(t, fixture.proxies[0])
+	currentGUID := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, fixture.ctx, fixture.repository, currentGUID)
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], fixture.implementation, true,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], fixture.implementation, true,
 	)
-	if reused := fixture.submit(t, fixture.proxies[0]); reused != currentGUID {
+	if reused := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusOK); reused != currentGUID {
 		t.Fatalf("current UUPS binding reuse = %s, want %s", reused, currentGUID)
 	}
 
-	pendingGUID := fixture.submit(t, fixture.proxies[1])
+	pendingGUID := fixture.submit(t, fixture.proxies[1]).jobID(t, http.StatusAccepted)
 	pendingLease := fixture.claim(t, pendingGUID, "uups-newer-rejection")
 	blockTwo := testBundle(
 		2, testHash(171_002), fixture.initial.Block.Hash(), testHash(172_002),
@@ -91,14 +90,14 @@ func TestUUPSBindingFencingRejectsNewerPublishedRejection(t *testing.T) {
 		t.Fatalf("fail UUPS job shadowed by newer rejection: %v", err)
 	}
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], common.Address{}, false,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], common.Address{}, false,
 	)
 	fixture.assertGenericFallback(t, fixture.proxies[0], currentGUID)
 }
 
 func TestUUPSBindingFencingRejectsSameBlockConflictingOutcomes(t *testing.T) {
 	fixture := newUUPSBindingFencingFixture(t, 173_000)
-	currentGUID := fixture.submit(t, fixture.proxies[0])
+	currentGUID := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, fixture.ctx, fixture.repository, currentGUID)
 
 	blockTwo := testBundle(
@@ -109,7 +108,7 @@ func TestUUPSBindingFencingRejectsSameBlockConflictingOutcomes(t *testing.T) {
 	blockTwoRef := mustBlockRef(t, blockTwo)
 	secondArtifactJob := fixture.insertUUPSArtifact(t, blockTwoRef, "same-block-conflict")
 	publishEmptyProxyVerificationCoverage(t, fixture.ctx, fixture.db, blockTwoRef)
-	pendingGUID := fixture.submit(t, fixture.proxies[1])
+	pendingGUID := fixture.submit(t, fixture.proxies[1]).jobID(t, http.StatusAccepted)
 	pendingJob := fixture.job(t, pendingGUID)
 	if pendingJob.RequestV2.ProxyTarget.Pattern != "uups" ||
 		pendingJob.RequestV2.ProxyTarget.UUPSGenerationID == "" {
@@ -156,7 +155,8 @@ func TestUUPSBindingFencingRejectsSameBlockConflictingOutcomes(t *testing.T) {
 		  AND observation.implementation_address = $1
 		  AND observation.block_hash = $2
 		  AND observation.implementation_code_hash = $3
-		  AND observation.canonical`,
+		  AND ((observation.chain_id, observation.block_number, observation.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`,
 		2, fixture.implementation.Bytes(), blockThreeRef.Hash.Bytes(),
 		fixture.implementationCodeHash.Bytes(),
 	)
@@ -171,14 +171,14 @@ func TestUUPSBindingFencingRejectsSameBlockConflictingOutcomes(t *testing.T) {
 		t.Fatalf("fail same-block-conflicted UUPS job: %v", err)
 	}
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], common.Address{}, false,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], common.Address{}, false,
 	)
 	fixture.assertGenericFallback(t, fixture.proxies[0], currentGUID)
 }
 
 func TestUUPSBindingFencingCarriesCompatibleGenerationOnReplay(t *testing.T) {
 	fixture := newUUPSBindingFencingFixture(t, 175_000)
-	oldGUID := fixture.submit(t, fixture.proxies[0])
+	oldGUID := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusAccepted)
 	oldJob := fixture.job(t, oldGUID)
 	completeProxyVerification(t, fixture.ctx, fixture.repository, oldGUID)
 
@@ -219,9 +219,9 @@ func TestUUPSBindingFencingCarriesCompatibleGenerationOnReplay(t *testing.T) {
 	)
 
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], common.Address{}, false,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], common.Address{}, false,
 	)
-	freshGUID := fixture.submit(t, fixture.proxies[0])
+	freshGUID := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusAccepted)
 	if freshGUID == oldGUID {
 		t.Fatalf("carried UUPS generation reused stale binding %s", oldGUID)
 	}
@@ -238,18 +238,18 @@ func TestUUPSBindingFencingCarriesCompatibleGenerationOnReplay(t *testing.T) {
 	}
 	completeProxyVerification(t, fixture.ctx, fixture.repository, freshGUID)
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], fixture.implementation, true,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], fixture.implementation, true,
 	)
-	if reused := fixture.submit(t, fixture.proxies[0]); reused != freshGUID {
+	if reused := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusOK); reused != freshGUID {
 		t.Fatalf("carried-generation UUPS binding reuse = %s, want %s", reused, freshGUID)
 	}
 }
 
 func TestUUPSBindingFencingRejectsProbeBeforeReturnedCodeEpoch(t *testing.T) {
 	fixture := newUUPSBindingFencingFixture(t, 177_000)
-	currentGUID := fixture.submit(t, fixture.proxies[0])
+	currentGUID := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, fixture.ctx, fixture.repository, currentGUID)
-	pendingGUID := fixture.submit(t, fixture.proxies[1])
+	pendingGUID := fixture.submit(t, fixture.proxies[1]).jobID(t, http.StatusAccepted)
 	pendingLease := fixture.claim(t, pendingGUID, "uups-code-epoch")
 
 	implementationCodeB := []byte{0x60, 0xb2, 0x60, 0x00}
@@ -310,7 +310,7 @@ func TestUUPSBindingFencingRejectsProbeBeforeReturnedCodeEpoch(t *testing.T) {
 		 AND canonical.number = change.block_number
 		 AND canonical.block_hash = change.block_hash
 		WHERE change.chain_id = 1 AND change.address = $1
-		  AND change.field_kind = 'code' AND change.canonical
+		  AND change.field_kind = 'code'
 		  AND change.block_number IN (2, 3)
 		  AND lower(change.before_value) IS DISTINCT FROM lower(change.after_value)`,
 		2, fixture.implementation.Bytes(),
@@ -326,7 +326,7 @@ func TestUUPSBindingFencingRejectsProbeBeforeReturnedCodeEpoch(t *testing.T) {
 		t.Fatalf("fail code-epoch-stale UUPS job: %v", err)
 	}
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], common.Address{}, false,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], common.Address{}, false,
 	)
 	fixture.assertNoStaleUUPSAdmission(t, fixture.proxies[0], currentGUID)
 }
@@ -349,12 +349,12 @@ func TestUUPSBindingFencingRejectsOrphanProbeGeneration(t *testing.T) {
 		fixture.uupsProbeService(oldTwoRef, true), fixture.uupsArtifactJob,
 	)
 
-	currentGUID := fixture.submit(t, fixture.proxies[0])
+	currentGUID := fixture.submit(t, fixture.proxies[0]).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, fixture.ctx, fixture.repository, currentGUID)
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], fixture.implementation, true,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], fixture.implementation, true,
 	)
-	pendingGUID := fixture.submit(t, fixture.proxies[1])
+	pendingGUID := fixture.submit(t, fixture.proxies[1]).jobID(t, http.StatusAccepted)
 	pendingLease := fixture.claim(t, pendingGUID, "uups-probe-reorg")
 
 	newTwo := testBundle(
@@ -375,7 +375,8 @@ func TestUUPSBindingFencingRejectsOrphanProbeGeneration(t *testing.T) {
 		  AND implementation_address = $1
 		  AND block_hash = $2
 		  AND verification_job_id = $3::uuid
-		  AND canonical = FALSE`,
+		  AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) = FALSE`,
 		1, fixture.implementation.Bytes(), oldTwoRef.Hash.Bytes(),
 		fixture.uupsArtifactJob,
 	)
@@ -390,7 +391,7 @@ func TestUUPSBindingFencingRejectsOrphanProbeGeneration(t *testing.T) {
 		t.Fatalf("fail orphan-probe UUPS job: %v", err)
 	}
 	assertProxyVerificationSource(
-		t, fixture.ctx, fixture.backend, fixture.proxies[0], common.Address{}, false,
+		t, fixture.ctx, fixture.client.tools, fixture.proxies[0], common.Address{}, false,
 	)
 	fixture.assertGenericFallback(t, fixture.proxies[0], currentGUID)
 }
@@ -412,7 +413,7 @@ type uupsBindingFencingFixture struct {
 	compilerDigest         [sha256.Size]byte
 	executorDigest         [sha256.Size]byte
 	repository             *verify.PostgresRepository
-	backend                etherscan.Backend
+	client                 *proxyVerificationClient
 }
 
 func newUUPSBindingFencingFixture(t *testing.T, seed uint64) *uupsBindingFencingFixture {
@@ -480,9 +481,9 @@ func newUUPSBindingFencingFixtureWithInitialProbe(
 	}
 	publishAuthenticatedProxyState(t, ctx, db, initialRef, states)
 
-	repository, backend := newProxyVerificationBackend(t, db)
+	repository, client := newProxyVerificationClient(t, db)
 	fixture.repository = repository
-	fixture.backend = backend
+	fixture.client = client
 	wantState := "rejected"
 	if initialCompatible {
 		wantState = "compatible"
@@ -518,23 +519,9 @@ func newUUPSBindingFencingFixtureWithInitialProbe(
 func (fixture *uupsBindingFencingFixture) submit(
 	t *testing.T,
 	proxy common.Address,
-) string {
+) proxyResponse {
 	t.Helper()
-	result, err := fixture.backend.Execute(fixture.ctx, etherscan.Request{
-		Module: "contract", Action: "verifyproxycontract",
-		Values: url.Values{
-			"address":                {proxy.Hex()},
-			"expectedimplementation": {fixture.implementation.Hex()},
-		},
-	})
-	if err != nil {
-		t.Fatalf("submit UUPS proxy %s: %v", proxy, err)
-	}
-	guid, ok := result.(string)
-	if !ok || strings.TrimSpace(guid) == "" {
-		t.Fatalf("submit UUPS proxy %s result = %#v", proxy, result)
-	}
-	return guid
+	return fixture.client.submit(t, fixture.ctx, proxy, &fixture.implementation)
 }
 
 func (fixture *uupsBindingFencingFixture) job(
@@ -608,14 +595,13 @@ func (fixture *uupsBindingFencingFixture) installSameLeaseConflictInjector(
 		            implementation_code_hash, verification_job_id,
 		            stage_version, standard_version, probe_state,
 		            rejection_reason, proxiable_uuid,
-		            upgrade_interface_version, canonical
+		            upgrade_interface_version
 		        )
 		        SELECT observation.chain_id, observation.implementation_address,
 		               observation.block_number, observation.block_hash,
 		               observation.implementation_code_hash, '%s'::uuid,
 		               observation.stage_version, observation.standard_version,
-		               'rejected', 'proxiable_uuid_invalid', NULL, NULL, TRUE
-		        FROM uups_implementation_observations AS observation
+		               'rejected', 'proxiable_uuid_invalid', NULL, NULL FROM uups_implementation_observations AS observation
 		        WHERE observation.chain_id = NEW.chain_id
 		          AND observation.implementation_address = NEW.implementation_address
 		          AND observation.block_hash = NEW.observation_block_hash
@@ -686,7 +672,7 @@ func (fixture *uupsBindingFencingFixture) assertGenericFallback(
 	staleGUID string,
 ) {
 	t.Helper()
-	guid := fixture.submit(t, proxy)
+	guid := fixture.submit(t, proxy).jobID(t, http.StatusAccepted)
 	if guid == staleGUID {
 		t.Fatalf("stale UUPS binding %s was reused", staleGUID)
 	}
@@ -703,23 +689,14 @@ func (fixture *uupsBindingFencingFixture) assertNoStaleUUPSAdmission(
 	staleGUID string,
 ) {
 	t.Helper()
-	result, err := fixture.backend.Execute(fixture.ctx, etherscan.Request{
-		Module: "contract", Action: "verifyproxycontract",
-		Values: url.Values{
-			"address":                {proxy.Hex()},
-			"expectedimplementation": {fixture.implementation.Hex()},
-		},
-	})
-	if err != nil {
-		if !errors.Is(err, etherscan.ErrProxyVerificationTargetUnavailable) &&
-			!errors.Is(err, etherscan.ErrProxyImplementationUnverified) {
-			t.Fatalf("code-epoch-fenced UUPS admission error = %v", err)
-		}
+	result := fixture.client.submit(t, fixture.ctx, proxy, &fixture.implementation)
+	if result.status == http.StatusServiceUnavailable && result.Error.Code == "proxy_verification_target_unavailable" ||
+		result.status == http.StatusConflict && result.Error.Code == "proxy_implementation_unverified" {
 		return
 	}
-	guid, ok := result.(string)
-	if !ok || guid == "" || guid == staleGUID {
-		t.Fatalf("code-epoch-fenced UUPS admission = %#v, stale=%s", result, staleGUID)
+	guid := result.jobID(t, http.StatusAccepted)
+	if guid == staleGUID {
+		t.Fatalf("code-epoch-fenced UUPS admission reused %s", staleGUID)
 	}
 	job := fixture.job(t, guid)
 	if job.RequestV2.ProxyTarget.Pattern == "uups" ||

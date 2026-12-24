@@ -8,18 +8,25 @@ SELECT * FROM ens_sync_progress WHERE source_id = @source_id;
 SELECT * FROM ens_sync_blocks WHERE source_id = @source_id AND hash = @hash;
 
 -- name: GetENSSyncCoreTip :one
-SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.updated_at
+SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.bundle_revision
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= @chain_id AND ch.genesis_hash= @genesis_hash
 ORDER BY c.number DESC LIMIT 1;
 
 -- name: GetENSSyncCoreBlock :one
-SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.updated_at
+SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.bundle_revision
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
 JOIN chains ch ON ch.chain_id=c.chain_id
 WHERE c.chain_id= @chain_id AND ch.genesis_hash= @genesis_hash AND c.number= @number
   AND EXISTS (SELECT 1 FROM core_coverage_ranges coverage WHERE coverage.chain_id=c.chain_id AND coverage.range_start<=c.number AND coverage.range_end>=c.number);
+
+-- name: LockENSSyncCoreBlock :one
+-- This is the collector's last check, after acquiring the source cursor.
+-- Never wait for a concurrent fork that may itself need that cursor.
+SELECT c.block_hash AS hash,c.attachment,c.bundle_revision
+FROM canonical_blocks c WHERE c.chain_id = @chain_id AND c.number = @number
+FOR SHARE OF c NOWAIT;
 
 -- name: ListENSSyncCoreLogs :many
 SELECT log_index,tx_index,tx_hash,address,raw FROM logs
@@ -35,13 +42,13 @@ SELECT code,code_hash,document_digest FROM (
  UNION ALL
  SELECT o.code,o.code_hash,NULL::bytea AS document_digest FROM contract_code_observations o
  JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
- WHERE o.chain_id= @chain_id AND o.address= @address AND o.block_hash= @block_hash AND o.canonical AND o.block_number > 0 AND o.code IS NOT NULL
+ WHERE o.chain_id= @chain_id AND o.address= @address AND o.block_hash= @block_hash AND o.block_number > 0 AND o.code IS NOT NULL
 ) evidence ORDER BY document_digest NULLS LAST LIMIT 1;
 
 -- name: SaveENSSyncScan :exec
-INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_canonical_at)
-VALUES (@source_id,@block_number,@block_hash,@core_canonical_at)
-ON CONFLICT(source_id,block_hash) DO UPDATE SET core_canonical_at=EXCLUDED.core_canonical_at;
+INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_attachment,core_bundle_revision)
+VALUES (@source_id,@block_number,@block_hash,@core_attachment,@core_bundle_revision)
+ON CONFLICT(source_id,block_hash) DO UPDATE SET core_attachment=EXCLUDED.core_attachment,core_bundle_revision=EXCLUDED.core_bundle_revision;
 
 -- name: GetENSSyncScan :one
 SELECT * FROM ens_sync_scans WHERE source_id= @source_id AND block_hash= @block_hash;
@@ -54,8 +61,9 @@ WITH RECURSIVE lineage AS (
  ON parent.source_id=child.source_id AND parent.hash=child.parent_hash AND parent.number=child.number-1
  WHERE child.depth+1 < @row_limit
 )
-SELECT b.number,b.hash,s.core_canonical_at,c.updated_at AS current_attachment,
-       COALESCE(c.block_hash=b.hash,false)::boolean AS current_canonical
+SELECT b.number,b.hash,
+       COALESCE(c.block_hash=b.hash AND c.attachment=s.core_attachment
+           AND c.bundle_revision=s.core_bundle_revision,false)::boolean AS current_canonical
 FROM lineage b JOIN ens_sync_scans s ON b.source_id=s.source_id AND b.hash=s.block_hash
 LEFT JOIN canonical_blocks c ON c.chain_id= @chain_id AND c.number=b.number
 ORDER BY b.depth LIMIT @row_limit;
@@ -71,8 +79,30 @@ FROM ens_sync_blocks b WHERE p.source_id= @source_id AND b.source_id=p.source_id
   AND p.state NOT IN ('halted','unsupported') AND (p.scanned_number IS NULL OR b.number>=p.scanned_number) AND p.revision= @revision;
 
 -- name: FailENSSyncCollection :execrows
-UPDATE ens_sync_progress SET state= CASE WHEN @state::text='pending' AND target_hash IS NOT NULL THEN state ELSE @state::text END, failure_code= @failure_code
-WHERE source_id= @source_id AND state NOT IN ('halted','unsupported') AND revision= @revision;
+-- A terminal failure is a publication too. A fork can replace the target
+-- after selection, or the scanned parent after rewind but before selection.
+UPDATE ens_sync_progress p
+SET state = CASE WHEN @state::text='pending' AND p.target_hash IS NOT NULL THEN p.state ELSE @state::text END,
+    failure_code = @failure_code
+FROM ens_sync_sources s
+WHERE p.source_id = @source_id AND s.id=p.source_id AND p.revision = @revision
+  AND p.state NOT IN ('halted','unsupported')
+  AND (@state::text='pending' OR (
+    p.scanned_hash IS NOT DISTINCT FROM sqlc.narg(scanned_hash)::bytea
+    AND EXISTS (
+      SELECT FROM canonical_blocks c
+      WHERE c.chain_id=s.source_chain_id AND c.block_hash = @target_hash
+        AND c.attachment = @target_attachment AND c.bundle_revision = @target_revision
+      FOR SHARE OF c NOWAIT
+    )
+    AND (p.scanned_hash IS NULL OR EXISTS (
+      SELECT FROM ens_sync_scans scan
+      JOIN canonical_blocks c ON c.chain_id=s.source_chain_id AND c.block_hash=scan.block_hash
+        AND c.attachment=scan.core_attachment AND c.bundle_revision=scan.core_bundle_revision
+      WHERE scan.source_id=p.source_id AND scan.block_hash=p.scanned_hash
+      FOR SHARE OF c NOWAIT
+    ))
+  ));
 
 -- name: GetENSSyncLatestProjection :one
 SELECT p.* FROM ens_sync_projections p
@@ -134,7 +164,7 @@ WITH activity AS (
 )
 SELECT address, (CASE WHEN EXISTS(SELECT 1 FROM genesis g WHERE g.address=known.address) THEN 'genesis' ELSE 'indexed_address' END)::text AS kind
 FROM (SELECT address FROM activity UNION SELECT address FROM genesis) known
-WHERE address<>decode(repeat('00',20),'hex') ORDER BY address LIMIT @row_limit;
+ORDER BY address LIMIT @row_limit;
 
 -- name: PutENSSyncGenesisBaseline :exec
 INSERT INTO ens_sync_genesis_baselines(source_id,deployment,genesis_hash,document_digest)

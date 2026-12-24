@@ -1164,7 +1164,14 @@ test("core explorer keeps canonical cursor pages and retained orphan context exp
   await search.fill("activity");
   await search.press("Enter");
   await expect(page.getByRole("link", { name: /Canonical transaction/ })).toBeVisible();
-  await activateInView(page.getByRole("button", { name: "Next page" }));
+  await expect(page.getByRole("button", { name: "Next page" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Activity.*Token metadata/ })).toHaveAttribute(
+    "href",
+    `/token/0x${"01".repeat(20)}`,
+  );
+  await expect(page.getByRole("link", { name: /Activity.*Public label/ })).toContainText(
+    `0x${"22".repeat(20)}`,
+  );
   const orphan = page.getByRole("link", { name: /Retained orphan block #1/ });
   await expect(orphan).toBeVisible();
   await expect(orphan.getByText("Orphan", { exact: true })).toBeVisible();
@@ -2435,7 +2442,6 @@ for (const initiallyConnected of [false, true]) {
             historical_state: true,
             verification: false,
             nft_metadata: true,
-            pricing: false,
             sourcify: false,
             user_auth: true,
             user_api_keys: true,
@@ -3250,6 +3256,7 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
   await expect(page.getByRole("button", { name: "Read contract" })).toBeEnabled();
   await activateInView(page.getByRole("button", { name: "Read contract" }));
   await expect(page.locator(".abi-output").getByText("2", { exact: true })).toBeVisible();
+  expect(backendRequests.splice(0)).toEqual([`GET /api/v1/contracts/${address}/proxy`]);
   await activateInView(page.getByRole("tab", { name: "Write contract" }));
   await page.getByLabel("newValue").fill("15");
   await activateInView(page.getByRole("button", { name: "Send transaction" }));
@@ -3259,7 +3266,10 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
     "href",
     `/tx/${walletTransactionHash}?tab=overview`,
   );
-  expect(backendRequests).toEqual([]);
+  expect(backendRequests).toEqual([
+    `GET /api/v1/contracts/${address}/verification`,
+    `GET /api/v1/contracts/${address}/proxy`,
+  ]);
 
   const requests = await page.evaluate(
     () => (window as WalletWindow).__etherviewE2EWallet.requests,
@@ -3272,7 +3282,7 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
         from: walletAccount,
         to: address,
       }),
-      "latest",
+      { blockHash: codeHash, requireCanonical: true },
     ],
   });
   expect(requests.find(({ method }) => method === "eth_sendTransaction")).toEqual({
@@ -3289,6 +3299,9 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
     ({ method }) => method === "eth_call" || method === "eth_sendTransaction",
   );
   for (const request of generatedCalls) {
+    if (request.method === "eth_call") {
+      expect(request.params?.[1]).toEqual({ blockHash: codeHash, requireCanonical: true });
+    }
     const transaction = request.params?.[0] as Record<string, unknown>;
     expect(transaction.data).toMatch(/^0x[0-9a-f]+$/u);
     expect(transaction.data).not.toBe("0x1234");
@@ -3313,6 +3326,16 @@ test("EIP-6963 contract reads and writes stay inside the selected wallet boundar
   });
   await activateInView(page.getByRole("button", { name: "Send transaction" }));
   await expect(page.getByRole("button", { name: "Waiting for wallet…" })).toBeDisabled();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as WalletWindow).__etherviewE2EWallet.requests.filter(
+            ({ method }) => method === "eth_sendTransaction",
+          ).length,
+      ),
+    )
+    .toBe(2);
   await page.evaluate(
     ({ account }) => {
       const wallet = (window as WalletWindow).__etherviewE2EWallet;

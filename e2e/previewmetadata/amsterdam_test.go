@@ -60,7 +60,7 @@ func (h *harness) assertAmsterdam(ctx context.Context, recipient string) rpcRece
 		err := h.db.QueryRow(ctx, `SELECT o.balance::text FROM native_balance_observations o
      JOIN published_block_stage_results p ON p.chain_id=o.chain_id AND p.block_hash=o.block_hash
        AND p.block_number=o.block_number AND p.job_generation=o.indexed_generation
-     WHERE o.chain_id=48815 AND o.block_hash=$1 AND o.address=$2 AND o.canonical
+     WHERE o.chain_id=48815 AND o.block_hash=$1 AND o.address=$2
        AND p.stage='native_balance' AND p.stage_version=2 AND p.details->>'source'='bal' AND p.state='complete' AND p.details->>'outcome'='indexed'`, receipt.BlockHash.Bytes(), destination.Bytes()).Scan(&balance)
 		if err == pgx.ErrNoRows {
 			return false, "BAL publication pending", nil
@@ -113,21 +113,34 @@ func (h *harness) assertAmsterdam(ctx context.Context, recipient string) rpcRece
 func (h *harness) assertPreviewRepair(ctx context.Context, receipt rpcReceipt) {
 	height := strconv.FormatUint(uint64(receipt.BlockNumber), 10)
 	reason := "Preview acquisition repair " + receipt.BlockHash.Hex()
+	// Block only the replacement balance publication. Core withdraws the
+	// publication but retains the observations, then queues a fresh generation.
+	lock, err := h.db.Begin(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	var previous int64
+	if err := lock.QueryRow(ctx, `SELECT indexed_generation FROM native_balance_observations
+		WHERE chain_id=48815 AND block_number=$1 AND block_hash=$2
+		AND indexed_generation IS NOT NULL LIMIT 1 FOR UPDATE`, uint64(receipt.BlockNumber), receipt.BlockHash.Bytes()).Scan(&previous); err != nil {
+		h.t.Fatal(err)
+	}
 	if _, err := h.project.Run(ctx, "exec", "-T", "api", "/etherview", "repair", "--config=/etc/etherview/config.yaml", "--from", height, "--to", height, "--stage", "core", "--allow-finalized", "--reason", reason); err != nil {
 		h.t.Fatal(err)
 	}
-	waitFor(h.t, ctx, "sync-owned repair and trace", func() (bool, string, error) {
+	waitFor(h.t, ctx, "sync-owned repair and pending balance", func() (bool, string, error) {
 		var status string
-		var trace bool
-		err := h.db.QueryRow(ctx, `SELECT status,EXISTS(SELECT 1 FROM block_inputs WHERE chain_id=48815 AND block_hash=$2 AND kind='trace@4' AND evidence IS NOT NULL)
-			FROM repair_requests WHERE reason=$1`, reason, receipt.BlockHash.Bytes()).Scan(&status, &trace)
+		var pending bool
+		err := h.db.QueryRow(ctx, `SELECT status,EXISTS(SELECT FROM durable_jobs WHERE chain_id=48815
+			AND stage='native_balance' AND payload->>'block_hash'=$2 AND requested_generation>$3 AND status IN ('queued','leased'))
+			FROM repair_requests WHERE reason=$1`, reason, receipt.BlockHash.Hex(), previous).Scan(&status, &pending)
 		if status == "failed" {
 			return false, status, fmt.Errorf("core repair failed at %s", height)
 		}
-		return status == "done" && trace, status, err
+		return status == "done" && pending, status, err
 	})
 
-	// Core repair removes derived facts without scheduling enrichment.
 	// A cold address must not silently carry its Genesis zero across this gap.
 	cold := common.BytesToAddress([]byte("gap-" + height))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+"/api/v1/addresses/"+cold.Hex()+"/balance?block_number="+height, nil)
@@ -141,17 +154,19 @@ func (h *harness) assertPreviewRepair(ctx context.Context, receipt rpcReceipt) {
 	var gap gen.ErrorResponse
 	err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&gap)
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusServiceUnavailable || err != nil || gap.Error.Code != "capability_unavailable" ||
-		gap.Error.Details == nil || (*gap.Error.Details)["code"] != "balance_coverage_incomplete" {
+	if response.StatusCode != http.StatusServiceUnavailable || err != nil || gap.Error.Code != "not_ready" {
 		h.t.Fatalf("history across repair gap returned HTTP %d %+v, %v", response.StatusCode, gap.Error, err)
 	}
-	if _, err := h.project.Run(ctx, "exec", "-T", "api", "/etherview", "reindex", "--config=/etc/etherview/config.yaml", "--stage", "native_balance", "--only-missing", "--from", height, "--to", height, "--allow-finalized", "--reason", "Preview balance recovery "+receipt.BlockHash.Hex()); err != nil {
+	if err := lock.Rollback(ctx); err != nil {
 		h.t.Fatal(err)
 	}
 	waitFor(h.t, ctx, "effective balance after Core repair", func() (bool, string, error) {
 		var effective bool
-		err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM effective_native_balances WHERE chain_id=48815 AND block_hash=$1 AND details->>'source'='bal')`, receipt.BlockHash.Bytes()).Scan(&effective)
-		return effective, "waiting for fresh BAL", err
+		err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM effective_native_balances WHERE chain_id=48815
+			AND block_hash=$1 AND job_generation>$2 AND details->>'source'='bal')
+			AND EXISTS(SELECT FROM block_inputs WHERE chain_id=48815 AND block_hash=$1 AND kind='trace@4' AND evidence IS NOT NULL)`,
+			receipt.BlockHash.Bytes(), previous).Scan(&effective)
+		return effective, "waiting for fresh BAL and trace", err
 	})
 }
 

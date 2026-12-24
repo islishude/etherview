@@ -325,7 +325,7 @@ func (c *Collector) historySubjects(ctx context.Context, q *dbgen.Queries, sourc
 
 func (c *Collector) repairHistory(ctx context.Context, source int64) error {
 	return dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
-		if _, e := c.lock(ctx, q, source); e != nil {
+		if _, e := q.LockENSSyncSource(ctx, source); e != nil {
 			return e
 		}
 		rows, e := q.ListENSHistoryPending(ctx, source, int32(c.options.MaxAddresses))

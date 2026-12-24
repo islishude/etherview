@@ -21,15 +21,33 @@ export const userOperationQueryMeta: ChainQueryMeta = {
 const observedEvents = new WeakMap<QueryClient, string>();
 
 export function validEventID(value: string): boolean {
-  return /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
+  const match =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](0|[1-9][0-9]{0,18})$/.exec(
+      value,
+    );
+  return match !== null && BigInt(match[1]!) <= 9223372036854775807n;
 }
 
 export function eventWatermark(client: QueryClient): string {
   return observedEvents.get(client) ?? "0";
 }
 
-export function observeEvent(client: QueryClient, value: string): void {
-  if (validEventID(value) && BigInt(value) > BigInt(eventWatermark(client))) {
-    observedEvents.set(client, value);
-  }
+// A restored backup may reuse any number, including one above the old floor.
+export function meetsEventFloor(value: string, floor: string): boolean {
+  if (floor === "0") return true;
+  const [dataset, number] = value.split(".");
+  const [previous, minimum] = floor.split(".");
+  return dataset === previous && BigInt(number!) >= BigInt(minimum!);
+}
+
+export function forgetEventFloor(client: QueryClient, rejected: string): void {
+  if (eventWatermark(client) === rejected) observedEvents.delete(client);
+}
+
+export function observeEvent(client: QueryClient, value: string): boolean {
+  if (!validEventID(value)) return false;
+  const floor = eventWatermark(client);
+  const changed = floor !== "0" && floor.split(".")[0] !== value.split(".")[0];
+  if (changed || meetsEventFloor(value, floor)) observedEvents.set(client, value);
+  return changed;
 }

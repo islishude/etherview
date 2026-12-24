@@ -418,8 +418,33 @@ func (repository *PostgresRepository) Users(
 	return users, nil
 }
 
+// AdminActor is the authenticated session ID for a browser command. The
+// local administration CLI explicitly selects the PostgreSQL login instead.
+type AdminActor string
+
+const DatabaseOperator AdminActor = "database-operator"
+
+func recordAdminAction(ctx context.Context, queries *dbgen.Queries, actor AdminActor, action dbgen.RecordUserAdminActionParams) error {
+	if actor != DatabaseOperator {
+		id, err := postgresUUID(string(actor))
+		if err != nil {
+			return ErrSessionInvalid
+		}
+		action.SessionID = id
+	}
+	count, err := queries.RecordUserAdminAction(ctx, action)
+	if err != nil || count == 1 {
+		return err
+	}
+	if _, err := queries.GetUserByID(ctx, action.TargetUserID, action.ChainID); err != nil {
+		return err
+	}
+	return ErrSessionInvalid
+}
+
 func (repository *PostgresRepository) UpdateUser(
 	ctx context.Context,
+	actor AdminActor,
 	userID string,
 	update AdminUserUpdate,
 	updatedAt time.Time,
@@ -448,6 +473,12 @@ func (repository *PostgresRepository) UpdateUser(
 	}
 	var result AdminUserUpdateResult
 	err = dbaccess.WithTransaction(ctx, repository.db, func(queries *dbgen.Queries) error {
+		if err := recordAdminAction(ctx, queries, actor, dbgen.RecordUserAdminActionParams{
+			TargetUserID: identifier, ChainID: repository.numeric, RequestedRole: role, RequestedStatus: status,
+			RevokeSessions: update.Status != nil && *update.Status == StatusDisabled, OccurredAt: postgresTime(updatedAt),
+		}); err != nil {
+			return err
+		}
 		row, queryErr := queries.UpdateAdminUser(ctx, dbgen.UpdateAdminUserParams{
 			Role: role, Status: status, UpdatedAt: postgresTime(updatedAt),
 			ID: identifier, ChainID: repository.numeric,
@@ -490,6 +521,7 @@ func (repository *PostgresRepository) UpdateUser(
 
 func (repository *PostgresRepository) RevokeAllSessions(
 	ctx context.Context,
+	actor AdminActor,
 	userID string,
 	revokedAt time.Time,
 ) (uint64, error) {
@@ -499,8 +531,10 @@ func (repository *PostgresRepository) RevokeAllSessions(
 	}
 	var count int64
 	err = dbaccess.WithTransaction(ctx, repository.db, func(queries *dbgen.Queries) error {
-		if _, queryErr := queries.GetUserByID(ctx, identifier, repository.numeric); queryErr != nil {
-			return queryErr
+		if err := recordAdminAction(ctx, queries, actor, dbgen.RecordUserAdminActionParams{
+			TargetUserID: identifier, ChainID: repository.numeric, RevokeSessions: true, OccurredAt: postgresTime(revokedAt),
+		}); err != nil {
+			return err
 		}
 		var queryErr error
 		count, queryErr = queries.RevokeAllUserSessions(
@@ -544,6 +578,10 @@ func (repository *PostgresRepository) Cleanup(
 			int32(limit),
 		)
 		if err != nil {
+			return err
+		}
+		// Watch enrollment also progresses on deployments without a push sender.
+		if err = queries.WatchActivate(ctx, repository.numeric); err != nil {
 			return err
 		}
 		if err = queries.PushCleanup(ctx); err != nil {

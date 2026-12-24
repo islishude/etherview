@@ -1,8 +1,8 @@
 -- name: NativeBalanceInsertObservation :execrows
-INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact,canonical,acquisition_endpoint)
-VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(address),sqlc.arg(balance)::numeric,sqlc.arg(rpc_exact),true,sqlc.narg(acquisition_endpoint))
+INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact,acquisition_endpoint)
+VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(address),sqlc.arg(balance)::numeric,sqlc.arg(rpc_exact),sqlc.narg(acquisition_endpoint))
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE
-SET rpc_exact=native_balance_observations.rpc_exact OR EXCLUDED.rpc_exact,canonical=true,
+SET rpc_exact=native_balance_observations.rpc_exact OR EXCLUDED.rpc_exact,
     acquisition_endpoint=CASE WHEN native_balance_observations.rpc_exact THEN native_balance_observations.acquisition_endpoint ELSE EXCLUDED.acquisition_endpoint END
 WHERE native_balance_observations.balance=EXCLUDED.balance
   AND native_balance_observations.block_number=EXCLUDED.block_number;
@@ -27,7 +27,7 @@ LEFT JOIN LATERAL (
     FROM native_balance_observations o
     JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
     WHERE o.chain_id=sqlc.arg(chain_id)::numeric AND o.address=requested.address
-      AND o.block_number<=sqlc.arg(block_number)::numeric AND o.canonical
+      AND o.block_number<=sqlc.arg(block_number)::numeric
       AND ((o.rpc_exact AND NOT EXISTS (
               SELECT 1 FROM native_balance_conflicts conflict
               WHERE conflict.chain_id=o.chain_id AND conflict.block_number=o.block_number
@@ -49,8 +49,21 @@ SELECT observation.address::bytea AS address,
        CASE WHEN observation.block_number=sqlc.arg(block_number)::numeric
               OR (observation.block_number IS NOT NULL AND observation.covered @>
                   numrange(observation.block_number+1,sqlc.arg(block_number)::numeric+1,'[)'))
-            THEN observation.balance::text ELSE '' END::text AS balance
+            THEN observation.balance::text ELSE '' END::text AS balance,
+       EXISTS (SELECT 1 FROM native_balance_conflicts conflict
+               WHERE conflict.chain_id=sqlc.arg(chain_id)::numeric
+                 AND conflict.block_number=sqlc.arg(block_number)::numeric
+                 AND conflict.block_hash=sqlc.arg(block_hash)
+                 AND observation.address=ANY(conflict.disputed_addresses)) AS disputed
 FROM observation;
+
+-- name: NativeBalanceCanonicalMarker :one
+SELECT c.number::text AS height,c.block_hash FROM chain_finality f
+JOIN canonical_blocks c ON c.chain_id=f.chain_id
+ AND c.number=CASE sqlc.arg(marker)::text WHEN 'safe' THEN f.safe_number WHEN 'finalized' THEN f.finalized_number END
+ AND c.block_hash=CASE sqlc.arg(marker) WHEN 'safe' THEN f.safe_hash WHEN 'finalized' THEN f.finalized_hash END
+WHERE f.chain_id=sqlc.arg(chain_id)::numeric
+ AND NOT EXISTS(SELECT FROM chain_writers w WHERE w.chain_id=f.chain_id AND w.halt_code IS NOT NULL);
 
 -- name: NativeBalanceCanonicalHash :one
 SELECT number::text AS block_number FROM canonical_blocks

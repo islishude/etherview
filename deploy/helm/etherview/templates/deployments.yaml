@@ -182,7 +182,7 @@ spec:
                   key: {{ ternary $root.Values.secrets.blobArchiveReadSessionKey $root.Values.secrets.blobArchiveSessionKey (or (eq $roleName "api") (eq $roleName "enrich")) | quote }}
                   optional: true
             {{- end }}
-            {{- if or $apiCapable $verificationCapable }}
+            {{- if $apiCapable }}
             - name: ETHERVIEW_API_KEY_PEPPER
               valueFrom:
                 secretKeyRef:

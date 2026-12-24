@@ -374,6 +374,14 @@ func TestPostgresNFTMetadataDisplayReaderSelectsOnlyNewestCanonicalObservation(t
 		selected.ContentObservation == nil || selected.ContentObservation.BlockHash != newHash || selected.ContentStale {
 		t.Fatalf("new display selection=%+v err=%v", selected, err)
 	}
+	images, err := metadata.NewPostgresImageSource(db, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := images.SelectNFTImage(ctx, address, "42")
+	if err != nil || image.BlockHash != newHash {
+		t.Fatalf("canonical image=%+v err=%v", image, err)
+	}
 	updateTopic := crypto.Keccak256Hash([]byte("MetadataUpdate(uint256)"))
 	updateBlock := metadataUpdateBundle(t, 2, newHash, "metadata-display-refresh", address, []*types.Log{{
 		Address: address, Topics: []common.Hash{updateTopic}, Data: metadataUint256(42),
@@ -397,6 +405,12 @@ func TestPostgresNFTMetadataDisplayReaderSelectsOnlyNewestCanonicalObservation(t
 		selected.Observation.BlockHash != updateHash || selected.ContentObservation == nil ||
 		selected.ContentObservation.BlockHash != newHash || selected.Name != "New canonical NFT" {
 		t.Fatalf("pending stale display selection=%+v err=%v", selected, err)
+	}
+	if _, err := images.SelectNFTImage(ctx, address, "42"); !errors.Is(err, metadata.ErrMediaSourcePending) {
+		t.Fatalf("image after pending update: %v", err)
+	}
+	if current, err := images.NFTImageCurrent(ctx, address, "42", image); err != nil || current {
+		t.Fatalf("image still current after update=%t err=%v", current, err)
 	}
 	if _, err := db.Exec(ctx, `
 		INSERT INTO external_metadata (
@@ -982,9 +996,9 @@ func TestPostgresNFTMetadataSourceDiscoveryIsExactAndImmutable(t *testing.T) {
 		INSERT INTO token_events (
 			chain_id, block_number, block_hash, log_index, sub_index,
 			transaction_hash, token_address, standard, event_kind,
-			from_address, to_address, token_id, amount, canonical, confidence, raw
+			from_address, to_address, token_id, amount, confidence, raw
 		) VALUES (1, 0, $1, 0, 0, $2, $3, 'erc721', 'transfer',
-			$4, $5, 42, 1, TRUE, 'high', '{}')`,
+			$4, $5, 42, 1, 'high', '{}')`,
 		mustBytes(t, blockHash), mustBytes(t, bundle.Block.Transactions()[0].Hash()),
 		mustBytes(t, token), mustBytes(t, testAddress(923)), mustBytes(t, testAddress(924))); err != nil {
 		t.Fatalf("insert NFT event candidate: %v", err)

@@ -22,13 +22,13 @@ func TestHomeSnapshotUsesOneTransactionAndReturnsBoundedCanonicalActivity(t *tes
 		},
 		queryExpectation{
 			contains: "configuration.configured_start AS configured_start",
-			columns:  columns(17), rows: [][]any{{
-				"0", "2", tipHash, "2", tipHash, "2", tipHash, "1", "0", nil, nil, false, "", "", false, "", "0",
+			columns:  columns(14), rows: [][]any{{
+				"0", "0", "2", tipHash, "1", "0", nil, nil, false, "", "", false, "", "0",
 			}},
 		},
 		queryExpectation{
-			contains: "FROM sync_runtime_status",
-			columns:  columns(5), rows: [][]any{{"2", "2", "2", true, true}},
+			contains: "FROM current_sync_status",
+			columns:  columns(6), rows: [][]any{{"2", "2", "2", true, nil, true}},
 		},
 		queryExpectation{
 			contains: "ORDER BY canonical.number DESC",
@@ -80,13 +80,13 @@ func TestHomeSnapshotSupportsEmptyChainWithoutRuntimeEvents(t *testing.T) {
 		},
 		queryExpectation{
 			contains: "configuration.configured_start AS configured_start",
-			columns:  columns(17), rows: [][]any{{
-				"0", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, false, "", "", false, "", "0",
+			columns:  columns(14), rows: [][]any{{
+				"0", nil, nil, nil, nil, nil, nil, nil, false, "", "", false, "", "0",
 			}},
 		},
 		queryExpectation{
-			contains: "FROM sync_runtime_status",
-			columns:  columns(5),
+			contains: "FROM current_sync_status",
+			columns:  columns(6),
 		},
 		queryExpectation{
 			contains: "ORDER BY canonical.number DESC",

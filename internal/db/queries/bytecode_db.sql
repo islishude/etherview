@@ -13,7 +13,7 @@ SELECT * FROM bytecode_db_scans WHERE service_id=sqlc.arg('service_id') AND chai
 -- name: BytecodeDBDiscover :many
 SELECT DISTINCT o.address FROM contract_code_observations o
 JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
-WHERE o.chain_id=sqlc.arg('chain_id') AND o.canonical AND o.address>sqlc.arg('address') AND octet_length(o.code)>0
+WHERE o.chain_id=sqlc.arg('chain_id') AND o.address>sqlc.arg('address') AND octet_length(o.code)>0
 ORDER BY o.address LIMIT 100;
 
 -- name: BytecodeDBAdvance :exec
@@ -111,9 +111,10 @@ SELECT EXISTS(
  SELECT 1 FROM verified_contracts v
  JOIN verification_jobs j ON j.id=v.verification_job_id
  JOIN canonical_blocks c ON c.chain_id=j.chain_id AND c.block_hash=j.block_hash
- JOIN contract_code_observations current ON current.chain_id=v.chain_id AND current.address=v.address AND current.code_hash=v.code_hash
+ JOIN canonical_contract_code_observations current ON current.chain_id=v.chain_id AND current.address=v.address AND current.code_hash=v.code_hash
  WHERE v.chain_id=sqlc.arg('chain_id') AND v.address=sqlc.arg('address') AND v.code_hash=sqlc.arg('code_hash')
- AND current.block_hash=sqlc.arg('block_hash') AND current.canonical
+ AND current.block_hash=sqlc.arg('block_hash')
+ AND verification_deployment_at(v.verification_job_id,current.block_number)
  AND v.valid_from_block<=current.block_number AND (v.valid_to_block IS NULL OR current.block_number<=v.valid_to_block)
 );
 

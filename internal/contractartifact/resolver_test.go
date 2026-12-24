@@ -17,7 +17,7 @@ func TestArtifactResolverRestoresImmutableOutcomesAndRanksStableSources(t *testi
 		"result.outcome->'creation_match'",
 		"result.outcome->'runtime_match'",
 		"(verified.address = $1",
-		"(verified.abi IS NOT NULL) DESC",
+		"verified.has_abi DESC",
 		"(verified.match_type = 'full') DESC",
 		"verified.request_digest ASC",
 		"verified.verification_job_id ASC",

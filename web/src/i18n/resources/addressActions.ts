@@ -4,7 +4,12 @@ const resources = {
   en: {
     watchlist: {
       exportHint:
-        "Up to 31 days and 10,000 rows, as of the indexed snapshot. Raw amounts are exact integers. Import numeric columns as text in spreadsheets to preserve precision. Incomplete data cannot be exported.",
+        "Export up to 31 days and 10,000 rows of finalized activity. Raw amounts are exact integers. Import numeric columns as text in spreadsheets to preserve precision. Incomplete data cannot be exported.",
+      exportRange: "Choose a start at or after {{from}} and an exclusive end at or before {{to}}.",
+      useCutoff: "Use latest finalized end time",
+      exportGap:
+        "Token data is incomplete at block {{block}} ({{time}}). Exclude this block, select transactions only, or try again later.",
+      finalizedThrough: "Finalized through block {{block}} ({{through}}).",
       all: "All",
       signIn: "Sign in",
       watchUnknown: "Watch status unavailable",
@@ -22,7 +27,12 @@ const resources = {
   zh: {
     watchlist: {
       exportHint:
-        "最多 31 天、10,000 行，以已索引快照为准。金额为精确原始整数；使用电子表格时请将数值列按文本导入，避免精度损失。数据不完整时无法导出。",
+        "仅导出已最终确认的完整区间，最多 31 天、10,000 行。金额为精确原始整数。使用电子表格时请将数值列按文本导入，避免精度损失。数据不完整时无法导出。",
+      exportRange: "开始时间最早为 {{from}}，结束时间最晚为 {{to}}（不含）。",
+      useCutoff: "将结束时间设为最终确认上限",
+      exportGap:
+        "区块 {{block}}（{{time}}）的代币数据尚不完整。请避开该区块、仅导出普通交易或稍后重试。",
+      finalizedThrough: "已最终确认至区块 {{block}}（{{through}}）。",
       all: "全部类型",
       signIn: "登录",
       watchUnknown: "关注状态暂不可用",

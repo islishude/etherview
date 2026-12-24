@@ -37,7 +37,6 @@ SELECT COALESCE((SELECT min_publication FROM ens_effective_retention WHERE targe
 -- name: DeleteExpiredENSEffectivePublications :one
 WITH expired AS (
  SELECT e.id FROM ens_effective_publications e WHERE e.target_chain_id= @target_chain_id AND e.retain_until< @expired_before
- AND NOT EXISTS(SELECT 1 FROM search_catalog_documents d WHERE d.name_publication_id=e.id OR d.name_profile_publication_id=e.id)
  AND EXISTS(SELECT 1 FROM ens_effective_publications newer WHERE newer.target_chain_id=e.target_chain_id AND newer.policy_digest=e.policy_digest AND newer.direction=e.direction AND newer.lookup_key=e.lookup_key AND newer.id>e.id)
  ORDER BY e.id LIMIT @row_limit FOR UPDATE SKIP LOCKED
 ), deleted AS (

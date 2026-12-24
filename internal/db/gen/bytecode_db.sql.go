@@ -183,7 +183,7 @@ func (q *Queries) BytecodeDBClaimTarget(ctx context.Context, token *string, serv
 const bytecodeDBDiscover = `-- name: BytecodeDBDiscover :many
 SELECT DISTINCT o.address FROM contract_code_observations o
 JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
-WHERE o.chain_id=$1 AND o.canonical AND o.address>$2 AND octet_length(o.code)>0
+WHERE o.chain_id=$1 AND o.address>$2 AND octet_length(o.code)>0
 ORDER BY o.address LIMIT 100
 `
 
@@ -334,9 +334,10 @@ SELECT EXISTS(
  SELECT 1 FROM verified_contracts v
  JOIN verification_jobs j ON j.id=v.verification_job_id
  JOIN canonical_blocks c ON c.chain_id=j.chain_id AND c.block_hash=j.block_hash
- JOIN contract_code_observations current ON current.chain_id=v.chain_id AND current.address=v.address AND current.code_hash=v.code_hash
+ JOIN canonical_contract_code_observations current ON current.chain_id=v.chain_id AND current.address=v.address AND current.code_hash=v.code_hash
  WHERE v.chain_id=$1 AND v.address=$2 AND v.code_hash=$3
- AND current.block_hash=$4 AND current.canonical
+ AND current.block_hash=$4
+ AND verification_deployment_at(v.verification_job_id,current.block_number)
  AND v.valid_from_block<=current.block_number AND (v.valid_to_block IS NULL OR current.block_number<=v.valid_to_block)
 )
 `

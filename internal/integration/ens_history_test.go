@@ -100,6 +100,16 @@ func TestENSHistoryGroupingPaginationAndReorg(t *testing.T) {
 	if _, _, e = reader.NameHistoryEvents(ctx, eventRequest); e != nil {
 		t.Fatalf("new head invalidated snapshot %v", e)
 	}
+	repair, err := withIntegrationBlockRawField(f.original, "providerNote", "repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.core.RefreshCanonical(ctx, "1", repair, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = reader.NameHistory(ctx, enscontract.HistoryRequest{Name: request.Name, Limit: 1, Cursor: cursor}); !errors.Is(err, enscontract.ErrSnapshotInvalid) {
+		t.Fatalf("removed earlier ENS event: %v", err)
+	}
 	// Invalidation is checked against core canonicality before the ENS collector runs.
 	replacement := testBundle(1, testHash(159030), f.genesis.Block.Hash(), testHash(159031), "history-replacement")
 	if e = f.core.ApplyReorg(ctx, "1", store.Reorg{Ancestor: mustBlockRef(t, f.genesis), Detached: []store.BlockRef{mustBlockRef(t, extra), mustBlockRef(t, f.original)}, Attached: []chainbundle.Bundle{replacement}, Checkpoint: store.NewCoreCheckpoint(mustBlockRef(t, replacement)), Reason: "history test"}); e != nil {

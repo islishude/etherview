@@ -300,20 +300,11 @@ func TestOpenZeppelinArtifactPublicationCanFollowOrdinaryVerification(t *testing
 		 AND verified.request_digest = artifact.request_digest
 		WHERE artifact.verification_job_id = $1::uuid
 		  AND verified.file_name = 'Artifact.sol'`, 1, exact.JobID)
-	assertRowCount(t, ctx, db, `
-		SELECT count(*)
-		FROM search_catalog_documents
-		WHERE chain_id = 1
-		  AND source_kind = 'verified_contract'
-		  AND valid_to_generation IS NULL
-		  AND logical_identity = jsonb_build_array(
-		        encode($1::bytea, 'hex'), encode($2::bytea, 'hex'), $3::text
-			      )::text`, 2, address.Bytes(), codeHash, fmt.Sprint(blockRef.Number))
 	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
 	if err != nil {
 		t.Fatalf("construct search reader: %v", err)
 	}
-	searchResults, _, err := reader.Search(ctx, address.Hex(), "", 20)
+	searchResults, err := reader.Search(ctx, address.Hex(), 20)
 	if err != nil {
 		t.Fatalf("search multiply verified code identity: %v", err)
 	}
@@ -321,23 +312,16 @@ func TestOpenZeppelinArtifactPublicationCanFollowOrdinaryVerification(t *testing
 		t.Fatalf("search winner = %#v, want full exact Artifact publication", searchResults)
 	}
 
-	// Each verification job owns an independent search source identity. Removing
-	// the ordinary publication must not retire the exact artifact's document.
+	// Removing the ordinary publication must preserve the exact artifact.
 	if _, err := db.Exec(ctx, `
 		DELETE FROM verified_contracts
 		WHERE verification_job_id = $1::uuid`, ordinary.ID); err != nil {
 		t.Fatalf("delete ordinary publication: %v", err)
 	}
-	assertRowCount(t, ctx, db, `
-		SELECT count(*)
-		FROM search_catalog_documents
-		WHERE chain_id = 1
-		  AND source_kind = 'verified_contract'
-		  AND valid_to_generation IS NULL
-		  AND source_identity = jsonb_build_array(
-		        encode($1::bytea, 'hex'), encode($2::bytea, 'hex'), $3::text,
-		        $4::uuid::text
-		      )::text`, 1, address.Bytes(), codeHash, fmt.Sprint(blockRef.Number), exact.JobID)
+	searchResults, err = reader.Search(ctx, "Artif", 20)
+	if err != nil || len(searchResults) != 1 || searchResults[0].Label != "Artifact" || searchResults[0].Key != address.Hex() || searchResults[0].Source != "verified_contract" {
+		t.Fatalf("surviving publication = %#v, error = %v", searchResults, err)
+	}
 }
 
 type proxyArtifactAttestationFixture struct {
@@ -367,8 +351,8 @@ func insertProxyArtifactAttestationSource(
 	codeHash := crypto.Keccak256(fixture.Runtime)
 	if _, err := db.Exec(ctx, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, $2::numeric, $3, $4, $5, TRUE)
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, $2::numeric, $3, $4, $5)
 		ON CONFLICT (chain_id, address, block_hash) DO NOTHING`,
 		fixture.Address.Bytes(), fmt.Sprint(block.Number), block.Hash.Bytes(), codeHash,
 		fixture.Runtime,
@@ -457,14 +441,10 @@ func insertProxyArtifactAttestationSource(
 		INSERT INTO verified_contracts (
 			chain_id, address, code_hash, valid_from_block,
 			verification_job_id, request_digest, file_name, contract_name,
-			language, compiler_version, match_type, abi, sources, settings,
-			compilation_artifacts, creation_code_artifacts,
-			runtime_code_artifacts, libraries, is_blueprint
+			language, compiler_version, match_type, has_abi, libraries, is_blueprint
 		) VALUES (
 			1, $1, $2, $3::numeric, $4::uuid, $5, 'Artifact.sol', 'Artifact',
-			'solidity', '0.8.30+commit.73712a01', 'full', '[]'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, FALSE
+			'solidity', '0.8.30+commit.73712a01', 'full', TRUE, '{}'::jsonb, FALSE
 		)`, fixture.Address.Bytes(), codeHash, fmt.Sprint(block.Number), job.ID,
 		job.RequestDigest[:],
 	); err != nil {
@@ -509,14 +489,10 @@ func insertProxyArtifactVerifiedContractAt(
 		INSERT INTO verified_contracts (
 			chain_id, address, code_hash, valid_from_block,
 			verification_job_id, request_digest, file_name, contract_name,
-			language, compiler_version, match_type, abi, sources, settings,
-			compilation_artifacts, creation_code_artifacts,
-			runtime_code_artifacts, libraries, is_blueprint
+			language, compiler_version, match_type, has_abi, libraries, is_blueprint
 		) VALUES (
 			1, $1, $2, $3::numeric, $4::uuid, $5, 'Artifact.sol', 'Artifact',
-			'solidity', '0.8.30+commit.73712a01', 'full', '[]'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
-			'{}'::jsonb, '{}'::jsonb, FALSE
+			'solidity', '0.8.30+commit.73712a01', 'full', TRUE, '{}'::jsonb, FALSE
 		)`, fixture.Address.Bytes(), identity.CodeHash, fmt.Sprint(validFrom),
 		identity.JobID, identity.RequestDigest,
 	)
@@ -535,8 +511,8 @@ func insertArtifactAttestationCode(
 	t.Helper()
 	execFixture(t, ctx, db, `
 		INSERT INTO contract_code_observations (
-			chain_id, address, block_number, block_hash, code_hash, code, canonical
-		) VALUES (1, $1, $2::numeric, $3, $4, $5, TRUE)`,
+			chain_id, address, block_number, block_hash, code_hash, code
+		) VALUES (1, $1, $2::numeric, $3, $4, $5)`,
 		address.Bytes(), fmt.Sprint(block.Number), block.Hash.Bytes(), codeHash, code,
 	)
 }

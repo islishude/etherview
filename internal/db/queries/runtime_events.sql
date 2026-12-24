@@ -3,10 +3,10 @@ SELECT COALESCE(latest_number::text, '')::text AS latest_number,
        COALESCE(indexed_number::text, '')::text AS indexed_number,
        COALESCE(highest_covered_number::text, '')::text AS highest_covered_number,
        backfill_complete,
-       ready,
+       ready::boolean AS ready,
        last_poll_at,
        last_error_code
-FROM sync_runtime_status
+FROM current_sync_status
 WHERE chain_id = sqlc.arg('chain_id')::numeric;
 
 -- name: GetRuntimeEventReplayBounds :one

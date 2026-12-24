@@ -68,7 +68,6 @@ func (h *Handler) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"verification":     h.verificationSubmitter != nil && h.verificationTargets != nil,
 		"sourcify":         h.cfg.Features.Sourcify,
 		"nft_metadata":     h.cfg.Features.NFTMetadata,
-		"pricing":          h.cfg.Features.Pricing,
 		"ens":              h.cfg.Features.ENS,
 		"user_operations":  h.cfg.Features.UserOperations,
 		"user_auth":        h.cfg.Features.UserAuth,
@@ -117,20 +116,16 @@ func (h *Handler) blocks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
 		return
 	}
-	items, next, err := h.reader.Blocks(r.Context(), cursor, limit)
+	items, info, err := h.reader.Blocks(r.Context(), cursor, limit)
 	if err != nil {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := browsingMeta(h.pageMeta(r, info.NextCursor), info.Browsing)
 	writeJSON(w, http.StatusOK, gen.BlockListResponse{Data: items, Meta: meta})
 }
 
@@ -158,9 +153,8 @@ func (h *Handler) blockTransactions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
 		return
 	}
 	items, next, err := h.reader.BlockTransactions(r.Context(), id, cursor, limit)
@@ -168,10 +162,7 @@ func (h *Handler) blockTransactions(w http.ResponseWriter, r *http.Request) {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := h.pageMeta(r, next)
 	writeJSON(w, http.StatusOK, gen.TransactionListResponse{Data: items, Meta: meta})
 }
 
@@ -186,9 +177,8 @@ func (h *Handler) genesisAccounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
 		return
 	}
 	items, next, err := h.genesis.GenesisAccounts(r.Context(), cursor, limit)
@@ -196,10 +186,7 @@ func (h *Handler) genesisAccounts(w http.ResponseWriter, r *http.Request) {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := h.pageMeta(r, next)
 	writeJSON(w, http.StatusOK, gen.GenesisAccountListResponse{Data: items, Meta: meta})
 }
 
@@ -220,14 +207,11 @@ func (h *Handler) transaction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, gen.TransactionResponse{Data: detail, Meta: h.meta(r)})
 		return
 	}
-	if !errors.Is(err, ErrNotFound) {
+	if !h.cfg.Features.Mempool || (!errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotReady)) {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	if !h.cfg.Features.Mempool {
-		h.handleReaderError(w, r, ErrNotFound)
-		return
-	}
+	coreErr := err
 	if h.mempool == nil {
 		h.handleMempoolError(w, r, mempool.CapabilityError{State: mempool.StateUnavailable, Code: "reader_unavailable"})
 		return
@@ -235,7 +219,7 @@ func (h *Handler) transaction(w http.ResponseWriter, r *http.Request) {
 	mempoolDetail, err := h.mempool.Lookup(r.Context(), strings.ToLower(hash))
 	if err != nil {
 		if errors.Is(err, mempool.ErrNotFound) {
-			h.handleReaderError(w, r, ErrNotFound)
+			h.handleReaderError(w, r, coreErr)
 			return
 		}
 		h.handleMempoolError(w, r, err)
@@ -282,20 +266,16 @@ func (h *Handler) transactions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
 		return
 	}
-	items, next, err := h.reader.Transactions(r.Context(), cursor, limit)
+	items, info, err := h.reader.Transactions(r.Context(), cursor, limit)
 	if err != nil {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := browsingMeta(h.pageMeta(r, info.NextCursor), info.Browsing)
 	writeJSON(w, http.StatusOK, gen.TransactionListResponse{Data: items, Meta: meta})
 }
 
@@ -304,9 +284,8 @@ func (h *Handler) pendingTransactions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
 		return
 	}
 	if h.mempool == nil {
@@ -335,9 +314,7 @@ func (h *Handler) pendingTransactions(w http.ResponseWriter, r *http.Request) {
 		SnapshotAt: page.Snapshot.ObservedAt.UTC(), SnapshotId: strconv.FormatInt(page.Snapshot.ID, 10),
 		TransactionCount: strconv.Itoa(page.Snapshot.TransactionCount),
 	}
-	if page.NextCursor != "" {
-		meta.NextCursor = &page.NextCursor
-	}
+	meta.NextCursor = h.nextCursor(page.NextCursor)
 	writeJSON(w, http.StatusOK, gen.PendingTransactionListResponse{Data: items, Meta: meta})
 }
 
@@ -425,9 +402,8 @@ func (h *Handler) addressNamesPage(w http.ResponseWriter, r *http.Request) {
 		seen[address] = struct{}{}
 		addresses[index] = address
 	}
-	snapshot := r.URL.Query().Get("snapshot")
-	if len(snapshot) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "snapshot is too long", nil)
+	snapshot, ok := h.pageToken(w, r, r.URL.Query(), "snapshot")
+	if !ok {
 		return
 	}
 	resolved, nextSnapshot, err := h.addressNames.ResolveAddressBatch(r.Context(), addresses, snapshot)
@@ -435,7 +411,7 @@ func (h *Handler) addressNamesPage(w http.ResponseWriter, r *http.Request) {
 		h.handleENSReaderError(w, r, err)
 		return
 	}
-	if len(resolved) != len(addresses) || nextSnapshot == "" || len(nextSnapshot) > maximumOpaqueCursorLength {
+	if len(resolved) != len(addresses) || nextSnapshot == "" || len(nextSnapshot)+len(h.cursorPrefix) > maximumOpaqueCursorLength {
 		h.handleReaderError(w, r, errors.New("ENS address-name service returned an invalid batch"))
 		return
 	}
@@ -468,7 +444,7 @@ func (h *Handler) addressNamesPage(w http.ResponseWriter, r *http.Request) {
 		items[index] = item
 	}
 	writeJSON(w, http.StatusOK, gen.AddressNamePageResponse{
-		Data: gen.AddressNamePage{Items: items, Snapshot: nextSnapshot, Publication: gen.Quantity(strconv.FormatInt(resolved[0].SnapshotVersion, 10))}, Meta: h.meta(r),
+		Data: gen.AddressNamePage{Items: items, Snapshot: h.cursorPrefix + nextSnapshot, Publication: gen.Quantity(strconv.FormatInt(resolved[0].SnapshotVersion, 10))}, Meta: h.meta(r),
 	})
 }
 

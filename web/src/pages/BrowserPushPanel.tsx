@@ -194,6 +194,7 @@ export function BrowserPushPanel() {
                   ? "allowed"
                   : "hint";
   const active = status === "enabled";
+  const start = query.data?.items.find((item) => item.id === current)?.start_number;
   const badge = active
     ? "on"
     : status === "allowed"
@@ -220,6 +221,12 @@ export function BrowserPushPanel() {
       </div>
       <p id="browser-push-status" role="status">
         {t(`browserPush.${status}`)}
+        {active && (
+          <span>
+            {" "}
+            {start ? t("watchlist.afterBlock", { block: start }) : t("watchlist.waiting")}
+          </span>
+        )}
       </p>
       <Button
         variant="outline"

@@ -197,12 +197,8 @@ lease_expires_at = now() + interval '1 minute' WHERE id = $1`, jobID); err == ni
 func TestBaselinePreservesExceptionalConstraintCatalog(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	// CREATE TABLE silently validates inline NOT VALID checks and merges
-	// a UNIQUE declaration equivalent to the PRIMARY KEY. Keep both objects.
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM pg_constraint
-WHERE conrelid = 'search_catalog_documents'::regclass
-AND conname = 'search_catalog_documents_name_identity_check'
-AND contype = 'c' AND NOT convalidated`, 1)
+	// CREATE TABLE merges a UNIQUE declaration equivalent to the PRIMARY KEY.
+	// Both constraints must survive the baseline.
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM pg_constraint original
 JOIN pg_constraint duplicate ON duplicate.conrelid = original.conrelid
 AND duplicate.conkey = original.conkey AND duplicate.oid <> original.oid

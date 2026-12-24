@@ -26,7 +26,6 @@ const (
 	defaultBackfillBatchBlocks = store.MaxBackfillRangeBlocks
 	defaultBackfillBatchBytes  = 256 << 20
 	defaultBackfillBatchRows   = 200_000
-	maximumBackfillCandidates  = 256
 )
 
 var ErrBackfillWorkLimit = errors.New("backfill bundle exceeds configured work limit")
@@ -35,9 +34,8 @@ var ErrBackfillWorkLimit = errors.New("backfill bundle exceeds configured work l
 // never issued by a historical worker, so a blocked history endpoint cannot
 // consume a WebSocket wake or delay the next authoritative head poll.
 type Source interface {
-	Head(context.Context) (uint64, error)
+	ObserveHead(context.Context) (HeadObservation, error)
 	BundleByNumber(context.Context, ethrpc.Purpose, uint64) (chainbundle.Bundle, error)
-	Finality(context.Context) (safe, finalized *store.BlockRef, err error)
 }
 
 type Observer interface {
@@ -51,17 +49,7 @@ type StatusRecorder interface {
 }
 
 type Tracker struct {
-	latest           atomic.Uint64
-	indexed          atomic.Uint64
-	highest          atomic.Uint64
-	latestKnown      atomic.Bool
-	indexedKnown     atomic.Bool
-	highestKnown     atomic.Bool
-	ready            atomic.Bool
-	backfillComplete atomic.Bool
-	lastNanos        atomic.Int64
-	errMu            sync.RWMutex
-	lastErr          string
+	current atomic.Pointer[Snapshot]
 }
 
 type Snapshot struct {
@@ -78,39 +66,29 @@ type Snapshot struct {
 }
 
 func (t *Tracker) Snapshot() Snapshot {
-	if t == nil {
-		return Snapshot{}
+	if t != nil {
+		if snapshot := t.current.Load(); snapshot != nil {
+			return *snapshot
+		}
 	}
-	t.errMu.RLock()
-	lastErr := t.lastErr
-	t.errMu.RUnlock()
-	snapshot := Snapshot{
-		Latest: t.latest.Load(), Indexed: t.indexed.Load(), HighestCovered: t.highest.Load(),
-		Known: t.latestKnown.Load(), IndexedKnown: t.indexedKnown.Load(), HighestKnown: t.highestKnown.Load(),
-		Ready: t.ready.Load(), BackfillComplete: t.backfillComplete.Load(), LastError: lastErr,
-	}
-	if nanos := t.lastNanos.Load(); nanos != 0 {
-		snapshot.LastPollAt = time.Unix(0, nanos).UTC()
-	}
-	return snapshot
+	return Snapshot{}
 }
 
 func (t *Tracker) record(status events.SyncStatus) {
 	if t == nil {
 		return
 	}
-	t.latest.Store(status.Latest)
-	t.indexed.Store(status.Indexed)
-	t.highest.Store(status.HighestCovered)
-	t.latestKnown.Store(status.LatestKnown)
-	t.indexedKnown.Store(status.IndexedKnown)
-	t.highestKnown.Store(status.HighestCoveredKnown)
-	t.ready.Store(status.Ready)
-	t.backfillComplete.Store(status.BackfillComplete)
-	t.lastNanos.Store(status.PolledAt.UTC().UnixNano())
-	t.errMu.Lock()
-	t.lastErr = status.ErrorCode
-	t.errMu.Unlock()
+	t.current.Store(&Snapshot{
+		Latest: status.Latest, Indexed: status.Indexed, HighestCovered: status.HighestCovered,
+		Known: status.LatestKnown, IndexedKnown: status.IndexedKnown, HighestKnown: status.HighestCoveredKnown,
+		Ready: status.Ready, BackfillComplete: status.BackfillComplete,
+		LastPollAt: status.PolledAt.UTC(), LastError: status.ErrorCode,
+	})
+}
+
+type headSample struct {
+	store.BlockRef
+	at time.Time
 }
 
 type Service struct {
@@ -135,13 +113,12 @@ type Service struct {
 	Now                     func() time.Time
 	SyncProgressLogInterval time.Duration
 
-	latest          atomic.Uint64
-	latestKnown     atomic.Bool
-	liveSkipped     atomic.Bool
+	latest          atomic.Pointer[headSample]
 	statusMu        sync.Mutex
 	liveErrorCode   string
 	backfillErrCode string
 	safetyHaltCode  string
+	haltRecorded    bool
 	progressMu      sync.Mutex
 	lastProgress    syncProgressSnapshot
 	lastProgressAt  time.Time
@@ -165,36 +142,57 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.Repository.ConfigureIndex(ctx, s.ChainID, s.StartBlock); err != nil {
 		return fmt.Errorf("configure core index coverage: %w", err)
 	}
+	for ctx.Err() == nil {
+		_, err := s.Repository.WithChainWriter(ctx, s.ChainID, s.leaseDuration(), func(run context.Context, repository store.Repository) error {
+			return (&syncSession{s, repository}).run(run)
+		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			// The operator must clear the durable halt before restart.
+			if isFatal(err) {
+				reason := cycleErrorCode(err)
+				if s.Observer != nil {
+					s.Observer.RecordSyncHalt(reason)
+				}
+				s.logger().ErrorContext(ctx, "core sync halted on canonical safety boundary; operator repair and restart are required",
+					"error_code", reason, "error_type", fmt.Sprintf("%T", err))
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			s.logger().WarnContext(ctx, "writer unavailable, retrying", "error_code", "chain_writer_unavailable")
+		}
+		if err := polling.Wait(ctx, s.pollInterval(), s.Wake); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+type syncSession struct {
+	*Service
+	writer store.Repository
+}
+
+func (s *syncSession) run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	backfillWake := make(chan struct{}, s.workerCount())
-	results := make(chan error, s.workerCount()+1)
-	var wait sync.WaitGroup
-	wait.Go(func() {
-		results <- s.runLive(runCtx, backfillWake)
-	})
-	for index := 0; index < s.workerCount(); index++ {
-
-		wait.Go(func() {
-			results <- s.runBackfill(runCtx, backfillWake, s.backfillOwner(index))
-		})
-	}
+	backfillWake := make(chan struct{}, 1)
+	results := make(chan error, 2)
+	go func() { results <- s.runLive(runCtx, backfillWake) }()
+	go func() { results <- s.runBackfill(runCtx, backfillWake, s.backfillOwner()) }()
 	err := <-results
 	cancel()
-	wait.Wait()
-	if ctx.Err() != nil {
+	other := <-results
+	// A simultaneous writer loss must not turn a safety halt into a retry.
+	if isFatal(other) {
+		return other
+	}
+	if !isFatal(err) && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if isFatal(err) {
-		reason := cycleErrorCode(err)
-		if s.Observer != nil {
-			s.Observer.RecordSyncHalt(reason)
-		}
-		s.logger().ErrorContext(ctx, "core sync halted on canonical safety boundary; operator repair and restart are required",
-			"error_code", reason, "error_type", fmt.Sprintf("%T", err))
-		<-ctx.Done()
-		return ctx.Err()
-	}
+
 	return err
 }
 
@@ -207,6 +205,13 @@ func (s *Service) Cycle(ctx context.Context) error {
 	if err := s.Repository.ConfigureIndex(ctx, s.ChainID, s.StartBlock); err != nil {
 		return fmt.Errorf("configure core index coverage: %w", err)
 	}
+	_, err := s.Repository.WithChainWriter(ctx, s.ChainID, s.leaseDuration(), func(run context.Context, repository store.Repository) error {
+		return (&syncSession{s, repository}).cycle(run)
+	})
+	return err
+}
+
+func (s *syncSession) cycle(ctx context.Context) error {
 	liveErr := s.liveOnce(ctx)
 	s.noteRuntimeLane("live", liveErr)
 	if liveErr != nil {
@@ -216,7 +221,7 @@ func (s *Service) Cycle(ctx context.Context) error {
 		}
 		return errors.Join(liveErr, statusErr)
 	}
-	_, backfillErr := s.backfillOnce(ctx, s.backfillOwner(0))
+	_, backfillErr := s.backfillOnce(ctx, s.backfillOwner())
 	s.noteRuntimeLane("backfill", backfillErr)
 	statusErr := s.recordRuntimeStatus(ctx)
 	if isFatal(backfillErr) && s.Observer != nil {
@@ -225,24 +230,35 @@ func (s *Service) Cycle(ctx context.Context) error {
 	return errors.Join(backfillErr, statusErr)
 }
 
-func (s *Service) runLive(ctx context.Context, backfillWake chan<- struct{}) error {
+func (s *syncSession) runLive(ctx context.Context, backfillWake chan<- struct{}) error {
 	logger := s.logger()
 	for {
 		err := s.liveOnce(ctx)
 		s.noteRuntimeLane("live", err)
-		if statusErr := s.recordRuntimeStatus(ctx); statusErr != nil && ctx.Err() == nil {
+		statusErr := s.recordRuntimeStatus(ctx)
+		if statusErr != nil && ctx.Err() == nil {
 			logger.WarnContext(ctx, "core sync status persistence failed; polling will retry",
 				"error_code", "status_persistence_failed", "error_type", fmt.Sprintf("%T", statusErr))
 		}
-		s.notifyBackfill(backfillWake)
+		select {
+		case backfillWake <- struct{}{}:
+		default:
+		}
+		if isFatal(err) {
+			return err
+		}
 		if err != nil && ctx.Err() == nil {
-			if isFatal(err) {
-				return err
-			}
 			logger.WarnContext(ctx, "core sync cycle failed; polling will retry",
 				"event", "core_sync_cycle_failed", "component", s.Name(), "lane", "live",
-				"latest_block", strconv.FormatUint(s.latest.Load(), 10),
+				"latest_block", strconv.FormatUint(s.Tracker.Snapshot().Latest, 10),
 				"error_code", cycleErrorCode(err), "error_type", fmt.Sprintf("%T", err))
+		}
+		// Do not add a poll interval between successful catch-up batches.
+		if err == nil && statusErr == nil && ctx.Err() == nil {
+			progress := s.Tracker.Snapshot()
+			if progress.IndexedKnown && progress.Indexed < progress.Latest {
+				continue
+			}
 		}
 		if err := polling.Wait(ctx, s.pollInterval(), s.Wake); err != nil {
 			return err
@@ -250,22 +266,22 @@ func (s *Service) runLive(ctx context.Context, backfillWake chan<- struct{}) err
 	}
 }
 
-func (s *Service) runBackfill(ctx context.Context, wake <-chan struct{}, owner string) error {
+func (s *syncSession) runBackfill(ctx context.Context, wake <-chan struct{}, owner string) error {
 	logger := s.logger()
 	for {
 		didWork, err := s.backfillOnce(ctx, owner)
 		s.noteRuntimeLane("backfill", err)
-		if err != nil && ctx.Err() == nil {
-			if isFatal(err) {
-				if statusErr := s.recordRuntimeStatus(ctx); statusErr != nil {
-					logger.WarnContext(ctx, "core backfill halt status persistence failed",
-						"error_code", "status_persistence_failed", "error_type", fmt.Sprintf("%T", statusErr))
-				}
-				return err
+		if isFatal(err) {
+			if statusErr := s.recordRuntimeStatus(ctx); statusErr != nil {
+				logger.WarnContext(ctx, "core backfill halt status persistence failed",
+					"error_code", "status_persistence_failed", "error_type", fmt.Sprintf("%T", statusErr))
 			}
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
 			logger.WarnContext(ctx, "core backfill range failed; retrying from durable coverage",
 				"event", "core_sync_cycle_failed", "component", s.Name(), "lane", "backfill",
-				"latest_block", strconv.FormatUint(s.latest.Load(), 10),
+				"latest_block", strconv.FormatUint(s.Tracker.Snapshot().Latest, 10),
 				"error_code", events.CodeBackfillCycleFailed, "error_type", fmt.Sprintf("%T", err))
 		}
 		if didWork && err == nil {
@@ -277,354 +293,10 @@ func (s *Service) runBackfill(ctx context.Context, wake <-chan struct{}, owner s
 	}
 }
 
-func (s *Service) liveOnce(ctx context.Context) error {
-	ran, err := s.Repository.WithLiveHead(ctx, s.ChainID, func(repository store.Repository) error {
-		canonicalizer := *s.Canonicalizer
-		canonicalizer.Repository = repository
-		return s.liveOnceOwned(ctx, repository, &canonicalizer)
-	})
-	s.liveSkipped.Store(err == nil && !ran)
-	return err
-}
-
-func (s *Service) liveOnceOwned(ctx context.Context, repository store.Repository, canonicalizer *indexer.Canonicalizer) error {
-	observation, err := observeLiveHead(ctx, s.Source)
-	if err != nil {
-		return fmt.Errorf("read authoritative head: %w", err)
-	}
-	reference := observation.Reference
-	head := reference.Number
-	s.latest.Store(head)
-	s.latestKnown.Store(true)
-	if head < s.StartBlock {
-		return fmt.Errorf("configured start block %d is above current head %d", s.StartBlock, head)
-	}
-
-	tip, tipExists, err := repository.CanonicalTip(ctx, s.ChainID)
-	if err != nil {
-		return fmt.Errorf("read canonical tip: %w", err)
-	}
-	canonical, canonicalExists, err := repository.CanonicalBlock(ctx, s.ChainID, head)
-	if err != nil {
-		return fmt.Errorf("read authoritative canonical height: %w", err)
-	}
-	if canonicalExists && canonical.Hash == reference.Hash {
-		if tipExists && tip.Number > head {
-			bundle, err := observation.Fetch(ctx)
-			if err != nil {
-				return err
-			}
-			result, applyErr := canonicalizer.ApplyHead(ctx, bundle)
-			if applyErr != nil {
-				return applyErr
-			}
-			s.publish(result)
-		}
-		return s.updateAvailableFinality(ctx, repository, canonicalizer)
-	}
-	bundle, err := observation.Fetch(ctx)
-	if err != nil {
-		return fmt.Errorf("fetch authoritative head %d: %w", head, err)
-	}
-	coverage, configured, err := repository.Coverage(ctx, s.ChainID)
-	if err != nil {
-		return fmt.Errorf("read canonical coverage before live commit: %w", err)
-	}
-	if configured && tipExists && shouldResolveShallowLiveGap(coverage, tip, reference, s.maxReorgDepth()) {
-		result, applyErr := canonicalizer.ApplyHead(ctx, bundle)
-		if applyErr != nil {
-			return applyErr
-		}
-		s.publish(result)
-		return s.updateAvailableFinality(ctx, repository, canonicalizer)
-	}
-
-	_, err = repository.CommitCanonicalSegment(ctx, s.ChainID, []chainbundle.Bundle{bundle})
-	if err == nil {
-		s.signalEvents()
-		return s.updateAvailableFinality(ctx, repository, canonicalizer)
-	}
-	if !errors.Is(err, store.ErrConflict) {
-		return fmt.Errorf("commit authoritative live head %d: %w", head, err)
-	}
-	result, applyErr := canonicalizer.ApplyHead(ctx, bundle)
-	if applyErr != nil {
-		return applyErr
-	}
-	s.publish(result)
-	return s.updateAvailableFinality(ctx, repository, canonicalizer)
-}
-
-func (s *Service) backfillOnce(ctx context.Context, owner string) (bool, error) {
-	if !s.latestKnown.Load() {
-		return false, nil
-	}
-	latest := s.latest.Load()
-	if latest < s.StartBlock {
-		return false, nil
-	}
-	coverage, exists, err := s.Repository.Coverage(ctx, s.ChainID)
-	if err != nil {
-		return false, fmt.Errorf("read durable canonical coverage: %w", err)
-	}
-	if !exists {
-		return false, errors.New("core index coverage is not configured")
-	}
-	for _, target := range missingBackfillRanges(
-		coverage,
-		latest,
-		s.backfillBatchBlocks(),
-		maximumBackfillCandidates,
-	) {
-		lease, claimed, err := s.Repository.ClaimBackfillRange(
-			ctx, s.ChainID, target, owner, s.now(), s.leaseDuration(),
-		)
-		if err != nil {
-			return false, fmt.Errorf("claim backfill range %d-%d: %w", target.Start, target.End, err)
-		}
-		if !claimed {
-			continue
-		}
-		return true, s.processBackfillLease(ctx, lease)
-	}
-	return false, nil
-}
-
-func (s *Service) processBackfillLease(ctx context.Context, lease store.BackfillLease) error {
-	leaseOwned := true
-	defer func() {
-		if leaseOwned {
-			releaseTimeout := min(s.leaseDuration(), 5*time.Second)
-			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
-			defer cancel()
-			_ = s.Repository.ReleaseBackfillRange(releaseCtx, lease)
-		}
-	}()
-
-	segmentLimit := chainbundle.WorkSize{
-		RawBytes: s.backfillBatchBytes() / 2,
-		Rows:     s.backfillBatchRows() / 2,
-	}
-	segment := make([]chainbundle.Bundle, 0, min(s.backfillBatchBlocks(), lease.Range.End-lease.Range.Start+1))
-	segmentWork := chainbundle.WorkSize{}
-	commitSegment := func() error {
-		if len(segment) == 0 {
-			return nil
-		}
-		var renewErr error
-		lease, renewErr = s.renewBackfillLeaseIfNeeded(ctx, lease)
-		if renewErr != nil {
-			return renewErr
-		}
-		if _, commitErr := s.Repository.CommitCanonicalSegment(ctx, s.ChainID, segment); commitErr != nil {
-			return commitErr
-		}
-		s.signalEvents()
-		segment = nil
-		segmentWork = chainbundle.WorkSize{}
-		return nil
-	}
-
-	for number := lease.Range.Start; ; number++ {
-		var err error
-		lease, err = s.renewBackfillLeaseIfNeeded(ctx, lease)
-		if err != nil {
-			return err
-		}
-		bundle, err := s.Source.BundleByNumber(ctx, ethrpc.PurposeHistory, number)
-		if err != nil {
-			return fmt.Errorf("fetch historical block %d: %w", number, err)
-		}
-		bundleWork, err := chainbundle.MeasureWork(bundle)
-		if err != nil {
-			return fmt.Errorf("measure historical block %d work: %w", number, err)
-		}
-		if bundleWork.RawBytes > segmentLimit.RawBytes || bundleWork.Rows > segmentLimit.Rows {
-			return fmt.Errorf(
-				"%w: block %d owns %d raw bytes and %d rows; per-block limits are %d and %d",
-				ErrBackfillWorkLimit, number, bundleWork.RawBytes, bundleWork.Rows,
-				segmentLimit.RawBytes, segmentLimit.Rows,
-			)
-		}
-		combined := segmentWork
-		if err := combined.Add(bundleWork); err != nil {
-			return fmt.Errorf("%w: block %d work overflow", ErrBackfillWorkLimit, number)
-		}
-		if len(segment) > 0 &&
-			(combined.RawBytes > segmentLimit.RawBytes || combined.Rows > segmentLimit.Rows) {
-			if err := commitSegment(); err != nil {
-				return s.resolveBackfillCommitError(ctx, lease, err)
-			}
-			combined = bundleWork
-		}
-		segment = append(segment, bundle)
-		segmentWork = combined
-		if number == lease.Range.End {
-			break
-		}
-	}
-	if err := commitSegment(); err != nil {
-		return s.resolveBackfillCommitError(ctx, lease, err)
-	}
-	if err := s.Repository.CompleteBackfillRange(ctx, lease); err != nil && !errors.Is(err, store.ErrLeaseLost) {
-		return fmt.Errorf("complete historical range %d-%d: %w", lease.Range.Start, lease.Range.End, err)
-	}
-	leaseOwned = false
-	return nil
-}
-
-func (s *Service) renewBackfillLeaseIfNeeded(
-	ctx context.Context,
-	lease store.BackfillLease,
-) (store.BackfillLease, error) {
-	if !s.now().Add(s.leaseDuration() / 2).After(lease.ExpiresAt) {
-		return lease, nil
-	}
-	renewed, err := s.Repository.RenewBackfillRange(ctx, lease, s.now(), s.leaseDuration())
-	if err != nil {
-		return store.BackfillLease{}, fmt.Errorf(
-			"renew backfill range %d-%d: %w", lease.Range.Start, lease.Range.End, err,
-		)
-	}
-	return renewed, nil
-}
-
-func (s *Service) resolveBackfillCommitError(
-	ctx context.Context,
-	lease store.BackfillLease,
-	err error,
-) error {
-	if errors.Is(err, store.ErrConflict) {
-		result, resolveErr := s.resolveAuthoritativeBackfillConflict(ctx)
-		if resolveErr == nil && result.Disposition != indexer.DispositionAlreadyKnown {
-			s.publish(result)
-			return nil
-		}
-		if resolveErr != nil {
-			return fmt.Errorf("resolve historical boundary conflict from authoritative head: %w", resolveErr)
-		}
-	}
-	return fmt.Errorf("commit historical range %d-%d: %w", lease.Range.Start, lease.Range.End, err)
-}
-
-func (s *Service) resolveAuthoritativeBackfillConflict(ctx context.Context) (indexer.ApplyResult, error) {
-	result := indexer.ApplyResult{Disposition: indexer.DispositionAlreadyKnown}
-	_, err := s.Repository.WithLiveHead(ctx, s.ChainID, func(repository store.Repository) error {
-		canonicalizer := *s.Canonicalizer
-		canonicalizer.Repository = repository
-		var err error
-		result, err = s.resolveAuthoritativeBackfillConflictOwned(ctx, &canonicalizer)
-		return err
-	})
-	return result, err
-}
-
-func (s *Service) resolveAuthoritativeBackfillConflictOwned(ctx context.Context, canonicalizer *indexer.Canonicalizer) (indexer.ApplyResult, error) {
-	head, err := s.Source.Head(ctx)
-	if err != nil {
-		return indexer.ApplyResult{}, fmt.Errorf("refresh authoritative head after backfill conflict: %w", err)
-	}
-	s.latest.Store(head)
-	s.latestKnown.Store(true)
-	bundle, err := s.Source.BundleByNumber(ctx, ethrpc.PurposeHead, head)
-	if err != nil {
-		return indexer.ApplyResult{}, fmt.Errorf("fetch authoritative head %d after backfill conflict: %w", head, err)
-	}
-	reference, err := store.RefFromBundle(bundle)
-	if err != nil {
-		return indexer.ApplyResult{}, fmt.Errorf("decode authoritative conflict head: %w", err)
-	}
-	if reference.Number != head {
-		return indexer.ApplyResult{}, fmt.Errorf("authoritative conflict head height is %d, expected %d", reference.Number, head)
-	}
-	return canonicalizer.ApplyHead(ctx, bundle)
-}
-
-// syncRange remains a bounded cancellation-safe helper for focused transport
-// tests. Production backfill uses durable leases and CommitCanonicalSegment.
-func (s *Service) syncRange(ctx context.Context, start, end, head uint64) error {
-	if end < start {
-		return nil
-	}
-	count := end - start + 1
-	bundles := make([]chainbundle.Bundle, count)
-	errs := make([]error, count)
-	jobs := make(chan uint64)
-	workers := s.workerCount()
-	if uint64(workers) > count {
-		workers = int(count)
-	}
-	var wait sync.WaitGroup
-	for range workers {
-		wait.Go(func() {
-			for number := range jobs {
-				purpose := ethrpc.PurposeHistory
-				if number == head {
-					purpose = ethrpc.PurposeHead
-				}
-				bundle, err := s.Source.BundleByNumber(ctx, purpose, number)
-				index := number - start
-				bundles[index], errs[index] = bundle, err
-			}
-		})
-	}
-	dispatchCancelled := false
-	for number := start; number <= end; number++ {
-		select {
-		case jobs <- number:
-		case <-ctx.Done():
-			dispatchCancelled = true
-		}
-		if dispatchCancelled || number == ^uint64(0) {
-			break
-		}
-	}
-	close(jobs)
-	wait.Wait()
-	if dispatchCancelled {
-		return ctx.Err()
-	}
-	for index, err := range errs {
-		if err != nil {
-			return fmt.Errorf("fetch block %d: %w", start+uint64(index), err)
-		}
-	}
-	if s.Repository == nil {
-		return errors.New("sync range repository is nil")
-	}
-	if _, err := s.Repository.CommitCanonicalSegment(ctx, s.ChainID, bundles); err != nil {
-		return err
-	}
-	s.signalEvents()
-	return nil
-}
-
-func (s *Service) updateAvailableFinality(ctx context.Context, repository store.Repository, canonicalizer *indexer.Canonicalizer) error {
-	safe, finalized, err := s.Source.Finality(ctx)
-	if err != nil {
-		return fmt.Errorf("read safe/finalized heads: %w", err)
-	}
-	if safe == nil && finalized == nil {
-		return nil
-	}
-	for _, requested := range []*store.BlockRef{safe, finalized} {
-		if requested == nil {
-			continue
-		}
-		canonical, exists, err := repository.CanonicalBlock(ctx, s.ChainID, requested.Number)
-		if err != nil {
-			return fmt.Errorf("check finality coverage: %w", err)
-		}
-		if !exists || canonical.Hash != requested.Hash {
-			// Sparse live coverage is expected while history is filling. The next
-			// authoritative poll retries once both finality identities are stored.
-			return nil
-		}
-	}
-	if err := canonicalizer.UpdateFinality(ctx, safe, finalized); err != nil {
-		return fmt.Errorf("update finality: %w", err)
-	}
-	return nil
+func (s *syncSession) liveOnce(ctx context.Context) error {
+	canonicalizer := *s.Canonicalizer
+	canonicalizer.Repository = s.writer
+	return s.liveOnceOwned(ctx, s.writer, &canonicalizer)
 }
 
 func (s *Service) noteRuntimeLane(lane string, laneErr error) {
@@ -645,17 +317,32 @@ func (s *Service) noteRuntimeLane(lane string, laneErr error) {
 	}
 }
 
-func (s *Service) recordRuntimeStatus(ctx context.Context) error {
+func (s *syncSession) recordRuntimeStatus(ctx context.Context) error {
+	// Serialize both lanes through publication so an older successful poll
+	// cannot overwrite a safety halt already published by the other lane.
 	s.statusMu.Lock()
-	liveErrorCode := s.liveErrorCode
-	backfillErrorCode := s.backfillErrCode
-	safetyHaltCode := s.safetyHaltCode
-	s.statusMu.Unlock()
-	// A skipped observation must not renew the separate status writer lease
-	// with an old head (especially while the live owner accepts a shorter head).
-	if s.liveSkipped.Load() && safetyHaltCode == "" {
-		return nil
+	defer s.statusMu.Unlock()
+	// Stop selection independently of the fallible status snapshot and
+	// outbox. Keep the term while retrying transient database failures.
+	if s.safetyHaltCode != "" && !s.haltRecorded {
+		for {
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err := s.writer.HaltWriter(save, s.ChainID, s.safetyHaltCode)
+			cancel()
+			if err == nil {
+				s.haltRecorded = true
+				break
+			}
+			if errors.Is(err, store.ErrWriterLost) || ctx.Err() != nil {
+				return err
+			}
+			s.logger().ErrorContext(ctx, "persist sync safety halt failed", "error_code", s.safetyHaltCode)
+			if err := polling.Wait(ctx, time.Second, nil); err != nil {
+				return err
+			}
+		}
 	}
+	head := s.latest.Load()
 	coverage, exists, err := s.Repository.Coverage(ctx, s.ChainID)
 	if err != nil {
 		return fmt.Errorf("read coverage for runtime status: %w", err)
@@ -663,31 +350,27 @@ func (s *Service) recordRuntimeStatus(ctx context.Context) error {
 	if !exists {
 		return errors.New("core index coverage disappeared")
 	}
-	status := events.SyncStatus{
-		Latest: s.latest.Load(), LatestKnown: s.latestKnown.Load(),
-		PolledAt:   s.now(),
-		ReporterID: s.statusReporterID(), ReporterLease: s.statusReporterLease(),
+	var status events.SyncStatus
+	if head != nil {
+		status.Latest, status.LatestKnown, status.PolledAt = head.Number, true, head.at
 	}
 	switch {
-	case safetyHaltCode != "":
-		status.ErrorCode = safetyHaltCode
-	case liveErrorCode != "":
-		status.ErrorCode = liveErrorCode
+	case s.safetyHaltCode != "":
+		status.ErrorCode = s.safetyHaltCode
+	case s.liveErrorCode != "":
+		status.ErrorCode = s.liveErrorCode
 	default:
-		status.ErrorCode = backfillErrorCode
+		status.ErrorCode = s.backfillErrCode
 	}
 	status.SafetyHalt = events.IsSafetyHaltCode(status.ErrorCode)
-	if coverage.Contiguous != nil {
-		status.Indexed = coverage.Contiguous.Number
-		status.IndexedKnown = true
-	}
 	if coverage.Highest != nil {
-		status.HighestCovered = coverage.Highest.Number
-		status.HighestCoveredKnown = true
+		status.IndexedHash = coverage.Highest.Hash.Bytes()
+		status.Indexed, status.IndexedKnown = coverage.Highest.Number, true
+		status.HighestCovered, status.HighestCoveredKnown = coverage.Highest.Number, true
 	}
-	status.BackfillComplete = status.LatestKnown && status.Latest >= coverage.ConfiguredStart &&
-		status.IndexedKnown && status.Indexed >= status.Latest
-	status.Ready = status.BackfillComplete && liveErrorCode == "" && !status.SafetyHalt
+	caughtUp := head != nil && coverage.Highest != nil && head.BlockRef == *coverage.Highest
+	status.BackfillComplete = caughtUp && coverage.FromStart()
+	status.Ready = caughtUp && s.liveErrorCode == "" && !status.SafetyHalt
 	s.Tracker.record(status)
 	if s.Observer != nil {
 		lag := status.Latest
@@ -702,6 +385,7 @@ func (s *Service) recordRuntimeStatus(ctx context.Context) error {
 	if s.Status == nil || ctx.Err() != nil {
 		return nil
 	}
+	status.WriterOwner, status.WriterTerm = s.writer.WriterIdentity()
 	event, err := s.Status.RecordStatus(ctx, status)
 	if err != nil {
 		return fmt.Errorf("persist sync runtime status: %w", err)
@@ -766,57 +450,6 @@ func knownBlockNumber(number uint64, known bool) string {
 	return strconv.FormatUint(number, 10)
 }
 
-func missingBackfillRanges(coverage store.CoreCoverage, through, batch uint64, limit int) []store.BlockRange {
-	if through < coverage.ConfiguredStart || limit <= 0 {
-		return nil
-	}
-	if limit > maximumBackfillCandidates {
-		limit = maximumBackfillCandidates
-	}
-	if batch == 0 || batch > store.MaxBackfillRangeBlocks {
-		batch = store.MaxBackfillRangeBlocks
-	}
-	result := make([]store.BlockRange, 0, min(limit, maximumBackfillCandidates))
-	appendGap := func(start, end uint64) bool {
-		for start <= end {
-			chunkEnd := end
-			if end-start >= batch {
-				chunkEnd = start + batch - 1
-			}
-			result = append(result, store.BlockRange{Start: start, End: chunkEnd})
-			if len(result) == limit || chunkEnd == ^uint64(0) {
-				return true
-			}
-			start = chunkEnd + 1
-		}
-		return false
-	}
-	cursor := coverage.ConfiguredStart
-	for _, covered := range coverage.Ranges {
-		if covered.End < cursor {
-			continue
-		}
-		if covered.Start > through {
-			break
-		}
-		if covered.Start > cursor {
-			if appendGap(cursor, minUint64(covered.Start-1, through)) {
-				return result
-			}
-		}
-		if covered.End >= through || covered.End == ^uint64(0) {
-			return result
-		}
-		if covered.End >= cursor {
-			cursor = covered.End + 1
-		}
-	}
-	if cursor <= through {
-		_ = appendGap(cursor, through)
-	}
-	return result
-}
-
 func (s *Service) publish(result indexer.ApplyResult) {
 	if result.Disposition == indexer.DispositionAlreadyKnown {
 		return
@@ -856,16 +489,6 @@ func (s *Service) publish(result indexer.ApplyResult) {
 func (s *Service) signalEvents() {
 	if s.EventWake != nil {
 		s.EventWake()
-	}
-}
-
-func (s *Service) notifyBackfill(wake chan<- struct{}) {
-	for index := 0; index < s.workerCount(); index++ {
-		select {
-		case wake <- struct{}{}:
-		default:
-			return
-		}
 	}
 }
 
@@ -931,19 +554,7 @@ func (s *Service) leaseDuration() time.Duration {
 	return s.LeaseDuration
 }
 
-func (s *Service) backfillOwner(index int) string {
-	base := s.WorkerID
-	if base == "" {
-		base = "core-backfill"
-	}
-	suffix := fmt.Sprintf("-%d", index)
-	if len(base)+len(suffix) > 128 {
-		base = base[:128-len(suffix)]
-	}
-	return base + suffix
-}
-
-func (s *Service) statusReporterID() string {
+func (s *Service) backfillOwner() string {
 	if s.WorkerID == "" {
 		return "core-sync"
 	}
@@ -951,24 +562,6 @@ func (s *Service) statusReporterID() string {
 		return s.WorkerID[:128]
 	}
 	return s.WorkerID
-}
-
-func (s *Service) statusReporterLease() time.Duration {
-	lease := 3 * s.pollInterval()
-	if lease < 5*time.Second {
-		return 5 * time.Second
-	}
-	if lease > time.Hour {
-		return time.Hour
-	}
-	return lease
-}
-
-func (s *Service) maxReorgDepth() uint64 {
-	if s.Canonicalizer.MaxReorgDepth == 0 {
-		return 128
-	}
-	return s.Canonicalizer.MaxReorgDepth
 }
 
 func (s *Service) logger() *slog.Logger {
@@ -993,9 +586,11 @@ func cycleErrorCode(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case errors.Is(err, ErrHeadDisagreement):
+		return "head_disagreement"
 	case errors.Is(err, indexer.ErrFinalizedReorg):
 		return events.CodeFinalizedReorg
-	case errors.Is(err, indexer.ErrReorgTooDeep):
+	case errors.Is(err, indexer.ErrReorgTooDeep), errors.Is(err, store.ErrReorgBudget):
 		return events.CodeReorgTooDeep
 	case errors.Is(err, indexer.ErrNoCommonAncestor):
 		return events.CodeNoCommonAncestor
@@ -1004,49 +599,4 @@ func cycleErrorCode(err error) string {
 	default:
 		return events.CodeSyncCycleFailed
 	}
-}
-
-func minUint64(left, right uint64) uint64 {
-	if left < right {
-		return left
-	}
-	return right
-}
-
-func shouldResolveShallowLiveGap(
-	coverage store.CoreCoverage,
-	tip, candidate store.BlockRef,
-	maxDepth uint64,
-) bool {
-	if coverage.Contiguous == nil || coverage.Highest == nil ||
-		coverage.Contiguous.Number != tip.Number || coverage.Highest.Number != tip.Number ||
-		candidate.Number <= tip.Number || tip.Number == ^uint64(0) || candidate.Number == tip.Number+1 {
-		return false
-	}
-	return candidate.Number-tip.Number-1 <= maxDepth
-}
-
-func observeLiveHead(ctx context.Context, source Source) (HeadObservation, error) {
-	if observer, ok := source.(interface {
-		ObserveHead(context.Context) (HeadObservation, error)
-	}); ok {
-		return observer.ObserveHead(ctx)
-	}
-	// In-memory sources already own complete bundles; no RPC is issued here.
-	head, err := source.Head(ctx)
-	if err != nil {
-		return HeadObservation{}, err
-	}
-	bundle, err := source.BundleByNumber(ctx, ethrpc.PurposeHead, head)
-	if err != nil {
-		return HeadObservation{}, err
-	}
-	ref, err := store.RefFromBundle(bundle)
-	if err != nil {
-		return HeadObservation{}, err
-	}
-	if ref.Number != head {
-		return HeadObservation{}, errors.New("authoritative head bundle height mismatch")
-	}
-	return HeadObservation{Reference: ref, Fetch: func(context.Context) (chainbundle.Bundle, error) { return bundle, nil }}, nil
 }

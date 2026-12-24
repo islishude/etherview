@@ -112,6 +112,7 @@ type eip7702AuthorizationResult struct {
 	index             uint64
 	authorization     types.SetCodeAuthorization
 	authority         *common.Address
+	previousDelegate  []byte
 	signatureStatus   string
 	applicationStatus string
 	skipReason        string
@@ -560,7 +561,8 @@ func deriveEIP7702Evidence(
 		result.signatureStatus = "valid"
 		result.authority = addressPointer(authority)
 		account := state[authority]
-		if _, delegated := types.ParseDelegation(account.code); len(account.code) != 0 && !delegated {
+		previous, delegated := types.ParseDelegation(account.code)
+		if len(account.code) != 0 && !delegated {
 			result.skipReason = "authority_has_code"
 			results = append(results, result)
 			continue
@@ -569,6 +571,11 @@ func deriveEIP7702Evidence(
 			result.skipReason = "nonce_mismatch"
 			results = append(results, result)
 			continue
+		}
+		// Capture the binding before this tuple, including earlier changes in
+		// this transaction. Prior blocks may have no published State Diff.
+		if delegated {
+			result.previousDelegate = previous.Bytes()
 		}
 		account.nonce = auth.Nonce + 1
 		if auth.Address == (common.Address{}) {
@@ -1086,25 +1093,26 @@ func persistEIP7702Authorization(
 	if result.skipReason != "" {
 		reason = new(result.skipReason)
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		if transaction.index > 9223372036854775807 {
-			return errors.New("invalid stored query value")
-		}
-		if result.index > 9223372036854775807 {
-			return errors.New("invalid stored query value")
-		}
-		var queryValue4 pgtype.Numeric
-		if err := queryValue4.Scan(result.authorization.ChainID.ToBig().String()); err != nil {
-			return err
-		}
-		queryValue5 := dbaccess.NumericFromUint64(uint64(result.authorization.Nonce))
-		return dbgen.New(tx).EnrichLegacyInsertEIP7702Authorization(ctx, dbgen.EnrichLegacyInsertEIP7702AuthorizationParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: transaction.hash[:], TransactionIndex: int64(transaction.index), AuthorizationIndex: int64(result.index), AuthorizationChainID: queryValue4, AuthorizationNonce: queryValue5, DelegateAddress: result.authorization.Address[:], Yparity: int16(result.authorization.V), R: r[:], S: s[:], Authority: authority, SignatureStatus: result.signatureStatus, ApplicationStatus: result.applicationStatus, SkipReason: reason})
-	}(); err != nil {
+	var chain, authorizationChain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return err
+	}
+	if err := authorizationChain.Scan(result.authorization.ChainID.ToBig().String()); err != nil {
+		return err
+	}
+	if transaction.index > math.MaxInt64 || result.index > math.MaxInt64 {
+		return errors.New("invalid stored query value")
+	}
+	err := dbgen.New(tx).EnrichLegacyInsertEIP7702Authorization(ctx, dbgen.EnrichLegacyInsertEIP7702AuthorizationParams{
+		ChainID: chain, BlockNumber: dbaccess.NumericFromUint64(job.BlockNumber), BlockHash: job.BlockHash[:],
+		TransactionHash: transaction.hash[:], TransactionIndex: int64(transaction.index),
+		AuthorizationIndex: int64(result.index), AuthorizationChainID: authorizationChain,
+		AuthorizationNonce: dbaccess.NumericFromUint64(result.authorization.Nonce),
+		DelegateAddress:    result.authorization.Address[:], PreviousDelegate: result.previousDelegate,
+		Yparity: int16(result.authorization.V), R: r[:], S: s[:], Authority: authority,
+		SignatureStatus: result.signatureStatus, ApplicationStatus: result.applicationStatus, SkipReason: reason,
+	})
+	if err != nil {
 		return fmt.Errorf("persist EIP-7702 authorization: %w", err)
 	}
 	return nil
@@ -1131,7 +1139,7 @@ func persistExecutionCodeResolution(
 		if transaction.index > 9223372036854775807 {
 			return errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).EnrichLegacyInsertExecutionCodeResolution(ctx, dbgen.EnrichLegacyInsertExecutionCodeResolutionParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: transaction.hash[:], TransactionIndex: int64(transaction.index), ContextAddress: resolution.context[:], ExecutionAddress: execution, ExecutionCodeHash: codeHash, Resolution: pgtype.Text{String: resolution.resolution, Valid: true}, EvidenceSource: resolution.evidenceSource})
+		return dbgen.New(tx).EnrichLegacyInsertExecutionCodeResolution(ctx, dbgen.EnrichLegacyInsertExecutionCodeResolutionParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], TransactionHash: transaction.hash[:], TransactionIndex: int64(transaction.index), ContextAddress: resolution.context[:], ExecutionAddress: execution, ExecutionCodeHash: codeHash, Resolution: resolution.resolution, EvidenceSource: resolution.evidenceSource})
 	}(); err != nil {
 		return fmt.Errorf("persist execution-code resolution: %w", err)
 	}

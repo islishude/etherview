@@ -1,11 +1,16 @@
 import { installVerificationSession } from "./verification-session";
+import { configureAppearance } from "./appearance";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
 for (const language of ["en", "zh"] as const) {
   for (const width of [390, 768, 1440]) {
     test(`Geas form layout in ${language} at ${width}px`, async ({ page }, testInfo) => {
-      await page.setViewportSize({ width, height: 900 });
+      await configureAppearance(page, {
+        width,
+        language,
+        theme: language === "zh" ? "dark" : "light",
+      });
       await installVerificationSession(page);
       await page.route("**/api/v1/verifier/compilers?**", (route) =>
         route.fulfill({
@@ -16,8 +21,6 @@ for (const language of ["en", "zh"] as const) {
         }),
       );
       await page.goto("/verify");
-      if (language === "zh")
-        await page.getByRole("button", { name: "切换到中文", exact: true }).click();
       await page.locator("#verification-language").selectOption("geas");
       const name = page.locator("#verification-contract-name");
       const runtime = page.locator("#verification-runtime-entrypoint");
@@ -149,10 +152,22 @@ for (const language of ["en", "zh"] as const) {
     await submit.click();
     expect(posts).toHaveLength(1);
     await path.fill("src/A.sol");
+    const creation = page.getByLabel(
+      zh ? "创建交易哈希（可选）" : "Creation transaction hash (optional)",
+    );
+    await creation.fill("0x01");
+    await submit.click();
+    await expect(page.locator(".verification-form").getByRole("alert")).toContainText(
+      zh ? "64 位十六进制数字" : "64 hexadecimal digits",
+    );
+    expect(posts).toHaveLength(1);
+    const hash = `0x${"ab".repeat(32)}`;
+    await creation.fill(hash);
     await submit.click();
     await expect.poll(() => posts.length).toBe(2);
     expect(posts[1]).toEqual({
       address,
+      creation_transaction_hash: hash,
       compiler_version: "0.8.30",
       language: "solidity",
       input_kind: "multipart",

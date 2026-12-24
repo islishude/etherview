@@ -22,6 +22,7 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 )
@@ -197,7 +198,7 @@ func (service *integrationDiamondService) record(
 
 func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 	db := newMigratedPostgres(t)
-	repository, err := store.NewPostgresRepository(db)
+	repository, err := watchRepository(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,8 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 		SELECT count(*) FROM diamond_loupe_snapshots
 		WHERE chain_id = 1 AND block_hash = $1 AND diamond_address = $2
 		  AND detection_state = 'candidate' AND completeness = 'unknown'
-		  AND validation = 'interface-only' AND canonical`, 1,
+		  AND validation = 'interface-only' AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 1,
 		blockOne.Block.Hash().Bytes(), falseEmitter.Bytes())
 
 	commitCanonical(t, ctx, repository, oldTwo)
@@ -317,7 +319,8 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM proxy_detection_evidence
 		WHERE chain_id = 1 AND address = $1 AND candidate_kind = 'proxy_resolution'
-		  AND detection_state = 'confirmed' AND canonical`, 2, diamond.Bytes())
+		  AND detection_state = 'confirmed' AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 2, diamond.Bytes())
 
 	ref := mustBlockRef(t, newTwo)
 	hashA := crypto.Keccak256Hash(facetRuntimeA)
@@ -351,6 +354,53 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 		t, ctx, db, newTwo, diamond, facetA, facetC, setValueSelector,
 	)
 
+	// Hold the directory interval fixed while varying only the creation
+	// evidence. An attempted creation address cannot certify a
+	// creation boundary until a successful receipt or trace is available.
+	execFixture(t, ctx, db, `INSERT INTO proxy_interaction_covered_blocks(chain_id,block_number,block_hash)
+		SELECT chain_id,number,block_hash FROM canonical_blocks WHERE number IN (1,2)`)
+	execFixture(t, ctx, db, `INSERT INTO proxy_interaction_coverage_ranges(chain_id,start_block,start_block_hash,end_block,end_block_hash)
+		VALUES(1,1,$1,2,$2)`, blockOne.Block.Hash().Bytes(), newTwo.Block.Hash().Bytes())
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{query.ProxyCoverageComplete, query.ProxyCoveragePartial} {
+		if want == query.ProxyCoveragePartial {
+			execFixture(t, ctx, db, `UPDATE receipts SET raw=(raw-'status')||jsonb_build_object('root',$1::text)
+				WHERE block_hash=$2`, testHash(9).Hex(), blockOne.Block.Hash().Bytes())
+		}
+		cuts, err := reader.DiamondCuts(ctx, diamond.Hex(), "", 10)
+		if err != nil || cuts.Coverage.State != want {
+			t.Fatalf("Diamond history coverage=%+v want %s: %v", cuts.Coverage, want, err)
+		}
+	}
+
+	tip, err := newIntegrationBundle(integrationBundleOptions{Number: 3, ParentHash: newTwo.Block.Hash()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	states[tip.Block.Hash().String()] = states[newTwo.Block.Hash().String()]
+	commitCanonical(t, ctx, repository, tip)
+	publishEmptyProxyVerificationCoverage(t, ctx, db, mustBlockRef(t, tip))
+	watchLive(t, db)
+	active, err := reader.Proxy(ctx, diamond.Hex())
+	if err != nil || active.InteractionID == "" {
+		t.Fatalf("missing live Diamond: %+v %v", active, err)
+	}
+	corrected, err := withIntegrationBlockRawField(newTwo, "providerNote", "withdrawn cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RefreshCanonical(ctx, "1", corrected, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		stale, err := reader.Proxy(ctx, diamond.Hex())
+		if err != nil || stale.InteractionID != "" || stale.Snapshot.Hash != tip.Block.Hash().Hex() {
+			t.Fatalf("stale Diamond writable: %+v %v", stale, err)
+		}
+	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	for _, block := range []chainbundle.Bundle{blockOne, oldTwo, newTwo} {
@@ -490,7 +540,8 @@ func assertDiamondSnapshot(
 		  AND snapshot.completeness = 'complete'
 		  AND snapshot.validation = 'full'
 		  AND snapshot.standard_diamond_cut = 'absent'
-		  AND snapshot.canonical = $3`, 1,
+		  AND ((snapshot.chain_id, snapshot.block_number, snapshot.block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks)) = $3`, 1,
 		block.Block.Hash().Bytes(), diamond.Bytes(), canonical)
 	assertRowCount(t, ctx, db, `
 		SELECT count(*)
@@ -514,11 +565,13 @@ func assertDiamondHistoryAfterReorg(
 	t.Helper()
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM diamond_cut_events
-		WHERE chain_id = 1 AND block_hash = $1 AND NOT canonical`, 1,
+		WHERE chain_id = 1 AND block_hash = $1 AND NOT ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 1,
 		oldBlock.Block.Hash().Bytes())
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM diamond_cut_events
-		WHERE chain_id = 1 AND block_hash = $1 AND canonical`, 1,
+		WHERE chain_id = 1 AND block_hash = $1 AND ((chain_id, block_number, block_hash) IN
+		       (SELECT chain_id, number, block_hash FROM canonical_blocks))`, 1,
 		newBlock.Block.Hash().Bytes())
 	assertRowCount(t, ctx, db, `
 		SELECT count(*)

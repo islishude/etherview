@@ -78,8 +78,8 @@ type AnalyticsReader interface {
 }
 
 type AddressActivityReader interface {
-	AddressTransactions(context.Context, string, string, int) ([]gen.Transaction, string, error)
-	AddressWithdrawals(context.Context, string, string, int) ([]gen.AddressWithdrawal, string, error)
+	AddressTransactions(context.Context, string, string, int) ([]gen.Transaction, publicquery.PageInfo, error)
+	AddressWithdrawals(context.Context, string, string, int) ([]gen.AddressWithdrawal, publicquery.PageInfo, error)
 }
 
 type AddressNameReader interface {
@@ -116,7 +116,8 @@ type CompilerCatalogReader interface {
 }
 
 type VerificationTargetResolver interface {
-	ResolveVerificationTarget(context.Context, string) (verify.VerificationTarget, error)
+	ResolveVerificationTarget(context.Context, string, *common.Hash) (verify.VerificationTarget, error)
+	ResolveProxyVerificationTarget(context.Context, common.Address, *common.Address) (verify.ProxySubmission, error)
 }
 
 type ProxyReader interface {
@@ -136,6 +137,7 @@ type UserAPIKeyAdministration interface {
 }
 
 type Options struct {
+	CursorPrefix          string
 	BoundGenesisHash      common.Hash
 	DeFi                  deficontract.Reader
 	Turnstile             TurnstileValidator
@@ -160,7 +162,7 @@ type Options struct {
 	Etherscan             http.Handler
 	Metrics               http.Handler
 	Events                *events.Broker
-	HomeSnapshots         HomeSnapshotSource
+	HomeSnapshots         publicquery.HomeSnapshotReader
 	Mempool               mempool.Reader
 	NFTMetadataReader     metadata.NFTMetadataReader
 	NFTMediaSource        metadata.NFTImageSource
@@ -176,6 +178,10 @@ type Options struct {
 	Watchlist             WatchlistService
 	BillingReader         BillingReader
 	PrepaidBilling        *billing.PrepaidLedger
+	Usage                 *billing.UsageDispatcher
+	CurrentState          publicquery.CurrentStateReader
+	DeveloperReader       publicquery.DeveloperReader
+	BlockReader           *catalog.BlockReader
 	TopupBilling          *billing.TopupDispatcher
 	Logger                *slog.Logger
 	RequestID             func() string
@@ -187,6 +193,7 @@ type Options struct {
 }
 
 type Handler struct {
+	cursorPrefix          string
 	mainnetTokenIcons     bool
 	defi                  deficontract.Reader
 	turnstile             TurnstileValidator
@@ -212,7 +219,7 @@ type Handler struct {
 	etherscan             http.Handler
 	metrics               http.Handler
 	events                *events.Broker
-	homeSnapshots         HomeSnapshotSource
+	homeSnapshots         homeReads
 	mempool               mempool.Reader
 	nftMetadataReader     metadata.NFTMetadataReader
 	nftMediaSource        metadata.NFTImageSource
@@ -228,6 +235,10 @@ type Handler struct {
 	watchlist             WatchlistService
 	billingReader         BillingReader
 	prepaidBilling        *billing.PrepaidLedger
+	usage                 *billing.UsageDispatcher
+	currentState          publicquery.CurrentStateReader
+	developerReader       publicquery.DeveloperReader
+	blockReader           *catalog.BlockReader
 	topupBilling          *billing.TopupDispatcher
 	authOrigin            string
 	authSecureCookie      bool
@@ -262,6 +273,7 @@ func New(options Options) (*Handler, error) {
 		options.RuntimeReady = func() bool { return true }
 	}
 	h := &Handler{
+		cursorPrefix:    options.CursorPrefix,
 		turnstile:       options.Turnstile,
 		consensusReader: options.ConsensusReader,
 		requestsReader:  options.RequestsReader,
@@ -287,7 +299,7 @@ func New(options Options) (*Handler, error) {
 		etherscan:             options.Etherscan,
 		metrics:               options.Metrics,
 		events:                options.Events,
-		homeSnapshots:         options.HomeSnapshots,
+		homeSnapshots:         homeReads{reader: options.HomeSnapshots, events: options.Events},
 		mempool:               options.Mempool,
 		nftMetadataReader:     options.NFTMetadataReader,
 		nftMediaSource:        options.NFTMediaSource,
@@ -303,6 +315,10 @@ func New(options Options) (*Handler, error) {
 		watchlist:             options.Watchlist,
 		billingReader:         options.BillingReader,
 		prepaidBilling:        options.PrepaidBilling,
+		usage:                 options.Usage,
+		currentState:          options.CurrentState,
+		developerReader:       options.DeveloperReader,
+		blockReader:           options.BlockReader,
 		topupBilling:          options.TopupBilling,
 		logger:                options.Logger,
 		requestID:             options.RequestID,
@@ -416,7 +432,16 @@ func (h *Handler) eventStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "stream_unsupported", "streaming is unsupported", nil)
 		return
 	}
-	channel, err := h.events.Subscribe(r.Context(), r.Header.Get("Last-Event-ID"))
+	after := r.Header.Get("Last-Event-ID")
+	if after != "" {
+		n, ok := h.eventNumber(after)
+		if !ok {
+			writeError(w, r, http.StatusBadRequest, "invalid_event_cursor", events.ErrInvalidCursor.Error(), nil)
+			return
+		}
+		after = strconv.FormatUint(n, 10)
+	}
+	channel, err := h.events.Subscribe(r.Context(), after)
 	if err != nil {
 		switch {
 		case errors.Is(err, events.ErrInvalidCursor), errors.Is(err, events.ErrExpiredCursor), errors.Is(err, events.ErrFutureCursor):
@@ -446,7 +471,7 @@ func (h *Handler) eventStream(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			if err := stream.write("id: %d\nevent: %s\ndata: %s\n\n", event.ID, event.Type, event.Data); err != nil {
+			if err := stream.write("id: %s%d\nevent: %s\ndata: %s\n\n", h.cursorPrefix, event.ID, event.Type, event.Data); err != nil {
 				return
 			}
 		case <-heartbeat.C:
@@ -457,183 +482,6 @@ func (h *Handler) eventStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-}
-
-type homeSnapshotResponse struct {
-	EventID string          `json:"event_id"`
-	Data    json.RawMessage `json:"data"`
-	Meta    gen.Meta        `json:"meta"`
-}
-
-func (h *Handler) homeSnapshot(w http.ResponseWriter, r *http.Request) {
-	var minimum uint64
-	if values, present := r.URL.Query()["min_event_id"]; present {
-		var err error
-		if len(values) == 1 {
-			minimum, err = strconv.ParseUint(values[0], 10, 63)
-		}
-		if len(values) != 1 || err != nil || strconv.FormatUint(minimum, 10) != values[0] {
-			writeError(w, r, http.StatusBadRequest, "invalid_event_id", "minimum event ID must be a canonical non-negative BIGINT", nil)
-			return
-		}
-	}
-	waitContext, cancelWait := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancelWait()
-
-	if h.homeSnapshots == nil {
-		writeError(
-			w, r, http.StatusServiceUnavailable,
-			"home_snapshot_unavailable", ErrHomeSnapshotUnavailable.Error(), nil,
-		)
-		return
-	}
-	channel, err := h.homeSnapshots.Subscribe(waitContext)
-	if err != nil {
-		writeError(
-			w, r, http.StatusServiceUnavailable,
-			"home_snapshot_unavailable", ErrHomeSnapshotUnavailable.Error(), nil,
-		)
-		return
-	}
-	for {
-		select {
-		case publication, open := <-channel:
-			if !open {
-				writeError(
-					w, r, http.StatusServiceUnavailable,
-					"home_snapshot_unavailable", ErrHomeSnapshotUnavailable.Error(), nil,
-				)
-				return
-			}
-			if publication.EventID < minimum {
-				continue
-			}
-			encoded, err := h.encodeHomeSnapshotResponse(r, publication)
-			if err != nil {
-				h.logger.ErrorContext(
-					r.Context(), "home snapshot response encoding failed",
-					"request_id", requestIDFrom(r.Context()),
-				)
-				writeError(
-					w, r, http.StatusInternalServerError,
-					"home_snapshot_encoding_failed", "home snapshot encoding failed", nil,
-				)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(encoded)
-			return
-		case <-waitContext.Done():
-			if r.Context().Err() == nil {
-				writeError(w, r, http.StatusServiceUnavailable, "home_snapshot_unavailable", ErrHomeSnapshotUnavailable.Error(), nil)
-			}
-			return
-		}
-	}
-}
-
-func (h *Handler) homeSnapshotStream(w http.ResponseWriter, r *http.Request) {
-	release, ok := h.streamAdmission.acquire(r)
-	if !ok {
-		w.Header().Set("Retry-After", "1")
-		writeError(w, r, http.StatusTooManyRequests, "stream_limit_exceeded", "active stream limit exceeded", nil)
-		return
-	}
-	defer release()
-	subscriptionContext, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	r = r.WithContext(subscriptionContext)
-
-	if h.homeSnapshots == nil {
-		writeError(
-			w, r, http.StatusServiceUnavailable,
-			"home_snapshot_unavailable", ErrHomeSnapshotUnavailable.Error(), nil,
-		)
-		return
-	}
-	channel, err := h.homeSnapshots.Subscribe(r.Context())
-	if err != nil {
-		writeError(
-			w, r, http.StatusServiceUnavailable,
-			"home_snapshot_unavailable", ErrHomeSnapshotUnavailable.Error(), nil,
-		)
-		return
-	}
-	stream, err := newSSEStream(w, h.cfg.Server.WriteTimeout)
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, "stream_unsupported", "streaming is unsupported", nil)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	if err := stream.flush(); err != nil {
-		return
-	}
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-	for {
-		select {
-		case publication, open := <-channel:
-			if !open {
-				return
-			}
-			encoded, err := h.encodeHomeSnapshotResponse(r, publication)
-			if err != nil {
-				h.logger.ErrorContext(
-					r.Context(), "home snapshot response encoding failed",
-					"request_id", requestIDFrom(r.Context()),
-				)
-				return
-			}
-			if err := stream.write(
-				"id: %d\nevent: snapshot\ndata: %s\n\n",
-				publication.EventID, encoded,
-			); err != nil {
-				return
-			}
-		case <-heartbeat.C:
-			if err := stream.write(": heartbeat\n\n"); err != nil {
-				return
-			}
-		case <-r.Context().Done():
-			return
-		}
-	}
-}
-
-func (h *Handler) encodeHomeSnapshotResponse(
-	r *http.Request,
-	publication HomePublication,
-) ([]byte, error) {
-	meta := h.meta(r)
-	meta.CoverageStart = &publication.CoverageStart
-	meta.CoverageEnd = &publication.CoverageEnd
-	encodedData := publication.EncodedData
-	if observed := publication.Data.Status.Consensus; observed != nil && !observed.Stale && observed.StaleAt != nil && time.Now().After(*observed.StaleAt) {
-		refreshed := *observed
-		refreshed.Stale = true
-		publication.Data.Status.Consensus = &refreshed
-		encodedData = nil
-	}
-	var err error
-	if len(encodedData) == 0 {
-		encodedData, err = json.Marshal(publication.Data)
-		if err != nil {
-			return nil, err
-		}
-	}
-	encoded, err := json.Marshal(homeSnapshotResponse{EventID: strconv.FormatUint(publication.EventID, 10), Data: encodedData, Meta: meta})
-	if err != nil {
-		return nil, err
-	}
-	if len(encoded) > maxHomeSnapshotBytes {
-		return nil, errors.New("home snapshot response exceeds encoded size limit")
-	}
-	return encoded, nil
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -653,7 +501,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && contains(h.cfg.Security.AllowedOrigins, origin) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Payment-Required, Payment-Response")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Payment-Required, Payment-Response, X-Usage-Charge, X-Usage-State, X-Usage-Amount")
 		addVary(w.Header(), "Origin")
 	}
 	ctx := context.WithValue(r.Context(), requestIDKey{}, requestID)

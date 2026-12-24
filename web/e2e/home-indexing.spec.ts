@@ -20,6 +20,8 @@ for (const language of ["en", "zh"] as const) {
       }
       const response = await route.fetch();
       const body = await response.json();
+      body.data.status.coverage_start = "0";
+      body.data.status.observed_at = "2026-01-02T04:05:06Z";
       body.data.status.core_ready = mode !== "not-ready";
       body.data.status.lag = mode === "lagging" ? "1" : "0";
       body.data.status.indexed_block = mode === "zero" ? "0" : height;
@@ -43,23 +45,39 @@ for (const language of ["en", "zh"] as const) {
             : language === "en"
               ? "Syncing"
               : "同步中";
-      await expect(values).toHaveText([expectedHeight, expectedHeight, expectedState]);
+      const observed = await page.evaluate(
+        (locale) => new Date("2026-01-02T04:05:06Z").toLocaleString(locale),
+        language,
+      );
+      await expect(values).toHaveText([
+        state === "missing" ? "—" : "0",
+        expectedHeight,
+        expectedHeight,
+        state === "missing" ? "—" : observed,
+        expectedState,
+      ]);
       await expect(summary.getByRole("term")).toHaveText(
         language === "en"
-          ? ["Indexed block", "Network head", "Indexing state"]
-          : ["已索引区块", "网络最新区块", "索引状态"],
+          ? [
+              "First available block",
+              "Indexed block",
+              "Network head",
+              "Last observed",
+              "Indexing state",
+            ]
+          : ["最早可用区块", "已索引区块", "网络最新区块", "最近观测", "索引状态"],
       );
     }
 
     mode = "ready";
     await page.goto("/");
-    await expect(values.first()).toHaveText(formattedHeight);
+    await expect(values.nth(1)).toHaveText(formattedHeight);
     for (const theme of ["light", "dark"]) {
       await page.evaluate((theme) => {
         localStorage.setItem("etherview.theme", theme);
       }, theme);
       await page.reload();
-      await expect(values.first()).toHaveText(formattedHeight);
+      await expect(values.nth(1)).toHaveText(formattedHeight);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       for (const width of [390, 768, 1440]) {
         await page.setViewportSize({ width, height: 1000 });

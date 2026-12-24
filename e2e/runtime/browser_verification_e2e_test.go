@@ -121,6 +121,8 @@ func TestBrowserVerificationRuntimeE2E(t *testing.T) {
 			body := map[string]any{"address": target, "language": "geas", "compiler_version": "0.3.3", "input_kind": "geas_sources", "sources": map[string]string{"main.eas": "push 1", "ctor.eas": "push len(code)\ndup1\npush @code\npush 0\ncodecopy\npush 0\nreturn\n#bytes code: assemble(\"main.eas\")\n"}, "runtime_entrypoint": "main.eas", "creation_entrypoint": "ctor.eas"}
 			if runtimeOnly {
 				delete(body, "creation_entrypoint")
+			} else {
+				body["creation_transaction_hash"] = hash
 			}
 			data, _ = h.watchRequest(ctx, session, "POST", "/verification-jobs/local", body)
 			var submitted gen.BrowserVerificationJobResponse
@@ -180,18 +182,26 @@ func TestBrowserVerificationRuntimeE2E(t *testing.T) {
 			}
 			apiKey := createVerificationAPIKey(t, ctx, h)
 			h.secrets = append(h.secrets, apiKey)
-			request, _ = http.NewRequestWithContext(ctx, "POST", h.baseURL+"/api/v1/contracts/"+target+"/verification", bytes.NewReader(encoded))
-			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("X-API-Key", apiKey)
-			accepted, err := h.http.Do(request)
-			if err != nil {
-				t.Fatal(err)
+			submit := func(address string, input []byte, want int) {
+				t.Helper()
+				request, _ := http.NewRequestWithContext(ctx, "POST", h.baseURL+"/api/v1/contracts/"+address+"/verification", bytes.NewReader(input))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("X-API-Key", apiKey)
+				response, err := h.http.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = response.Body.Close() }()
+				data, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+				if response.StatusCode != want || (want == 503 && !bytes.Contains(data, []byte("verification_target_unavailable"))) {
+					t.Fatalf("native API status=%d body=%s", response.StatusCode, data)
+				}
 			}
-			nativeBody, _ := io.ReadAll(io.LimitReader(accepted.Body, 1<<20))
-			_ = accepted.Body.Close()
-			if accepted.StatusCode != 202 {
-				t.Fatalf("native API status=%d body=%s", accepted.StatusCode, nativeBody)
+			if runtimeOnly {
+				// The first deployment has identical runtime but a different creation.
+				submit(target, nativeInput, http.StatusServiceUnavailable)
 			}
+			submit(target, encoded, http.StatusAccepted)
 			nativeTarget, nativeKey, nativeInput = target, apiKey, encoded
 			statuses = append(statuses, string(result.Data.Status))
 		}

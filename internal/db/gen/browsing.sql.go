@@ -12,23 +12,46 @@ import (
 )
 
 const browsingStatus = `-- name: BrowsingStatus :one
-WITH bounds AS (
-    SELECT COALESCE($4::numeric, (SELECT configured_start FROM core_index_configuration WHERE chain_id=$1::numeric), 0)::numeric AS first_block,
-           $5::numeric AS last_block
+WITH origin AS (
+    SELECT COALESCE($5::numeric, (SELECT configured_start FROM core_index_configuration
+                     WHERE chain_id=$1::numeric),0) AS requested,
+           CASE WHEN $2::text = 'core' OR $4::boolean THEN
+               (SELECT range_start FROM core_coverage_ranges WHERE chain_id=$1::numeric)
+           END AS connected
+), bounds AS (
+    -- A continuation can retain an older, narrower interval after backfill.
+    -- Keep measuring missing history relative to the requested history, even on later pages.
+    SELECT CASE WHEN $4::boolean THEN
+               GREATEST(connected, requested, $6::numeric)
+           ELSE COALESCE($6::numeric, connected, requested) END AS first_block,
+           $7::numeric AS last_block, requested
+    FROM origin
 ), coverage AS (
-    SELECT COALESCE((SELECT covered FROM browsing_coverage
+    SELECT COALESCE(CASE WHEN $2::text='core' THEN
+        (SELECT nummultirange(numrange(range_start,range_end+1,'[)')) FROM core_coverage_ranges
+         WHERE chain_id=$1::numeric)
+      ELSE (SELECT covered FROM browsing_coverage
         WHERE chain_id=$1::numeric AND stage=$2::text
           AND stage_version=$3::integer
-          AND configuration_digest=$6::text), '{}'::nummultirange) AS covered
+          AND configuration_digest=$8::text) END, '{}'::nummultirange) AS covered
 )
 SELECT first_block::text AS from_block,
-       COALESCE((SELECT revision FROM browsing_blocks
+       -- Both sources use browsing_revision_seq in the same serialized drain.
+       -- Separate seeks keep each lookup on the stage revision index.
+       GREATEST((SELECT revision FROM browsing_blocks
            WHERE chain_id=$1::numeric AND stage=$2::text
              AND stage_version=$3::integer
              AND block_number BETWEEN first_block AND last_block
-           ORDER BY revision DESC LIMIT 1),0)::text AS revision,
-       CASE WHEN first_block > last_block THEN 'complete'
-            WHEN covered @> numrange(first_block, last_block + 1, '[)') THEN 'complete'
+           ORDER BY revision DESC LIMIT 1),
+           CASE WHEN $2::text <> 'core' THEN
+               (SELECT revision FROM browsing_blocks
+                WHERE chain_id=$1::numeric AND stage='core' AND stage_version=1
+                  AND block_number BETWEEN first_block AND last_block
+                ORDER BY revision DESC LIMIT 1)
+           END,0)::text AS revision,
+       CASE WHEN first_block > last_block THEN 'pending'
+            WHEN covered @> numrange(first_block, last_block + 1, '[)')
+                 AND (NOT $4::boolean OR first_block = requested) THEN 'complete'
             WHEN covered && nummultirange(numrange(first_block, last_block + 1, '[)')) THEN 'partial'
             ELSE 'pending' END::text AS state
 FROM bounds CROSS JOIN coverage
@@ -38,6 +61,8 @@ type BrowsingStatusParams struct {
 	ChainID             pgtype.Numeric `db:"chain_id" json:"chain_id"`
 	Stage               string         `db:"stage" json:"stage"`
 	StageVersion        int32          `db:"stage_version" json:"stage_version"`
+	PositionList        bool           `db:"position_list" json:"position_list"`
+	RequestedFrom       pgtype.Numeric `db:"requested_from" json:"requested_from"`
 	FromBlock           pgtype.Numeric `db:"from_block" json:"from_block"`
 	ToBlock             pgtype.Numeric `db:"to_block" json:"to_block"`
 	ConfigurationDigest string         `db:"configuration_digest" json:"configuration_digest"`
@@ -54,6 +79,8 @@ func (q *Queries) BrowsingStatus(ctx context.Context, arg BrowsingStatusParams) 
 		arg.ChainID,
 		arg.Stage,
 		arg.StageVersion,
+		arg.PositionList,
+		arg.RequestedFrom,
 		arg.FromBlock,
 		arg.ToBlock,
 		arg.ConfigurationDigest,

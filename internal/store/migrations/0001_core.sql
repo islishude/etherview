@@ -41,6 +41,7 @@ $$;
 -- Tables
 
 CREATE TABLE chains (
+    dataset_id uuid NOT NULL DEFAULT gen_random_uuid(),
     chain_id numeric(78,0) NOT NULL,
     genesis_hash bytea,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -84,7 +85,98 @@ END) STORED,
 
 CREATE UNIQUE INDEX blocks_chain_hash_uq ON blocks USING btree (chain_id, hash);
 
+-- Preparation is independent of fork choice. Seals and the normalized
+-- block, inclusions, receipts, logs and withdrawals commit together.
+CREATE SEQUENCE core_bundle_revision_seq;
+CREATE TABLE core_bundle_seals (
+    chain_id numeric(78,0) NOT NULL,
+    number numeric(78,0) NOT NULL,
+    block_hash bytea NOT NULL,
+    revision bigint NOT NULL DEFAULT nextval('core_bundle_revision_seq'),
+    rule_version integer NOT NULL CHECK (rule_version > 0),
+    receipt_count bigint NOT NULL CHECK (receipt_count >= 0),
+    PRIMARY KEY (chain_id, block_hash),
+    UNIQUE (revision),
+    FOREIGN KEY (chain_id, number, block_hash) REFERENCES blocks(chain_id, number, hash) DEFERRABLE INITIALLY DEFERRED
+);
+
+-- Only a superseded revision or a conflicting payload needs another copy.
+CREATE TABLE core_bundle_evidence (
+    chain_id numeric(78,0) NOT NULL,
+    block_hash bytea NOT NULL,
+    revision bigint NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('conflict','repair')),
+    raw jsonb NOT NULL,
+    receipts jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (chain_id, block_hash, revision, reason)
+);
+
+CREATE TABLE core_prepared_ranges (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    chain_id numeric(78,0) NOT NULL REFERENCES chains(chain_id),
+    first_height numeric(78,0) NOT NULL,
+    last_height numeric(78,0) NOT NULL,
+    first_parent bytea NOT NULL CHECK (octet_length(first_parent)=32),
+    last_hash bytea NOT NULL CHECK (octet_length(last_hash)=32),
+    revisions bigint[] NOT NULL,
+    rule_version integer NOT NULL,
+    CHECK (first_height >= 0 AND last_height >= first_height
+           AND cardinality(revisions) = last_height - first_height + 1),
+    UNIQUE (chain_id, last_hash, first_height)
+);
+
+CREATE TABLE chain_writers (
+    chain_id numeric(78,0) PRIMARY KEY REFERENCES chains(chain_id),
+    owner uuid NOT NULL,
+    term bigint NOT NULL CHECK (term > 0),
+    expires_at timestamptz NOT NULL,
+    halt_code text CHECK (halt_code IN ('finalized_reorg','reorg_too_deep','no_common_ancestor','source_inconsistent')),
+    halted_at timestamptz,
+    CHECK ((halt_code IS NULL) = (halted_at IS NULL))
+);
+
+CREATE TABLE sync_resumptions (
+    chain_id numeric(78,0) NOT NULL REFERENCES chains(chain_id),
+    dataset_id uuid NOT NULL,
+    term bigint NOT NULL,
+    halt_code text NOT NULL,
+    halted_at timestamptz NOT NULL,
+    resumed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    resumed_by text NOT NULL DEFAULT session_user,
+    reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 512),
+    PRIMARY KEY (chain_id, term)
+);
+
+CREATE SEQUENCE chain_view_seq;
+CREATE TABLE chain_changes (
+    view_seq bigint PRIMARY KEY DEFAULT nextval('chain_view_seq'),
+    chain_id numeric(78,0) NOT NULL REFERENCES chains(chain_id),
+    writer_term bigint NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('start','append','prepend','reorg','finality')),
+    old_low numeric(78,0), old_high numeric(78,0), old_tip bytea,
+    new_low numeric(78,0) NOT NULL, new_high numeric(78,0) NOT NULL,
+    new_tip bytea NOT NULL, ancestor_hash bytea,
+    safe_hash bytea, finalized_hash bytea,
+    changed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX chain_changes_recent ON chain_changes(chain_id, view_seq DESC);
+
+CREATE TABLE canonical_attachments (
+    chain_id numeric(78,0) NOT NULL,
+    number numeric(78,0) NOT NULL,
+    block_hash bytea NOT NULL,
+    attached_seq bigint NOT NULL,
+    detached_seq bigint,
+    PRIMARY KEY (chain_id, number, attached_seq),
+    CHECK (detached_seq IS NULL OR detached_seq > attached_seq),
+    FOREIGN KEY (chain_id, number, block_hash) REFERENCES blocks(chain_id, number, hash)
+);
+CREATE INDEX canonical_attachments_hash ON canonical_attachments(chain_id, block_hash, attached_seq DESC);
+
 CREATE TABLE canonical_blocks (
+    attachment bigint NOT NULL DEFAULT nextval('chain_view_seq'),
+    bundle_revision bigint NOT NULL DEFAULT nextval('core_bundle_revision_seq'),
     chain_id numeric(78,0) NOT NULL,
     number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL,
@@ -111,6 +203,8 @@ CREATE TABLE chain_finality (
 );
 
 CREATE TABLE core_backfill_leases (
+    left_attachment bigint NOT NULL,
+    writer_term bigint NOT NULL,
     chain_id numeric(78,0) NOT NULL,
     range_start numeric(78,0) NOT NULL,
     range_end numeric(78,0) NOT NULL,
@@ -125,7 +219,7 @@ CREATE TABLE core_backfill_leases (
     CONSTRAINT core_backfill_leases_owner_check CHECK (((length(owner) >= 1) AND (length(owner) <= 128))),
     CONSTRAINT core_backfill_leases_range_start_check CHECK ((range_start >= (0)::numeric)),
     CONSTRAINT core_backfill_leases_lease_token_key UNIQUE (lease_token),
-    CONSTRAINT core_backfill_leases_pkey PRIMARY KEY (chain_id, range_start, range_end),
+    CONSTRAINT core_backfill_leases_pkey PRIMARY KEY (chain_id),
     CONSTRAINT core_backfill_leases_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
 
@@ -136,11 +230,9 @@ CREATE TABLE core_coverage_ranges (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT core_coverage_ranges_check CHECK ((range_end >= range_start)),
     CONSTRAINT core_coverage_ranges_range_start_check CHECK ((range_start >= (0)::numeric)),
-    CONSTRAINT core_coverage_ranges_pkey PRIMARY KEY (chain_id, range_start),
+    CONSTRAINT core_coverage_ranges_pkey PRIMARY KEY (chain_id),
     CONSTRAINT core_coverage_ranges_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
-
-CREATE UNIQUE INDEX core_coverage_ranges_end_uq ON core_coverage_ranges USING btree (chain_id, range_end);
 
 CREATE TABLE core_index_configuration (
     chain_id numeric(78,0) NOT NULL,
@@ -222,8 +314,6 @@ CREATE INDEX blocks_parent_idx ON blocks USING btree (chain_id, parent_hash);
 
 CREATE INDEX blocks_timestamp_number_idx ON blocks USING btree (chain_id, "timestamp", number, hash);
 
-CREATE INDEX core_backfill_leases_expiry_idx ON core_backfill_leases USING btree (chain_id, expires_at, range_start);
-
 CREATE INDEX genesis_account_observations_page_idx ON genesis_account_observations USING btree (chain_id, block_hash, address);
 
 
@@ -232,3 +322,8 @@ CREATE INDEX genesis_account_observations_page_idx ON genesis_account_observatio
 CREATE TRIGGER genesis_account_observation_immutable BEFORE UPDATE ON genesis_account_observations FOR EACH ROW EXECUTE FUNCTION etherview_guard_genesis_account_observation();
 
 CREATE TRIGGER genesis_state_import_complete_immutable BEFORE UPDATE ON genesis_state_imports FOR EACH ROW EXECUTE FUNCTION etherview_guard_completed_genesis_import();
+
+CREATE TABLE chain_fork_schedules (
+    chain_id numeric(78,0) PRIMARY KEY REFERENCES chains(chain_id),
+    amsterdam_time numeric(20,0)
+);

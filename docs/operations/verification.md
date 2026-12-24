@@ -16,25 +16,66 @@ holding `contract:verify`, then poll `GET /api/v1/verifier/jobs/{id}`. Check
 `outcome.kind` for `sourcify_success`; job completion alone does not mean
 verification succeeded. Sourcify results remain external verification results.
 
-For `POST /api/v1/verifier/sourcify/from-etherscan`, send `chain_id`, `address`
-and optionally `etherscan_api_key` in the JSON body. `X-API-Key` is the separate
-Etherview API Key; the optional body field is forwarded as `apiKey` to the
-configured Sourcify service for that import. Omitting it leaves credential
-selection to that service, which may reject an import without an available
-Etherscan key. The Web form explains external publication and credential
-sharing before confirmation and clears the Etherscan field after submission.
-Do not place either key in URLs, shell history, diagnostic payload dumps or
-request-body logging at reverse proxies.
+The worker persists dispatch intent before its single outbound POST. After
+acknowledgement it records the upstream identity and verification ID. A
+replacement worker resumes polling that ID on the original service. If the
+response was lost or the intent has no durable acknowledgement, expect
+`sourcify_outcome_unknown`. Preserve the job and dispatch records. Check
+the original service independently. Do not resubmit the source, delete the
+intent or change credentials to bypass deduplication. Polling exhaustion
+also gives no authority to send again. A confirmed publication can be
+imported locally.
 
-The API encrypts Etherscan credentials before PostgreSQL enqueue using
-purpose-separated keys derived from `security.api_key_pepper`; database rows
-and backups contain ciphertext only, and job reads never return it. Use the
-same pepper on every API, verification and all-role replica. Before rotating it, stop accepting
-new imports and drain pending/running Sourcify imports that carry credentials.
-Restoring those jobs requires the original pepper from a separately secured
-secret backup. A missing or mismatched pepper fails decryption; it never falls
-back to plaintext or an unauthenticated import. Rotation does not re-encrypt
-historical ciphertext. Normal no-key imports need no credential decryption.
+The principal, normalized service path and outbound body identify the
+operation. Address case, JSON key order and the local metadata filename
+do not create a new request. If the worker stops on its last claim, one
+additional claim may poll an acknowledged ticket with GET. An unacknowledged
+intent stays unknown. A late ticket remains bound to that dispatch after
+the job reports an unknown outcome or its request body expires. If the
+adapter is disabled or points elsewhere, keep the original records. Only
+the original enabled service can use the remaining read-only recovery
+claim. Record the original UUID, digest, ticket, timestamps
+and outcome for reconciliation. An operator can check these on the writer
+using a read-only session and the original job UUID as the psql variable
+`job_id`.
+
+```sql
+SELECT j.id, j.kind, encode(j.request_digest, 'hex') AS digest,
+       j.status, j.error_code, d.dispatched_at, d.verification_id,
+       d.acknowledged_at, j.poll_recovery_used
+FROM verification_jobs j
+LEFT JOIN sourcify_dispatches d ON d.job_id = j.id
+WHERE j.id = :'job_id'::uuid
+  AND j.kind IN ('sourcify', 'sourcify_from_etherscan');
+```
+
+Keep this evidence private. A missing ticket cannot establish rejection.
+Match a known ticket on the original service using read-only records.
+Retain any unresolved case across database restoration.
+
+For `POST /api/v1/verifier/sourcify/from-etherscan`, send only `chain_id`
+and `address` in the JSON body. The Etherview `X-API-Key` authenticates the
+programmatic caller. The browser uses its session and requires explicit
+consent for external publication. Both paths reject `etherscan_api_key`
+and credential envelopes before enqueue. The worker submits an empty JSON
+object to the configured Sourcify service at the chain and address path.
+If that service cannot retrieve the sources using its own access, complete
+the external submission directly with the provider and use local import.
+
+**Cutover from a deployment accepting upstream keys.** Stop new Etherscan
+imports on the old deployment. Keep the old worker and its original secret
+available until this query returns zero. Inspect only the count.
+
+```sql
+SELECT count(*) FROM verification_jobs
+WHERE kind = 'sourcify_from_etherscan' AND status IN ('queued', 'running');
+```
+
+Preserve existing job records according to the deployment retention policy.
+Switch the API, Web and workers together on the fresh schema. Remove the
+pepper from split verification workers. API and all-role instances still
+need it for Etherview authentication. The new worker rejects old encrypted
+requests and cannot resume them.
 
 To import an already verified contract into Etherview, POST `{"chain_id":"1"}`
 with an Etherview `X-API-Key` scoped to `contract:verify` to
@@ -67,6 +108,15 @@ source publication or change the separate metadata, bytecode database or compile
 download policies.
 
 ## Factory-derived verification rollout and backfill
+
+For an address verification request, an exact canonical transaction hint
+can schedule missing creation traces when trace collection is enabled.
+Allow the input collector and trace worker to publish that block, then
+check the target again. The same attachment and bundle revision can receive
+one verification-triggered retry after a failed trace input. Further unchanged
+hints do not reset the retry budget. A trace cannot replace the runtime code
+observation.
+This lookup grants no permission to publish sources.
 
 Factory-derived verification consumes only PostgreSQL-persisted authenticated
 compilation units, canonical `trace@4` CREATE/CREATE2 frames, and canonical code
@@ -278,9 +328,7 @@ as described in the fresh-database initialization procedure.
 The More → Verify contract page requires `features.user_auth`,
 `features.verification` and `security.public_verification` for submission.
 Configure the existing session pepper and canonical `server.public_url` as for
-Account login. The API-key pepper remains required by the existing verifier
-configuration and encrypted upstream imports; do not distribute it or an
-operator API key to the SPA. Browser submission uses the existing SIWE Cookie
+Account login. Keep the API-key pepper and operator API keys on the server. Browser submission uses the existing SIWE Cookie
 and session-bound CSRF token. When user authentication is disabled, the page
 explains that browser submission is unavailable; it has no API-key fallback.
 
@@ -295,9 +343,9 @@ Existing native and Etherscan clients continue to use scoped API keys.
 Users can save `/verify?job=<UUID>` to reopen results after login. Switching
 back to the form does not cancel a durable task. Refreshing restores the task
 result, not the uploaded files. Disabling new submissions leaves authenticated
-reads available. Job IDs are not an ownership boundary: any authorized user
-with a known ID can read its redacted status and match evidence. There is no
-personal job list or schema migration. Sourcify publication remains explicit;
+reads available. The caller must own the job. Sessions and keys with the same
+user share a principal. Each unowned key has its own principal. A different
+principal cannot read the job even with its UUID. Sourcify publication remains explicit;
 its external success is separate from local compilation and publication.
 
 ## Admission limits and retention
@@ -316,11 +364,14 @@ The `verification` configuration defaults are:
 Each supports the corresponding `VERIFICATION_` uppercase environment variable.
 Configure the same limits on all replicas. PostgreSQL counters are authoritative;
 worker count does not increase admission capacity. Repeated submission of the
-same active/successful digest reuses its UUID. On 429 or 503 capacity errors, wait
+same active or successful digest under the same principal reuses its UUID.
+External submissions retain this identity across terminal failures too. On 429 or 503 capacity errors, wait
 at least the returned `Retry-After: 30` seconds before another submission.
 
 The verification role removes at most 100 failed/cancelled inputs older than
 seven days each hour, retaining audit metadata/digests and status lookup. It
-preserves successful and referenced inputs. There is no startup purge/backfill.
+preserves successful and referenced inputs and unresolved dispatch evidence.
+Dispatch records and the original UUID survive input cleanup. A matching
+submission returns the retained status even after the body has expired. There is no startup purge or backfill.
 Monitor `verification_budget.jobs` and `verification_budget.bytes` alongside task
 status; do not manually reset these counters to admit extra work.

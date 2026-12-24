@@ -9,6 +9,7 @@ import (
 
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -45,6 +46,22 @@ func WithQueries(ctx context.Context, database Database, callback func(*dbgen.Qu
 		return err
 	}
 	return callback(dbgen.New(database))
+}
+
+// CheckPublicationDeadline flushes deferred work before comparing the original
+// lease with the database clock. Commit immediately after a successful check.
+func CheckPublicationDeadline(ctx context.Context, q *dbgen.Queries, deadline pgtype.Timestamptz, lost error) error {
+	if err := q.StoreFlushDeferred(ctx); err != nil {
+		return err
+	}
+	valid, err := q.PublicationDeadlineValid(ctx, deadline)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return lost
+	}
+	return nil
 }
 
 func WithTransaction(ctx context.Context, database Database, callback func(*dbgen.Queries) error) error {

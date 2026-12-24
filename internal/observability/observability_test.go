@@ -693,7 +693,7 @@ func TestOperationalMetricLabelsUseClosedStateMappings(t *testing.T) {
 		}
 	}
 	for versioned, want := range map[string]string{
-		"requests@1": "requests", "proxy@1": "proxy", "proxy@2": "proxy", "abi@1": "abi", "abi@2": "abi", "abi@3": "abi", "abi@5": "abi", "token@2": "token", "holder@1": "holder", "stats@2": "stats", "stats@4": "stats", "trace@1": "trace", "trace@2": "trace", "trace@4": "trace", "state_diff@1": "state_diff", "state_diff@2": "state_diff", "state_diff@3": "state_diff", "userop@1": "userop",
+		"requests@1": "requests", "proxy@1": "proxy", "proxy@2": "proxy", "abi@1": "abi", "abi@2": "abi", "abi@3": "abi", "abi@5": "abi", "token@2": "token", "stats@2": "stats", "stats@4": "stats", "trace@1": "trace", "trace@2": "trace", "trace@4": "trace", "state_diff@1": "state_diff", "state_diff@2": "state_diff", "state_diff@3": "state_diff", "userop@1": "userop",
 	} {
 		if got := boundedJobStage(versioned); got != want {
 			t.Fatalf("boundedJobStage(%q) = %q, want %q", versioned, got, want)
@@ -732,13 +732,13 @@ func TestAnalyticsRollupMetricsExposeBoundedOutcomesAndState(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry("test", "maintenance")
 	registry.RecordAnalyticsRollup("succeeded")
-	registry.RecordAnalyticsRollup("retry")
+	registry.RecordAnalyticsRollup("pending")
 	registry.RecordAnalyticsRollup("nested database error")
 	registry.SetAnalyticsRollupState(12, 75.5, 37.25)
 	output := registry.Gather()
 	for _, expected := range []string{
 		`etherview_analytics_rollup_recomputes_total{result="succeeded"} 1`,
-		`etherview_analytics_rollup_recomputes_total{result="retry"} 1`,
+		`etherview_analytics_rollup_recomputes_total{result="pending"} 1`,
 		`etherview_analytics_rollup_recomputes_total{result="failed"} 1`,
 		"etherview_analytics_dirty_hours 12",
 		"etherview_analytics_oldest_dirty_seconds 75.5",

@@ -27,7 +27,7 @@ func (repository *PostgresRepository) JobSummary(ctx context.Context, id string)
 	if err := key.Scan(id); err != nil {
 		return JobSummary{}, false, err
 	}
-	row, err := dbgen.New(repository.db).VerifyV2GetJobSummary(ctx, key)
+	row, err := dbgen.New(repository.db).VerifyV2GetJobSummary(ctx, key, admissionPrincipal(ctx))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return JobSummary{}, false, nil
 	}
@@ -66,7 +66,7 @@ func (repository *PostgresRepository) JobOutcome(ctx context.Context, id string)
 	if err := key.Scan(id); err != nil {
 		return nil, err
 	}
-	return dbgen.New(repository.db).VerifyV2GetJobOutcome(ctx, key)
+	return dbgen.New(repository.db).VerifyV2GetJobOutcome(ctx, key, admissionPrincipal(ctx))
 }
 
 // JobWithOutcome preserves the native API's complete result response. Ordinary

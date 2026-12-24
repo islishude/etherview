@@ -3,22 +3,31 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math/big"
 	"sync"
 	"testing"
+	"time"
+
+	"bytes"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chaininput"
+	dbaccess "github.com/islishude/etherview/internal/db"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/defi"
 	"github.com/islishude/etherview/internal/deficontract"
 	"github.com/islishude/etherview/internal/defiread"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 type defiWorkerRPC struct {
@@ -26,6 +35,7 @@ type defiWorkerRPC struct {
 	hash                         common.Hash
 	factory, pair, owner, t0, t1 common.Address
 	calls                        int
+	withdrawalCalls              int
 	balance                      int64
 	reserve                      int64
 	failBalance                  bool
@@ -56,6 +66,9 @@ func (f *defiWorkerRPC) Call(request map[string]json.RawMessage, block rpc.Block
 	word := func(n int64) []byte { return big.NewInt(n).FillBytes(make([]byte, 32)) }
 	addr := func(a common.Address) []byte { return common.LeftPadBytes(a[:], 32) }
 	switch {
+	case is("getWithdrawalStatus(uint256[])"):
+		f.withdrawalCalls++
+		return bytes.Join([][]byte{word(32), word(1), word(9), word(1), addr(f.owner), word(10), word(1), word(1)}, nil), nil
 	case is("allPairsLength()"), is("pool_count()"):
 		return word(1), nil
 	case is("allPairs(uint256)"), is("getPair(address,address)"), is("pool_list(uint256)"):
@@ -87,6 +100,155 @@ func (f *defiWorkerRPC) Call(request map[string]json.RawMessage, block rpc.Block
 	}
 	return nil, errors.New("unknown selector")
 }
+
+func TestDeFiWorkerIsolatesMissingOwnerInput(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := testAddress(90)
+	service := &defiWorkerRPC{factory: testAddress(91), pair: testAddress(92), owner: testAddress(93), t0: testAddress(94), t1: testAddress(95), balance: 10, reserve: 1000}
+	block := derivedTokenBundle(t, 0, testHash(907), testHash(0), testHash(908), "defi-owners", service.pair, missing, service.owner, 10)
+	commitCanonical(t, ctx, repo, block)
+	service.hash = block.Block.Hash()
+	execFixture(t, ctx, db, `UPDATE chains SET genesis_hash=$1 WHERE chain_id=1`, service.hash[:])
+	deployment := defi.Deployment{ID: "v2", Protocol: deficontract.UniswapV2, StartHash: service.hash, Contracts: []defi.Contract{{Role: "factory", Address: service.factory, CodeHash: crypto.Keccak256Hash([]byte{1})}}}
+	manifest := defi.Manifest{Version: 1, ChainID: "1", Genesis: service.hash, Deployments: []defi.Deployment{deployment}}
+	source := manifest.Digest() + ":v2"
+	reader := defiread.Reader{DB: db, Digest: manifest.Digest(), Sources: []defiread.Source{{ID: source, Protocol: deployment.Protocol, Deployment: deployment.ID}}}
+	read := func(owner common.Address) deficontract.Page {
+		t.Helper()
+		page, err := reader.Positions(ctx, deficontract.Request{Owner: owner.Hex(), Protocol: deployment.Protocol})
+		if err != nil || len(page.Deployments) != 1 {
+			t.Fatal(page, err)
+		}
+		return page
+	}
+	q := dbgen.New(db)
+	var held dbgen.StageInputFinishParams
+	step := func() {
+		t.Helper()
+		execFixture(t, ctx, db, `UPDATE defi_sources SET next_run_at=now() WHERE id=$1`, source)
+		worker := defi.Worker{DB: db, Manifest: manifest}
+		if err := worker.Step(ctx, deployment); err != nil && !errors.Is(err, chaininput.ErrPending) {
+			t.Fatal(err)
+		}
+		// Answer Sync's exact requests except for the first owner's balance.
+		for {
+			job, err := q.StageInputClaim(ctx, 60000, defiNumeric("1"))
+			if errors.Is(err, pgx.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req chaininput.Request
+			if err := json.Unmarshal(job.Request, &req); err != nil {
+				t.Fatal(err)
+			}
+			pin, err := q.StateInputPin(ctx, job.GroupID, "defi")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := dbgen.StageInputFinishParams{ID: job.ID, LeaseGeneration: job.LeaseGeneration, Endpoint: pin, Outcome: "ready"}
+			selector := rpc.BlockNumberOrHashWithHash(common.BytesToHash(job.BlockHash), true)
+			if req.Kind == "code" {
+				reply.Result, err = service.GetCode(req.Address, selector)
+			} else {
+				data, _ := json.Marshal(req.Data)
+				to, _ := json.Marshal(req.Address)
+				reply.Result, err = service.Call(map[string]json.RawMessage{"data": data, "to": to}, selector)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(req.Data) == 36 && common.BytesToAddress(req.Data[4:]) == missing {
+				held = reply
+				continue
+			}
+			if n, err := q.StageInputFinish(ctx, reply); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+		}
+	}
+	for range 24 {
+		step()
+		if held.ID != 0 && read(service.owner).Summary.Positions == 1 {
+			break
+		}
+	}
+	ready := read(service.owner)
+	if held.ID == 0 || ready.Deployments[0].State != "complete" || len(ready.Positions) != 1 ||
+		len(ready.Positions[0].Assets) == 0 || ready.Positions[0].Assets[0].Amount != "100" {
+		t.Fatalf("unrelated balance blocked publication: %+v", ready)
+	}
+	if page := read(missing); page.Deployments[0].State != "scanning" || len(page.Positions) != 0 {
+		t.Fatalf("missing evidence became a zero balance: %+v", page)
+	}
+	if page := read(testAddress(96)); page.Deployments[0].State != "complete" || page.Summary.Positions != 0 {
+		t.Fatalf("empty discovery: %+v", page)
+	}
+	held.Outcome, held.Result = "failed", nil
+	if n, err := q.StageInputFinish(ctx, held); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	step()
+	if page := read(missing); page.Deployments[0].State != "partial" || page.Summary.Unresolved != 1 {
+		t.Fatalf("owner failure was not explicit: %+v", page)
+	}
+	if page := read(service.owner); page.Deployments[0] != ready.Deployments[0] || page.Summary != ready.Summary {
+		t.Fatalf("late failure changed a published partition: %+v", page)
+	}
+}
+
+func TestDeFiWorkerYieldsToCoreAtDeploymentStart(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx := t.Context()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testBundle(0, testHash(1), testHash(0), testHash(10), "genesis")
+	if err := store.BindChainIdentity(ctx, db, "1", g.Block.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	start := testBundle(1, testHash(2), g.Block.Hash(), testHash(11), "deployment")
+	tip := testBundle(2, testHash(3), start.Block.Hash(), testHash(12), "tip")
+	commitCanonical(t, ctx, repo, g)
+	commitCanonical(t, ctx, repo, start)
+	commitCanonical(t, ctx, repo, tip)
+	d := defi.Deployment{ID: "lido", Protocol: deficontract.Lido, Start: 1, StartHash: start.Block.Hash()}
+	w := defi.Worker{DB: db, Manifest: defi.Manifest{Version: 1, ChainID: "1", Genesis: g.Block.Hash(), Deployments: []defi.Deployment{d}}}
+	core, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbaccess.Rollback(ctx, core)
+	q := dbgen.New(core)
+	if _, err = q.StoreLockCanonicalBlock(ctx, "1", "1"); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := w.Step(bounded, d); err != nil {
+		t.Fatalf("worker did not yield: %v", err)
+	}
+	if _, err = q.StoreLockCanonicalTip(bounded, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM defi_runs", 0)
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM defi_sources WHERE failures=0 AND lease_token IS NULL", 1)
+	execFixture(t, ctx, db, "UPDATE defi_sources SET next_run_at=now()")
+	if err := w.Step(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	assertRowCount(t, ctx, db, "SELECT count(*) FROM defi_runs WHERE block_number=2", 1)
+}
+
 func TestDeFiWorkerPublishesBeforeHTTPAndRefreshesIdleHoldings(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
@@ -236,4 +398,69 @@ func TestDeFiWorkerPublishesBeforeHTTPAndRefreshesIdleHoldings(t *testing.T) {
 		t.Fatal("exhausted repair budget kept issuing RPC")
 	}
 
+}
+
+func TestLidoSettlementRetainsOnlyProvenClaims(t *testing.T) {
+	ctx, db := t.Context(), newMigratedPostgres(t)
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := testBundle(0, testHash(4510), common.Hash{}, testHash(4511), "lido")
+	commitCanonical(t, ctx, repo, genesis)
+	execFixture(t, ctx, db, `UPDATE chains SET genesis_hash=$1 WHERE chain_id=1`, genesis.Block.Hash().Bytes())
+	owner, old, queue, receiver := testAddress(45), testAddress(46), testAddress(47), testAddress(48)
+	svc := &defiWorkerRPC{owner: owner}
+	client := newIntegrationRPCClient(t, "eth", svc)
+	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "lido", Client: client, Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := defi.Deployment{ID: "queue", Protocol: deficontract.Lido, StartHash: genesis.Block.Hash()}
+	for role, address := range map[string]common.Address{"withdrawal_queue": queue, "steth": testAddress(49), "wsteth": testAddress(50)} {
+		d.Contracts = append(d.Contracts, defi.Contract{Role: role, Address: address, CodeHash: crypto.Keccak256Hash([]byte{1})})
+	}
+	m := defi.Manifest{Version: 1, ChainID: "1", Genesis: genesis.Block.Hash(), Deployments: []defi.Deployment{d}}
+	source := m.Digest() + ":" + d.ID
+	claim := func() *types.Log {
+		return &types.Log{Address: queue, Topics: []common.Hash{crypto.Keccak256Hash([]byte("WithdrawalClaimed(uint256,address,address,uint256)")), {31: 8}, common.BytesToHash(owner[:]), common.BytesToHash(receiver[:])}, Data: common.Hash{31: 7}.Bytes()}
+	}
+	mint := func(holder common.Address, id byte) *types.Log {
+		return &types.Log{Address: queue, Topics: []common.Hash{crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)")), {}, common.BytesToHash(holder[:]), {31: id}}}
+	}
+	parent := genesis.Block.Hash()
+	for i, logs := range [][]*types.Log{{mint(owner, 8), mint(old, 9), claim()}, nil, {claim()}, nil} {
+		block, err := newIntegrationBundle(integrationBundleOptions{Number: uint64(i + 1), ParentHash: parent, Transactions: []integrationTransactionOptions{{To: &queue, Logs: logs}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitCanonical(t, ctx, repo, block)
+		parent = block.Block.Hash()
+		svc.mu.Lock()
+		svc.hash = parent
+		svc.withdrawalCalls = 0
+		svc.mu.Unlock()
+		for range 10 {
+			execFixture(t, ctx, db, `UPDATE defi_sources SET next_run_at=clock_timestamp()-interval '1 second' WHERE id=$1`, source)
+			w := defi.Worker{DB: db, Pool: pool, Manifest: m}
+			if err := w.Step(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			var done bool
+			if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM defi_runs WHERE source_id=$1 AND block_hash=$2 AND state='complete')`, source, parent.Bytes()).Scan(&done); err != nil {
+				t.Fatal(err)
+			}
+			if done {
+				break
+			}
+		}
+		want := []int{2, 1, 1, 2}[i]
+		svc.mu.Lock()
+		calls := svc.withdrawalCalls
+		svc.mu.Unlock()
+		if calls != want {
+			t.Fatalf("block %d observed %d positions, want %d", i+1, calls, want)
+		}
+		assertRowCount(t, ctx, db, `SELECT count(*) FROM defi_observations o JOIN defi_runs r ON r.id=o.run_id WHERE r.state='complete' AND r.block_hash=$1 AND o.position->>'block_hash'=$2 AND ((o.owner=$3 AND o.state='transferred' AND NOT o.position?'claim') OR (o.owner=$4 AND o.state='claimed' AND (o.position?'claim')=$5))`, 2, parent.Bytes(), parent.Hex(), old.Bytes(), owner.Bytes(), i < 2)
+	}
 }

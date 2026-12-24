@@ -252,7 +252,7 @@ it.each(["uniswap-v3", "uniswap-v4"] as const)(
   },
 );
 
-it.each(["pending", "claimable"] as const)(
+it.each(["pending", "claimable", "claimed"] as const)(
   "shows Lido %s requests without ERC-20 receipts",
   async (state) => {
     data.deployments[0]!.protocol = "lido";
@@ -272,7 +272,17 @@ it.each(["pending", "claimable"] as const)(
       debts: [],
       assets: state === "pending" ? [requested] : [],
       receipt_amount: requested.amount,
-      requested_asset: state === "claimable" ? requested : undefined,
+      requested_asset: state === "pending" ? undefined : requested,
+      claim:
+        state === "claimed"
+          ? {
+              receiver: token,
+              amount_wei: "1498000000000000000",
+              transaction_hash: hash,
+              block_hash: hash,
+              log_index: "3",
+            }
+          : undefined,
       claimable: state === "claimable" ? [{ kind: "native", amount: "1498000000000000000" }] : [],
     };
     renderExplorer(`/address/${owner}?tab=assets&asset=defi`);
@@ -291,6 +301,15 @@ it.each(["pending", "claimable"] as const)(
       }
     } else {
       expect(screen.queryByRole("heading", { name: "Recorded claimable" })).not.toBeInTheDocument();
+      if (state === "claimed") {
+        expect(screen.getByText("Paid 1.498 ETH")).toBeVisible();
+        await userEvent.click(screen.getByLabelText("Position details"));
+        expect(screen.getByRole("link", { name: hash })).toHaveAttribute(
+          "href",
+          `/tx/${hash}?tab=logs`,
+        );
+        expect(screen.getByText("Recipient").nextElementSibling).toHaveTextContent(token);
+      }
     }
     expect(screen.queryByRole("heading", { name: "Receipt tokens held" })).not.toBeInTheDocument();
   },

@@ -293,7 +293,10 @@ func pendingTransaction(raw json.RawMessage, chainID uint64, endpoint string, fi
 	if wire.Hash() != *projection.Hash {
 		return Transaction{}, errors.New("transaction hash does not match the full object")
 	}
-	sender, err := types.Sender(types.LatestSignerForChainID(wire.ChainId()), &wire)
+	if wire.Protected() && (!wire.ChainId().IsUint64() || wire.ChainId().Uint64() != chainID) || projection.ChainID != nil && wire.ChainId().Cmp(projection.ChainID.ToInt()) != 0 {
+		return Transaction{}, errors.New("transaction chain ID does not match the configured chain")
+	}
+	sender, err := types.Sender(types.LatestSignerForChainID(new(big.Int).SetUint64(chainID)), &wire)
 	if err != nil || sender != *projection.From {
 		return Transaction{}, errors.New("transaction sender is invalid")
 	}
@@ -302,12 +305,6 @@ func pendingTransaction(raw json.RawMessage, chainID uint64, endpoint string, fi
 	if wire.To() != nil {
 		value := wire.To().Hex()
 		to = &value
-	}
-	if projection.ChainID != nil {
-		actual := projection.ChainID.ToInt()
-		if !actual.IsUint64() || actual.Uint64() != chainID || wire.ChainId().Cmp(actual) != 0 {
-			return Transaction{}, errors.New("transaction chain ID does not match the configured chain")
-		}
 	}
 	value, err := decimalQuantity(wire.Value())
 	if err != nil {

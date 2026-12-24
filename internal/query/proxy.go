@@ -66,24 +66,25 @@ type ProxyManagement struct {
 }
 
 type ProxyDetail struct {
-	Address               string
-	Status                string
-	Snapshot              ProxySnapshot
-	Mechanism             string
-	Pattern               string
-	StandardVersion       string
-	Confidence            string
-	EvidenceState         string
-	ImmutableArgs         string
-	ImmutableArgsDecoding *CWIAImmutableArgsDecoding
-	BindingID             string
-	Proxy                 *ProxyIdentity
-	Implementation        *ProxyIdentity
-	Admin                 *ProxyIdentity
-	Beacon                *ProxyIdentity
-	Management            *ProxyManagement
-	Evidence              []ProxyEvidence
-	Detection             json.RawMessage
+	InteractionID, InteractionCodeHash string
+	Address                            string
+	Status                             string
+	Snapshot                           ProxySnapshot
+	Mechanism                          string
+	Pattern                            string
+	StandardVersion                    string
+	Confidence                         string
+	EvidenceState                      string
+	ImmutableArgs                      string
+	ImmutableArgsDecoding              *CWIAImmutableArgsDecoding
+	BindingID                          string
+	Proxy                              *ProxyIdentity
+	Implementation                     *ProxyIdentity
+	Admin                              *ProxyIdentity
+	Beacon                             *ProxyIdentity
+	Management                         *ProxyManagement
+	Evidence                           []ProxyEvidence
+	Detection                          json.RawMessage
 }
 
 type ProxyHistoryCoverage struct {
@@ -212,14 +213,27 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 		default:
 			return fmt.Errorf("stored proxy stage state %q is invalid", snapshot.StageState)
 		}
+		live, liveErr := queries.CurrentInteraction(ctx, address.Bytes(), chainID, snapshot.SnapshotHash)
+		if liveErr == nil {
+			result.InteractionID = fmt.Sprintf("%s/%d/%d/%d", live.Identity, snapshot.DurableJobID, snapshot.JobGeneration, snapshot.HistoryEpoch)
+			if live.CodeHash != "" {
+				result.InteractionCodeHash = "0x" + live.CodeHash
+			}
+		} else if !errors.Is(liveErr, pgx.ErrNoRows) {
+			return liveErr
+		}
 		summary, summaryErr := queries.GetLatestPublishedProxyDetectionSummary(
-			ctx, chainID, snapshot.SnapshotHash, address.Bytes(),
+			ctx, snapshot.SnapshotHash, chainID, address.Bytes(),
 		)
 		if summaryErr == nil {
-			if !json.Valid(summary) {
+			if !summary.Continuous {
+				result.InteractionID = ""
+				result.InteractionCodeHash = ""
+			}
+			if !json.Valid(summary.Details) {
 				return errors.New("stored proxy detection is invalid JSON")
 			}
-			result.Detection = append(json.RawMessage(nil), summary...)
+			result.Detection = append(json.RawMessage(nil), summary.Details...)
 		} else if !errors.Is(summaryErr, pgx.ErrNoRows) {
 			return summaryErr
 		}
@@ -245,6 +259,10 @@ func (r *PostgresReader) Proxy(ctx context.Context, rawAddress string) (ProxyDet
 		}
 		if detectionErr != nil {
 			return detectionErr
+		}
+		if errors.Is(summaryErr, pgx.ErrNoRows) {
+			// A displayed observation alone cannot prove uninterrupted coverage.
+			result.InteractionID, result.InteractionCodeHash = "", ""
 		}
 		if queryErr = applyProxyDetection(&result, address, detection); queryErr != nil {
 			return queryErr

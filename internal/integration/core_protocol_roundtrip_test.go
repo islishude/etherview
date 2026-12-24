@@ -32,10 +32,7 @@ func TestPostgresCoreProtocolRoundTripAndMalformedBundlesAreAtomic(t *testing.T)
 
 	valid := coreProtocolBundle(t, 0, testHash(0), 51_000)
 	blockHash := valid.Block.Hash()
-	reference := mustBlockRef(t, valid)
-	if err := repository.CommitCanonical(ctx, "1", valid, store.NewCoreCheckpoint(reference)); err != nil {
-		t.Fatalf("commit protocol fixture: %v", err)
-	}
+	commitCanonical(t, ctx, repository, valid)
 
 	stored, found, err := repository.BundleByHash(ctx, "1", blockHash)
 	if err != nil || !found {
@@ -66,7 +63,7 @@ func TestPostgresCoreProtocolRoundTripAndMalformedBundlesAreAtomic(t *testing.T)
 	t.Run("receipt transaction identity mismatch", func(t *testing.T) {
 		bad := coreProtocolBundle(t, 1, blockHash, 62_000)
 		setRawReceiptField(t, &bad, 2, "transactionHash", testHash(69_999))
-		err := repository.CommitCanonical(ctx, "1", bad, store.NewCoreCheckpoint(mustBlockRef(t, bad)))
+		_, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{bad})
 		var validationError *chainbundle.ValidationError
 		if !errors.As(err, &validationError) || validationError.Path != "receipts[2].transactionHash" {
 			t.Fatalf("receipt identity mismatch error = %v, want receipts[2].transactionHash validation error", err)
@@ -178,7 +175,7 @@ func assertRejectedBundleAtomic(
 	want error,
 ) {
 	t.Helper()
-	err := repository.CommitCanonical(ctx, "1", bad, store.NewCoreCheckpoint(mustBlockRef(t, bad)))
+	_, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{bad})
 	if !errors.Is(err, want) || !chainbundle.IsPermanent(err) {
 		t.Fatalf("rejected bundle error=%v, want permanent %v", err, want)
 	}

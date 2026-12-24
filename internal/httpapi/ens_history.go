@@ -2,10 +2,11 @@ package httpapi
 
 import (
 	"errors"
-	"github.com/islishude/etherview/internal/api/gen"
-	"github.com/islishude/etherview/internal/enscontract"
 	"net/http"
 	"net/url"
+
+	"github.com/islishude/etherview/internal/api/gen"
+	"github.com/islishude/etherview/internal/enscontract"
 )
 
 func (h *Handler) nameHistory(w http.ResponseWriter, r *http.Request) {
@@ -21,20 +22,25 @@ func (h *Handler) nameHistory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, next, err := reader.NameHistory(r.Context(), enscontract.HistoryRequest{Name: r.PathValue("name"), Cursor: r.URL.Query().Get("cursor"), Limit: limit})
+	cursor, ok := h.pageToken(w, r, r.URL.Query(), "cursor")
+	if !ok {
+		return
+	}
+	page, next, err := reader.NameHistory(r.Context(), enscontract.HistoryRequest{Name: r.PathValue("name"), Cursor: cursor, Limit: limit})
 	if err != nil {
 		h.nameHistoryError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
+	if page.Snapshot != "" {
+		page.Snapshot = h.cursorPrefix + page.Snapshot
 	}
+	meta := h.pageMeta(r, next)
 	writeJSON(w, http.StatusOK, struct {
 		Data enscontract.HistoryPage `json:"data"`
 		Meta gen.Meta                `json:"meta"`
 	}{page, meta})
 }
+
 func (h *Handler) nameHistoryEvents(w http.ResponseWriter, r *http.Request) {
 	if !validateNameHistoryQuery(w, r, true) {
 		return
@@ -48,20 +54,27 @@ func (h *Handler) nameHistoryEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, next, err := reader.NameHistoryEvents(r.Context(), enscontract.HistoryEventsRequest{Name: r.PathValue("name"), TransactionHash: r.PathValue("transactionHash"), BlockHash: r.URL.Query().Get("block_hash"), Snapshot: r.URL.Query().Get("snapshot"), Cursor: r.URL.Query().Get("cursor"), Limit: limit})
+	query := r.URL.Query()
+	cursor, ok := h.pageToken(w, r, query, "cursor")
+	if !ok {
+		return
+	}
+	snapshot, ok := h.pageToken(w, r, query, "snapshot")
+	if !ok {
+		return
+	}
+	page, next, err := reader.NameHistoryEvents(r.Context(), enscontract.HistoryEventsRequest{Name: r.PathValue("name"), TransactionHash: r.PathValue("transactionHash"), BlockHash: query.Get("block_hash"), Snapshot: snapshot, Cursor: cursor, Limit: limit})
 	if err != nil {
 		h.nameHistoryError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := h.pageMeta(r, next)
 	writeJSON(w, http.StatusOK, struct {
 		Data enscontract.HistoryEventsPage `json:"data"`
 		Meta gen.Meta                      `json:"meta"`
 	}{page, meta})
 }
+
 func (h *Handler) nameHistoryError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, enscontract.ErrInvalidName) {
 		writeError(w, r, http.StatusBadRequest, "invalid_name", "name is not a valid ENS name", nil)

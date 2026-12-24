@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/islishude/etherview/internal/api/gen"
-	"github.com/islishude/etherview/internal/etherscanops"
+	"github.com/islishude/etherview/internal/apiops"
 	"gopkg.in/yaml.v3"
 )
 
@@ -81,7 +81,7 @@ func TestOpenAPIContractFoundation(t *testing.T) {
 	assertProxyInteractionBoundary(t, paths, components, schemas)
 	billingProperties := mappingValue(t, mappingValue(t, schemas, "BillingConfig"), "properties")
 	billingOperationLimit := mappingValue(t, mappingValue(t, billingProperties, "operations"), "maxItems")
-	assertScalar(t, billingOperationLimit, strconv.Itoa(len(etherscanops.EligibleIDs())))
+	assertScalar(t, billingOperationLimit, strconv.Itoa(len(apiops.UsageOperations())))
 
 	responses := mappingValue(t, components, "responses")
 	commonError := mappingValue(t, responses, "Error")

@@ -20,7 +20,6 @@ WITH context_observation AS (
       AND observation.code_hash = sqlc.arg('code_hash')
       AND observation.block_number = sqlc.arg('block_number')::numeric
       AND observation.block_hash = sqlc.arg('block_hash')
-      AND observation.canonical
 ), last_different AS (
     SELECT max(observation.block_number) AS block_number
     FROM contract_code_observations AS observation
@@ -33,7 +32,6 @@ WITH context_observation AS (
       AND observation.address = sqlc.arg('address')
       AND observation.code_hash <> sqlc.arg('code_hash')
       AND observation.block_number <= context.block_number
-      AND observation.canonical
 )
 SELECT observation.block_number::text
 FROM contract_code_observations AS observation
@@ -48,7 +46,6 @@ WHERE observation.chain_id = sqlc.arg('chain_id')::numeric
   AND observation.code_hash = sqlc.arg('code_hash')
   AND observation.block_number > COALESCE(boundary.block_number, -1::numeric)
   AND observation.block_number <= context.block_number
-  AND observation.canonical
 ORDER BY observation.block_number, observation.observed_at, observation.block_hash
 LIMIT 1;
 
@@ -109,8 +106,9 @@ ORDER BY candidate.file_name, candidate.contract_name;
 -- name: DerivedVerifyListHistoricalTraces :many
 SELECT trace.block_number::text, trace.block_hash, trace.transaction_hash,
        trace.trace_path, trace.call_type, trace.from_address,
-       trace.created_address, trace.input, runtime.code
-FROM normalized_traces AS trace
+       trace.created_address, trace.input, runtime.code,
+       trace.trace_job::bigint AS trace_job, trace.trace_generation::bigint AS trace_generation
+FROM published_creation_traces AS trace
 JOIN canonical_blocks AS canonical
   ON canonical.chain_id = trace.chain_id
  AND canonical.number = trace.block_number
@@ -120,7 +118,6 @@ LEFT JOIN contract_code_observations AS runtime
  AND runtime.address = trace.created_address
  AND runtime.block_number = trace.block_number
  AND runtime.block_hash = trace.block_hash
- AND runtime.canonical
 LEFT JOIN derived_verification_attempts AS attempt
   ON attempt.chain_id = trace.chain_id
  AND attempt.block_hash = trace.block_hash
@@ -138,14 +135,12 @@ WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
        AND observation_canonical.block_hash = observation.block_hash
       WHERE observation.chain_id = trace.chain_id
         AND observation.address = trace.from_address
-        AND observation.canonical
         AND observation.block_number <= trace.block_number
       ORDER BY observation.block_number DESC, observation.observed_at DESC,
                observation.code_hash DESC
       LIMIT 1
   )
   AND trace.canonical AND NOT trace.reverted
-  AND trace.call_type IN ('CREATE', 'CREATE2')
   AND trace.created_address IS NOT NULL
   AND octet_length(trace.input) > 0
   AND trace.block_number >= sqlc.arg('min_block_number')::numeric
@@ -168,12 +163,14 @@ WHERE id = sqlc.arg('id')::bigint AND status = 'running'
 WITH evidence AS (
     SELECT trace.chain_id, trace.block_number, trace.block_hash,
            trace.transaction_hash, trace.trace_path,
-           (trace.canonical AND NOT trace.reverted AND canonical.block_hash IS NOT NULL) AS live
-    FROM normalized_traces AS trace
-    LEFT JOIN canonical_blocks AS canonical
-      ON canonical.chain_id = trace.chain_id
-     AND canonical.number = trace.block_number
-     AND canonical.block_hash = trace.block_hash
+           (NOT trace.reverted AND EXISTS (
+               SELECT FROM canonical_blocks AS canonical
+               WHERE canonical.chain_id = trace.chain_id
+                 AND canonical.number = trace.block_number
+                 AND canonical.block_hash = trace.block_hash
+               FOR KEY SHARE
+           )) AS live
+    FROM published_creation_traces AS trace
     WHERE trace.chain_id = sqlc.arg('chain_id')::numeric
       AND trace.block_number = sqlc.arg('block_number')::numeric
       AND trace.block_hash = sqlc.arg('block_hash')
@@ -182,23 +179,24 @@ WITH evidence AS (
       AND trace.from_address = sqlc.arg('creator_address')
       AND trace.created_address = sqlc.arg('created_address')::bytea
       AND trace.call_type = sqlc.arg('call_type')
+      AND trace.trace_job = sqlc.arg('trace_job')::bigint
+      AND trace.trace_generation = sqlc.arg('trace_generation')::bigint
+    FOR SHARE OF trace
 )
 INSERT INTO derived_verification_attempts (
     id, chain_id, block_number, block_hash, transaction_hash, trace_path,
-    creator_address, created_address, call_type, compilation_id, status,
-    stale_from_status
-) VALUES (
+    creator_address, created_address, call_type, compilation_id, status
+)
+SELECT
     sqlc.arg('id')::uuid, sqlc.arg('chain_id')::numeric, sqlc.arg('block_number')::numeric, sqlc.arg('block_hash'), sqlc.arg('transaction_hash'), sqlc.arg('trace_path'), sqlc.arg('creator_address'), sqlc.arg('created_address')::bytea, sqlc.arg('call_type'),
     sqlc.arg('compilation_id')::uuid,
-    CASE WHEN (SELECT live FROM evidence) THEN sqlc.arg('outcome_status')::text ELSE 'stale' END,
-    CASE WHEN (SELECT live FROM evidence) THEN NULL ELSE sqlc.arg('outcome_status')::text END
-)
+    sqlc.arg('outcome_status')::text
+FROM evidence
 ON CONFLICT (chain_id, block_hash, transaction_hash, trace_path, compilation_id)
 DO UPDATE SET status = EXCLUDED.status,
-              stale_from_status = EXCLUDED.stale_from_status,
               updated_at = clock_timestamp()
 WHERE derived_verification_attempts.status = 'pending_runtime'
-RETURNING status;
+RETURNING (CASE WHEN (SELECT live FROM evidence) THEN status ELSE 'stale' END)::text AS status;
 
 -- name: DerivedVerifyAdvanceScan :execrows
 UPDATE derived_verification_scans
@@ -244,6 +242,7 @@ WHERE id = sqlc.arg('id')::bigint AND status = 'running'
 
 -- name: DerivedVerifyPublicationEvidence :one
 SELECT trace.chain_id::text, trace.block_number::text, trace.block_hash,
+       canonical.attachment, canonical.bundle_revision, trace.transaction_index,
        trace.transaction_hash, trace.trace_path, trace.call_type,
        trace.from_address, trace.created_address, trace.input, runtime.code,
        runtime.code_hash, unit.request_digest, unit.language,
@@ -261,18 +260,20 @@ JOIN verified_contracts AS parent
       parent.verification_job_id = unit.source_job_id OR
       EXISTS (
           SELECT 1
-          FROM derived_verification_attempts AS parent_attempt
+          FROM canonical_derived_verification_attempts AS parent_attempt
           WHERE parent_attempt.compilation_id = unit.id
             AND parent_attempt.verification_job_id = parent.verification_job_id
             AND parent_attempt.status = 'matched'
       )
  )
-JOIN normalized_traces AS trace
+JOIN published_creation_traces AS trace
   ON trace.chain_id = scan.chain_id
  AND trace.block_number = sqlc.arg('block_number')::numeric
  AND trace.block_hash = sqlc.arg('block_hash')
  AND trace.transaction_hash = sqlc.arg('transaction_hash')
  AND trace.trace_path = sqlc.arg('trace_path')
+ AND trace.trace_job = sqlc.arg('trace_job')::bigint
+ AND trace.trace_generation = sqlc.arg('trace_generation')::bigint
 JOIN canonical_blocks AS canonical
   ON canonical.chain_id = trace.chain_id
  AND canonical.number = trace.block_number
@@ -282,7 +283,6 @@ JOIN contract_code_observations AS runtime
  AND runtime.address = trace.created_address
  AND runtime.block_number = trace.block_number
  AND runtime.block_hash = trace.block_hash
- AND runtime.canonical
 WHERE unit.id = sqlc.arg('id')::uuid
   AND trace.from_address = scan.creator_address
   AND scan.creator_code_hash = (
@@ -294,14 +294,12 @@ WHERE unit.id = sqlc.arg('id')::uuid
        AND observation_canonical.block_hash = observation.block_hash
       WHERE observation.chain_id = trace.chain_id
         AND observation.address = trace.from_address
-        AND observation.canonical
         AND observation.block_number <= trace.block_number
       ORDER BY observation.block_number DESC, observation.observed_at DESC,
                observation.code_hash DESC
       LIMIT 1
   )
   AND trace.canonical AND NOT trace.reverted
-  AND trace.call_type IN ('CREATE', 'CREATE2')
   AND trace.created_address IS NOT NULL
   AND octet_length(trace.input) > 0
   AND trace.block_number >= scan.valid_from_block
@@ -319,6 +317,7 @@ SELECT verification_job_id::text
 FROM verified_contracts
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND address = sqlc.arg('address') AND code_hash = sqlc.arg('code_hash')
   AND valid_from_block = sqlc.arg('valid_from_block')::numeric
+  AND verification_deployment_at(verification_job_id, sqlc.arg('valid_from_block')::numeric)
 LIMIT 1;
 
 -- name: DerivedVerifyInsertJob :exec
@@ -433,13 +432,12 @@ WHERE scan.status IN ('queued', 'succeeded', 'running', 'failed')
   AND scan.chain_id = sqlc.arg('chain_id')::numeric
   AND EXISTS (
       SELECT 1
-      FROM normalized_traces AS trace
+      FROM published_creation_traces AS trace
       WHERE trace.chain_id = scan.chain_id
         AND trace.block_number = sqlc.arg('min_cursor_block_number')::numeric
         AND trace.block_hash = sqlc.arg('block_hash')
         AND trace.from_address = scan.creator_address
         AND trace.canonical AND NOT trace.reverted
-        AND trace.call_type IN ('CREATE', 'CREATE2')
         AND trace.created_address IS NOT NULL
         AND octet_length(trace.input) > 0
         AND trace.block_number >= scan.valid_from_block
@@ -453,7 +451,6 @@ WHERE scan.status IN ('queued', 'succeeded', 'running', 'failed')
              AND observation_canonical.block_hash = observation.block_hash
             WHERE observation.chain_id = trace.chain_id
               AND observation.address = trace.from_address
-              AND observation.canonical
               AND observation.block_number <= trace.block_number
             ORDER BY observation.block_number DESC, observation.observed_at DESC,
                      observation.code_hash DESC
@@ -470,7 +467,7 @@ WITH pending AS (
      AND attempt.chain_id = scan.chain_id
      AND attempt.creator_address = scan.creator_address
      AND attempt.status = 'pending_runtime'
-    JOIN normalized_traces AS trace
+    JOIN published_creation_traces AS trace
       ON trace.chain_id = attempt.chain_id
      AND trace.block_number = attempt.block_number
      AND trace.block_hash = attempt.block_hash
@@ -486,7 +483,6 @@ WITH pending AS (
      AND runtime.address = attempt.created_address
      AND runtime.block_number = attempt.block_number
      AND runtime.block_hash = attempt.block_hash
-     AND runtime.canonical
      AND octet_length(runtime.code) > 0
     WHERE scan.chain_id = sqlc.arg('chain_id')::numeric
       AND attempt.block_number = sqlc.arg('block_number')::numeric
@@ -558,7 +554,7 @@ WITH exact AS (
       ON canonical.chain_id = attempt.chain_id
      AND canonical.number = attempt.block_number
      AND canonical.block_hash = attempt.block_hash
-    JOIN normalized_traces AS trace
+    JOIN published_creation_traces AS trace
       ON trace.chain_id = attempt.chain_id
      AND trace.block_number = attempt.block_number
      AND trace.block_hash = attempt.block_hash
@@ -583,7 +579,6 @@ WITH exact AS (
            AND observation_canonical.block_hash = observation.block_hash
           WHERE observation.chain_id = attempt.chain_id
             AND observation.address = attempt.creator_address
-            AND observation.canonical
             AND observation.block_number <= attempt.block_number
           ORDER BY observation.block_number DESC, observation.observed_at DESC,
                    observation.code_hash DESC
@@ -600,7 +595,7 @@ WITH exact AS (
           parent.verification_job_id = exact.source_job_id OR
           EXISTS (
               SELECT 1
-              FROM derived_verification_attempts AS parent_attempt
+              FROM canonical_derived_verification_attempts AS parent_attempt
               WHERE parent_attempt.compilation_id = exact.compilation_id
                 AND parent_attempt.verification_job_id = parent.verification_job_id
                 AND parent_attempt.created_address = exact.creator_address
@@ -633,7 +628,7 @@ WITH source_compilations AS (
     WHERE unit.source_job_id = sqlc.arg('source_job_id')::uuid
     UNION
     SELECT source_attempt.compilation_id
-    FROM derived_verification_attempts AS source_attempt
+    FROM canonical_derived_verification_attempts AS source_attempt
     WHERE source_attempt.verification_job_id = sqlc.arg('source_job_id')::uuid
       AND source_attempt.status = 'matched'
 ), epoch AS (
@@ -647,7 +642,6 @@ WITH source_compilations AS (
       AND different.address = sqlc.arg('creator_address')
       AND different.code_hash <> sqlc.arg('creator_code_hash')
       AND different.block_number <= sqlc.arg('max_block_number')::numeric
-      AND different.canonical
 )
 SELECT attempt.created_address, attempt.transaction_hash, attempt.trace_path,
        attempt.call_type, attempt.block_number::text, attempt.block_hash,
@@ -660,7 +654,7 @@ JOIN canonical_blocks AS canonical
   ON canonical.chain_id = attempt.chain_id
  AND canonical.number = attempt.block_number
  AND canonical.block_hash = attempt.block_hash
-JOIN normalized_traces AS trace
+JOIN published_creation_traces AS trace
   ON trace.chain_id = attempt.chain_id
  AND trace.block_number = attempt.block_number
  AND trace.block_hash = attempt.block_hash
@@ -688,7 +682,6 @@ WHERE attempt.chain_id = sqlc.arg('chain_id')::numeric
        AND observation_canonical.block_hash = observation.block_hash
       WHERE observation.chain_id = attempt.chain_id
         AND observation.address = attempt.creator_address
-        AND observation.canonical
         AND observation.block_number <= attempt.block_number
       ORDER BY observation.block_number DESC, observation.observed_at DESC,
                observation.code_hash DESC
@@ -724,10 +717,8 @@ WITH selected AS (
                 AND different.address = scan.creator_address
                 AND different.code_hash <> scan.creator_code_hash
                 AND different.block_number <= scan.valid_from_block
-                AND different.canonical
           ), -1::numeric)
           AND observation.block_number <= scan.valid_from_block
-          AND observation.canonical
           AND EXISTS (
               SELECT 1
               FROM contract_code_observations AS context
@@ -739,7 +730,6 @@ WITH selected AS (
                 AND context.address = scan.creator_address
                 AND context.code_hash = scan.creator_code_hash
                 AND context.block_number = scan.valid_from_block
-                AND context.canonical
           )
         ORDER BY observation.block_number, observation.observed_at,
                  observation.block_hash

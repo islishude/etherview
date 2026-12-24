@@ -40,15 +40,13 @@ async function setupBlobs(page: Page, enabled = true, count = 1) {
       json: {
         data: {
           block_hash: blockHash,
-          state: "complete",
+          state: enabled ? "complete" : "disabled",
           items: hashes.map((hash, index) => ({
             index: String(42 + index),
             transaction_hash: transactionHash,
             transaction_index: "0",
             versioned_hash: hash,
-            commitment,
-            sha256: blockHash,
-            size: "131072",
+            ...(enabled ? { commitment, sha256: blockHash, size: "131072" } : {}),
           })),
         },
         meta: { chain_id: "1", request_id: "blob-layout" },
@@ -196,7 +194,7 @@ test("transaction preview and download use the exact block blob index and remain
   );
 });
 
-test("disabled archives leave transaction hashes and fees visible and hide the block blob tab", async ({
+test("disabled archives retain block references and transaction fees without fetching bodies", async ({
   page,
 }) => {
   await setupBlobs(page, false);
@@ -210,12 +208,16 @@ test("disabled archives leave transaction hashes and fees visible and hide the b
   await expect(page.getByRole("tabpanel")).toContainText("Blob Base Fee: 0.001 Gwei");
   await expect(page.getByRole("button", { name: "Download blob" })).toHaveCount(0);
   await page.goto("/blocks/1?tab=blobs");
-  await expect(page.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "Blobs", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await expect(page.getByRole("tab", { name: "Blobs", exact: true })).toHaveCount(0);
-  expect(archiveRequests).toEqual([]);
+  await expect(page.getByRole("link", { name: "View Blob 42" })).toBeVisible();
+  await expect(page.getByTitle(versionedHash)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download blob" })).toHaveCount(0);
+  expect(archiveRequests.map((url) => new URL(url).pathname)).toEqual([
+    `/api/v1/blocks/${blockHash}/blobs`,
+  ]);
 });
 
 test("block links open the same detail page and browser back restores the blob tab", async ({

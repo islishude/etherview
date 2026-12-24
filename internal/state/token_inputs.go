@@ -66,12 +66,24 @@ func fetchTokenInputs(ctx context.Context, endpoint *ethrpc.Endpoint, ref Canoni
 	if err := endpoint.BatchCallContext(ctx, batch); err != nil {
 		return nil, stateUnavailable(err)
 	}
+	failed := 0
 	for i, elem := range batch {
-		if elem.Error != nil && ethrpc.IsExecutionReverted(elem.Error) && catalogStandard(arg[i*tokenCandidateBytes]) == standardERC721 {
+		reverted := elem.Error != nil && ethrpc.IsExecutionReverted(elem.Error)
+		if elem.Error != nil && !reverted {
+			failed++
+		}
+		if reverted && catalogStandard(arg[i*tokenCandidateBytes]) == standardERC721 {
 			values[i] = tokenResult{Reverted: true}
 		} else if elem.Error != nil || len(values[i].Value) != 32 {
-			return nil, stateUnavailable(elem.Error)
+			// A transport failure invalidates the batch. An individual failed
+			// call contributes no word and cannot obscure successful peers.
+			values[i] = tokenResult{}
 		}
+	}
+	// No contract answered. Preserve the distinction between a provider
+	// outage and a page with individual unusable results.
+	if failed == len(batch) {
+		return nil, stateUnavailable(batch[0].Error)
 	}
 	return values, nil
 }

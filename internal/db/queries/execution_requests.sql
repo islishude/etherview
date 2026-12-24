@@ -1,7 +1,7 @@
 -- name: RequestsWriteSet :execrows
-INSERT INTO execution_request_sets(chain_id,block_number,block_hash,manifest,canonical,durable_job_id,job_generation)
-VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(manifest)::jsonb,true,sqlc.arg(durable_job_id),sqlc.arg(job_generation))
-ON CONFLICT(chain_id,block_number,block_hash) DO UPDATE SET canonical=true,durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
+INSERT INTO execution_request_sets(chain_id,block_number,block_hash,manifest,durable_job_id,job_generation)
+VALUES(sqlc.arg(chain_id)::numeric,sqlc.arg(block_number)::numeric,sqlc.arg(block_hash),sqlc.arg(manifest)::jsonb,sqlc.arg(durable_job_id),sqlc.arg(job_generation))
+ON CONFLICT(chain_id,block_number,block_hash) DO UPDATE SET durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
 WHERE execution_request_sets.manifest=EXCLUDED.manifest;
 
 -- name: RequestsWriteItems :many

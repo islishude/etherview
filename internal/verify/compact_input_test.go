@@ -13,7 +13,7 @@ func TestAdmissionBoundsPerturbedInputBeforeStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, _ := NewService(repository, len(prepared), nil)
+	service, _ := NewService(repository, len(prepared))
 	_, _, err = service.SubmitV2(t.Context(), SubmissionV2{Kind: JobSolidityStandardJSON, Language: LanguageSolidity, CompilerVersion: "0.8.30", StandardJSON: input, Bytecodes: []BytecodePair{{Runtime: "0x6001"}}})
 	var typed ServiceError
 	if !errors.As(err, &typed) || typed.Code != ServiceInvalidRequest || repository.submits != 0 {

@@ -89,7 +89,7 @@ func TestTransactionTraceS3OutageFallsBackToPostgreSQL(t *testing.T) {
 	cache := &fakeTraceBlobStore{getErr: errors.New("s3://access:secret@example unavailable"), putErr: errors.New("write unavailable")}
 	steps := traceIdentitySteps(3)
 	steps = append(steps, traceIdentitySteps(3)...)
-	steps = append(steps, catalogQueryStep{contains: "FROM normalized_traces", rows: catalogRows(18, traceRow("", nil, 0, "CALL"))})
+	steps = append(steps, catalogQueryStep{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, traceRow("", nil, 0, "CALL"))})
 	steps = append(steps, emptyTraceABISteps()...)
 	catalog, backend := openCatalogWithOptions(t, Options{
 		TraceCache: cache, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -112,7 +112,7 @@ func TestTransactionTraceReplayGenerationNeverServesStaleS3Object(t *testing.T) 
 	steps := traceIdentitySteps(3)
 	steps = append(steps, traceIdentitySteps(4)...)
 	steps = append(steps, traceIdentitySteps(4)...)
-	steps = append(steps, catalogQueryStep{contains: "FROM normalized_traces", rows: catalogRows(18, traceRow("", nil, 0, "CALL"))})
+	steps = append(steps, catalogQueryStep{contains: "FROM canonical_normalized_traces", rows: catalogRows(18, traceRow("", nil, 0, "CALL"))})
 	steps = append(steps, emptyTraceABISteps()...)
 	catalog, backend := openCatalogWithOptions(t, Options{
 		TraceCache: cache, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),

@@ -243,6 +243,9 @@ func TestNativeBalanceAuditedCorrection(t *testing.T) {
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances`, 0)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts`, 0)
+	// A repaired revision must be dispatched before it can publish.
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM transactional_outbox WHERE published_at IS NULL`, 1)
+	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now() WHERE published_at IS NULL`)
 	reindex(22)
 	rebuilt := ready(append(member(a, 42), member(b, 10)...))
 	publish(rebuilt)
@@ -346,6 +349,7 @@ func TestNativeBalanceFirstDiffPublication(t *testing.T) {
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'source'='protocol_only'`, 1)
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_balance_state_diffs`, 1)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM browsing_coverage WHERE stage='state_diff' AND stage_version=3 AND covered=nummultirange(numrange(1,2,'[)'))`, 1)
 }
 
 func waitForBalanceBlock(t *testing.T, ctx context.Context, db *pgxpool.Pool, done <-chan error, pid uint32) uint32 {
@@ -411,7 +415,7 @@ func TestNativeBalanceCollectorAfterCoreRefresh(t *testing.T) {
 	claim := func() dbgen.BALDemandClaimRow {
 		t.Helper()
 		processOne(t, ctx, worker)
-		job, err := q.BALDemandClaim(ctx, 60000, chain)
+		job, err := q.BALDemandClaim(ctx, 60000, chain, false)
 		if err != nil {
 			t.Fatal(err)
 		}

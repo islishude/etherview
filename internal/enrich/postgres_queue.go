@@ -858,7 +858,7 @@ func (queue *PostgresJobQueue) Claim(ctx context.Context, workerID string, stage
 			if candidate.Stage.Version > 2147483647 {
 				return Job{}, errors.New("invalid stored query value")
 			}
-			return decodeJob(dbgen.New(tx).EnrichClaimCandidate(ctx, dbgen.EnrichClaimCandidateParams{LeasedBy: new(workerID), LeaseToken: new(token), LeaseMicroseconds: leaseMicros, ID: candidateID, ChainID: queryValue0, Stage: candidate.Stage.Name, StageVersion: int32(candidate.Stage.Version), Payload: []byte(candidate.BlockHash.String()), Payload2: []byte(strconv.FormatUint(candidate.BlockNumber, 10)), SupportedStages: []byte(stageKeys), ProxyStageVersion: int64(ProxyStage.Version)}))
+			return decodeClaim(dbgen.New(tx).EnrichClaimCandidate(ctx, dbgen.EnrichClaimCandidateParams{LeasedBy: new(workerID), LeaseToken: new(token), LeaseMicroseconds: leaseMicros, ID: candidateID, ChainID: queryValue0, Stage: candidate.Stage.Name, StageVersion: int32(candidate.Stage.Version), Payload: []byte(candidate.BlockHash.String()), Payload2: []byte(strconv.FormatUint(candidate.BlockNumber, 10)), SupportedStages: []byte(stageKeys), ProxyStageVersion: int64(ProxyStage.Version)}))
 		}()
 		if errors.Is(claimErr, pgx.ErrNoRows) {
 			dbaccess.Rollback(ctx, tx)
@@ -1052,6 +1052,13 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 	if err := lockPublicationJobTx(ctx, tx, identity.jobID); err != nil {
 		return err
 	}
+	deadline, err := dbgen.New(tx).EnrichLeaseDeadline(ctx, identity.jobID, new(lease.Token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
+	if err != nil {
+		return err
+	}
 	var replayPending bool
 	err = func() error {
 		var queryValue0 pgtype.Numeric
@@ -1103,6 +1110,9 @@ func (queue *PostgresJobQueue) finishOnce(ctx context.Context, lease Lease, stag
 			return err
 		}
 	}
+	if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil && (lease.Job.Stage != NativeBalanceStage || !queue.confirmBalanceOutcome(ctx, identity, replayPending, string(stageResult.State), stageResult.Error)) {
 		return fmt.Errorf("commit finished enrichment job: %w", err)
 	}
@@ -1142,6 +1152,13 @@ func (queue *PostgresJobQueue) retryOnce(ctx context.Context, lease Lease, retry
 		return err
 	}
 	var status string
+	deadline, err := dbgen.New(tx).EnrichLeaseDeadline(ctx, identity.jobID, new(lease.Token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
+	if err != nil {
+		return err
+	}
 	var replayPending bool
 	err = func() error {
 		var queryValue0 pgtype.Numeric
@@ -1191,6 +1208,9 @@ func (queue *PostgresJobQueue) retryOnce(ctx context.Context, lease Lease, retry
 		}
 	} else if status != "queued" {
 		return fmt.Errorf("retry enrichment job returned invalid status %q", status)
+	}
+	if err := dbaccess.CheckPublicationDeadline(ctx, dbgen.New(tx), deadline, ErrLeaseLost); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil && (lease.Job.Stage != NativeBalanceStage || (!replayPending && status != "failed") || !queue.confirmBalanceOutcome(ctx, identity, replayPending, string(ResultFailed), retry.Reason)) {
 		return fmt.Errorf("commit enrichment job retry: %w", err)
@@ -1254,7 +1274,7 @@ func databaseStageKeySet(stages []StageID) (string, error) {
 }
 
 type durableJobProjection interface {
-	dbgen.EnrichLegacySelectExistingJobRow | dbgen.EnrichLegacyEnqueueJobRow | dbgen.EnrichSelectClaimCandidateRow | dbgen.EnrichClaimCandidateRow
+	dbgen.EnrichLegacySelectExistingJobRow | dbgen.EnrichLegacyEnqueueJobRow | dbgen.EnrichSelectClaimCandidateRow
 }
 
 func decodeJob[T durableJobProjection](value T, err error) (Job, error) {
@@ -1264,6 +1284,15 @@ func decodeJob[T durableJobProjection](value T, err error) (Job, error) {
 	row := dbgen.EnrichLegacySelectExistingJobRow(value)
 	return decodeScannedJob(row.ID, row.ChainID, row.Stage, int64(row.StageVersion), int64(row.Attempts), int64(row.MaxAttempts), row.Payload, row.RequestedGeneration)
 }
+func decodeClaim(row dbgen.EnrichClaimCandidateRow, err error) (Job, error) {
+	if err != nil {
+		return Job{}, err
+	}
+	job, err := decodeScannedJob(row.ID, row.ChainID, row.Stage, int64(row.StageVersion), int64(row.Attempts), int64(row.MaxAttempts), row.Payload, row.RequestedGeneration)
+	job.attachment, job.revision = &row.ClaimedAttachment, &row.ClaimedRevision
+	return job, err
+}
+
 func decodeReplayTarget(row dbgen.EnrichLegacySelectReplayTargetByIDRow, err error) (Job, string, error) {
 	if err != nil {
 		return Job{}, "", err
@@ -1337,4 +1366,21 @@ func tryPublicationClaimTx(ctx context.Context, tx pgx.Tx, id int64) (bool, erro
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// RefreshHolders schedules one reconciliation per active rule on the
+// maintenance owner's session. Replaying the same request is idempotent.
+func (queue *PostgresJobQueue) RefreshHolders(ctx context.Context, chainID string, requestID int64) error {
+	var chain pgtype.Numeric
+	if err := chain.Scan(chainID); err != nil {
+		return err
+	}
+	accepted, err := dbgen.New(queue.db).HolderRequestRefresh(ctx, requestID, chain)
+	if err != nil {
+		return err
+	}
+	if !accepted {
+		return errors.New("holder_refresh_unavailable")
+	}
+	return nil
 }

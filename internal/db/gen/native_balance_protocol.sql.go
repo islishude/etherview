@@ -14,8 +14,9 @@ import (
 const balanceProtocolExact = `-- name: BalanceProtocolExact :many
 SELECT o.address, o.balance::text AS balance
 FROM native_balance_observations o
+JOIN canonical_blocks b ON b.chain_id=o.chain_id AND b.number=o.block_number AND b.block_hash=o.block_hash
 WHERE o.chain_id=$1::numeric AND o.block_number=$2::numeric
-  AND o.block_hash=$3 AND o.canonical AND o.rpc_exact
+  AND o.block_hash=$3 AND o.rpc_exact
   AND o.address=ANY($4::bytea[])
   AND NOT EXISTS (
     SELECT 1 FROM native_balance_conflicts c
@@ -162,9 +163,9 @@ const balanceTransactionChanges = `-- name: BalanceTransactionChanges :many
 SELECT address, transaction_index, transaction_hash,
        COALESCE(before_value,'0')::text AS before_balance,
        after_value AS after_balance
-FROM transaction_state_changes
+FROM canonical_transaction_state_changes
 WHERE chain_id=$1::numeric AND block_number=$2::numeric
-  AND block_hash=$3 AND canonical AND field_kind='balance'
+  AND block_hash=$3 AND field_kind='balance'
 ORDER BY address, transaction_index DESC
 LIMIT $4
 `

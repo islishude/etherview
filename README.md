@@ -21,7 +21,7 @@ and a bilingual React interface.
 - **Explore protocol extensions** — Optional ERC-4337 UserOperation browsing,
   Beacon consensus observations, execution requests, and blob archives.
 - **Build integrations** — Use native REST/SSE APIs, scoped API keys, an
-  Etherscan V2 compatibility subset, and optional x402 billing.
+  Etherscan V2 source verification for Forge and Hardhat 3, and optional x402 billing.
 - **Browse in English or Chinese** — A bilingual interface for everyday
   exploration and contract analysis.
 
@@ -92,7 +92,7 @@ before contributing. Run `make check` for common checks; see the
 
 - [Design style guide](docs/design-style-guide.md)
 - [Architecture](docs/architecture/overview.md)
-- [OpenAPI specification](api/openapi.yaml) and [Etherscan compatibility](docs/architecture/etherscan-v2-compatibility.md)
+- [OpenAPI specification](api/openapi.yaml) and [Source verification adapter](docs/architecture/etherscan-v2-compatibility.md)
 - [Operations runbook](docs/operations.md) and [Helm chart](deploy/helm/etherview/README.md)
 - [Plan catalog](docs/plans/index.md)
 

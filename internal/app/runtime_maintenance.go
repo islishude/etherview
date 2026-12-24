@@ -67,8 +67,7 @@ func (assembly runtimeAssembly) registerMaintenanceComponents() error {
 		}
 		if err := registerCatalogHousekeeper(componentRegistry, catalogCleaner, logger, maintenance.CatalogHousekeeperOptions{
 			ChainID: cfg.Chain.ID, Interval: cfg.Maintenance.Interval,
-			RetentionGenerations: cfg.Maintenance.SearchRetentionGenerations,
-			AdapterDeleteBatch:   cfg.Maintenance.AdapterDeleteBatch,
+			AdapterDeleteBatch: cfg.Maintenance.AdapterDeleteBatch,
 		}); err != nil {
 			return err
 		}

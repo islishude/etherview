@@ -4,7 +4,6 @@ package integration_test
 
 import (
 	"encoding/json"
-	"errors"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/ensread"
@@ -77,7 +76,6 @@ func TestENSRegistrationProfileIndependentPublication(t *testing.T) {
 	if e != nil || detail.Registrant.State != "pending" || detail.ResolvedAddress.State != "not_set" || detail.State != "indexed" {
 		t.Fatalf("independent invalidation %+v %v", detail, e)
 	}
-	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM search_catalog_documents WHERE source_kind='name' AND result_kind='name' AND result_key='alice.eth' AND valid_to_generation IS NULL`, 1)
 	// The same retained publication cannot keep an event-only name in the
 	// directory after its discovery block detaches. Operator imports are separate.
 	execFixture(t, ctx, f.db, `DELETE FROM ens_sync_candidate_origins WHERE candidate_id=$1`, forwardCandidate)
@@ -94,14 +92,14 @@ func TestENSRegistrationProfileIndependentPublication(t *testing.T) {
 
 }
 
-func TestENSNameDirectoryKeepsAliasesAndRejectsChangedPagination(t *testing.T) {
+func TestENSNameSuggestionsKeepAliasesExpiryAndUnresolvedNames(t *testing.T) {
 	f := newENSSyncFixture(t)
 	ctx := t.Context()
 	policy := enssync.EffectivePolicy{TargetChainID: "31337", CoinType: "60", Digest: f.lookup.PolicyDigest, SourceID: f.source}
 	if e := f.repo.RegisterPolicy(ctx, policy); e != nil {
 		t.Fatal(e)
 	}
-	for _, name := range []string{"alice.eth", "bob.eth"} {
+	for _, name := range []string{"alice.eth", "alicia.eth"} {
 		c, e := f.q.EnsureENSSyncCandidate(ctx, dbgen.EnsureENSSyncCandidateParams{SourceID: f.source, Direction: "forward", LookupKey: name, CoinType: ensNumber("60"), OriginKind: "import", OriginIdentity: "aliases"})
 		if e != nil {
 			t.Fatal(e)
@@ -125,36 +123,25 @@ func TestENSNameDirectoryKeepsAliasesAndRejectsChangedPagination(t *testing.T) {
 	f.candidate = c.ID
 	f.enqueue(t, 3)
 	input := f.publication(f.claim(t))
-	expiry := time.Now().Add(3 * time.Second).Unix()
+	expiry := time.Now().Add(-time.Minute).Unix()
 	input.Address, input.Resolver = nil, nil
 	input.ProfileData, _ = json.Marshal(enscontract.RegistrationProfile{RegistrationState: "registered", Registrant: enscontract.Field{State: "value", Value: "0x0000000000000000000000000000000000000001"}, Controller: enscontract.Field{State: "multi_account"}, ExpirationTime: enscontract.Field{State: "value", Value: strconv.FormatInt(expiry, 10)}})
 	if _, e = f.repo.Publish(ctx, input); e != nil {
 		t.Fatal(e)
 	}
-	_, expiringCursor, e := reader.Search(ctx, "eth", "", 1)
-	if e != nil || expiringCursor == "" {
-		t.Fatalf("expiry cursor %v", e)
+	aliases, e := reader.Search(ctx, "ali", 10)
+	if e != nil || len(aliases) != 2 || aliases[0].Key != "alice.eth" || aliases[1].Key != "alicia.eth" ||
+		aliases[0].Source != "ens" || aliases[0].NameDetails == nil || aliases[1].NameDetails == nil ||
+		aliases[0].NameDetails.RegistrationState != "expired" || aliases[0].NameDetails.Registrant.State != "pending" ||
+		aliases[0].NameDetails.ResolvedAddress.Value == nil || aliases[1].NameDetails.ResolvedAddress.Value == nil ||
+		*aliases[0].NameDetails.ResolvedAddress.Value != *aliases[1].NameDetails.ResolvedAddress.Value {
+		t.Fatalf("distinct aliases %+v %v", aliases, e)
 	}
-	time.Sleep(time.Until(time.Unix(expiry, 0)) + 10*time.Millisecond)
-	if _, _, e = reader.Search(ctx, "eth", expiringCursor, 1); !errors.Is(e, query.ErrInvalidCursor) {
-		t.Fatalf("registration expiry cursor %v", e)
-	}
-	first, cursor, e := reader.Search(ctx, "eth", "", 1)
-	if e != nil || len(first) != 1 || cursor == "" || first[0].Key != "alice.eth" {
-		t.Fatalf("first %+v %q %v", first, cursor, e)
-	}
-	next, _, e := reader.Search(ctx, "eth", cursor, 1)
-	if e != nil || len(next) != 1 || next[0].Key != "bob.eth" || first[0].NameDetails == nil || next[0].NameDetails == nil || *first[0].NameDetails.ResolvedAddress.Value != *next[0].NameDetails.ResolvedAddress.Value {
-		t.Fatalf("distinct aliases %+v %v", next, e)
-	}
-	if _, e = f.repo.ImportCandidates(ctx, enssync.OperationScope{SourceID: f.source, ChainID: "31337", Policy: policy.Digest}, "new-directory", []string{"unresolved.eth"}); e != nil {
+	if _, e = f.repo.ImportCandidates(ctx, enssync.OperationScope{SourceID: f.source, ChainID: "31337", Policy: policy.Digest}, "new-directory", []string{"alison.eth"}); e != nil {
 		t.Fatal(e)
 	}
-	if _, _, e = reader.Search(ctx, "eth", cursor, 1); !errors.Is(e, query.ErrInvalidCursor) {
-		t.Fatalf("changed snapshot %v", e)
-	}
-	all, _, e := reader.Search(ctx, "eth", "", 10)
-	if e != nil || len(all) != 3 || all[2].Key != "unresolved.eth" || all[2].NameDetails.ResolvedAddress.State != "pending" {
+	all, e := reader.Search(ctx, "ali", 10)
+	if e != nil || len(all) != 3 || all[2].Key != "alison.eth" || all[2].NameDetails == nil || all[2].NameDetails.ResolvedAddress.State != "pending" {
 		t.Fatalf("unresolved directory %+v %v", all, e)
 	}
 }

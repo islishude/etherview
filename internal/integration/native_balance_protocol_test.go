@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -853,19 +854,21 @@ func TestNativeBalanceOverlappingPoWRewards(t *testing.T) {
 	}
 }
 
-func startExactCollector(t *testing.T, db *pgxpool.Pool, pool *ethrpc.Pool, chain string) {
+func startExactCollector(t *testing.T, db *pgxpool.Pool, pool *ethrpc.Pool, chain string) func() {
 	t.Helper()
 	ctx := t.Context()
 	collector := syncer.StateInputCollector{DB: db, ChainID: chain, Pool: pool, Timeout: time.Second, PollInterval: time.Millisecond}
 	collectorCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- collector.Run(collectorCtx) }()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	})
+	t.Cleanup(stop)
+	return stop
 }
 func waitExactInputs(t *testing.T, db *pgxpool.Pool, n int) {
 	t.Helper()
@@ -908,8 +911,8 @@ func TestNativeBalanceTransactionPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, `INSERT INTO transaction_state_changes
-	(chain_id,block_number,block_hash,transaction_hash,transaction_index,address,field_kind,before_value,after_value,canonical)
-	SELECT chain_id,block_number,block_hash,tx_hash,tx_index,substring(sha256(n::text::bytea),1,20),'balance','0','1',true
+	(chain_id,block_number,block_hash,transaction_hash,transaction_index,address,field_kind,before_value,after_value)
+	SELECT chain_id,block_number,block_hash,tx_hash,tx_index,substring(sha256(n::text::bytea),1,20),'balance','0','1'
 	FROM transaction_inclusions CROSS JOIN LATERAL generate_series(1,CASE block_number WHEN 1 THEN 2 WHEN 2 THEN 2048 ELSE 1024 END) AS n;
 	ANALYZE transaction_state_changes;
 	ANALYZE transaction_state_changes_p_0_1000000;`)

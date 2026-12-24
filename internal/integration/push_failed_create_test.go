@@ -11,16 +11,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/chainbundle/testfixture"
-	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/store"
+
 	"github.com/islishude/etherview/internal/watchlist"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestPushFailedCreateDoesNotDropActivityPage(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
-	repo, err := store.NewPostgresRepository(db)
+	repo, err := watchRepository(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +44,7 @@ func TestPushFailedCreateDoesNotDropActivityPage(t *testing.T) {
 	}
 	user := uuid.NewString()
 	execFixture(t, ctx, db, `INSERT INTO users(id,chain_id,address,role,status,created_at,updated_at) VALUES($1,1,$2,'user','active',now(),now())`, user, from.Bytes())
+	watchLive(t, db)
 	service, err := watchlist.New(db, 1, watchlist.PushOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -61,19 +60,7 @@ func TestPushFailedCreateDoesNotDropActivityPage(t *testing.T) {
 	}
 	sender := startPushWorker(t, db, user)
 	commitCanonical(t, ctx, repo, block)
-	var chain pgtype.Numeric
-	if err := chain.Scan("1"); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := dbgen.New(db).PushActivity(ctx, dbgen.PushActivityParams{ChainID: chain, BlockHash: block.Block.Hash().Bytes()})
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("mixed activity page: rows=%d err=%v", len(rows), err)
-	}
-	for _, row := range rows {
-		if row.SourceKey == "tx:"+common.Bytes2Hex(block.Block.Transactions()[0].Hash().Bytes()) && row.ToAddress != nil {
-			t.Fatalf("failed CREATE has a recipient: %x", row.ToAddress)
-		}
-	}
+	watchFinalize(t, db, repo, block)
 	waitPushCount(t, sender, 3)
 	assertPushQuiet(t, sender, 3)
 	sender.mu.Lock()

@@ -350,7 +350,8 @@ func TestSolcJSProcessBoundsAndCancellation(t *testing.T) {
 			fmt.Sprintf("#!/bin/sh\npwd > %s\nwhile :; do /bin/sleep 1; done\n", shellQuote(markerPath)),
 		)
 		compiler := fakeSolcJSCompiler(fakeExecutor)
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		result := make(chan error, 1)
 		go func() {
 			_, err := compiler.run(
@@ -358,16 +359,11 @@ func TestSolcJSProcessBoundsAndCancellation(t *testing.T) {
 			)
 			result <- err
 		}()
-		waitForTestFile(t, markerPath)
+		privateDirectory := waitForTestLine(t, markerPath)
 		cancel()
 		if err := <-result; !errors.Is(err, context.Canceled) {
 			t.Fatalf("unexpected cancellation result: %v", err)
 		}
-		raw, err := os.ReadFile(markerPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		privateDirectory := strings.TrimSpace(string(raw))
 		if _, err := os.Stat(privateDirectory); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("private compiler directory still exists: %q (%v)", privateDirectory, err)
 		}
@@ -528,12 +524,14 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
-func waitForTestFile(t *testing.T, path string) {
+// Shell redirection creates the file before the child writes its result.
+func waitForTestLine(t *testing.T, path string) string {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, err := os.Stat(path); err == nil {
-			return
+		raw, err := os.ReadFile(path)
+		if err == nil && len(raw) > 0 && raw[len(raw)-1] == '\n' {
+			return string(raw[:len(raw)-1])
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %q", path)

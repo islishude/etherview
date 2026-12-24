@@ -82,43 +82,31 @@ describe("core explorer pages", () => {
     ).toBe(false);
   });
 
-  it("restarts an invalid search cursor and opens retained orphans by exact hash", async () => {
-    const opaqueCursor = "search/snapshot?generation=7 + exact";
-    const requestedCursors: Array<string | null> = [];
-    let firstPageFetches = 0;
+  it("shows sources and distinct collection addresses and opens retained orphans by hash", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = requestURL(input);
         if (url.pathname === "/api/v1/config") return configResponse();
         if (url.pathname === "/api/v1/search") {
-          const cursor = url.searchParams.get("cursor");
-          requestedCursors.push(cursor);
-          if (cursor === opaqueCursor) {
-            return Response.json(
-              {
-                error: {
-                  code: "invalid_cursor",
-                  message: "cursor is stale after canonical change",
-                  request_id: "core-pages-test",
-                },
-              },
-              { status: 400 },
-            );
-          }
-          firstPageFetches += 1;
-          return envelope(
-            [
-              {
-                kind: "block",
-                key: orphanHash,
-                label: "Orphan block #12",
-                rank: 100,
-                canonical: false,
-              },
-            ],
-            { next_cursor: opaqueCursor },
-          );
+          return envelope([
+            {
+              kind: "block",
+              key: orphanHash,
+              label: "Orphan block #12",
+              source: "core",
+              rank: 100,
+              canonical: false,
+            },
+            { kind: "nft", key: address, label: "Orphan", source: "token_metadata", rank: 95 },
+            {
+              kind: "token",
+              key: delegatedAddress,
+              label: "Orphan",
+              source: "operator_label",
+              rank: 80,
+            },
+          ]);
         }
         if (url.pathname === `/api/v1/blocks/${orphanHash}`) {
           return envelope(block("12", orphanHash, false));
@@ -130,18 +118,16 @@ describe("core explorer pages", () => {
     renderExplorer("/search?q=orphan");
     const user = userEvent.setup();
     const result = await screen.findByRole("link", { name: /Orphan block #12/ });
-    expect(firstPageFetches).toBe(1);
     expect(result).toHaveAttribute("href", `/blocks/${orphanHash}`);
-    expect(screen.getByText("Orphan", { exact: true })).toBeVisible();
-
-    await user.click(screen.getByRole("button", { name: "Next page" }));
-    expect(await screen.findByText("This page cursor is no longer valid")).toBeVisible();
-    expect(requestedCursors).toContain(opaqueCursor);
-    await user.click(screen.getByRole("button", { name: "Restart from the first page" }));
-    await waitFor(() => expect(firstPageFetches).toBe(2));
-    expect(requestedCursors).toEqual([null, opaqueCursor, null]);
-
-    await user.click(await screen.findByRole("link", { name: /Orphan block #12/ }));
+    expect(within(result).getByText("Orphan", { exact: true })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
+    const collection = screen.getByRole("link", { name: /NFT collection.*Token metadata/ });
+    expect(collection).toHaveTextContent(address);
+    expect(collection).toHaveAttribute("href", `/token/${address}`);
+    expect(screen.getByRole("link", { name: /Orphan.*Public label/ })).toHaveTextContent(
+      delegatedAddress,
+    );
+    await user.click(result);
     expect(await screen.findByRole("heading", { name: "Retained orphan block" })).toBeVisible();
     expect(screen.getAllByText(orphanHash).length).toBeGreaterThan(0);
 

@@ -10,6 +10,7 @@ func (h *Handler) registerVerificationRoutes() {
 	// Verification and proxy routes remain present while disabled and report
 	// the stable typed capability state.
 	h.mux.HandleFunc("POST /api/v1/contracts/{address}/verification", h.submitAddressVerification)
+	h.mux.HandleFunc("POST /api/v1/contracts/{address}/proxy/verification", h.submitProxyVerification)
 	h.mux.HandleFunc("POST /api/v1/verifier/solidity/multipart", h.submitVerifier)
 	h.mux.HandleFunc("POST /api/v1/verifier/vyper/multipart", h.submitVerifier)
 	h.mux.HandleFunc("POST /api/v1/verifier/vyper/standard-json", h.submitVerifier)

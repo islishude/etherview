@@ -7,6 +7,7 @@ const previewAddress = "0x1111111111111111111111111111111111111111";
 const previewHash = `0x${"a".repeat(64)}`;
 const visualRoutes = [
   { name: "home", path: "/", ready: ".activity-row" },
+  { name: "search", path: "/search?q=activity", ready: ".search-results .search-result" },
   { name: "transactions", path: "/transactions", ready: "tbody tr" },
   { name: "transaction", path: `/tx/${previewHash}`, ready: ".transaction-action-card" },
   { name: "address", path: `/address/${previewAddress}`, ready: ".address-activity" },

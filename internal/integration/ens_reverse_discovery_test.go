@@ -8,13 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/ensread"
 	"github.com/islishude/etherview/internal/enssync"
 	"github.com/islishude/etherview/internal/query"
-	"github.com/islishude/etherview/internal/store"
 )
 
 func TestENSSyncReverseResultDiscoveryAndSearch(t *testing.T) {
@@ -34,22 +31,11 @@ func TestENSSyncReverseResultDiscoveryAndSearch(t *testing.T) {
 	if err := f.repo.RegisterPolicy(ctx, policy); err != nil {
 		t.Fatal(err)
 	}
-	core, err := store.NewPostgresRepository(f.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = core.ConfigureIndex(ctx, "31337", 0); err != nil {
-		t.Fatal(err)
-	}
-	genesis := testBundle(0, testHash(160091), common.Hash{}, testHash(160092), "reverse-discovery")
-	if _, err = core.CommitCanonicalSegment(ctx, "31337", []chainbundle.Bundle{genesis}); err != nil {
-		t.Fatal(err)
-	}
 	names, err := ensread.New(&ensReadOnlyDB{Pool: f.db}, ensread.Options{ChainID: 31337, Policy: policy.Digest, MaxBatch: 100, SnapshotTTL: 30 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := query.NewPostgresReader(&ensReadOnlyDB{Pool: f.db}, query.Options{ChainID: 31337, NamePolicy: policy.Digest})
+	reader, err := query.NewPostgresReader(&ensReadOnlyDB{Pool: f.db}, query.Options{ChainID: 31337, StartBlock: 100, NamePolicy: policy.Digest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +75,7 @@ func TestENSSyncReverseResultDiscoveryAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, term := range []string{name, "offc"} {
-		results, _, err := reader.Search(ctx, term, "", 10)
+		results, err := reader.Search(ctx, term, 10)
 		if err != nil || len(results) != 1 || results[0].Label != name {
 			t.Fatalf("search %s: %+v %v", term, results, err)
 		}

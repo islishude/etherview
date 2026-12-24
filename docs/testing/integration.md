@@ -32,11 +32,63 @@
   drives the durable `userop@1` outbox/worker path, verifies all native reads,
   search and completeness, then replaces the block and requires canonical
   withdrawal with retained orphan evidence.
-  The authoritative ERC-20 Holder regression publishes `proxy@2`, `token@2`,
-  and `holder@1` through the durable worker path, performs exact EIP-1898
-  supply/balance calls, verifies native and Etherscan list/count parity, rejects
-  direct balance mutation, and requires a reorged snapshot to become
-  unavailable while retaining orphan evidence.
+  Search tests cover literal prefixes, shared symbols, changed labels,
+  direct hash lookups, unpublished observations and reorgs. The name cases
+  retain discovered names through expiry without restoring old resolutions.
+  A high-duplication fixture checks the work of generic search plans for
+  hits and misses. Developer reads and verification preflights share quota and the
+  PostgreSQL prepaid ledger. Compare digests, amounts, failure releases, exemptions
+  and repricing for exact blobs, time boundaries, countdown samples,
+  beneficiary pages and block counts. Withdraw Trace after a complete
+  count and require the Core count and published Token zero to survive.
+  Check current ETH and
+  ERC-20 reads at one hash, repeated positions, 20 and 21 inputs, zero,
+  maximum uint256 and historical alias charges. A missing or disputed
+  balance must suppress every value while retaining item status.
+  Check first-page identities and costs for all seven activity and log
+  operations and three contract operations. Compare ABI and source
+  charges with the tool preflights. Exercise numeric
+  trace and batch positions, interval repair, optional address and topic
+  combinations, and sparse log continuations in both directions. Check
+  exact versus borrowed verification, incomplete creation batches and
+  withdrawal of factory Trace publication. Compare first funding, both
+  receipt projections, token observations, Holder release list and count
+  and all three verified holding reads with their expected resource
+  digests and ledger amounts. Withdraw root revert evidence and the Holder release. Check
+  the missing receipt bit separately from a failed receipt and a miss.
+  Cross a 200-item batch with one collection. Withhold a late observation
+  and require release of the hold. Reject a 1,001st candidate before
+  acquisition. Verify numeric seeks,
+  zero filtering, head growth, reorg and same-hash repair while reading.
+  Runtime event tests hold an uncommitted reorg open against a second
+  same-chain publisher and a different chain. The home snapshot must
+  preserve both same-chain hints and serve the replacement even when the
+  local relay lags. Position cursors retain the initial range through
+  backfill and tip growth and reject in-range repair or reattachment.
+  Single-block transaction pages also reject detachment and allow a fresh
+  traversal of the retained orphan by hash. Transaction receipt logs
+  reject cursors after reattachment and same-hash repair. Check both
+  beneficiary sort directions and keep an address log page valid through
+  a suffix change above its explicit upper bound. Global and participant
+  UserOperation pages exclude earlier backfill until refreshed.
+  For delegation history, withdraw a middle State Diff publication.
+  The next applied authorization must retain its actual prior delegate.
+  Withdraw a Token candidate while an exact balance call is in flight
+  and require a fresh directory even though the hash remains canonical.
+  Restore a missing ENS alias association at the original hash. Check
+  that the alias requires refresh and another name sharing the same
+  resolver and transaction retains its event snapshot.
+  For token events, address transfers and internal calls, publish earlier
+  history after the first page. The continuation must exclude both earlier
+  positions and earlier decimals. A refresh must include them. The test
+  keeps the ordinary reader empty and publishes only on the writer.
+  Proxy verification tests cover native submissions, historical GUID reuse, scoped keys,
+  implementation changes and historical outcomes after a reorg.
+  The reviewed ERC-20 Holder regressions exercise continuous Core coverage,
+  exact Sync acquisition, paged restart and lease takeover. They
+  distinguish missing evidence from zero,
+  check release selection across repair and revocation, and exercise indexed
+  count and keyset queries with retained history.
 - `make test-integration-race`: run the same owned database lifecycle with the
   Go race detector. This expensive variant is explicit and is not part of
   default CI.

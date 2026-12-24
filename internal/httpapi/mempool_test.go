@@ -150,6 +150,11 @@ func TestTransactionDetailDiscriminatesIncludedPendingAndReplaced(t *testing.T) 
 			wantKind: "replaced", wantSuccess: replacementHash,
 		},
 	}
+	for _, tc := range tests[1:] {
+		tc.name += " during core gap"
+		tc.reader.err = ErrNotReady
+		tests = append(tests, tc)
+	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -178,11 +183,14 @@ func TestTransactionDetailPreservesNotFoundAndMempoolUnavailableSemantics(t *tes
 	hash := "0x" + strings.Repeat("44", 32)
 	for _, test := range []struct {
 		name       string
+		gap        bool
 		enabled    bool
 		mempool    mempool.Reader
 		wantStatus int
 		wantCode   string
 	}{
+		{name: "gap with pool miss", gap: true, enabled: true, mempool: fakeMempool{lookupErr: mempool.ErrNotFound}, wantStatus: 503, wantCode: "not_ready"},
+		{name: "gap without pool", gap: true, wantStatus: 503, wantCode: "not_ready"},
 		{name: "disabled", enabled: false, mempool: fakeMempool{}, wantStatus: http.StatusNotFound, wantCode: "not_found"},
 		{name: "fresh absence", enabled: true, mempool: fakeMempool{lookupErr: mempool.ErrNotFound}, wantStatus: http.StatusNotFound, wantCode: "not_found"},
 		{name: "failed observation", enabled: true, mempool: fakeMempool{lookupErr: mempool.CapabilityError{State: mempool.StateFailed, Code: "rpc_request_failed"}}, wantStatus: http.StatusServiceUnavailable, wantCode: "mempool_unavailable"},
@@ -194,6 +202,9 @@ func TestTransactionDetailPreservesNotFoundAndMempoolUnavailableSemantics(t *tes
 			cfg.Chain.ID = 1
 			cfg.Features.Mempool = test.enabled
 			reader := fakeReader{err: ErrNotFound}
+			if test.gap {
+				reader.err = ErrNotReady
+			}
 			handler, err := New(Options{Config: cfg, Reader: reader, TransactionReader: reader, Mempool: test.mempool})
 			if err != nil {
 				t.Fatal(err)

@@ -331,12 +331,12 @@ WITH source_generation AS MATERIALIZED (
 ), carried_negative_evidence AS (
     INSERT INTO proxy_detection_evidence (
         chain_id, address, block_number, block_hash, stage_version, code_hash,
-        candidate_kind, detection_state, reason, canonical,
+        candidate_kind, detection_state, reason,
         durable_job_id, job_generation, details
     )
     SELECT source.chain_id, source.address, source.block_number,
            source.block_hash, source.stage_version, source.code_hash,
-           source.candidate_kind, source.detection_state, source.reason, TRUE,
+           source.candidate_kind, source.detection_state, source.reason,
            $1::bigint, $2::bigint, source.details
     FROM proxy_detection_evidence AS source
     JOIN source_generation
@@ -775,13 +775,12 @@ INSERT INTO block_statistics (
     base_fee_per_gas, blob_gas_used, burned_wei, block_timestamp,
     block_interval_seconds, transactions_per_second, excess_blob_gas,
     blob_base_fee_per_gas, blob_burned_wei, execution_gas_fee_wei,
-    priority_fee_wei, failed_transaction_count, contract_creation_count,
-    canonical
+    priority_fee_wei, failed_transaction_count, contract_creation_count
 ) VALUES (
     $1::numeric, $2::numeric, $3, $4, $5::numeric, $6::numeric, $7::numeric,
     $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::numeric,
     $13::numeric, $14::numeric, $15::numeric, $16::numeric, $17::numeric,
-    $18, $19, true
+    $18, $19
 )
 ON CONFLICT (chain_id, block_number, block_hash) DO UPDATE SET
     transaction_count = EXCLUDED.transaction_count,
@@ -800,7 +799,6 @@ ON CONFLICT (chain_id, block_number, block_hash) DO UPDATE SET
     priority_fee_wei = EXCLUDED.priority_fee_wei,
     failed_transaction_count = EXCLUDED.failed_transaction_count,
     contract_creation_count = EXCLUDED.contract_creation_count,
-    canonical = true,
     computed_at = now()
 `
 
@@ -898,10 +896,10 @@ INSERT INTO eip7702_authorizations (
     chain_id, block_number, block_hash, transaction_hash, transaction_index,
     authorization_index, authorization_chain_id, authorization_nonce,
     delegate_address, y_parity, r, s, authority, signature_status,
-    application_status, skip_reason, canonical
+    application_status, skip_reason, previous_delegate
 ) VALUES (
     $1::numeric, $2::numeric, $3, $4, $5, $6, $7::numeric, $8::numeric,
-    $9, $10, $11, $12, $13, $14, $15, $16, true
+    $9, $10, $11, $12, $13, $14, $15, $16, $17
 )
 `
 
@@ -922,6 +920,7 @@ type EnrichLegacyInsertEIP7702AuthorizationParams struct {
 	SignatureStatus      string         `db:"signature_status" json:"signature_status"`
 	ApplicationStatus    string         `db:"application_status" json:"application_status"`
 	SkipReason           *string        `db:"skip_reason" json:"skip_reason"`
+	PreviousDelegate     []byte         `db:"previous_delegate" json:"previous_delegate"`
 }
 
 func (q *Queries) EnrichLegacyInsertEIP7702Authorization(ctx context.Context, arg EnrichLegacyInsertEIP7702AuthorizationParams) error {
@@ -942,6 +941,7 @@ func (q *Queries) EnrichLegacyInsertEIP7702Authorization(ctx context.Context, ar
 		arg.SignatureStatus,
 		arg.ApplicationStatus,
 		arg.SkipReason,
+		arg.PreviousDelegate,
 	)
 	return err
 }
@@ -950,9 +950,9 @@ const enrichLegacyInsertExecutionCodeResolution = `-- name: EnrichLegacyInsertEx
 INSERT INTO transaction_execution_code_resolutions (
     chain_id, block_number, block_hash, transaction_hash, transaction_index,
     context_address, execution_address, execution_code_hash, resolution,
-    evidence_source, canonical
+    evidence_source
 ) VALUES (
-    $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, $9, $10, true
+    $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, $9, $10
 )
 `
 
@@ -965,7 +965,7 @@ type EnrichLegacyInsertExecutionCodeResolutionParams struct {
 	ContextAddress    []byte         `db:"context_address" json:"context_address"`
 	ExecutionAddress  []byte         `db:"execution_address" json:"execution_address"`
 	ExecutionCodeHash []byte         `db:"execution_code_hash" json:"execution_code_hash"`
-	Resolution        pgtype.Text    `db:"resolution" json:"resolution"`
+	Resolution        string         `db:"resolution" json:"resolution"`
 	EvidenceSource    string         `db:"evidence_source" json:"evidence_source"`
 }
 
@@ -1240,9 +1240,9 @@ func (q *Queries) EnrichLegacyInsertStageResult(ctx context.Context, arg EnrichL
 const enrichLegacyInsertStateChange = `-- name: EnrichLegacyInsertStateChange :exec
 INSERT INTO transaction_state_changes (
     chain_id, block_number, block_hash, transaction_hash, transaction_index,
-    address, field_kind, storage_key, before_value, after_value, canonical
+    address, field_kind, storage_key, before_value, after_value
 ) VALUES (
-    $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, $9, $10, true
+    $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, $9, $10
 )
 `
 
@@ -1278,11 +1278,11 @@ func (q *Queries) EnrichLegacyInsertStateChange(ctx context.Context, arg EnrichL
 const enrichLegacyInsertTokenDelta = `-- name: EnrichLegacyInsertTokenDelta :exec
 INSERT INTO token_balance_deltas (
     chain_id, block_number, block_hash, log_index, sub_index,
-    token_address, owner_address, token_id, delta, canonical
-) VALUES ($1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, true)
+    token_address, owner_address, token_id, delta
+) VALUES ($1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8::numeric, $9::numeric)
 ON CONFLICT (
     chain_id, block_number, block_hash, log_index, sub_index, token_address, owner_address
-) DO UPDATE SET token_id = EXCLUDED.token_id, delta = EXCLUDED.delta, canonical = true
+) DO UPDATE SET token_id = EXCLUDED.token_id, delta = EXCLUDED.delta
 `
 
 type EnrichLegacyInsertTokenDeltaParams struct {
@@ -1316,10 +1316,10 @@ const enrichLegacyInsertTokenEvent = `-- name: EnrichLegacyInsertTokenEvent :exe
 INSERT INTO token_events (
     chain_id, block_number, block_hash, log_index, sub_index, transaction_hash,
     token_address, standard, event_kind, operator, from_address, to_address,
-    token_id, amount, canonical, confidence, raw
+    token_id, amount, confidence, raw
 ) VALUES (
     $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-    $13::numeric, $14::numeric, true, $15, $16::jsonb
+    $13::numeric, $14::numeric, $15, $16::jsonb
 )
 ON CONFLICT (chain_id, block_number, block_hash, log_index, sub_index) DO UPDATE SET
     transaction_hash = EXCLUDED.transaction_hash,
@@ -1331,7 +1331,6 @@ ON CONFLICT (chain_id, block_number, block_hash, log_index, sub_index) DO UPDATE
     to_address = EXCLUDED.to_address,
     token_id = EXCLUDED.token_id,
     amount = EXCLUDED.amount,
-    canonical = true,
     confidence = EXCLUDED.confidence,
     raw = EXCLUDED.raw
 `
@@ -1383,11 +1382,11 @@ INSERT INTO normalized_traces (
     trace_path, parent_path, depth, call_type, from_address, to_address,
     created_address, value, gas, gas_used, input, output, error,
     direct_reverted, reverted, execution_address, execution_code_hash,
-    execution_resolution, canonical
+    execution_resolution
 ) VALUES (
     $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, $9, $10, $11,
     $12, $13::numeric, $14::numeric, $15::numeric, $16, $17, $18, $19, $20,
-    $21, $22, $23, true
+    $21, $22, $23
 )
 `
 
@@ -1449,9 +1448,9 @@ func (q *Queries) EnrichLegacyInsertTraceFrame(ctx context.Context, arg EnrichLe
 const enrichLegacyInsertTraceLogAttribution = `-- name: EnrichLegacyInsertTraceLogAttribution :exec
 INSERT INTO trace_log_attributions (
     chain_id, block_number, block_hash, transaction_hash, log_index,
-    trace_path, call_type, execution_address, canonical
+    trace_path, call_type, execution_address
 ) VALUES (
-    $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8, TRUE
+    $1::numeric, $2::numeric, $3, $4, $5, $6, $7, $8
 )
 `
 
@@ -1518,15 +1517,31 @@ func (q *Queries) EnrichLegacyInsertUUPSImplementationObservationGeneration(ctx 
 }
 
 const enrichLegacyLockCanonicalBlock = `-- name: EnrichLegacyLockCanonicalBlock :one
-SELECT 1 AS locked
+SELECT 1::bigint AS locked
 FROM canonical_blocks
 WHERE chain_id = $1::numeric AND number = $2::numeric AND block_hash = $3
+  AND ($4::bigint IS NULL OR
+       (attachment=$4 AND bundle_revision=$5::bigint))
 FOR KEY SHARE
 `
 
-func (q *Queries) EnrichLegacyLockCanonicalBlock(ctx context.Context, chainID pgtype.Numeric, number pgtype.Numeric, blockHash []byte) (int32, error) {
-	row := q.db.QueryRow(ctx, enrichLegacyLockCanonicalBlock, chainID, number, blockHash)
-	var locked int32
+type EnrichLegacyLockCanonicalBlockParams struct {
+	ChainID            pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	Number             pgtype.Numeric `db:"number" json:"number"`
+	BlockHash          []byte         `db:"block_hash" json:"block_hash"`
+	ExpectedAttachment *int64         `db:"expected_attachment" json:"expected_attachment"`
+	ExpectedRevision   *int64         `db:"expected_revision" json:"expected_revision"`
+}
+
+func (q *Queries) EnrichLegacyLockCanonicalBlock(ctx context.Context, arg EnrichLegacyLockCanonicalBlockParams) (int64, error) {
+	row := q.db.QueryRow(ctx, enrichLegacyLockCanonicalBlock,
+		arg.ChainID,
+		arg.Number,
+		arg.BlockHash,
+		arg.ExpectedAttachment,
+		arg.ExpectedRevision,
+	)
+	var locked int64
 	err := row.Scan(&locked)
 	return locked, err
 }
@@ -1599,6 +1614,7 @@ SELECT target.address, target.target_kind, $1::text AS source,
 		 AND artifact.standard_version = '5.6.1'
 		 AND artifact.runtime_immutable_address = target.address
 		 AND artifact.valid_from_block <= target.block_number
+		 AND verification_deployment_at(artifact.verification_job_id, target.block_number)
 		LEFT JOIN verified_contracts AS verified
 		  ON verified.chain_id = artifact.chain_id
 		 AND verified.address = artifact.address
@@ -2264,11 +2280,10 @@ const enrichLegacyTraceExecutionResolutions = `-- name: EnrichLegacyTraceExecuti
 SELECT resolution.transaction_hash, resolution.context_address,
        resolution.execution_address, resolution.execution_code_hash,
        resolution.resolution, resolution.evidence_source
-FROM transaction_execution_code_resolutions AS resolution
+FROM canonical_transaction_execution_code_resolutions AS resolution
 WHERE resolution.chain_id = $1::numeric
   AND resolution.block_number = $2::numeric
   AND resolution.block_hash = $3
-  AND resolution.canonical
   AND EXISTS (
       SELECT 1
       FROM published_block_stage_results AS published
@@ -2429,13 +2444,12 @@ const enrichLegacyUpsertBeaconImplementationObservation = `-- name: EnrichLegacy
 INSERT INTO beacon_implementation_observations AS current (
     chain_id, beacon_address, block_number, block_hash, beacon_code_hash,
     implementation_address, implementation_code_hash, stage_version,
-    confidence, canonical, details
+    confidence, details
 ) VALUES (
     $1::numeric, $2, $3::numeric, $4, $5,
-    $6, $7, $8, $9, TRUE, $10::jsonb
+    $6, $7, $8, $9, $10::jsonb
 )
 ON CONFLICT (chain_id, beacon_address, block_hash, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical,
     details = current.details || EXCLUDED.details
 WHERE current.block_number = EXCLUDED.block_number
   AND current.beacon_code_hash = EXCLUDED.beacon_code_hash
@@ -2521,11 +2535,10 @@ func (q *Queries) EnrichLegacyUpsertDerivedJournal(ctx context.Context, arg Enri
 
 const enrichLegacyUpsertProxyCodeObservation = `-- name: EnrichLegacyUpsertProxyCodeObservation :execrows
 INSERT INTO contract_code_observations AS current (
-    chain_id, address, block_number, block_hash, code_hash, code, canonical
-) VALUES ($1::numeric, $2, $3::numeric, $4, $5, $6, TRUE)
+    chain_id, address, block_number, block_hash, code_hash, code
+) VALUES ($1::numeric, $2, $3::numeric, $4, $5, $6)
 ON CONFLICT (chain_id, address, block_hash) DO UPDATE SET
-    code = COALESCE(current.code, EXCLUDED.code),
-    canonical = EXCLUDED.canonical
+    code = COALESCE(current.code, EXCLUDED.code)
 WHERE current.code_hash = EXCLUDED.code_hash
   AND (current.code IS NULL OR current.code = EXCLUDED.code)
 `
@@ -2557,17 +2570,16 @@ func (q *Queries) EnrichLegacyUpsertProxyCodeObservation(ctx context.Context, ar
 const enrichLegacyUpsertProxyDetectionEvidence = `-- name: EnrichLegacyUpsertProxyDetectionEvidence :execrows
 INSERT INTO proxy_detection_evidence AS current (
     chain_id, address, block_number, block_hash, stage_version, code_hash,
-    candidate_kind, detection_state, reason, canonical,
+    candidate_kind, detection_state, reason,
     durable_job_id, job_generation, details
 ) VALUES (
     $1::numeric, $2, $3::numeric, $4, $5, $6,
-    $7, $8, $9, TRUE, $10::bigint, $11::bigint, $12::jsonb
+    $7, $8, $9, $10::bigint, $11::bigint, $12::jsonb
 )
 ON CONFLICT (
     chain_id, address, block_hash, stage_version, candidate_kind,
     durable_job_id, job_generation
 ) DO UPDATE SET
-    canonical = EXCLUDED.canonical,
     details = current.details || EXCLUDED.details
 WHERE current.block_number = EXCLUDED.block_number
   AND current.code_hash = EXCLUDED.code_hash
@@ -2614,13 +2626,13 @@ func (q *Queries) EnrichLegacyUpsertProxyDetectionEvidence(ctx context.Context, 
 const enrichLegacyUpsertProxyInitializationEvent = `-- name: EnrichLegacyUpsertProxyInitializationEvent :execrows
 INSERT INTO proxy_initialization_events AS current (
     chain_id, block_number, block_hash, log_index, transaction_hash,
-    contract_address, version, stage_version, canonical
+    contract_address, version, stage_version
 ) VALUES (
     $1::numeric, $2::numeric, $3, $4::bigint, $5,
-    $6, $7::numeric, $8, TRUE
+    $6, $7::numeric, $8
 )
 ON CONFLICT (chain_id, block_hash, log_index, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical
+    block_number = EXCLUDED.block_number
 WHERE current.block_number = EXCLUDED.block_number
   AND current.transaction_hash = EXCLUDED.transaction_hash
   AND current.contract_address = EXCLUDED.contract_address
@@ -2661,14 +2673,13 @@ INSERT INTO proxy_observations AS current (
     proxy_code_hash, proxy_kind, proxy_pattern, standard_version,
     implementation_address, admin_address, admin_code_hash,
     beacon_address, beacon_code_hash, immutable_args,
-    implementation_code_hash, confidence, evidence_state, canonical, details
+    implementation_code_hash, confidence, evidence_state, details
 ) VALUES (
     $1::numeric, $2, $3::numeric, $4, $5,
     $6, $7, $8, $9, $10, $11, $12,
-    $13, $14, $15, $16, $17, $18, TRUE, $19::jsonb
+    $13, $14, $15, $16, $17, $18, $19::jsonb
 )
 ON CONFLICT (chain_id, proxy_address, block_hash, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical,
     details = current.details || EXCLUDED.details
 WHERE current.block_number = EXCLUDED.block_number
   AND current.proxy_code_hash = EXCLUDED.proxy_code_hash
@@ -2739,13 +2750,13 @@ func (q *Queries) EnrichLegacyUpsertProxyObservation(ctx context.Context, arg En
 const enrichLegacyUpsertProxyUpgradeEvent = `-- name: EnrichLegacyUpsertProxyUpgradeEvent :execrows
 INSERT INTO proxy_upgrade_events AS current (
     chain_id, block_number, block_hash, log_index, transaction_hash,
-    emitter_address, event_kind, target_address, stage_version, canonical
+    emitter_address, event_kind, target_address, stage_version
 ) VALUES (
     $1::numeric, $2::numeric, $3, $4::bigint, $5,
-    $6, $7, $8, $9, TRUE
+    $6, $7, $8, $9
 )
 ON CONFLICT (chain_id, block_hash, log_index, stage_version) DO UPDATE SET
-    canonical = EXCLUDED.canonical
+    block_number = EXCLUDED.block_number
 WHERE current.block_number = EXCLUDED.block_number
   AND current.transaction_hash = EXCLUDED.transaction_hash
   AND current.emitter_address = EXCLUDED.emitter_address
@@ -2914,15 +2925,15 @@ INSERT INTO uups_implementation_observations AS current (
     chain_id, implementation_address, block_number, block_hash,
     implementation_code_hash, verification_job_id, stage_version,
     standard_version, probe_state, rejection_reason, proxiable_uuid,
-    upgrade_interface_version, canonical
+    upgrade_interface_version
 ) VALUES (
     $1::numeric, $2, $3::numeric, $4,
-    $5, $6::uuid, $7, $8, $9, $10, $11, $12, TRUE
+    $5, $6::uuid, $7, $8, $9, $10, $11, $12
 )
 ON CONFLICT (
     chain_id, implementation_address, block_hash,
     stage_version, verification_job_id
-) DO UPDATE SET canonical = EXCLUDED.canonical
+) DO UPDATE SET block_number = EXCLUDED.block_number
 WHERE current.block_number = EXCLUDED.block_number
   AND current.implementation_code_hash = EXCLUDED.implementation_code_hash
   AND current.standard_version = EXCLUDED.standard_version

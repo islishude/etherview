@@ -37,8 +37,9 @@ func TestNativeBalanceCacheZeroAndBatchDuplicates(t *testing.T) {
 	reader := fixedStateReader(t, service, true)
 	cache := &memoryNativeBalances{values: map[common.Address]string{common.HexToAddress("0x1"): "42"}}
 	reader.Balances = cache
-	addresses := []string{common.HexToAddress("0x1").Hex(), common.HexToAddress("0x2").Hex(), common.HexToAddress("0x2").Hex()}
-	got, err := reader.NativeBalances(t.Context(), addresses)
+	ref := CanonicalRef{Number: 42, Hash: testStateHash(9)}
+	addresses := []common.Address{common.HexToAddress("0x1"), common.HexToAddress("0x2"), common.HexToAddress("0x2")}
+	got, err := reader.nativeStateBatch(t.Context(), ref, addresses, nil, nil)
 	if err != nil || !reflect.DeepEqual(got, []string{"42", "0", "0"}) {
 		t.Fatalf("got=%v err=%v", got, err)
 	}
@@ -47,7 +48,7 @@ func TestNativeBalanceCacheZeroAndBatchDuplicates(t *testing.T) {
 	}
 	service.err = errors.New("RPC must not run")
 	reader.Pool = nil
-	got, err = reader.NativeBalances(t.Context(), addresses)
+	got, err = reader.nativeStateBatch(t.Context(), ref, addresses, nil, nil)
 	if err != nil || !reflect.DeepEqual(got, []string{"42", "0", "0"}) {
 		t.Fatalf("cached=%v err=%v", got, err)
 	}
@@ -55,7 +56,7 @@ func TestNativeBalanceCacheZeroAndBatchDuplicates(t *testing.T) {
 		t.Fatal("cache hit rewrote baseline")
 	}
 	reader.Canonical = testCanonical{reference: cache.ref, canonical: false}
-	if _, err := reader.NativeBalances(t.Context(), addresses); !errors.Is(err, publicquery.ErrNotReady) {
+	if _, err := reader.nativeStateBatch(t.Context(), ref, addresses, nil, nil); !errors.Is(err, publicquery.ErrNotReady) {
 		t.Fatalf("reorg accepted: %v", err)
 	}
 }
@@ -63,7 +64,8 @@ func TestNativeBalanceReorgDoesNotSaveBaseline(t *testing.T) {
 	reader := fixedStateReader(t, &testStateRPC{balance: big.NewInt(1)}, false)
 	cache := &memoryNativeBalances{}
 	reader.Balances = cache
-	if _, err := reader.NativeBalance(t.Context(), common.HexToAddress("0x1").Hex()); !errors.Is(err, publicquery.ErrNotReady) {
+	ref := CanonicalRef{Number: 42, Hash: testStateHash(9)}
+	if _, err := reader.nativeStateBatch(t.Context(), ref, []common.Address{common.HexToAddress("0x1")}, nil, nil); !errors.Is(err, publicquery.ErrNotReady) {
 		t.Fatal(err)
 	}
 	if cache.saves != 0 {

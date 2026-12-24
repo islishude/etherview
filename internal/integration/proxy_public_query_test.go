@@ -5,7 +5,7 @@ package integration_test
 import (
 	"context"
 	"errors"
-	"net/url"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +16,6 @@ import (
 	"github.com/islishude/etherview/internal/abidecode"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/enrich"
-	"github.com/islishude/etherview/internal/etherscan"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/query"
@@ -122,7 +121,7 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	repository, err := store.NewPostgresRepository(db)
+	repository, err := watchRepository(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +242,9 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 		{number: 3, bundle: blockThree},
 	} {
 		commitCanonical(t, ctx, repository, fixture.bundle)
+		if fixture.number == 3 {
+			publishProxyVerificationInteractionCoverage(t, ctx, db, mustBlockRef(t, fixture.bundle))
+		}
 		jobs[fixture.number] = runDurableProxyBlock(t, ctx, db, queue, worker, fixture.bundle)
 	}
 
@@ -250,11 +252,12 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	watchLive(t, db)
 	detail, err := reader.Proxy(ctx, proxy.Hex())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.Status != query.ProxyStatusDetectedUnverified || detail.Implementation == nil ||
+	if detail.InteractionID == "" || detail.Status != query.ProxyStatusDetectedUnverified || detail.Implementation == nil ||
 		common.HexToAddress(detail.Implementation.Address) != implementationThree ||
 		len(detail.Detection) == 0 {
 		t.Fatalf("current positive proxy detail=%+v", detail)
@@ -278,8 +281,9 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 	}
 
 	commitCanonical(t, ctx, repository, blockFour)
+	watchLive(t, db)
 	published, err := reader.Proxy(ctx, proxy.Hex())
-	if err != nil || published.Snapshot != detail.Snapshot || published.Implementation == nil ||
+	if err != nil || published.InteractionID != "" || published.Snapshot != detail.Snapshot || published.Implementation == nil ||
 		published.Implementation.Address != detail.Implementation.Address || string(published.Detection) != string(detail.Detection) {
 		t.Fatalf("published detail changed before newer core publication: %+v error=%v", published, err)
 	}
@@ -293,6 +297,33 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 		t.Fatalf("snapshot-bounded page after newer head=%+v want_snapshot=%+v", afterNewHead, firstPage.Snapshot)
 	}
 
+	// Reservation order is independent of the transaction that commits first.
+	slow, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = slow.Rollback(ctx) }()
+	const epoch = `INSERT INTO proxy_history_epochs(epoch_id,chain_id,block_number,block_hash,durable_job_id,requested_generation,phase)
+	OVERRIDING SYSTEM VALUE SELECT $1,chain_id,block_number,block_hash,durable_job_id,$1,'requested'
+	FROM proxy_history_epochs WHERE block_number=$2 LIMIT 1`
+	if _, err = slow.Exec(ctx, epoch, 100, 1); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, epoch, 101, 2)
+	between, err := reader.ProxyUpgrades(ctx, proxy.Hex(), "", 1)
+	if err != nil || between.NextCursor == "" {
+		t.Fatalf("between publications %+v %v", between, err)
+	}
+	if err = slow.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = reader.ProxyUpgrades(ctx, proxy.Hex(), between.NextCursor, 1); !errors.Is(err, query.ErrInvalidCursor) {
+		t.Fatalf("reverse commit accepted stale cursor: %v", err)
+	}
+	firstPage, err = reader.ProxyUpgrades(ctx, proxy.Hex(), "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	replayed, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
 		Stage: enrich.ProxyStage, ChainID: "1", BlockHash: blockTwo.Block.Hash(), BlockNumber: 2,
 		Replay: enrich.ReplaySource{Kind: "proxy-public-query", Key: jobs[2].Job.ID},
@@ -422,6 +453,20 @@ func TestProxyPublicQueryHistoryCursorReplacementAndClone(t *testing.T) {
 	if err != nil || afterReorg.Snapshot.Hash != blockFour.Block.Hash().Hex() || afterReorg.BindingID != "" || afterReorg.Implementation != nil {
 		t.Fatalf("orphan snapshot leaked after reorg: %+v %v", afterReorg, err)
 	}
+	firstPage, err = reader.ProxyUpgrades(ctx, proxy.Hex(), "", 1)
+	if err != nil || firstPage.NextCursor == "" {
+		t.Fatalf("withdrawal cursor: %+v %v", firstPage, err)
+	}
+	corrected, err := withIntegrationBlockRawField(blockTwo, "providerNote", "withdraw middle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RefreshCanonical(ctx, "1", corrected, store.RefreshOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ProxyUpgrades(ctx, proxy.Hex(), firstPage.NextCursor, 1); !errors.Is(err, query.ErrInvalidCursor) {
+		t.Fatalf("cursor after withdrawal: %v", err)
+	}
 
 }
 
@@ -433,21 +478,8 @@ func bindCloneProxy(
 	implementation common.Address,
 ) string {
 	t.Helper()
-	repository, backend := newProxyVerificationBackend(t, db)
-	result, err := backend.Execute(ctx, etherscan.Request{
-		Module: "contract", Action: "verifyproxycontract",
-		Values: url.Values{
-			"address":                {clone.Hex()},
-			"expectedimplementation": {implementation.Hex()},
-		},
-	})
-	if err != nil {
-		t.Fatalf("submit exact Clone binding: %v", err)
-	}
-	bindingID, ok := result.(string)
-	if !ok || bindingID == "" {
-		t.Fatalf("Clone binding submission result=%#v", result)
-	}
+	repository, client := newProxyVerificationClient(t, db)
+	bindingID := client.submit(t, ctx, clone, &implementation).jobID(t, http.StatusAccepted)
 	completeProxyVerification(t, ctx, repository, bindingID)
 	return bindingID
 }

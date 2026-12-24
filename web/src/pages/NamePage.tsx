@@ -79,6 +79,14 @@ export function NamePage({ name }: { name: string }) {
                 <AddressField field={detail.resolved_address} />
               </dd>
             </div>
+            {detail.resolver && (
+              <div>
+                <dt>{t("names.resolver")}</dt>
+                <dd>
+                  <AddressField field={{ state: "value", value: detail.resolver }} />
+                </dd>
+              </div>
+            )}
             <div>
               <dt>{t("names.expiration")}</dt>
               <dd>

@@ -762,12 +762,12 @@ func TestNativeBalanceFencedRefresh(t *testing.T) {
 	if err := chain.Scan("1"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := q.BALDemandClaim(ctx, 60000, chain)
+	first, err := q.BALDemandClaim(ctx, 60000, chain, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, `UPDATE bal_acquisitions SET lease_until=now()-interval '1 second'`)
-	second, err := q.BALDemandClaim(ctx, 60000, chain)
+	second, err := q.BALDemandClaim(ctx, 60000, chain, false)
 	if err != nil {
 		t.Fatal(err)
 	}

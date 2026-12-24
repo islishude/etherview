@@ -18,6 +18,9 @@ const resources = {
       below: "Below range",
       invert: "Invert price quote",
       requestedRaw: "Requested amount (atomic)",
+      paid: "Paid",
+      receiver: "Recipient",
+      claimReceipt: "Claim receipt",
       totals: {
         protocols: "Protocols",
         positions: "Positions",
@@ -84,6 +87,8 @@ const resources = {
         available: "Active",
         pending: "Withdrawal pending",
         claimable: "Ready to claim",
+        claimed: "Claimed",
+        transferred: "Transferred",
         unsupported: "Unsupported accounting",
       },
       kinds: {
@@ -105,6 +110,8 @@ const resources = {
           "Recorded claimable may include withdrawn principal. Unsettled fees are listed separately.",
         hook_accounting_not_supported:
           "This hook’s accounting and additional rights are not supported.",
+        withdrawal_receipt_unavailable:
+          "The published range has no unique claim receipt. Recipient and amount are unknown.",
         withdrawal_request_not_guaranteed_eth:
           "The request amount is not a guaranteed claimable ETH amount.",
         unavailable: "This position could not be fully reconciled at the snapshot.",
@@ -130,6 +137,9 @@ const resources = {
       below: "低于区间",
       invert: "切换报价方向",
       requestedRaw: "申请数量（原始单位）",
+      paid: "实际支付",
+      receiver: "收款人",
+      claimReceipt: "领取凭证",
       totals: {
         protocols: "参与协议",
         positions: "持有仓位",
@@ -195,6 +205,8 @@ const resources = {
         available: "持有中",
         pending: "等待退出",
         claimable: "可领取",
+        claimed: "已领取",
+        transferred: "已转让",
         unsupported: "暂不支持此记账方式",
       },
       kinds: {
@@ -213,6 +225,7 @@ const resources = {
         recorded_claimable_may_include_principal:
           "已记账待领取数量可能包含撤出的本金，未结算手续费另列。",
         hook_accounting_not_supported: "暂不支持此 hook 的记账方式及额外权益。",
+        withdrawal_receipt_unavailable: "发布范围内无法唯一匹配领取凭证，收款人和实际金额未知。",
         withdrawal_request_not_guaranteed_eth: "请求数量不代表最终确定可领取的 ETH。",
         unavailable: "无法在该快照完整核对仓位。",
         unsupported: "暂不支持此部署的记账实现。",

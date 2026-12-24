@@ -76,7 +76,15 @@ test("private watches, browser notification settings and CSV download use the em
     if (url.pathname.endsWith("/address-activity")) {
       expect(request.postDataJSON().address).toBe(address);
       expect(request.postDataJSON().kind).toBe("all");
-      await route.fulfill({ contentType: "text/csv", body: "amount\r\n12345678901234567890\r\n" });
+      await route.fulfill({
+        contentType: "text/csv",
+        headers: {
+          "X-Snapshot-Block-Number": "103",
+          "X-Snapshot-Block-Hash": hash,
+          "X-Finalized-Through": "2026-12-01T00:00:12Z",
+        },
+        body: "amount\r\n12345678901234567890\r\n",
+      });
       return;
     }
     await route.fulfill({ status: 404 });
@@ -150,10 +158,15 @@ test("private watches, browser notification settings and CSV download use the em
       id: `watch-${n}`,
       address: `0x${String(n).repeat(40)}`,
       label: `Watch ${n}`,
+      ...(n === 5 && { start_number: undefined, start_hash: undefined }),
     })),
   ];
   await page.reload();
   await expect(page.locator(".watchlist-items li")).toHaveCount(5);
+  await expect(page.locator(".watchlist-items li").first()).toContainText("Active after block 100");
+  await expect(page.locator(".watchlist-items li").last()).toContainText(
+    "Waiting for the node to catch up",
+  );
   await expect(page.getByRole("button", { name: "Watch address", exact: true })).toBeDisabled();
   await expect(
     page.getByRole("heading", { name: "Browser notifications", exact: true }),
@@ -187,6 +200,7 @@ test("private watches, browser notification settings and CSV download use the em
   const download = await downloadPromise;
   expect(await readFile((await download.path())!, "utf8")).toContain("12345678901234567890");
   expect(download.suggestedFilename()).toMatch(/-all\.csv$/);
+  await expect(page.getByText("Finalized through block 103 (2026-12-01T00:00:12Z).")).toBeVisible();
   expect(mutationCount).toBe(3);
 });
 

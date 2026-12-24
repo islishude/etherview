@@ -160,8 +160,11 @@ func (p *PostgresNativeBalanceProcessor) Process(ctx context.Context, job Job) (
 			return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "genesis"}}, nil
 		}
 		q := dbgen.New(tx)
-		_, err := q.NativeBalanceLockPublication(ctx, chain, number, job.BlockHash[:])
-		if errors.Is(err, pgx.ErrNoRows) || !canonical && err == nil {
+		_, err := q.NativeBalanceLockPublication(ctx, dbgen.NativeBalanceLockPublicationParams{
+			ChainID: chain, BlockNumber: number, BlockHash: job.BlockHash[:],
+			ExpectedAttachment: job.attachment, ExpectedRevision: job.revision,
+		})
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !canonical {
 			return StageResult{State: ResultComplete, Details: map[string]string{"outcome": "stale_canonical_skipped"}}, nil
 		}
 		if err != nil {

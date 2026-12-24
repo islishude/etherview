@@ -32,9 +32,11 @@ func (operation Operation) Validate() error {
 	return nil
 }
 
+const holderRefresh = "holder"
+
 var replayStages = [...]stagecontract.ID{
 	stagecontract.NativeBalance, stagecontract.Proxy, stagecontract.ABI, stagecontract.Token,
-	stagecontract.Holder, stagecontract.Stats, stagecontract.Trace, stagecontract.StateDiff,
+	stagecontract.Stats, stagecontract.Trace, stagecontract.StateDiff,
 	stagecontract.UserOperation, stagecontract.Consensus, stagecontract.Blob, stagecontract.Requests,
 }
 
@@ -50,7 +52,7 @@ func replayStage(name string) (stagecontract.ID, bool) {
 // ValidateOperationStage is the shared admission rule for CLI persistence and
 // worker execution. Keeping it in the maintenance domain prevents durable
 // requests that can only fail after being claimed.
-func ValidateOperationStage(operation Operation, stage string, onlyMissing bool) error {
+func ValidateOperationStage(operation Operation, stage string, onlyMissing, allowFinalized bool) error {
 	if onlyMissing && (operation != OperationReindex || stage != stagecontract.NativeBalance.Name) {
 		return fmt.Errorf("%w: --only-missing requires reindex --stage native_balance", ErrInvalidRequest)
 	}
@@ -63,12 +65,15 @@ func ValidateOperationStage(operation Operation, stage string, onlyMissing bool)
 			return fmt.Errorf("%w: repair only supports stage core, got %q", ErrInvalidRequest, stage)
 		}
 	case OperationReindex:
-		if _, ok := replayStage(stage); !ok {
+		if stage == holderRefresh && !allowFinalized {
+			return fmt.Errorf("%w: holder refresh requires --allow-finalized", ErrFinalizedRange)
+		}
+		if _, ok := replayStage(stage); !ok && stage != holderRefresh {
 			names := make([]string, len(replayStages))
 			for i, id := range replayStages {
 				names[i] = id.Name
 			}
-			return fmt.Errorf("%w: reindex requires --stage from %s, got %q", ErrInvalidRequest, strings.Join(names, ", "), stage)
+			return fmt.Errorf("%w: reindex requires --stage from %s, got %q", ErrInvalidRequest, strings.Join(append(names, holderRefresh), ", "), stage)
 		}
 	}
 	return nil
@@ -114,7 +119,7 @@ func (request Request) Validate() error {
 			}
 		}
 	}
-	if err := ValidateOperationStage(request.Operation, request.Stage, request.OnlyMissing); err != nil {
+	if err := ValidateOperationStage(request.Operation, request.Stage, request.OnlyMissing, request.AllowFinalized); err != nil {
 		return err
 	}
 	if request.ToBlock < request.FromBlock {

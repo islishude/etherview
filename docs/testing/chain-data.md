@@ -35,7 +35,7 @@ untrusted-emitter isolation, link repair, and bounded graph cursor progress acro
 restarts. Search regressions exercise invalid ENS names through the query reader
 and HTTP handler, preserving typed client errors without database access.
 It includes source/canonical fences, immutable empty snapshots, HTTP-independent
-candidate discovery, catalog withdrawal and bounded idempotent import/replay.
+candidate discovery, name withdrawal and bounded idempotent import/replay.
 `make test-runtime-e2e` runs the production image in all/split mode with real
 pinned v1/v2 registration, migration, factory and resolver transactions on the
 same isolated Anvil chain consumed by core sync. `make test-preview-contracts` verifies the shipped `.test`
@@ -169,7 +169,7 @@ Cover anonymous content rejection, removal of browser POST, session-only
 browser GET, optional matching Origin, same-origin Fetch Metadata and mandatory CSRF,
 successful token-free access with Turnstile enabled or disabled, and rejection
 before archive access for missing sessions, invalid Origin or CSRF.
-V2 blob tests cover key-only access, exact hash/index validation, weight-5
+Developer blob tests cover key-only access, exact hash/index validation, weight-5
 pricing, successful debit, failed-read release, insufficient credit and free
 operator/disabled-billing exceptions. The existing PostgreSQL prepaid tests
 remain the authority for concurrent balance reservations.
@@ -177,7 +177,8 @@ remain the authority for concurrent balance reservations.
 Archive tests round-trip zero, sparse and incompressible blobs and reject
 malformed, oversized, truncated, wrong-length and wrong-digest objects. Retain
 conditional-create/readback, replay, reorg and role-parity tests. Preview real
-blob tooling reads V2 with an operator key and independently decompresses S3
+blob tooling checks the keyed native download and the independent Lighthouse
+readback against the submitted bytes. The full suite also decompresses S3
 objects before comparison. Browser tests must assert a single fetch for both
 preview-then-download and collapse/reopen, show the download icon only in
 expanded details, and discard content on identity changes. Apply the
@@ -229,6 +230,13 @@ Run `go test ./internal/defi ./internal/defiread ./internal/httpapi ./internal/a
 for adapter arithmetic, strict manifests, cursors, HTTP errors and role ownership.
 Run `go run ./e2e/cmd/testintegration -packages ./internal/integration -race -run '^TestDeFi'`
 for canonical publication, immutable values, read-only queries, worker restart,
-lease takeover and incremental background refresh. Browser coverage is in the
-address DeFi unit and Playwright suites. These are local fixtures; P30-T158
+lease takeover, cross-protocol target selection, pinned pagination,
+same-hash repair, reattachment and incremental background refresh.
+`TestDeFiWorkerIsolatesMissingOwnerInput` holds one balance in Sync, then
+fails it. Check that the other owner's quantities, summary and publication
+time remain stable and an unrelated empty owner has complete coverage.
+`TestDeFiPublicationCursorAndCanonicalFences` checks that a pending key
+withholds the whole owner and a published page survives run completion.
+Browser coverage is in the address DeFi unit and Playwright suites.
+These are local fixtures. P30-T158
 retains separate real-contract production and live deployment acceptance.

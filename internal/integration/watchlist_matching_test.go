@@ -7,6 +7,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/islishude/etherview/internal/api/gen"
+	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/store"
 	"github.com/islishude/etherview/internal/watchlist"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -38,10 +41,9 @@ func (s *pushRecorder) Send(ctx context.Context, _, _, _ string, payload []byte)
 	return s.status, nil
 }
 func (s *pushRecorder) count() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.payloads) }
-func startPushWorker(t *testing.T, db *pgxpool.Pool, user string) *pushRecorder {
+func watchTestDevice(t *testing.T, db *pgxpool.Pool, user string) string {
 	t.Helper()
-	session := uuid.NewString()
-	execFixture(t, t.Context(), db, `INSERT INTO user_sessions(id,user_id,token_digest,csrf_digest,created_at,expires_at,last_used_at) VALUES($1,$2,$3,$4,now(),now()+interval '1 hour',now())`, session, user, []byte(strings.Repeat("t", 32)), []byte(strings.Repeat("c", 32)))
+	session := watchTestSession(t, db, user)
 	key, e := ecdh.P256().GenerateKey(rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -54,6 +56,12 @@ func startPushWorker(t *testing.T, db *pgxpool.Pool, user string) *pushRecorder 
 	if e != nil {
 		t.Fatal(e)
 	}
+	return session
+}
+
+func startPushWorker(t *testing.T, db *pgxpool.Pool, user string) *pushRecorder {
+	t.Helper()
+	watchTestDevice(t, db, user)
 	sender := &pushRecorder{status: 201}
 	runPushWorker(t, db, sender)
 	return sender
@@ -69,7 +77,7 @@ func runPushWorker(t *testing.T, db *pgxpool.Pool, sender *pushRecorder) {
 	go func() { defer close(done); _ = worker.Run(ctx) }()
 	sender.stop = func() { cancel(); <-done }
 	t.Cleanup(sender.stop)
-	// Observe the public leader lock, then allow its initial boundary snapshot.
+	// The worker owns this physical connection until it stops.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		conn, e := db.Acquire(t.Context())
@@ -93,7 +101,6 @@ func runPushWorker(t *testing.T, db *pgxpool.Pool, sender *pushRecorder) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(50 * time.Millisecond)
 }
 func waitPushCount(t *testing.T, s *pushRecorder, want int) {
 	t.Helper()
@@ -112,4 +119,65 @@ func assertPushQuiet(t *testing.T, s *pushRecorder, want int) {
 	if s.count() != want {
 		t.Fatalf("unexpected repeated push: %d want %d", s.count(), want)
 	}
+}
+
+func watchTestSession(t *testing.T, db *pgxpool.Pool, user string) string {
+	t.Helper()
+	id := uuid.NewString()
+	execFixture(t, t.Context(), db, `INSERT INTO user_sessions(id,user_id,token_digest,csrf_digest,created_at,expires_at,last_used_at)
+    VALUES($1,$2,$3,$4,now(),now()+interval '1 hour',now())`, id, user, []byte(strings.ReplaceAll(id, "-", "")), []byte(strings.Repeat("c", 32)))
+	return id
+}
+
+func watchRepository(t *testing.T, db *pgxpool.Pool) (*store.PostgresRepository, error) {
+	t.Helper()
+	repo, err := store.NewPostgresRepository(db)
+	if err != nil {
+		return nil, err
+	}
+	if err = repo.ConfigureIndex(t.Context(), "1", 0); err != nil {
+		return nil, err
+	}
+	ready := make(chan *store.PostgresRepository)
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.WithChainWriter(t.Context(), "1", time.Minute, func(ctx context.Context, w store.Repository) error {
+			ready <- w.(*store.PostgresRepository)
+			<-ctx.Done()
+			return nil
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("watch writer unavailable: %v", err)
+	case w := <-ready:
+		t.Cleanup(func() {
+			if err := <-done; err != nil && !errors.Is(err, store.ErrWriterLost) {
+				t.Error(err)
+			}
+		})
+		return w, nil
+	}
+	return nil, err
+}
+
+func watchLive(t *testing.T, db *pgxpool.Pool) {
+	t.Helper()
+	execFixture(t, t.Context(), db, `INSERT INTO sync_runtime_status(chain_id,writer_term,indexed_hash,latest_number,indexed_number,highest_covered_number,ready,last_poll_at)
+    SELECT r.chain_id,w.term,c.block_hash,range_end,range_end,range_end,true,now()
+    FROM core_coverage_ranges r JOIN chain_writers w USING(chain_id)
+    JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end WHERE r.chain_id=1
+    ON CONFLICT(chain_id) DO UPDATE SET latest_number=EXCLUDED.latest_number,indexed_number=EXCLUDED.indexed_number,
+    writer_term=EXCLUDED.writer_term,indexed_hash=EXCLUDED.indexed_hash,
+    highest_covered_number=EXCLUDED.highest_covered_number,ready=true,last_poll_at=now()`)
+}
+
+func watchFinalize(t *testing.T, db *pgxpool.Pool, repo *store.PostgresRepository, b chainbundle.Bundle) {
+	t.Helper()
+	ref := mustBlockRef(t, b)
+	if err := repo.UpdateFinality(t.Context(), "1", store.Finality{Safe: &ref, Finalized: &ref}); err != nil {
+		t.Fatal(err)
+	}
+	watchLive(t, db)
 }

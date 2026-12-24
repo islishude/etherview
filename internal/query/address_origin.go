@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
-	"github.com/islishude/etherview/internal/decimal"
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -62,99 +61,82 @@ func (r *PostgresReader) AddressOrigin(
 		return gen.AddressOrigin{}, fmt.Errorf("%w: address state reference is no longer canonical", publicquery.ErrNotReady)
 	}
 
-	genesis, err := queries.QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes())
+	genesis, err := queries.QueryGenesisAddressOrigin(ctx, r.chainNumeric, address.Bytes(), kind == gen.ContractCreation)
 	if err != nil {
 		return gen.AddressOrigin{}, fmt.Errorf("check genesis address origin: %w", err)
 	}
 	if genesis {
 		result.State = gen.AddressOriginStateGenesis
-		if err := tx.Commit(ctx); err != nil {
-			return gen.AddressOrigin{}, fmt.Errorf("commit genesis address origin snapshot: %w", err)
+		if kind == gen.ContractCreation {
+			return result, nil
 		}
-		return result, nil
 	}
-
-	coverageEnd := referenceNumber
-	var candidateBlock string
-	var sourceBytes, transactionHashBytes, blockHashBytes []byte
-	var originKind string
-	var withdrawalIndex *string
-	if accountType == gen.AddressSummaryTypeContract {
+	// A positive creation needs no evidence after that block. Prove
+	// the prefix through the creation (including earlier frames in the
+	// same block), or through the reference for a negative or funding.
+	through := reference
+	var source, hash []byte
+	if kind == gen.ContractCreation {
 		row, queryErr := queries.QueryFirstContractOrigin(ctx, r.chainNumeric, reference, address.Bytes())
-		err = queryErr
-		candidateBlock, sourceBytes, transactionHashBytes = row.BlockNumber, row.SourceAddress, row.TransactionHash
-		originKind = string(gen.ContractCreation)
-	} else {
-		row, queryErr := queries.QueryFirstFundingOrigin(ctx, r.chainNumeric, reference, address.Bytes())
-		err = queryErr
-		candidateBlock, sourceBytes, transactionHashBytes, originKind, blockHashBytes = row.BlockNumber, row.SourceAddress, row.TransactionHash, row.OriginKind, row.BlockHash
-		withdrawalIndex = row.WithdrawalIndex
+		source, hash, err = row.SourceAddress, row.TransactionHash, queryErr
+		if err == nil {
+			if scanErr := through.Scan(row.BlockNumber); scanErr != nil {
+				return gen.AddressOrigin{}, scanErr
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return gen.AddressOrigin{}, fmt.Errorf("query contract creation: %w", err)
+		}
 	}
-
-	notFound := errors.Is(err, pgx.ErrNoRows)
-	if !notFound && err != nil {
+	complete, coverageErr := queries.QueryAddressOriginCoverage(ctx, r.chainNumeric, through)
+	if coverageErr != nil {
+		return gen.AddressOrigin{}, fmt.Errorf("check address origin coverage: %w", coverageErr)
+	}
+	if !complete {
+		return result, nil
+	}
+	if kind != gen.ContractCreation {
+		row, queryErr := queries.QueryFirstFunding(ctx, r.chainNumeric, reference, address.Bytes())
+		source, hash, err = row.SourceAddress, row.TransactionHash, queryErr
+	}
+	switch {
+	case err == nil:
+		if len(source) != common.AddressLength || len(hash) != common.HashLength {
+			return gen.AddressOrigin{}, errors.New("stored address origin identity is malformed")
+		}
+		result.State = gen.AddressOriginStateFound
+		result.SourceAddress = new(common.BytesToAddress(source).Hex())
+		result.TransactionHash = new(common.BytesToHash(hash).Hex())
+		return result, nil
+	case !errors.Is(err, pgx.ErrNoRows):
 		return gen.AddressOrigin{}, fmt.Errorf("query address origin: %w", err)
-	}
-	if !notFound {
-		coverageEnd, err = decimal.ParseUint64(candidateBlock)
-		if err != nil || coverageEnd > referenceNumber {
-			return gen.AddressOrigin{}, errors.New("stored address origin block is malformed")
+	case genesis:
+		return result, nil
+	case kind == gen.ContractCreation:
+		// The allocation import must also rule out a genesis deployment.
+		_, err := queries.QueryOriginGenesis(ctx, r.chainNumeric)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return gen.AddressOrigin{}, fmt.Errorf("check genesis coverage: %w", err)
 		}
+		if err == nil {
+			result.State = gen.AddressOriginStateNotFound
+		}
+		return result, nil
 	}
 
-	complete, err := queries.QueryAddressOriginCoverage(ctx, dbaccess.NumericFromUint64(coverageEnd), r.chainNumeric)
-	if err != nil {
-		return gen.AddressOrigin{}, fmt.Errorf("check address origin coverage: %w", err)
-	}
-	if complete == nil {
-		return gen.AddressOrigin{}, errors.New("check address origin coverage: invalid stored query value")
-	}
-	if !*complete {
-		if err := tx.Commit(ctx); err != nil {
-			return gen.AddressOrigin{}, fmt.Errorf("commit unavailable address origin snapshot: %w", err)
-		}
-		return result, nil
-	}
-	if notFound {
+	protocol, err := queries.QueryProtocolOrigin(ctx, r.chainNumeric, reference, address.Bytes())
+	if errors.Is(err, pgx.ErrNoRows) {
 		result.State = gen.AddressOriginStateNotFound
-		if err := tx.Commit(ctx); err != nil {
-			return gen.AddressOrigin{}, fmt.Errorf("commit empty address origin snapshot: %w", err)
-		}
 		return result, nil
+	}
+	if err != nil {
+		return gen.AddressOrigin{}, fmt.Errorf("query protocol origin: %w", err)
 	}
 	result.State = gen.AddressOriginStateFound
-	switch gen.AddressOriginKind(originKind) {
-	case gen.Funding, gen.ContractCreation:
-		if len(sourceBytes) != common.AddressLength || len(transactionHashBytes) != common.HashLength {
-			return gen.AddressOrigin{}, errors.New("stored funding origin identity is malformed")
-		}
-		source := common.BytesToAddress(sourceBytes).Hex()
-		transactionHash := common.BytesToHash(transactionHashBytes).Hex()
-		result.SourceAddress = &source
-		result.TransactionHash = &transactionHash
-	case gen.Withdrawal, gen.BlockFeeRecipient:
-		if len(blockHashBytes) != common.HashLength {
-			return gen.AddressOrigin{}, errors.New("stored block origin identity is malformed")
-		}
-		blockHash := common.BytesToHash(blockHashBytes).Hex()
-		result.Kind = gen.AddressOriginKind(originKind)
-		result.BlockHash = &blockHash
-		if withdrawalIndex != nil {
-			if _, parseErr := decimal.ParseUint64(*withdrawalIndex); parseErr != nil {
-				return gen.AddressOrigin{}, errors.New("stored withdrawal origin index is malformed")
-			}
-			quantity := gen.Quantity(*withdrawalIndex)
-			result.WithdrawalIndex = &quantity
-		}
-	default:
-		return gen.AddressOrigin{}, errors.New("stored address origin kind is invalid")
-	}
-	blockNumber := gen.Quantity(candidateBlock)
-	if originKind == string(gen.Withdrawal) || originKind == string(gen.BlockFeeRecipient) {
-		result.BlockNumber = &blockNumber
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return gen.AddressOrigin{}, fmt.Errorf("commit address origin snapshot: %w", err)
+	result.Kind = gen.AddressOriginKind(protocol.OriginKind)
+	result.BlockHash = new(common.BytesToHash(protocol.BlockHash).Hex())
+	result.BlockNumber = new(gen.Quantity(protocol.BlockNumber))
+	if protocol.WithdrawalIndex != "" {
+		result.WithdrawalIndex = new(gen.Quantity(protocol.WithdrawalIndex))
 	}
 	return result, nil
 }

@@ -18,14 +18,15 @@ import (
 )
 
 type addressWithdrawalCursor struct {
-	Version           int    `json:"v"`
-	ChainID           string `json:"chain_id"`
-	Address           string `json:"address"`
-	SnapshotNumber    uint64 `json:"snapshot_number"`
-	SnapshotHash      string `json:"snapshot_hash"`
-	BeforeIndex       uint64 `json:"before_index"`
-	BeforeBlockNumber uint64 `json:"before_block_number"`
-	BeforeBlockHash   string `json:"before_block_hash"`
+	Range             positionRange `json:"range"`
+	Version           int           `json:"v"`
+	ChainID           string        `json:"chain_id"`
+	Address           string        `json:"address"`
+	SnapshotNumber    uint64        `json:"snapshot_number"`
+	SnapshotHash      string        `json:"snapshot_hash"`
+	BeforeIndex       uint64        `json:"before_index"`
+	BeforeBlockNumber uint64        `json:"before_block_number"`
+	BeforeBlockHash   string        `json:"before_block_hash"`
 }
 
 func (r *PostgresReader) AddressWithdrawals(
@@ -33,18 +34,18 @@ func (r *PostgresReader) AddressWithdrawals(
 	rawAddress string,
 	encodedCursor string,
 	limit int,
-) ([]gen.AddressWithdrawal, string, error) {
+) ([]gen.AddressWithdrawal, publicquery.PageInfo, error) {
 	if limit <= 0 || limit > 100 {
-		return nil, "", fmt.Errorf("address withdrawal limit %d is outside 1..100", limit)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("address withdrawal limit %d is outside 1..100", limit)
 	}
 	address, err := ethrpc.ParseAddress(rawAddress)
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid address: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("invalid address: %w", err)
 	}
 	normalizedAddress := strings.ToLower(address.Hex())
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, "", fmt.Errorf("begin stable address withdrawal query: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("begin stable address withdrawal query: %w", err)
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
@@ -52,7 +53,7 @@ func (r *PostgresReader) AddressWithdrawals(
 	if encodedCursor == "" {
 		snapshot, snapshotErr := r.currentBlockCursor(ctx, tx)
 		if snapshotErr != nil {
-			return nil, "", snapshotErr
+			return nil, publicquery.PageInfo{}, snapshotErr
 		}
 		cursor = addressWithdrawalCursor{
 			Version: 1, ChainID: r.chainID, Address: normalizedAddress,
@@ -62,11 +63,16 @@ func (r *PostgresReader) AddressWithdrawals(
 		if err := publicquery.DecodeCursor(encodedCursor, &cursor); err != nil ||
 			cursor.Version != 1 || cursor.ChainID != r.chainID || cursor.Address != normalizedAddress ||
 			cursor.BeforeBlockNumber > cursor.SnapshotNumber {
-			return nil, "", ErrInvalidCursor
+			return nil, publicquery.PageInfo{}, ErrInvalidCursor
 		}
 		if err := r.validateAddressWithdrawalCursor(ctx, tx, cursor, address); err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
+	}
+
+	status, err := r.pinPositionRange(ctx, tx, &cursor.Range, cursor.SnapshotNumber, cursor.SnapshotHash, cursor.BeforeBlockNumber, encodedCursor != "")
+	if err != nil {
+		return nil, publicquery.PageInfo{}, err
 	}
 
 	chain := r.chainNumeric
@@ -76,14 +82,18 @@ func (r *PostgresReader) AddressWithdrawals(
 		rows, err = queries.ListAddressWithdrawalsFirst(ctx, dbgen.ListAddressWithdrawalsFirstParams{ChainID: chain, Address: address.Bytes(), MaxBlockNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), Limit: int32(limit + 1)})
 	} else {
 		var page []dbgen.ListAddressWithdrawalsAfterRow
-		page, err = queries.ListAddressWithdrawalsAfter(ctx, dbgen.ListAddressWithdrawalsAfterParams{ChainID: chain, Address: address.Bytes(), MaxBlockNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), MaxWithdrawalIndex: dbaccess.NumericFromUint64(cursor.BeforeIndex), Limit: int32(limit + 1)})
+		page, err = queries.ListAddressWithdrawalsAfter(ctx, dbgen.ListAddressWithdrawalsAfterParams{
+			ChainID: chain, Address: address.Bytes(),
+			MaxBlockNumber: dbaccess.NumericFromUint64(cursor.SnapshotNumber), MaxWithdrawalIndex: dbaccess.NumericFromUint64(cursor.BeforeIndex),
+			MinBlockNumber: dbaccess.NumericFromUint64(cursor.Range.From), Limit: int32(limit + 1),
+		})
 		rows = make([]dbgen.ListAddressWithdrawalsFirstRow, len(page))
 		for index, row := range page {
 			rows[index] = dbgen.ListAddressWithdrawalsFirstRow(row)
 		}
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("query canonical address withdrawal page: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("query canonical address withdrawal page: %w", err)
 	}
 
 	type record struct {
@@ -100,32 +110,32 @@ func (r *PostgresReader) AddressWithdrawals(
 
 		index, err := canonicalUint64(indexText, "withdrawal index")
 		if err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 		if _, err := canonicalUint64(validatorText, "validator index"); err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 		if _, err := canonicalUint64(amountText, "withdrawal amount"); err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 		blockNumber, err := canonicalUint64(blockNumberText, "withdrawal block number")
 		if err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 		timestampSeconds, err := canonicalUint64(timestampText, "withdrawal block timestamp")
 		if err != nil {
-			return nil, "", err
+			return nil, publicquery.PageInfo{}, err
 		}
 		timestamp, err := quantityTime(timestampSeconds)
 		if err != nil {
-			return nil, "", fmt.Errorf("decode withdrawal block timestamp: %w", err)
+			return nil, publicquery.PageInfo{}, fmt.Errorf("decode withdrawal block timestamp: %w", err)
 		}
 		if len(storedAddress) != common.AddressLength || common.BytesToAddress(storedAddress) != address {
-			return nil, "", errors.New("canonical address withdrawal query returned an invalid address")
+			return nil, publicquery.PageInfo{}, errors.New("canonical address withdrawal query returned an invalid address")
 		}
 		blockHash, err := decodeHashBytes(blockHashBytes)
 		if err != nil {
-			return nil, "", fmt.Errorf("decode withdrawal block hash: %w", err)
+			return nil, publicquery.PageInfo{}, fmt.Errorf("decode withdrawal block hash: %w", err)
 		}
 		records = append(records, record{
 			model: gen.AddressWithdrawal{
@@ -137,7 +147,7 @@ func (r *PostgresReader) AddressWithdrawals(
 		})
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, "", fmt.Errorf("commit stable address withdrawal query: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("commit stable address withdrawal query: %w", err)
 	}
 
 	hasMore := len(records) > limit
@@ -149,18 +159,15 @@ func (r *PostgresReader) AddressWithdrawals(
 		items[index] = records[index].model
 	}
 	if !hasMore || len(records) == 0 {
-		return items, "", nil
+		return items, publicquery.PageInfo{Browsing: status}, nil
 	}
 	last := records[len(records)-1]
-	next, err := publicquery.EncodeCursor(addressWithdrawalCursor{
-		Version: 1, ChainID: r.chainID, Address: normalizedAddress,
-		SnapshotNumber: cursor.SnapshotNumber, SnapshotHash: cursor.SnapshotHash,
-		BeforeIndex: last.index, BeforeBlockNumber: last.blockNumber, BeforeBlockHash: last.blockHash.String(),
-	})
+	cursor.BeforeIndex, cursor.BeforeBlockNumber, cursor.BeforeBlockHash = last.index, last.blockNumber, last.blockHash.String()
+	next, err := publicquery.EncodeCursor(cursor)
 	if err != nil {
-		return nil, "", fmt.Errorf("encode address withdrawal cursor: %w", err)
+		return nil, publicquery.PageInfo{}, fmt.Errorf("encode address withdrawal cursor: %w", err)
 	}
-	return items, next, nil
+	return items, publicquery.PageInfo{Browsing: status, NextCursor: next}, nil
 }
 
 func canonicalUint64(value, field string) (uint64, error) {

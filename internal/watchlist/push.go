@@ -13,6 +13,7 @@ import (
 	"github.com/islishude/etherview/internal/api/gen"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -49,7 +50,11 @@ func (s *Service) PushSubscriptions(ctx context.Context, user, session string) (
 		return result, e
 	}
 	for _, r := range rows {
-		result.Items = append(result.Items, gen.BrowserPushSubscription{Id: uuidText(r.ID), EndpointHash: r.EndpointHash, Language: r.Language, ExpiresAt: r.ExpiresAt.Time})
+		start, err := enrollmentHeight(r.StartNumber)
+		if err != nil {
+			return result, err
+		}
+		result.Items = append(result.Items, gen.BrowserPushSubscription{StartNumber: start, Id: uuidText(r.ID), EndpointHash: r.EndpointHash, Language: r.Language, ExpiresAt: r.ExpiresAt.Time})
 	}
 	return result, nil
 }
@@ -97,15 +102,22 @@ func (s *Service) SavePushSubscription(ctx context.Context, user, session string
 			return ErrPushLimit
 		}
 		tip, e := q.WatchTip(ctx, s.numeric)
+		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+			return e
+		}
+		if e = q.PushReplace(ctx, dbgen.PushReplaceParams{Endpoint: input.Endpoint, SessionID: sid, P256dh: input.P256dh, Auth: input.Auth}); e != nil {
+			return e
+		}
+		row, e := q.PushSave(ctx, dbgen.PushSaveParams{ID: pgtype.UUID{Bytes: uuid.New(), Valid: true}, UserID: owner, SessionID: sid, Endpoint: input.Endpoint, EndpointHash: hex.EncodeToString(digest[:]), P256dh: input.P256dh, Auth: input.Auth, Language: string(input.Language), StartNumber: tip.Number, StartHash: tip.BlockHash})
 		if e != nil {
 			return e
 		}
-		row, e := q.PushSave(ctx, dbgen.PushSaveParams{ID: pgtype.UUID{Bytes: uuid.New(), Valid: true}, UserID: owner, SessionID: sid, Endpoint: input.Endpoint, EndpointHash: hex.EncodeToString(digest[:]), P256dh: input.P256dh, Auth: input.Auth, Language: string(input.Language), StartNumber: number(tip.BlockNumber), StartHash: tip.BlockHash})
+		start, e := enrollmentHeight(row.StartNumber)
 		if e != nil {
 			return e
 		}
-		result = gen.BrowserPushSubscription{Id: uuidText(row.ID), EndpointHash: row.EndpointHash, Language: row.Language, ExpiresAt: expiry.Time}
-		return nil
+		result = gen.BrowserPushSubscription{StartNumber: start, Id: uuidText(row.ID), EndpointHash: row.EndpointHash, Language: row.Language, ExpiresAt: expiry.Time}
+		return q.PushEnroll(ctx, owner)
 	})
 	return result, classify(e)
 }

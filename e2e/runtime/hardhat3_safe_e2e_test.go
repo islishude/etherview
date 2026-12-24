@@ -54,7 +54,6 @@ func waitHardhatSafe(
 			      AND evidence.candidate_kind = 'proxy_resolution'
 			      AND evidence.detection_state = 'confirmed'
 			      AND evidence.reason = 'resolver'
-			      AND evidence.canonical
 			    ORDER BY evidence.block_number DESC, evidence.job_generation DESC
 			    LIMIT 1
 			)
@@ -87,7 +86,6 @@ func waitHardhatSafe(
 			     AND trace.created_address = $1
 			     AND trace.call_type = 'CREATE2'
 			     AND NOT trace.reverted
-			     AND trace.canonical
 			     AND EXISTS (
 			         SELECT 1 FROM published_block_stage_results AS published
 			         WHERE published.chain_id = trace.chain_id

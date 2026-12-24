@@ -37,29 +37,15 @@ func (q *Queries) DeleteExpiredAdapterObservations(ctx context.Context, chainID 
 	return deleted_count, err
 }
 
-const pruneSearchCatalog = `-- name: PruneSearchCatalog :one
-SELECT prune_search_catalog(
-    $1::numeric,
-    $2::bigint
-) AS min_generation
-`
-
-func (q *Queries) PruneSearchCatalog(ctx context.Context, chainID pgtype.Numeric, retentionGenerations int64) (int64, error) {
-	row := q.db.QueryRow(ctx, pruneSearchCatalog, chainID, retentionGenerations)
-	var min_generation int64
-	err := row.Scan(&min_generation)
-	return min_generation, err
-}
-
-const trySearchCatalogMaintenanceLock = `-- name: TrySearchCatalogMaintenanceLock :one
+const tryCatalogMaintenanceLock = `-- name: TryCatalogMaintenanceLock :one
 SELECT pg_try_advisory_xact_lock(
-    hashtext('etherview:search-catalog-maintenance'),
+    hashtext('etherview:catalog-maintenance'),
     hashtext($1::text)
 )
 `
 
-func (q *Queries) TrySearchCatalogMaintenanceLock(ctx context.Context, chainID string) (bool, error) {
-	row := q.db.QueryRow(ctx, trySearchCatalogMaintenanceLock, chainID)
+func (q *Queries) TryCatalogMaintenanceLock(ctx context.Context, chainID string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryCatalogMaintenanceLock, chainID)
 	var pg_try_advisory_xact_lock bool
 	err := row.Scan(&pg_try_advisory_xact_lock)
 	return pg_try_advisory_xact_lock, err

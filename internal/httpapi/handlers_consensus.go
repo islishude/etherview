@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/islishude/etherview/internal/accelerator"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/publicquery"
@@ -75,13 +76,21 @@ func (h *Handler) blobContent(w http.ResponseWriter, r *http.Request) {
 		h.handleReaderError(w, r, err)
 		return
 	}
+	w.Header().Set("Content-Disposition", "attachment; filename=blob-"+block.Number+"-"+raw+".bin")
+	h.writeBlob(w, r, reader, hash, index)
+}
+
+func (h *Handler) writeBlob(w http.ResponseWriter, r *http.Request, reader publicquery.ConsensusReader, hash string, index uint64) {
 	data, err := reader.BlobContent(r.Context(), hash, index)
+	if err == nil && len(data) != accelerator.ArchiveBlobBytes {
+		err = ErrUnavailable
+	}
 	if err != nil {
+		w.Header().Del("Content-Disposition")
 		h.handleReaderError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename=blob-"+block.Number+"-"+raw+".bin")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

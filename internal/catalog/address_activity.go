@@ -17,18 +17,18 @@ import (
 )
 
 type addressInternalCursor struct {
-	Revision         string `json:"revision"`
+	Revision         string `json:"r"`
 	Version          int    `json:"v"`
-	Kind             string `json:"kind"`
-	ChainID          string `json:"chain_id"`
-	Address          string `json:"address"`
-	SnapshotNumber   string `json:"snapshot_number"`
-	SnapshotHash     string `json:"snapshot_hash"`
-	BlockNumber      string `json:"block_number"`
-	BlockHash        string `json:"block_hash"`
-	TransactionHash  string `json:"transaction_hash"`
-	TransactionIndex string `json:"transaction_index"`
-	TracePath        string `json:"trace_path"`
+	Kind             string `json:"k"`
+	ChainID          string `json:"c"`
+	Address          string `json:"a"`
+	SnapshotNumber   string `json:"n"`
+	SnapshotHash     string `json:"s"`
+	BlockNumber      string `json:"b"`
+	BlockHash        string `json:"h"`
+	TransactionHash  string `json:"t"`
+	TransactionIndex string `json:"i"`
+	TracePath        string `json:"p"`
 }
 
 type addressTokenCursor struct {
@@ -62,7 +62,7 @@ func (catalog *Postgres) AddressInternalTransactions(
 	if err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
@@ -74,7 +74,7 @@ func (catalog *Postgres) AddressInternalTransactions(
 	if err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
-	if err := readBrowsing(ctx, tx, &snapshot, StageTrace, hasBoundary); err != nil {
+	if err := readPositionBrowsing(ctx, tx, &snapshot, StageTrace, boundary.BlockNumber, hasBoundary); err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
 	blockHash, txHash, err := addressActivityBoundaryHashes(boundary.BlockHash, boundary.TransactionHash, hasBoundary)
@@ -101,7 +101,12 @@ func (catalog *Postgres) AddressInternalTransactions(
 		if limit+1 < -2147483648 || limit+1 > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).CatalogAddressInternalTransactions(ctx, dbgen.CatalogAddressInternalTransactionsParams{ChainID: queryValue0, MaxBlockNumber: queryValue1, FromAddress: address, HasCursor: hasBoundary, CursorBlockNumber: queryValue2, CursorTransactionIndex: int64(queryValue3), StringToArray: boundary.TracePath, CursorBlockHash: blockHash, CursorTransactionHash: txHash, Limit: int32(limit + 1)})
+		return dbgen.New(tx).CatalogAddressInternalTransactions(ctx, dbgen.CatalogAddressInternalTransactionsParams{
+			ChainID: queryValue0, MinBlockNumber: snapshot.Browsing.FromBlock, MaxBlockNumber: queryValue1,
+			FromAddress: address, HasCursor: hasBoundary,
+			CursorBlockNumber: queryValue2, CursorTransactionIndex: queryValue3, StringToArray: boundary.TracePath,
+			CursorBlockHash: blockHash, CursorTransactionHash: txHash, Limit: int32(limit + 1),
+		})
 	}()
 	if err != nil {
 		return AddressInternalTransactionPage{}, fmt.Errorf("list address internal transactions: %w", err)
@@ -109,7 +114,7 @@ func (catalog *Postgres) AddressInternalTransactions(
 
 	items := make([]AddressInternalTransaction, 0, limit+1)
 	for _, storedRow := range rows {
-		item, scanErr := catalog.scanAddressInternalTransaction(dbgen.CatalogAddressInternalTransactionsRow(storedRow))
+		item, scanErr := ScanInternalTransaction(dbgen.CatalogAddressInternalTransactionsRow(storedRow), catalog.options.MaxTextBytes)
 		if scanErr != nil {
 			return AddressInternalTransactionPage{}, fmt.Errorf("scan address internal transaction: %w", scanErr)
 		}
@@ -156,7 +161,7 @@ func (catalog *Postgres) resolveAddressInternalCursor(
 		!decimal.ValidUint256(cursor.TransactionIndex) || len(cursor.TracePath) > catalog.options.MaxTextBytes {
 		return Snapshot{}, addressInternalCursor{}, false, ErrInvalidCursor
 	}
-	if _, err := parseTracePath(cursor.TracePath); err != nil {
+	if _, err := ParseTracePath(cursor.TracePath); err != nil {
 		return Snapshot{}, addressInternalCursor{}, false, ErrInvalidCursor
 	}
 	snapshot := Snapshot{
@@ -186,7 +191,7 @@ func addressActivityBoundaryHashes(blockHashText, txHashText string, hasBoundary
 	return blockHash, txHash, nil
 }
 
-func (catalog *Postgres) scanAddressInternalTransaction(row dbgen.CatalogAddressInternalTransactionsRow) (AddressInternalTransaction, error) {
+func ScanInternalTransaction(row dbgen.CatalogAddressInternalTransactionsRow, maxTextBytes int) (AddressInternalTransaction, error) {
 	item := AddressInternalTransaction{
 		BlockNumber: row.TraceBlockNumber, TransactionIndex: row.TraceTransactionIndex,
 		CallType: row.CallType, Reverted: row.Reverted,
@@ -218,7 +223,7 @@ func (catalog *Postgres) scanAddressInternalTransaction(row dbgen.CatalogAddress
 	if item.TransactionHash, err = lowerHex(row.TransactionHash); err != nil {
 		return AddressInternalTransaction{}, err
 	}
-	item.Path, err = parseTracePath(row.TracePath)
+	item.Path, err = ParseTracePath(row.TracePath)
 	if err != nil || len(item.Path) != int(row.Depth) {
 		return AddressInternalTransaction{}, ErrCorruptData
 	}
@@ -251,7 +256,7 @@ func (catalog *Postgres) scanAddressInternalTransaction(row dbgen.CatalogAddress
 		item.Input = &encoded
 	}
 	if row.Error != nil {
-		if len(*row.Error) > catalog.options.MaxTextBytes {
+		if len(*row.Error) > maxTextBytes {
 			return AddressInternalTransaction{}, ErrLimitExceeded
 		}
 		message := *row.Error
@@ -290,7 +295,7 @@ func (catalog *Postgres) addressTokenTransfers(
 	if err != nil {
 		return AddressTokenTransferPage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return AddressTokenTransferPage{}, err
 	}
@@ -301,7 +306,7 @@ func (catalog *Postgres) addressTokenTransfers(
 	if err != nil {
 		return AddressTokenTransferPage{}, err
 	}
-	if err := readBrowsing(ctx, tx, &snapshot, StageToken, hasBoundary); err != nil {
+	if err := readPositionBrowsing(ctx, tx, &snapshot, StageToken, boundary.BlockNumber, hasBoundary); err != nil {
 		return AddressTokenTransferPage{}, err
 	}
 	blockHash, txHash, err := addressActivityBoundaryHashes(boundary.BlockHash, boundary.TransactionHash, hasBoundary)
@@ -336,7 +341,12 @@ func (catalog *Postgres) addressTokenTransfers(
 		if limit+1 < -2147483648 || limit+1 > 2147483647 {
 			return nil, errors.New("invalid stored query value")
 		}
-		return dbgen.New(tx).CatalogAddressTokenTransfers(ctx, dbgen.CatalogAddressTokenTransfersParams{ChainID: queryValue0, MaxBlockNumber: queryValue1, FromAddress: address, TokenFamily: kind, HasCursor: hasBoundary, CursorBlockNumber: queryValue2, CursorTransactionIndex: int64(queryValue3), CursorLogIndex: int64(queryValue4), CursorBatchIndex: int32(queryValue5), CursorBlockHash: blockHash, CursorTransactionHash: txHash, Limit: int32(limit + 1)})
+		return dbgen.New(tx).CatalogAddressTokenTransfers(ctx, dbgen.CatalogAddressTokenTransfersParams{
+			ChainID: queryValue0, MinBlockNumber: snapshot.Browsing.FromBlock, MaxBlockNumber: queryValue1,
+			FromAddress: address, TokenFamily: kind, HasCursor: hasBoundary,
+			CursorBlockNumber: queryValue2, CursorTransactionIndex: queryValue3, CursorLogIndex: int64(queryValue4), CursorBatchIndex: int32(queryValue5),
+			CursorBlockHash: blockHash, CursorTransactionHash: txHash, Limit: int32(limit + 1),
+		})
 	}()
 	if err != nil {
 		return AddressTokenTransferPage{}, fmt.Errorf("list address %s transfers: %w", kind, err)

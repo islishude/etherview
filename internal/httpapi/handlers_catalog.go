@@ -2,14 +2,17 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/islishude/etherview/internal/api/gen"
+	"github.com/islishude/etherview/internal/apiops"
 	"github.com/islishude/etherview/internal/catalog"
 )
 
 func (h *Handler) addressTransactions(w http.ResponseWriter, r *http.Request) {
-	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	address, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -17,20 +20,17 @@ func (h *Handler) addressTransactions(w http.ResponseWriter, r *http.Request) {
 		h.handleReaderError(w, r, ErrUnavailable)
 		return
 	}
-	items, next, err := h.addressActivities.AddressTransactions(r.Context(), address, cursor, limit)
+	items, info, err := h.addressActivities.AddressTransactions(r.Context(), address, cursor, limit)
 	if err != nil {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := browsingMeta(h.pageMeta(r, info.NextCursor), info.Browsing)
 	writeJSON(w, http.StatusOK, gen.TransactionListResponse{Data: items, Meta: meta})
 }
 
 func (h *Handler) addressWithdrawals(w http.ResponseWriter, r *http.Request) {
-	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	address, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -38,20 +38,17 @@ func (h *Handler) addressWithdrawals(w http.ResponseWriter, r *http.Request) {
 		h.handleReaderError(w, r, ErrUnavailable)
 		return
 	}
-	items, next, err := h.addressActivities.AddressWithdrawals(r.Context(), address, cursor, limit)
+	items, info, err := h.addressActivities.AddressWithdrawals(r.Context(), address, cursor, limit)
 	if err != nil {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
+	meta := browsingMeta(h.pageMeta(r, info.NextCursor), info.Browsing)
 	writeJSON(w, http.StatusOK, gen.AddressWithdrawalListResponse{Data: items, Meta: meta})
 }
 
 func (h *Handler) addressInternalTransactions(w http.ResponseWriter, r *http.Request) {
-	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	address, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -68,9 +65,15 @@ func (h *Handler) addressInternalTransactions(w http.ResponseWriter, r *http.Req
 		h.handleCatalogError(w, r, err)
 		return
 	}
-	items := make([]gen.AddressInternalTransaction, len(page.Items))
-	for index := range page.Items {
-		item := page.Items[index]
+	writeJSON(w, http.StatusOK, gen.AddressInternalTransactionListResponse{
+		Data: internalTransactionModels(page.Items), Meta: h.catalogPageMeta(r, page.NextCursor, page.Snapshot),
+	})
+}
+
+func internalTransactionModels(calls []catalog.AddressInternalTransaction) []gen.AddressInternalTransaction {
+	items := make([]gen.AddressInternalTransaction, len(calls))
+	for index := range calls {
+		item := calls[index]
 		path := make([]int, len(item.Path))
 		for pathIndex := range item.Path {
 			path[pathIndex] = int(item.Path[pathIndex])
@@ -84,9 +87,7 @@ func (h *Handler) addressInternalTransactions(w http.ResponseWriter, r *http.Req
 			GasUsed: item.GasUsed, Input: item.Input, Error: item.Error, Reverted: item.Reverted,
 		}
 	}
-	writeJSON(w, http.StatusOK, gen.AddressInternalTransactionListResponse{
-		Data: items, Meta: h.catalogPageMeta(r, page.NextCursor, page.Snapshot),
-	})
+	return items
 }
 
 func (h *Handler) addressERC20Transfers(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +99,7 @@ func (h *Handler) addressNFTTransfers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) addressTokenTransfers(w http.ResponseWriter, r *http.Request, nft bool) {
-	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	address, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -146,34 +147,35 @@ func (h *Handler) addressTokenTransfers(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if query == "" || len(query) > 256 {
-		writeError(w, r, http.StatusBadRequest, "invalid_query", "q must contain 1 to 256 bytes", nil)
+	values := r.URL.Query()
+	query := strings.TrimSpace(values.Get("q"))
+	if len(values["q"]) != 1 || query == "" || len(query) > 256 || !utf8.ValidString(query) || strings.ContainsRune(query, 0) {
+		writeError(w, r, http.StatusBadRequest, "invalid_query", "q must contain 1 to 256 valid UTF-8 bytes", nil)
 		return
 	}
-	limit, ok := parseLimit(w, r, 20)
-	if !ok {
+	if values.Has("cursor") {
+		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "search does not support pagination", nil)
 		return
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > maximumOpaqueCursorLength {
-		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor is too long", nil)
-		return
+	limit := apiops.MaxSearchSuggestions
+	if values.Has("limit") {
+		n, err := strconv.Atoi(values.Get("limit"))
+		if len(values["limit"]) != 1 || err != nil || n < 1 || n > apiops.MaxSearchSuggestions {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 20", nil)
+			return
+		}
+		limit = n
 	}
-	items, next, err := h.reader.Search(r.Context(), query, cursor, limit)
+	items, err := h.reader.Search(r.Context(), query, limit)
 	if err != nil {
 		h.handleReaderError(w, r, err)
 		return
 	}
-	meta := h.meta(r)
-	if next != "" {
-		meta.NextCursor = &next
-	}
-	writeJSON(w, http.StatusOK, gen.SearchResponse{Data: items, Meta: meta})
+	writeJSON(w, http.StatusOK, gen.SearchResponse{Data: items, Meta: h.meta(r)})
 }
 
 func (h *Handler) tokens(w http.ResponseWriter, r *http.Request) {
-	limit, cursor, ok := parseCatalogPage(w, r)
+	limit, cursor, ok := h.parseCatalogPage(w, r)
 	if !ok {
 		return
 	}
@@ -206,7 +208,7 @@ func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) tokenTransfers(w http.ResponseWriter, r *http.Request) {
-	address, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	address, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -230,12 +232,21 @@ func (h *Handler) tokenHolders(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, cursor, ok := parseHolderPage(w, r)
+	limit, cursor, ok := h.parseHolderPage(w, r)
 	if !ok {
 		return
 	}
+	release, ok := parseHolderRelease(w, r)
+	if !ok {
+		return
+	}
+	h.writeTokenHolders(w, r, address, release, limit, cursor)
+}
+
+func (h *Handler) writeTokenHolders(w http.ResponseWriter, r *http.Request, address string, release int64, limit int, cursor string) {
 	page, err := h.catalog.TokenHolders(r.Context(), catalog.TokenHolderRequest{
-		ChainID: h.chainID(), TokenAddress: address, Cursor: cursor, Limit: limit,
+		ReleaseID: release,
+		ChainID:   h.chainID(), TokenAddress: address, Cursor: cursor, Limit: limit,
 	})
 	if err != nil {
 		h.handleHolderError(w, r, err)
@@ -261,7 +272,15 @@ func (h *Handler) tokenHolderCount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	summary, err := h.catalog.TokenHolderCount(r.Context(), h.chainID(), address)
+	release, ok := parseHolderRelease(w, r)
+	if !ok {
+		return
+	}
+	h.writeTokenHolderCount(w, r, address, release)
+}
+
+func (h *Handler) writeTokenHolderCount(w http.ResponseWriter, r *http.Request, address string, release int64) {
+	summary, err := h.catalog.TokenHolderCount(r.Context(), h.chainID(), address, release)
 	if err != nil {
 		h.handleHolderError(w, r, err)
 		return

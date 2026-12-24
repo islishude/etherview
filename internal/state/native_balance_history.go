@@ -32,7 +32,17 @@ func (h BalanceHistory) HistoricalBalance(ctx context.Context, request publicque
 	chain := dbaccess.NumericFromUint64(h.ChainID)
 	number := request.BlockNumber
 	var hash []byte
-	if request.BlockHash == nil {
+	if request.Marker != "" {
+		marker, readErr := q.NativeBalanceCanonicalMarker(ctx, request.Marker, chain)
+		if errors.Is(readErr, pgx.ErrNoRows) {
+			return gen.HistoricalBalance{}, publicquery.ErrNotReady
+		}
+		if readErr != nil {
+			return gen.HistoricalBalance{}, readErr
+		}
+		number, err = decimal.ParseUint64(marker.Height)
+		hash = marker.BlockHash
+	} else if request.BlockHash == nil {
 		hash, err = q.NativeBalanceCanonicalNumber(ctx, chain, dbaccess.NumericFromUint64(number))
 	} else {
 		hash = request.BlockHash[:]
@@ -43,6 +53,13 @@ func (h BalanceHistory) HistoricalBalance(ctx context.Context, request publicque
 		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
+		complete, readErr := q.CoreHistoryComplete(ctx, chain)
+		if readErr != nil {
+			return gen.HistoricalBalance{}, readErr
+		}
+		if !complete {
+			return gen.HistoricalBalance{}, publicquery.ErrNotReady
+		}
 		return gen.HistoricalBalance{}, publicquery.ErrNotFound
 	}
 	if err != nil {

@@ -41,6 +41,7 @@ beforeEach(async () => {
     observed_block_hash: hash,
   };
   holderMeta = {
+    release_id: "1",
     holder_count: "2",
     total_supply: "15000000",
     snapshot_block_number: "42",
@@ -131,17 +132,23 @@ const field = (label: string) => summary().getByText(label, { exact: true }).nex
 it.each(["0", "2"])("shows the list's own snapshot for %s holders", async (count) => {
   const listHash = `0x${"90".repeat(32)}`;
   holderMeta.holder_count = count;
-  holderListMeta = { snapshot_block_number: "43", snapshot_block_hash: listHash };
+  holderListMeta = {
+    release_id: "2",
+    snapshot_block_number: "43",
+    snapshot_block_hash: listHash,
+    total_supply: "18000000",
+  };
   renderExplorer(`/token/${address}?tab=holders`);
   const region = await screen.findByRole("region", { name: "Token holders" });
   expect(await within(region).findByRole("link", { name: "43" })).toHaveAttribute(
     "href",
     `/blocks/${listHash}`,
   );
-  expect(summary().getByRole("link", { name: "42" })).toHaveAttribute(
+  expect(summary().getByRole("link", { name: "43" })).toHaveAttribute(
     "href",
-    `/blocks/${snapshotHash}`,
+    `/blocks/${listHash}`,
   );
+  expect(field("Total supply")).toHaveTextContent("18");
 });
 
 it("links the token address and shares the authoritative summary across tabs and browser history", async () => {
@@ -192,6 +199,12 @@ it("keeps a hidden holders cursor when refreshing the active transfers tab", asy
     }),
   ).toBeEnabled();
   expect(resourceRequests("holders").at(-1)?.searchParams.get("cursor")).toBe("holders:next");
+  expect(resourceRequests("holders").at(-1)?.searchParams.get("release_id")).toBe("1");
+  await userEvent.click(await screen.findByRole("button", { name: /previous/i }));
+  await waitFor(() =>
+    expect(resourceRequests("holders").at(-1)?.searchParams.has("cursor")).toBe(false),
+  );
+  expect(resourceRequests("holders").at(-1)?.searchParams.get("release_id")).toBe("1");
 });
 
 it("deep-links details without loading transfers and preserves independent cursors until manual refresh", async () => {
@@ -245,8 +258,7 @@ it("does not fabricate holder totals on failure and recovers invalid cursors", a
   holderError = "invalid_cursor";
   await userEvent.click(next);
   const restart = await screen.findByRole("button", { name: /restart/i });
-  // List cursor failures do not withdraw the independently published summary.
-  expect(field("Holder count")).toHaveTextContent("2");
+  expect(field("Holder count")).toHaveTextContent("—");
   holderError = undefined;
   await userEvent.click(restart);
   await waitFor(() => expect(field("Holder count")).toHaveTextContent("2"));

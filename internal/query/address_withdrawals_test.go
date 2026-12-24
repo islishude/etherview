@@ -19,6 +19,7 @@ func TestAddressWithdrawalsUseNumericIndexOrderingAndSnapshotCursor(t *testing.T
 			columns:  columns(2),
 			rows:     [][]any{{"12", testHashBytes(12)}},
 		},
+		positionRangeExpectation(),
 		queryExpectation{
 			contains: "ORDER BY withdrawal.withdrawal_index DESC",
 			columns:  columns(7),
@@ -40,8 +41,8 @@ func TestAddressWithdrawalsUseNumericIndexOrderingAndSnapshotCursor(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 2 || items[0].Index != "10" || items[1].Index != "9" || next == "" {
-		t.Fatalf("items=%+v next=%q", items, next)
+	if len(items) != 2 || items[0].Index != "10" || items[1].Index != "9" || next.NextCursor == "" {
+		t.Fatalf("items=%+v next=%q", items, next.NextCursor)
 	}
 	if items[0].BlockHash != testHash(12) || items[0].BlockTimestamp.IsZero() {
 		t.Fatalf("first withdrawal identity=%+v", items[0])
@@ -71,6 +72,7 @@ func TestAddressWithdrawalsRejectMalformedStoredQuantity(t *testing.T) {
 	t.Parallel()
 	db := testDatabase(t,
 		queryExpectation{contains: "ORDER BY canonical.number DESC", columns: columns(2), rows: [][]any{{"12", testHashBytes(12)}}},
+		positionRangeExpectation(),
 		queryExpectation{
 			contains: "ORDER BY withdrawal.withdrawal_index DESC", columns: columns(7),
 			rows: [][]any{{"18446744073709551616", "1", testWithdrawalAddressBytes(), "1", "12", testHashBytes(12), "1"}},

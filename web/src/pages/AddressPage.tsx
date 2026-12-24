@@ -272,22 +272,27 @@ export function AddressDetailPage({
         ) : null}
       </NavigationTabs>
       {activeTab === "transactions" && (
-        <AddressTransactions
-          address={address}
-          busy={transactions.isFetching}
-          error={transactions.error}
-          hasNext={Boolean(transactions.data?.next_cursor)}
-          items={transactions.data?.items}
-          loading={transactions.isLoading}
-          locale={locale}
-          nativeDecimals={nativeDecimals}
-          nativeSymbol={nativeSymbol}
-          onNext={() => transactionPager.next(transactions.data?.next_cursor)}
-          onPrevious={transactionPager.previous}
-          onReset={transactionPager.reset}
-          page={transactionPager.page}
-          hasPrevious={transactionPager.hasPrevious}
-        />
+        <BrowsingScope
+          status={transactions.data?.meta.browsing}
+          count={transactions.error ? undefined : transactions.data?.items.length}
+        >
+          <AddressTransactions
+            address={address}
+            busy={transactions.isFetching}
+            error={transactions.error}
+            hasNext={Boolean(transactions.data?.next_cursor)}
+            items={transactions.error ? undefined : transactions.data?.items}
+            loading={transactions.isLoading}
+            locale={locale}
+            nativeDecimals={nativeDecimals}
+            nativeSymbol={nativeSymbol}
+            onNext={() => transactionPager.next(transactions.data?.next_cursor)}
+            onPrevious={transactionPager.previous}
+            onReset={transactionPager.reset}
+            page={transactionPager.page}
+            hasPrevious={transactionPager.hasPrevious}
+          />
+        </BrowsingScope>
       )}
       {activeTab === "internal-transactions" && (
         <BrowsingScope
@@ -313,19 +318,24 @@ export function AddressDetailPage({
         </BrowsingScope>
       )}
       {activeTab === "withdrawals" && (
-        <AddressWithdrawals
-          busy={withdrawals.isFetching}
-          error={withdrawals.error}
-          hasNext={Boolean(withdrawals.data?.next_cursor)}
-          hasPrevious={withdrawalPager.hasPrevious}
-          items={withdrawals.data?.items}
-          loading={withdrawals.isLoading}
-          locale={locale}
-          onNext={() => withdrawalPager.next(withdrawals.data?.next_cursor)}
-          onPrevious={withdrawalPager.previous}
-          onReset={withdrawalPager.reset}
-          page={withdrawalPager.page}
-        />
+        <BrowsingScope
+          status={withdrawals.data?.meta.browsing}
+          count={withdrawals.error ? undefined : withdrawals.data?.items.length}
+        >
+          <AddressWithdrawals
+            busy={withdrawals.isFetching}
+            error={withdrawals.error}
+            hasNext={Boolean(withdrawals.data?.next_cursor)}
+            hasPrevious={withdrawalPager.hasPrevious}
+            items={withdrawals.error ? undefined : withdrawals.data?.items}
+            loading={withdrawals.isLoading}
+            locale={locale}
+            onNext={() => withdrawalPager.next(withdrawals.data?.next_cursor)}
+            onPrevious={withdrawalPager.previous}
+            onReset={withdrawalPager.reset}
+            page={withdrawalPager.page}
+          />
+        </BrowsingScope>
       )}
       {activeTab === "erc20-transfers" && (
         <BrowsingScope
@@ -866,7 +876,7 @@ function AddressWithdrawals({
       <QueryNotice loading={loading} error={error} onReset={onReset} />
       {items?.length === 0 ? (
         <p className="empty-result" role="status">
-          {t("state.noAddressWithdrawals")}
+          <BrowsingEmpty>{t("state.noAddressWithdrawals")}</BrowsingEmpty>
         </p>
       ) : null}
       {items && items.length > 0 ? (

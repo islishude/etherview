@@ -89,10 +89,12 @@ func ParseInterval(value string) (Interval, bool) {
 }
 
 type Snapshot struct {
-	completedTo time.Time
-	ChainID     string
-	BlockNumber string
-	BlockHash   string
+	RuleVersion   string
+	completedTo   time.Time
+	availableFrom time.Time
+	ChainID       string
+	BlockNumber   string
+	BlockHash     string
 }
 
 type Coverage struct {
@@ -132,6 +134,8 @@ type Series struct {
 }
 
 type Preview struct {
+	RuleVersion   string
+	ToTime        time.Time
 	Metric        Metric
 	CurrentValue  *string
 	PreviousValue *string

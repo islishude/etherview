@@ -6,15 +6,88 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/config"
 	"github.com/islishude/etherview/internal/events"
+	"github.com/islishude/etherview/internal/httpapi"
+	"github.com/islishude/etherview/internal/publicquery"
+	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/testdbguard"
 )
+
+func TestHomeCursorCannotSkipAnUncommittedReorg(t *testing.T) {
+	db := newMigratedPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	execFixture(t, ctx, db, `INSERT INTO chains (chain_id) VALUES (1),(2)`)
+	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := events.NewPostgresStore(db, "1", events.PostgresOptions{ReplayLimit: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback(context.Background()) //nolint:errcheck
+	const appendEvent = `INSERT INTO runtime_events(chain_id,event_type,payload) VALUES ($1,$2,'{}') RETURNING id`
+	var reorgID uint64
+	if err := first.QueryRow(ctx, appendEvent, 1, "reorg").Scan(&reorgID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := int32(second.Conn().PgConn().PID())
+	wait, stop := context.WithCancel(ctx)
+	defer stop()
+	written := make(chan error, 1)
+	go func() {
+		defer second.Release()
+		defer stop()
+		_, err := second.Exec(ctx, appendEvent, 1, "status")
+		written <- err
+	}()
+	// Read once the second writer is waiting or has already committed.
+	if err := testdbguard.WaitBlocked(wait, db, pid, int32(first.Conn().PgConn().PID())); err != nil && wait.Err() == nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, appendEvent, 2, "head"); err != nil {
+		t.Fatalf("another chain must be able to publish: %v", err)
+	}
+	before, err := reader.HomeSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	hints, err := ledger.Poll(ctx, before.EventID, 16)
+	if err != nil || len(hints) != 2 || hints[0].ID != reorgID || hints[0].Type != "reorg" || hints[1].Type != "status" {
+		t.Fatalf("snapshot cursor %d skipped reorg %d or status, hints=%v err=%v", before.EventID, reorgID, hints, err)
+	}
+	after, err := reader.HomeSnapshot(ctx)
+	if err != nil || after.EventID != hints[1].ID {
+		t.Fatalf("committed cursor=%d, want %d, err=%v", after.EventID, hints[1].ID, err)
+	}
+}
 
 func TestCanonicalTransitionsAndRuntimeStatusShareDurableEventLedger(t *testing.T) {
 	db := newMigratedPostgres(t)
@@ -43,8 +116,9 @@ func TestCanonicalTransitionsAndRuntimeStatusShareDurableEventLedger(t *testing.
 	if err := repository.ApplyReorg(ctx, "1", reorg); err != nil {
 		t.Fatalf("apply event-producing reorg: %v", err)
 	}
-	statusEvent, err := eventStore.RecordStatus(ctx, events.SyncStatus{
-		Latest: 1, Indexed: 1, HighestCovered: 1,
+	statusEvent, err := recordSyncStatus(ctx, repository, eventStore, events.SyncStatus{
+		IndexedHash: newOne.Block.Hash().Bytes(),
+		Latest:      1, Indexed: 1, HighestCovered: 1,
 		LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
 		BackfillComplete: true, Ready: true, PolledAt: time.Now().UTC(),
 	})
@@ -52,7 +126,7 @@ func TestCanonicalTransitionsAndRuntimeStatusShareDurableEventLedger(t *testing.
 		t.Fatalf("record durable sync status: %v", err)
 	}
 	status, exists, err := eventStore.Status(ctx)
-	if err != nil || !exists || !status.LatestKnown || !status.IndexedKnown || status.Latest != 1 || status.Indexed != 1 || !status.Ready {
+	if err != nil || !exists || !status.LatestKnown || !status.IndexedKnown || status.Latest != 1 || status.Indexed != 1 || status.Ready {
 		t.Fatalf("durable status = %+v, exists=%t, err=%v", status, exists, err)
 	}
 	replayed, err := eventStore.Replay(ctx, nil, 16)
@@ -80,12 +154,70 @@ func TestCanonicalTransitionsAndRuntimeStatusShareDurableEventLedger(t *testing.
 		t.Fatalf("status event ID = %d, replay tail = %d", statusEvent.ID, replayed[len(replayed)-1].ID)
 	}
 
+	t.Run("home requests reach a replica whose relay missed the reorg", func(t *testing.T) {
+		relay, err := events.NewDurableBroker(16, eventStore, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Only this API's local relay is behind. Clients saw the later
+		// status event through a different replica of the same writer.
+		for _, hint := range replayed[:4] {
+			if _, err := relay.PublishStored(hint); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		home := &countedHomeReads{reader: reader}
+		cfg := config.Default()
+		cfg.Chain.ID = 1
+		handler, err := httpapi.New(httpapi.Options{Config: cfg, Reader: reader, Events: relay, HomeSnapshots: home})
+		if err != nil {
+			t.Fatal(err)
+		}
+		floor := strconv.FormatUint(statusEvent.ID, 10)
+		tip := newOne.Block.Hash().Hex()
+		const clients = 128
+		start := make(chan struct{})
+		var group sync.WaitGroup
+		for range clients {
+			group.Go(func() {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/home?min_event_id="+floor, nil)
+				<-start
+				handler.ServeHTTP(rec, req)
+				var snapshot gen.HomeSnapshotResponse
+				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &snapshot) != nil || snapshot.EventId != floor ||
+					len(snapshot.Data.Blocks) == 0 || snapshot.Data.Blocks[0].Hash != tip ||
+					len(snapshot.Data.Transactions) == 0 || snapshot.Data.Transactions[0].BlockHash == nil ||
+					*snapshot.Data.Transactions[0].BlockHash != tip {
+					t.Errorf("expected writer event %s with block and transaction at %s, got HTTP %d event %s", floor, tip, rec.Code, snapshot.EventId)
+				}
+			})
+		}
+		close(start)
+		group.Wait()
+		t.Logf("%d home requests used %d writer snapshots", clients, home.reads.Load())
+	})
+
 	// A rejected canonical transition must not leave an event behind because
 	// the canonical write and runtime event append share one transaction.
 	if err := repository.ApplyReorg(ctx, "1", reorg); err == nil {
 		t.Fatal("reapplying stale reorg unexpectedly succeeded")
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events WHERE chain_id = 1`, 7)
+}
+
+type countedHomeReads struct {
+	reader *query.PostgresReader
+	reads  atomic.Int32
+}
+
+func (r *countedHomeReads) HomeSnapshot(ctx context.Context) (publicquery.HomeSnapshotState, error) {
+	r.reads.Add(1)
+	return r.reader.HomeSnapshot(ctx)
 }
 
 func TestBoundedRuntimeReplayAndIndependentAPIReplicaRelays(t *testing.T) {
@@ -95,12 +227,13 @@ func TestBoundedRuntimeReplayAndIndependentAPIReplicaRelays(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO chains (chain_id) VALUES (1)`); err != nil {
 		t.Fatalf("insert runtime event chain: %v", err)
 	}
+	repository, _ := store.NewPostgresRepository(db)
 	firstStore, err := events.NewPostgresStore(db, "1", events.PostgresOptions{ReplayLimit: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for number := range uint64(6) {
-		if _, err := firstStore.RecordStatus(ctx, events.SyncStatus{
+		if _, err := recordSyncStatus(ctx, repository, firstStore, events.SyncStatus{
 			Latest: number, Indexed: number, HighestCovered: number,
 			LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
 			BackfillComplete: true, Ready: true, PolledAt: time.Now().UTC(),
@@ -159,7 +292,7 @@ func TestBoundedRuntimeReplayAndIndependentAPIReplicaRelays(t *testing.T) {
 	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
 	go func() { firstDone <- firstRelay.Run(relayCtx) }()
 	go func() { secondDone <- secondRelay.Run(relayCtx) }()
-	newEvent, err := firstStore.RecordStatus(ctx, events.SyncStatus{
+	newEvent, err := recordSyncStatus(ctx, repository, firstStore, events.SyncStatus{
 		Latest: 6, Indexed: 6, HighestCovered: 6,
 		LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
 		BackfillComplete: true, Ready: true, PolledAt: time.Now().UTC(),
@@ -185,136 +318,62 @@ func TestBoundedRuntimeReplayAndIndependentAPIReplicaRelays(t *testing.T) {
 	}
 }
 
-func TestSyncStatusWriterLeaseRejectsLaggingAndFailingReplicas(t *testing.T) {
-	db := newMigratedPostgres(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	if _, err := db.Exec(ctx, `INSERT INTO chains (chain_id) VALUES (1)`); err != nil {
-		t.Fatalf("insert runtime status chain: %v", err)
+func recordSyncStatus(ctx context.Context, repo *store.PostgresRepository, ledger *events.PostgresStore, status events.SyncStatus) (events.Event, error) {
+	var event events.Event
+	acquired, err := repo.WithChainWriter(ctx, "1", time.Minute, func(run context.Context, w store.Repository) error {
+		status.WriterOwner, status.WriterTerm = w.WriterIdentity()
+		var err error
+		event, err = ledger.RecordStatus(run, status)
+		return err
+	})
+	if err == nil && !acquired {
+		return event, store.ErrWriterLost
 	}
-	eventStore, err := events.NewPostgresStore(db, "1", events.PostgresOptions{ReplayLimit: 16})
+	return event, err
+}
+
+func TestSyncStatusRequiresActiveChainWriter(t *testing.T) {
+	db, ctx := newMigratedPostgres(t), t.Context()
+	repo, _ := store.NewPostgresRepository(db)
+	if err := repo.ConfigureIndex(ctx, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := events.NewPostgresStore(db, "1", events.PostgresOptions{ReplayLimit: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
-	status := func(reporter string, latest uint64, code string) events.SyncStatus {
-		return events.SyncStatus{
-			Latest: latest, Indexed: latest, HighestCovered: latest,
-			LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
-			BackfillComplete: true, Ready: code == "", ErrorCode: code,
-			PolledAt: time.Now().UTC(), ReporterID: reporter, ReporterLease: time.Minute,
+	var previous events.SyncStatus
+	for _, height := range []uint64{10, 9} {
+		ok, err := repo.WithChainWriter(ctx, "1", time.Minute, func(run context.Context, w store.Repository) error {
+			current := events.SyncStatus{Latest: height, LatestKnown: true, Indexed: height, IndexedKnown: true, HighestCovered: height, HighestCoveredKnown: true, Ready: true}
+			current.WriterOwner, current.WriterTerm = w.WriterIdentity()
+			e, err := ledger.RecordStatus(run, current)
+			if err != nil || e.ID == 0 {
+				t.Fatalf("current reporter %+v %v", e, err)
+			}
+			if previous.WriterTerm != 0 {
+				for _, code := range []string{"", "sync_cycle_failed", "finalized_reorg"} {
+					previous.ErrorCode = code
+					previous.SafetyHalt = events.IsSafetyHaltCode(code)
+					previous.Ready = code == ""
+					e, err = ledger.RecordStatus(run, previous)
+					if err != nil || e.ID != 0 {
+						t.Fatalf("displaced reporter %+v %v", e, err)
+					}
+				}
+			}
+			previous = current
+			return nil
+		})
+		if !ok || err != nil {
+			t.Fatalf("acquire writer %t %v", ok, err)
 		}
 	}
-
-	first, err := eventStore.RecordStatus(ctx, status("sync-a", 10, ""))
-	if err != nil || first.ID == 0 {
-		t.Fatalf("record first writer status: event=%+v err=%v", first, err)
+	status, ok, err := ledger.Status(ctx)
+	if !ok || err != nil || status.Latest != 9 || status.Ready {
+		t.Fatalf("status %+v %v", status, err)
 	}
-	lagging, err := eventStore.RecordStatus(ctx, status("sync-b", 9, ""))
-	if err != nil || lagging.ID != 0 {
-		t.Fatalf("lagging writer result: event=%+v err=%v", lagging, err)
-	}
-	failing, err := eventStore.RecordStatus(ctx, status("sync-b", 0, "sync_cycle_failed"))
-	if err != nil || failing.ID != 0 {
-		t.Fatalf("failing non-writer result: event=%+v err=%v", failing, err)
-	}
-	stored, exists, err := eventStore.Status(ctx)
-	if err != nil || !exists || stored.Latest != 10 || stored.ErrorCode != "" || !stored.Ready {
-		t.Fatalf("status after rejected peers: status=%+v exists=%t err=%v", stored, exists, err)
-	}
-
-	var takeover sync.WaitGroup
-	takeover.Add(2)
-	higherResult := make(chan events.Event, 1)
-	laggingResult := make(chan events.Event, 1)
-	errs := make(chan error, 2)
-	go func() {
-		defer takeover.Done()
-		event, recordErr := eventStore.RecordStatus(ctx, status("sync-b", 11, ""))
-		higherResult <- event
-		errs <- recordErr
-	}()
-	go func() {
-		defer takeover.Done()
-		event, recordErr := eventStore.RecordStatus(ctx, status("sync-c", 9, ""))
-		laggingResult <- event
-		errs <- recordErr
-	}()
-	takeover.Wait()
-	close(errs)
-	for recordErr := range errs {
-		if recordErr != nil {
-			t.Fatalf("concurrent writer takeover: %v", recordErr)
-		}
-	}
-	if higher := <-higherResult; higher.ID == 0 {
-		t.Fatalf("higher writer takeover event = %+v", higher)
-	}
-	if lagging := <-laggingResult; lagging.ID != 0 {
-		t.Fatalf("concurrent lagging writer event = %+v", lagging)
-	}
-	oldWriterFailure, err := eventStore.RecordStatus(ctx, status("sync-a", 10, "sync_cycle_failed"))
-	if err != nil || oldWriterFailure.ID != 0 {
-		t.Fatalf("old writer failure result: event=%+v err=%v", oldWriterFailure, err)
-	}
-	currentFailure, err := eventStore.RecordStatus(ctx, status("sync-b", 11, "sync_cycle_failed"))
-	if err != nil || currentFailure.ID == 0 {
-		t.Fatalf("current writer failure: event=%+v err=%v", currentFailure, err)
-	}
-	recovered, err := eventStore.RecordStatus(ctx, status("sync-a", 10, ""))
-	if err != nil || recovered.ID == 0 {
-		t.Fatalf("healthy writer recovery: event=%+v err=%v", recovered, err)
-	}
-	stored, exists, err = eventStore.Status(ctx)
-	if err != nil || !exists || stored.Latest != 10 || stored.ErrorCode != "" || !stored.Ready {
-		t.Fatalf("recovered status: status=%+v exists=%t err=%v", stored, exists, err)
-	}
-
-	// A lower contender that started from the same observed status must not
-	// overwrite the higher contender even when its write completes afterward.
-	twelve, err := eventStore.RecordStatus(ctx, status("sync-d", 12, ""))
-	if err != nil || twelve.ID == 0 {
-		t.Fatalf("record higher reversed-order writer: event=%+v err=%v", twelve, err)
-	}
-	eleven, err := eventStore.RecordStatus(ctx, status("sync-e", 11, ""))
-	if err != nil || eleven.ID != 0 {
-		t.Fatalf("lower reversed-order writer: event=%+v err=%v", eleven, err)
-	}
-	stored, exists, err = eventStore.Status(ctx)
-	if err != nil || !exists || stored.Latest != 12 || stored.ErrorCode != "" || !stored.Ready {
-		t.Fatalf("status after reversed writer completion: status=%+v exists=%t err=%v", stored, exists, err)
-	}
-
-	halted := status("sync-f", 12, "finalized_reorg")
-	halted.SafetyHalt = true
-	haltEvent, err := eventStore.RecordStatus(ctx, halted)
-	if err != nil || haltEvent.ID == 0 {
-		t.Fatalf("record safety halt: event=%+v err=%v", haltEvent, err)
-	}
-	activeLeaseTakeover, err := eventStore.RecordStatus(ctx, status("sync-e", 13, ""))
-	if err != nil || activeLeaseTakeover.ID != 0 {
-		t.Fatalf("active safety lease takeover result: event=%+v err=%v", activeLeaseTakeover, err)
-	}
-	stored, exists, err = eventStore.Status(ctx)
-	if err != nil || !exists || stored.Latest != 12 ||
-		stored.ErrorCode != "finalized_reorg" || !stored.SafetyHalt || stored.Ready {
-		t.Fatalf("active safety lease status: status=%+v exists=%t err=%v", stored, exists, err)
-	}
-	if _, err := db.Exec(ctx, `
-		UPDATE sync_runtime_status_writer_leases
-		SET expires_at = clock_timestamp() - interval '1 second'
-		WHERE chain_id = 1`); err != nil {
-		t.Fatalf("force safety reporter lease expiry: %v", err)
-	}
-	afterExpiry, err := eventStore.RecordStatus(ctx, status("sync-e", 13, ""))
-	if err != nil || afterExpiry.ID == 0 {
-		t.Fatalf("healthy takeover after safety lease expiry: event=%+v err=%v", afterExpiry, err)
-	}
-	stored, exists, err = eventStore.Status(ctx)
-	if err != nil || !exists || stored.Latest != 13 || stored.ErrorCode != "" ||
-		stored.SafetyHalt || !stored.Ready {
-		t.Fatalf("status after safety lease expiry: status=%+v exists=%t err=%v", stored, exists, err)
-	}
-	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events WHERE chain_id = 1`, 7)
+	assertRowCount(t, ctx, db, `SELECT count(*) FROM runtime_events`, 2)
 }
 
 func assertRuntimeEvent(t *testing.T, stream <-chan events.Event, wantID uint64) {
@@ -331,4 +390,51 @@ func assertRuntimeEvent(t *testing.T, stream <-chan events.Event, wantID uint64)
 
 func uintString(value uint64) string {
 	return strconv.FormatUint(value, 10)
+}
+
+func TestStatusRequiresSameHeadTermAndFreshObservation(t *testing.T) {
+	db, ctx := newMigratedPostgres(t), t.Context()
+	repo, _ := store.NewPostgresRepository(db)
+	ledger, err := events.NewPostgresStore(db, "1", events.PostgresOptions{ReplayLimit: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := testBundle(0, testHash(900), testHash(0), testHash(9000), "current")
+	commitCanonical(t, ctx, repo, block)
+	check := func(want bool) error {
+		got, _, err := ledger.Status(ctx)
+		if err != nil || got.Ready != want {
+			t.Errorf("ready=%v want=%v err=%v", got.Ready, want, err)
+		}
+		return err
+	}
+	_, err = repo.WithChainWriter(ctx, "1", time.Minute, func(run context.Context, w store.Repository) error {
+		status := events.SyncStatus{LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true, Ready: true, IndexedHash: block.Block.Hash().Bytes(), PolledAt: time.Now().Add(-2 * time.Minute)}
+		status.WriterOwner, status.WriterTerm = w.WriterIdentity()
+		if _, err := ledger.RecordStatus(run, status); err != nil {
+			return err
+		}
+		if err := check(false); err != nil {
+			return err
+		}
+		status.PolledAt = time.Now()
+		status.IndexedHash = testHash(901).Bytes()
+		if _, err := ledger.RecordStatus(run, status); err != nil {
+			return err
+		}
+		if err := check(false); err != nil {
+			return err
+		}
+		status.IndexedHash = block.Block.Hash().Bytes()
+		if _, err := ledger.RecordStatus(run, status); err != nil {
+			return err
+		}
+		return check(true)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.WithChainWriter(ctx, "1", time.Minute, func(context.Context, store.Repository) error { return check(false) }); err != nil {
+		t.Fatal(err)
+	}
 }

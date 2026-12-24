@@ -9,11 +9,9 @@ import (
 func TestAggregateHoursUsesExactFixedPointSemanticsAndOmitsEmptyBuckets(t *testing.T) {
 	start := time.Date(2026, 7, 27, 23, 0, 0, 0, time.UTC)
 	hours := []hourRow{
-		testHour(start, "9", "9", 1, 10, 1),
-		testHour(start.Add(2*time.Hour), "10", "10", 1, 20, 2),
+		testHour(start, "9", 100, 3),
+		testHour(start.Add(2*time.Hour), "10", 200, 3),
 	}
-	hours[0].GasUsed, hours[0].GasLimit = big.NewInt(1), big.NewInt(3)
-	hours[1].GasUsed, hours[1].GasLimit = big.NewInt(2), big.NewInt(3)
 	points := aggregateHours(hours, MetricGasUtilization, IntervalHour, start.Add(3*time.Hour))
 	if len(points) != 2 {
 		t.Fatalf("points=%+v, want two source buckets and no fabricated gap", points)
@@ -27,10 +25,10 @@ func TestAggregateHoursUsesMondayUTCWeeksAndDerivedAverages(t *testing.T) {
 	sunday := time.Date(2026, 7, 26, 23, 0, 0, 0, time.UTC)
 	monday := sunday.Add(time.Hour)
 	hours := []hourRow{
-		testHour(sunday, "99", "99", 2, 10, 1),
-		testHour(monday, "100", "100", 2, 20, 1),
+		testHour(sunday.AddDate(0, 0, -6).Truncate(24*time.Hour), "99", 10, 2),
+		testHour(monday, "100", 20, 2),
 	}
-	points := aggregateHours(hours, MetricAverageTransactionFee, IntervalWeek, monday.Add(time.Hour))
+	points := aggregateHours(hours, MetricAverageTransactionFee, IntervalWeek, monday.AddDate(0, 0, 7))
 	if len(points) != 2 {
 		t.Fatalf("weekly points=%+v", points)
 	}
@@ -83,41 +81,19 @@ func TestPercentChangePreservesFractionalAndSignedValues(t *testing.T) {
 	}
 }
 
-func TestOverviewPreviewKeepsOnlySevenLatestCalendarBuckets(t *testing.T) {
-	t.Parallel()
+func TestOverviewPreviewExcludesBothIncompleteDays(t *testing.T) {
 	start := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
-	hours := make([]hourRow, 0, 8)
-	for day := range 8 {
-		hours = append(hours, testHour(start.AddDate(0, 0, day), "0", "0", 1, 1, 0))
+	until := start.AddDate(0, 0, 8)
+	var hours []hourRow
+	for cursor := start; cursor.Before(until); cursor = cursor.Add(time.Hour) {
+		hours = append(hours, testHour(cursor, "0", 1, 0))
 	}
-	points := aggregateHours(hours, MetricTransactions, IntervalDay, start.AddDate(0, 0, 8))
-	if len(points) != 8 {
-		t.Fatalf("fixture points=%d", len(points))
-	}
-	points = latestPoints(points, 7)
-	if len(points) != 7 || !points[0].BucketStart.Equal(bucketStart(start.AddDate(0, 0, 1), IntervalDay)) {
-		t.Fatalf("latest preview points=%+v", points)
+	points := aggregateHours(hours, MetricTransactions, IntervalDay, until)
+	if len(points) != 7 || !points[0].BucketStart.Equal(bucketStart(start.AddDate(0, 0, 1), IntervalDay)) || points[6].Value != "24" {
+		t.Fatalf("complete preview days=%+v", points)
 	}
 }
 
-func testHour(
-	start time.Time,
-	fromBlock string,
-	toBlock string,
-	transactions int64,
-	executionFee int64,
-	intervalSamples int64,
-) hourRow {
-	zero := func() *big.Int { return new(big.Int) }
-	return hourRow{
-		Start: start, FromBlock: fromBlock, ToBlock: toBlock,
-		BlockCount: 1, BlockIntervalSamples: intervalSamples,
-		BaseFeeSamples: 1, BlobSamples: 0,
-		TransactionCount: big.NewInt(transactions), FailedCount: zero(),
-		CreationCount: zero(), GasUsed: zero(), GasLimit: big.NewInt(1),
-		BlockInterval: big.NewInt(1), BaseFeeSum: zero(),
-		ExecutionFees: big.NewInt(executionFee), PriorityFees: zero(),
-		BurnedFees: zero(), BlobGasUsed: zero(), BlobBaseFeeSum: zero(),
-		BlobBurnedFees: zero(), ERC20Transfers: zero(), NFTTransfers: zero(),
-	}
+func testHour(start time.Time, block string, numerator, denominator int64) hourRow {
+	return hourRow{Start: start, FromBlock: block, ToBlock: block, Numerator: big.NewInt(numerator), Denominator: big.NewInt(denominator)}
 }

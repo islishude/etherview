@@ -75,8 +75,8 @@ const consensusBlobReferences = `-- name: ConsensusBlobReferences :many
 SELECT (row_number() OVER (ORDER BY i.tx_index, h.ordinality)-1)::text AS blob_index,
  ('0x'||encode(i.tx_hash,'hex'))::text AS transaction_hash,
  (h.ordinality-1)::text AS transaction_index,h.value::text AS versioned_hash
-FROM transaction_inclusions i JOIN transactions t ON t.chain_id=i.chain_id AND t.hash=i.tx_hash
-CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(t.raw->'blobVersionedHashes','[]'::jsonb)) WITH ORDINALITY h(value,ordinality)
+FROM transaction_inclusions i
+CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.raw->'blobVersionedHashes','[]'::jsonb)) WITH ORDINALITY h(value,ordinality)
 WHERE i.chain_id=$1::numeric AND i.block_hash=$2
 ORDER BY i.tx_index,h.ordinality LIMIT 4096
 `
@@ -395,9 +395,9 @@ func (q *Queries) ConsensusStageState(ctx context.Context, chainID pgtype.Numeri
 }
 
 const consensusWriteManifest = `-- name: ConsensusWriteManifest :execrows
-INSERT INTO blob_manifests (chain_id,block_number,block_hash,manifest,canonical,durable_job_id,job_generation)
-VALUES ($1::numeric,$2::numeric,$3,$4::jsonb,true,$5,$6)
-ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET canonical=true,durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
+INSERT INTO blob_manifests (chain_id,block_number,block_hash,manifest,durable_job_id,job_generation)
+VALUES ($1::numeric,$2::numeric,$3,$4::jsonb,$5,$6)
+ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
 WHERE blob_manifests.manifest = EXCLUDED.manifest
 `
 
@@ -426,9 +426,9 @@ func (q *Queries) ConsensusWriteManifest(ctx context.Context, arg ConsensusWrite
 }
 
 const consensusWriteObservation = `-- name: ConsensusWriteObservation :execrows
-INSERT INTO consensus_observations (chain_id,block_number,block_hash,slot,observation,canonical,durable_job_id,job_generation)
-VALUES ($1::numeric,$2::numeric,$3,$4::numeric,$5::jsonb,true,$6,$7)
-ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET canonical=true,durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
+INSERT INTO consensus_observations (chain_id,block_number,block_hash,slot,observation,durable_job_id,job_generation)
+VALUES ($1::numeric,$2::numeric,$3,$4::numeric,$5::jsonb,$6,$7)
+ON CONFLICT (chain_id,block_number,block_hash) DO UPDATE SET durable_job_id=EXCLUDED.durable_job_id,job_generation=EXCLUDED.job_generation
 WHERE consensus_observations.observation = EXCLUDED.observation
 `
 

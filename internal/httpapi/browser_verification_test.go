@@ -169,7 +169,7 @@ func TestBrowserVerificationSourcifyFlowsAndLimits(t *testing.T) {
 	}{
 		{"sourcify-import", `{"address":"` + testAddress + `","chain_id":"9007199254740993"}`, verify.JobSourcifyImport},
 		{"sourcify", `{"address":"` + testAddress + `","chain_id":"1","files":{"A.sol":"private-source"}}`, verify.JobSourcify},
-		{"sourcify-from-etherscan", `{"address":"` + testAddress + `","chain_id":"1","etherscan_api_key":"upstream-secret"}`, verify.JobSourcifyFromEtherscan},
+		{"sourcify-from-etherscan", `{"address":"` + testAddress + `","chain_id":"1"}`, verify.JobSourcifyFromEtherscan},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			handler, _, service := browserVerificationHandler(t)
@@ -181,6 +181,12 @@ func TestBrowserVerificationSourcifyFlowsAndLimits(t *testing.T) {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				return response
+			}
+			if test.kind == verify.JobSourcifyFromEtherscan {
+				response := send(strings.TrimSuffix(test.body, "}") + `,"etherscan_api_key":"upstream-secret"}`)
+				if response.Code != http.StatusBadRequest || service.calls != 0 || strings.Contains(response.Body.String(), "upstream-secret") {
+					t.Fatal("browser accepted or exposed an upstream key")
+				}
 			}
 			response := send(test.body)
 			if response.Code != 202 || service.calls != 1 || service.submission.Kind != test.kind {

@@ -17,8 +17,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/apiops"
 	"github.com/islishude/etherview/internal/components"
-	"github.com/islishude/etherview/internal/etherscanops"
 	"github.com/islishude/etherview/internal/netpolicy"
 )
 
@@ -28,6 +28,7 @@ import (
 func (c Config) Validate() error {
 	return errors.Join(
 		validateDeFiConfig(c.DeFi),
+		validateHolderRules(c.Chain.ID, c.Holders),
 		validateServerConfig(c),
 		validateConsensusConfig(c),
 		validateChainWalletConfig(c),
@@ -483,7 +484,7 @@ func validateBillingConfig(cfg Config) error {
 		}
 	}
 	if cfg.Features.APIBilling {
-		if _, err := etherscanops.Prices(billing.BasePriceAtomic); err != nil {
+		if _, err := apiops.UsagePrices(billing.BasePriceAtomic); err != nil {
 			errs = append(errs, err)
 		}
 	} else if billing.BasePriceAtomic != "" {

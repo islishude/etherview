@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +51,7 @@ const (
 	localTokenABI     = `[
       {"type":"function","name":"approve","stateMutability":"nonpayable","inputs":[{"name":"spender","type":"address"},{"name":"amount","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
       {"type":"function","name":"allowance","stateMutability":"view","inputs":[{"name":"owner","type":"address"},{"name":"spender","type":"address"}],"outputs":[{"name":"","type":"uint256"}]},
+      {"type":"function","name":"totalSupply","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]},
       {"type":"function","name":"balanceOf","stateMutability":"view","inputs":[{"name":"owner","type":"address"}],"outputs":[{"name":"","type":"uint256"}]}
     ]`
 )
@@ -189,7 +191,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 		if index%2 == 1 {
 			key = secondKey
 		}
-		wait.Go(func() { errorsByCall <- consumeBalanceError(httpClient, publicOrigin, key, owner) })
+		wait.Go(func() { errorsByCall <- consumeBalanceOnChain(httpClient, publicOrigin, key, owner, "31337", false) })
 	}
 	wait.Wait()
 	close(errorsByCall)
@@ -204,7 +206,7 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 	}
 
 	// A second tier exercises the same writer accounting in both topologies.
-	if err := consumeBalanceAction(httpClient, publicOrigin, firstKey, owner, "31337", "balancemulti"); err != nil {
+	if err := consumeBalanceOnChain(httpClient, publicOrigin, firstKey, owner, "31337", true); err != nil {
 		t.Fatal(err)
 	}
 	account = billingAccount(t, httpClient, publicOrigin)
@@ -212,12 +214,25 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 		t.Fatalf("weighted batch debit=%+v", account)
 	}
 
-	operatorKey := createOperatorKey(t, ctx, project, mode)
+	service := "etherview"
+	if mode == "distributed" {
+		service = "api"
+	}
+	operatorKey := createOperatorKey(t, ctx, project, service, "operator", "api:read", "100", "200")
+	limited := createOperatorKey(t, ctx, project, service, "limited", "api:read", "1", "1")
+	verify := createOperatorKey(t, ctx, project, service, "verify", "contract:verify", "1", "1")
+	assertOperatorLimits(t, httpClient, publicOrigin, owner, limited, verify, operatorKey)
 	consumeBalance(t, httpClient, publicOrigin, operatorKey, owner)
-	assertERC20Holdings(t, httpClient, publicOrigin, operatorKey, owner)
+	assertERC20Holdings(t, ctx, httpClient, rpcClient, publicOrigin, operatorKey, owner)
 	account = billingAccount(t, httpClient, publicOrigin)
 	if account.TotalDebitAtomic != "76" {
 		t.Fatalf("operator bypass changed user balance: %+v", account)
+	}
+
+	assertDeveloperReads(t, ctx, httpClient, rpcClient, publicOrigin, firstKey, owner)
+	account = billingAccount(t, httpClient, publicOrigin)
+	if account.TotalDebitAtomic != "197" || account.AvailableAtomic != "3" || account.ReservedAtomic != "0" {
+		t.Fatalf("native developer query debits and release=%+v", account)
 	}
 
 	for _, race := range []bool{false, true} {
@@ -236,6 +251,11 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 	if recipient.String() != account.TotalCreditAtomic {
 		t.Fatalf("chain/ledger mismatch recipient=%s credit=%s", recipient, account.TotalCreditAtomic)
 	}
+	assertFacilitatorReads(t, httpClient, "http://"+facilitatorBinding, codec, firstHeader)
+	if _, err := project.Run(ctx, "exec", "-T", service, "/etherview", "admin", "user", "set-role", "--config=/etc/etherview/config.yaml", "--address="+owner.Hex(), "--role=admin"); err != nil {
+		t.Fatal(err)
+	}
+	assertStatement(t, httpClient, publicOrigin, csrf, firstKey, owner, account)
 	assertFacilitatorLockLossExit(t, ctx, project)
 	return modeResult{
 		Credit: account.TotalCreditAtomic, Debit: account.TotalDebitAtomic,
@@ -243,48 +263,175 @@ func runMode(t *testing.T, ctx context.Context, root, mode string) modeResult {
 	}
 }
 
-func assertERC20Holdings(t *testing.T, client *http.Client, origin, key string, owner common.Address) {
+// The preceding holdings read establishes genesis-through-tip coverage.
+// Time, countdown, counts and beneficiary reads cost 2+2+1+5 units.
+func assertDeveloperReads(t *testing.T, ctx context.Context, client *http.Client, rpcClient *ethclient.Client, origin, key string, owner common.Address) {
 	t.Helper()
-	target := origin + "/v2/api?chainid=31337&module=account&action=addresstokenbalance&address=" +
-		owner.Hex() + "&apikey=" + url.QueryEscape(key)
+	read := func(path string, status int, result any) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/v1/developer/"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-API-Key", key)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close() //nolint:errcheck
+		if response.StatusCode != status {
+			t.Fatalf("developer %s returned %d, want %d", path, response.StatusCode, status)
+		}
+		if result != nil {
+			if err := json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var genesis gen.BlockByTimeResponse
+	read("blocks/by-time?timestamp=0&closest=after", http.StatusOK, &genesis)
+	var future gen.BlockCountdownResponse
+	read("stats/blocks/99999999/countdown", http.StatusOK, &future)
+	read("stats/blocks/0/countdown", http.StatusUnprocessableEntity, nil)
+	if genesis.Data.Number != "0" || future.Data.SampleCount < 2 || future.Data.EstimatedSeconds == "" {
+		t.Fatalf("genesis=%s sample=%d seconds=%s", genesis.Data.Number, future.Data.SampleCount, future.Data.EstimatedSeconds)
+	}
+	block, err := rpcClient.BlockByHash(ctx, common.HexToHash(future.Data.Tip.Hash))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts gen.BlockCountsResponse
+	read("stats/blocks/"+future.Data.Tip.Number+"/counts", http.StatusOK, &counts)
+	if counts.Data.Hash != block.Hash().Hex() || counts.Data.Transactions != strconv.Itoa(len(block.Transactions())) {
+		t.Fatalf("counts=%+v want tip %s with %d transactions", counts, block.Hash(), len(block.Transactions()))
+	}
+	var blocks gen.BeneficiaryBlocksResponse
+	read("addresses/"+block.Coinbase().Hex()+"/blocks?limit=1", http.StatusOK, &blocks)
+	if len(blocks.Data) != 1 || blocks.Data[0].Hash != block.Hash().Hex() || blocks.Meta.Browsing == nil || blocks.Meta.Browsing.State != "complete" {
+		t.Fatalf("beneficiary=%s blocks=%+v", block.Coinbase(), blocks)
+	}
+	checkBalances := func(path string, addresses ...common.Address) {
+		t.Helper()
+		var response gen.CurrentBalancesResponse
+		read(path, http.StatusOK, &response)
+		data := response.Data
+		if data.BlockHash != block.Hash().Hex() || data.BlockNumber != block.Number().String() || data.Source != "native_balance" || len(data.Items) != len(addresses) {
+			t.Fatalf("current balances=%+v", data)
+		}
+		for i, address := range addresses {
+			want, err := rpcClient.BalanceAtHash(ctx, address, block.Hash())
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := data.Items[i]
+			if item.Address != address.Hex() || item.Status != "available" || item.Balance == nil || *item.Balance != want.String() {
+				t.Fatalf("balance for %s=%+v want %s", address, item, want)
+			}
+		}
+	}
+	checkBalances("addresses/"+owner.Hex()+"/balance", owner)
+	checkBalances("balances?addresses="+owner.Hex()+","+recipientAddress, owner, common.HexToAddress(recipientAddress))
+
+	token := common.HexToAddress(tokenAddress)
+	checkAmount := func(path, method string, args ...any) {
+		t.Helper()
+		var response gen.TokenAmountResponse
+		read("tokens/"+token.Hex()+path, http.StatusOK, &response)
+		input, err := tokenABI(t).Pack(method, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := rpcClient.CallContractAtHash(ctx, ethereum.CallMsg{To: &token, Data: input}, block.Hash())
+		if err != nil || len(raw) != 32 {
+			t.Fatalf("Anvil %s result length=%d err=%v", method, len(raw), err)
+		}
+		data := response.Data
+		want := new(big.Int).SetBytes(raw)
+		if data.BlockHash != block.Hash().Hex() || data.BlockNumber != block.Number().String() || data.Source != "eth_call" ||
+			data.TokenAddress != token.Hex() || data.Value != want.String() {
+			t.Fatalf("%s=%+v want %s", method, data, want)
+		}
+	}
+	checkAmount("/balances/"+owner.Hex(), "balanceOf", owner)
+	checkAmount("/supply", "totalSupply")
+
+	// Match the same deployment, inclusion and mint from three published views.
+	var created gen.DeveloperCreationsResponse
+	read("contracts/creations?addresses="+token.Hex(), http.StatusOK, &created)
+	if len(created.Data.Items) != 1 || created.Data.Items[0].Status != "found" {
+		t.Fatalf("token creation=%+v", created.Data)
+	}
+	deployment := created.Data.Items[0]
+	receipt, err := rpcClient.TransactionReceipt(ctx, common.HexToHash(*deployment.TransactionHash))
+	if err != nil || receipt.ContractAddress != token || receipt.BlockHash.Hex() != *deployment.BlockHash || *deployment.Creator != owner.Hex() || len(receipt.Logs) == 0 {
+		t.Fatalf("token creation mismatch at %s err=%v", *deployment.BlockHash, err)
+	}
+	interval := "from_block=" + receipt.BlockNumber.String() + "&to_block=" + receipt.BlockNumber.String()
+	var transactions gen.TransactionListResponse
+	read("transactions?"+interval+"&from="+owner.Hex()+"&operator=and", http.StatusOK, &transactions)
+	if len(transactions.Data) != 1 || transactions.Data[0].Hash != receipt.TxHash.Hex() || transactions.Data[0].Input != *deployment.CreationBytecode {
+		t.Fatal("deployment transaction and creation evidence differ")
+	}
+	var logs gen.DeveloperLogsResponse
+	mint := receipt.Logs[0]
+	read("logs?"+interval+"&topic0="+mint.Topics[0].Hex()+"&topic2="+mint.Topics[2].Hex(), http.StatusOK, &logs)
+	if len(logs.Data) != 1 || logs.Data[0].Address != token.Hex() || logs.Data[0].TransactionHash != receipt.TxHash.Hex() || logs.Data[0].Data != fmt.Sprintf("0x%x", mint.Data) {
+		t.Fatal("global log evidence differs from mint receipt")
+	}
+	t.Logf("developer creation, filtered transaction and global mint log matched Anvil block %s", receipt.BlockNumber)
+
+	t.Logf("developer ETH and ERC-20 balances and supply matched Anvil at %s", block.Hash())
+	t.Logf("developer reads located genesis, estimated from %d blocks, matched Anvil beneficiary and %d transactions at %s and rejected past height", future.Data.SampleCount, len(block.Transactions()), block.Number())
+}
+
+func assertERC20Holdings(t *testing.T, ctx context.Context, client *http.Client, rpcClient *ethclient.Client, origin, key string, owner common.Address) {
+	t.Helper()
+	target := origin + "/api/v1/developer/addresses/" + owner.Hex() + "/erc20-holdings"
+	token := common.HexToAddress(tokenAddress)
+	data, err := tokenABI(t).Pack("balanceOf", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	var last string
 	for time.Now().Before(deadline) {
-		response, err := client.Get(target)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-API-Key", key)
+		response, err := client.Do(request)
 		if err != nil {
 			last = err.Error()
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		var envelope struct {
-			Status string          `json:"status"`
-			Result json.RawMessage `json:"result"`
-		}
-		decodeErr := json.NewDecoder(response.Body).Decode(&envelope)
+		var page gen.DeveloperHoldingResponse
+		decodeErr := json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&page)
 		_ = response.Body.Close()
-		if decodeErr == nil && response.StatusCode == http.StatusOK && envelope.Status == "1" {
-			var holdings []struct {
-				TokenAddress  string `json:"TokenAddress"`
-				TokenQuantity string `json:"TokenQuantity"`
-			}
-			if err := json.Unmarshal(envelope.Result, &holdings); err == nil {
-				for _, holding := range holdings {
-					quantity, ok := new(big.Int).SetString(holding.TokenQuantity, 10)
-					if strings.EqualFold(holding.TokenAddress, tokenAddress) && ok && quantity.Sign() > 0 {
-						return
-					}
+		if decodeErr == nil && response.StatusCode == http.StatusOK && page.Meta.Browsing != nil && page.Meta.Browsing.State == "complete" {
+			for _, item := range page.Data {
+				if item.TokenAddress != token.Hex() {
+					continue
 				}
+				hash := common.HexToHash(page.Meta.Browsing.Snapshot.BlockHash)
+				raw, err := rpcClient.CallContractAtHash(ctx, ethereum.CallMsg{To: &token, Data: data}, hash)
+				if err != nil || len(raw) != 32 || item.Balance == "0" || item.Balance != new(big.Int).SetBytes(raw).String() {
+					t.Fatalf("balanceOf at %s=%x err=%v holding=%+v", hash, raw, err, item)
+				}
+				return
 			}
 		}
-		last = fmt.Sprintf("status=%d envelope=%s result=%s", response.StatusCode, envelope.Status, envelope.Result)
+		last = fmt.Sprintf("status=%d err=%v data=%+v", response.StatusCode, decodeErr, page.Data)
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("ERC-20 compatibility holding did not become available: %s", last)
+	t.Fatalf("ERC-20 holding did not become available: %s", last)
 }
 
 type topupPayment struct {
-	intentID string
-	header   string
+	requirement x402wire.Requirement
+	intentID    string
+	header      string
 }
 
 // topup exercises ordinary settlement on either Geth or Anvil.
@@ -429,7 +576,7 @@ func authorizeTopupOption(t *testing.T, client *http.Client, rpcClient *ethclien
 		t.Fatal(err)
 	}
 	header := base64.StdEncoding.EncodeToString(encoded)
-	return topupPayment{intentID: intent.Data.Id.String(), header: header}
+	return topupPayment{intentID: intent.Data.Id.String(), header: header, requirement: selected}
 }
 
 func postTopupPayment(t *testing.T, client *http.Client, origin, csrf, intentID, payment string) *http.Response {
@@ -492,34 +639,34 @@ func billingAccount(t *testing.T, client *http.Client, origin string) gen.Billin
 
 func consumeBalance(t *testing.T, client *http.Client, origin, key string, owner common.Address) {
 	t.Helper()
-	if err := consumeBalanceError(client, origin, key, owner); err != nil {
+	if err := consumeBalanceOnChain(client, origin, key, owner, "31337", false); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func consumeBalanceError(client *http.Client, origin, key string, owner common.Address) error {
-	return consumeBalanceOnChain(client, origin, key, owner, "31337")
-}
-
-func consumeBalanceOnChain(client *http.Client, origin, key string, owner common.Address, chainID string) error {
-	return consumeBalanceAction(client, origin, key, owner, chainID, "balance")
-}
-
-func consumeBalanceAction(client *http.Client, origin, key string, owner common.Address, chainID, action string) error {
-	target := origin + "/v2/api?chainid=" + chainID + "&module=account&action=" + action + "&address=" + owner.Hex() + "&apikey=" + url.QueryEscape(key)
-	response, err := client.Get(target)
+func consumeBalanceOnChain(client *http.Client, origin, key string, owner common.Address, chainID string, batch bool) error {
+	path := "addresses/" + owner.Hex() + "/balance"
+	if batch {
+		path = "balances?addresses=" + owner.Hex()
+	}
+	req, err := http.NewRequest(http.MethodGet, origin+"/api/v1/developer/"+path, nil)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = response.Body.Close() }() //nolint:errcheck
-	var envelope struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
+	req.Header.Set("X-API-Key", key)
+	response, err := client.Do(req)
+	if err != nil {
 		return err
 	}
-	if response.StatusCode != http.StatusOK || envelope.Status != "1" {
-		return fmt.Errorf("priced balance status=%d envelope=%s", response.StatusCode, envelope.Status)
+	defer response.Body.Close() //nolint:errcheck
+	var result gen.CurrentBalancesResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&result); err != nil {
+		return err
+	}
+	items := result.Data.Items
+	if response.StatusCode != http.StatusOK || result.Meta.ChainId != chainID || result.Data.BlockHash == "" ||
+		len(items) != 1 || items[0].Address != owner.Hex() || items[0].Balance == nil || items[0].Status != "available" {
+		return fmt.Errorf("priced balance status=%d chain=%s items=%+v", response.StatusCode, result.Meta.ChainId, items)
 	}
 	return nil
 }
@@ -543,16 +690,12 @@ func logicalFailure(t *testing.T, client *http.Client, origin, key string) {
 	}
 }
 
-func createOperatorKey(t *testing.T, ctx context.Context, project *testcompose.Project, mode string) string {
+func createOperatorKey(t *testing.T, ctx context.Context, project *testcompose.Project, service, name, scope, rate, burst string) string {
 	t.Helper()
-	service := "etherview"
-	if mode == "distributed" {
-		service = "api"
-	}
 	output, err := project.Run(
 		ctx, "exec", "-T", service, "/etherview", "admin", "api-key", "create",
-		"--name", "x402-local-operator", "--rate", "100", "--burst", "200",
-		"--scope", "api:read", "--config", "/etc/etherview/config.yaml",
+		"--name", "x402-local-"+name, "--rate", rate, "--burst", burst,
+		"--scope", scope, "--config", "/etc/etherview/config.yaml",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -561,7 +704,7 @@ func createOperatorKey(t *testing.T, ctx context.Context, project *testcompose.P
 		Token string `json:"token"`
 	}
 	if err := json.Unmarshal(output, &issued); err != nil || issued.Token == "" {
-		t.Fatalf("operator key output=%s error=%v", output, err)
+		t.Fatalf("invalid operator key response: %v", err)
 	}
 	return issued.Token
 }
@@ -822,7 +965,7 @@ func externalTopup(t *testing.T, client *http.Client, rpc *ethclient.Client, cod
 	if !race {
 		body, _ := json.Marshal(map[string]any{"x402Version": 2, "paymentPayload": payload, "paymentRequirements": payload.Accepted})
 		request, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, facilitatorOrigin+"/verify", bytes.NewReader(body))
-		request.Header.Set("Authorization", "Bearer preview-only-facilitator-token-0000000000000000")
+		request.Header.Set("Authorization", localFacilitatorAuth)
 		verified, e := client.Do(request)
 		if e != nil {
 			t.Fatal(e)

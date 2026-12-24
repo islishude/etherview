@@ -219,19 +219,35 @@ func (q *Queries) NativeBalanceInvalidateDiff(ctx context.Context, arg NativeBal
 }
 
 const nativeBalanceLockPublication = `-- name: NativeBalanceLockPublication :one
-SELECT c.block_hash FROM canonical_blocks c
+SELECT 1::bigint AS locked FROM canonical_blocks c
 WHERE c.chain_id=$1::numeric AND c.number=$2::numeric
   AND c.block_hash=$3
+  AND ($4::bigint IS NULL OR
+       (c.attachment=$4 AND c.bundle_revision=$5::bigint))
   AND NOT EXISTS (SELECT 1 FROM transactional_outbox a WHERE a.chain_id=c.chain_id
     AND a.topic='core.block.canonical' AND a.message_key='0x'||encode(c.block_hash,'hex') AND a.published_at IS NULL)
 FOR UPDATE OF c
 `
 
-func (q *Queries) NativeBalanceLockPublication(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
-	row := q.db.QueryRow(ctx, nativeBalanceLockPublication, chainID, blockNumber, blockHash)
-	var block_hash []byte
-	err := row.Scan(&block_hash)
-	return block_hash, err
+type NativeBalanceLockPublicationParams struct {
+	ChainID            pgtype.Numeric `db:"chain_id" json:"chain_id"`
+	BlockNumber        pgtype.Numeric `db:"block_number" json:"block_number"`
+	BlockHash          []byte         `db:"block_hash" json:"block_hash"`
+	ExpectedAttachment *int64         `db:"expected_attachment" json:"expected_attachment"`
+	ExpectedRevision   *int64         `db:"expected_revision" json:"expected_revision"`
+}
+
+func (q *Queries) NativeBalanceLockPublication(ctx context.Context, arg NativeBalanceLockPublicationParams) (int64, error) {
+	row := q.db.QueryRow(ctx, nativeBalanceLockPublication,
+		arg.ChainID,
+		arg.BlockNumber,
+		arg.BlockHash,
+		arg.ExpectedAttachment,
+		arg.ExpectedRevision,
+	)
+	var locked int64
+	err := row.Scan(&locked)
+	return locked, err
 }
 
 const nativeBalanceMissing = `-- name: NativeBalanceMissing :one
@@ -439,17 +455,17 @@ func (q *Queries) NativeBalanceWakeWaiters(ctx context.Context, jobID int64) err
 }
 
 const nativeBalanceWriteMembers = `-- name: NativeBalanceWriteMembers :execrows
-INSERT INTO native_balance_observations AS o(chain_id,block_number,block_hash,address,balance,indexed_generation,rpc_exact,canonical,acquisition_endpoint)
+INSERT INTO native_balance_observations AS o(chain_id,block_number,block_hash,address,balance,indexed_generation,rpc_exact,acquisition_endpoint)
 SELECT $1::numeric,$2::numeric,$3,
        decode(item.address,'hex'),item.balance::numeric,
-       CASE WHEN item.member THEN $4::bigint END,item.exact,true,
+       CASE WHEN item.member THEN $4::bigint END,item.exact,
        CASE WHEN item.exact THEN $5::text END
 FROM jsonb_to_recordset($6::jsonb) AS item(address text,balance text,exact boolean,member boolean)
 ORDER BY item.address
 ON CONFLICT (chain_id,block_number,block_hash,address) DO UPDATE SET
     -- An exact-only write on failure cannot change a serving membership.
     indexed_generation=CASE WHEN $4::bigint IS NULL THEN o.indexed_generation ELSE EXCLUDED.indexed_generation END,
-    canonical=true,rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
+    rpc_exact=o.rpc_exact OR EXCLUDED.rpc_exact,
     acquisition_endpoint=CASE WHEN o.rpc_exact THEN o.acquisition_endpoint ELSE EXCLUDED.acquisition_endpoint END
 WHERE o.balance=EXCLUDED.balance
 `

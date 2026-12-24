@@ -14,13 +14,14 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/islishude/etherview/internal/browsing"
 	"github.com/islishude/etherview/internal/decimal"
 )
 
 const (
 	cursorVersion          = 1
 	tokenListCursorVersion = 2
-	maximumCursorBytes     = 4096
+	maximumCursorBytes     = browsing.MaximumCursorPayloadLength * 3 / 4
 )
 
 type tokenListCursor struct {
@@ -47,13 +48,13 @@ type tokenEventCursor struct {
 }
 
 type tokenHolderCursor struct {
-	Version          int    `json:"v"`
-	ChainID          string `json:"chain_id"`
-	TokenAddress     string `json:"token_address"`
-	SnapshotNumber   string `json:"snapshot_number"`
-	SnapshotHash     string `json:"snapshot_hash"`
-	PublicationEpoch string `json:"publication_epoch"`
-	AfterAddress     string `json:"after_address"`
+	Version        int    `json:"v"`
+	ChainID        string `json:"chain_id"`
+	TokenAddress   string `json:"token_address"`
+	SnapshotNumber string `json:"snapshot_number"`
+	SnapshotHash   string `json:"snapshot_hash"`
+	ReleaseID      int64  `json:"release_id,string"`
+	AfterAddress   string `json:"after_address"`
 }
 
 type nftBalanceCursor struct {
@@ -193,7 +194,7 @@ func canonicalInt32(value string) bool {
 	return err == nil && parsed >= 0
 }
 
-func parseTracePath(value string) ([]uint32, error) {
+func ParseTracePath(value string) ([]uint32, error) {
 	if value == "" {
 		return []uint32{}, nil
 	}

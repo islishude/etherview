@@ -14,6 +14,7 @@ import { BrowsingScope, BrowsingEmpty } from "@/components/BrowsingScope";
 
 import { useCursorHistory } from "@/api/pagination";
 
+import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
@@ -51,6 +52,9 @@ export function TokenDetailPage({
   const transferPager = useCursorHistory(`token-transfers:${address}`);
   const holderPager = useCursorHistory(`token-holders:${address}`);
   const token = useToken(address);
+  const generation = holderPager.request.refreshGeneration;
+  const [pin, setPin] = useState<{ address: string; generation: number; release: string }>();
+  if (pin && (pin.address !== address || pin.generation !== generation)) setPin(undefined);
   const activeTab =
     tab === "holders" && token.data && token.data.standard !== "erc20" ? "transfers" : tab;
   const transfers = useTokenTransfers(
@@ -63,11 +67,16 @@ export function TokenDetailPage({
     address,
     holderPager.request,
     token.data?.standard === "erc20" && activeTab === "holders",
+    50,
+    pin?.release,
   );
-  const holderSummary = useTokenHolderCount(address, token.data?.standard === "erc20");
+  const holderSummary = useTokenHolderCount(
+    address,
+    token.data?.standard === "erc20" && activeTab !== "holders",
+  );
   const locale = i18n.resolvedLanguage ?? "en";
-  const holderData = holderSummary.error ? undefined : holderSummary.data;
-  const holderMeta = holderData?.meta;
+  const snapshot = activeTab === "holders" ? holders : holderSummary;
+  const holderMeta = snapshot.error ? undefined : snapshot.data?.meta;
   const supply = holderMeta?.total_supply ?? token.data?.total_supply;
   const supplyBlock = holderMeta?.snapshot_block_number ?? token.data?.observed_block_number;
   const supplyHash = holderMeta?.snapshot_block_hash ?? token.data?.observed_block_hash;
@@ -108,7 +117,7 @@ export function TokenDetailPage({
                   label={t("tokenHolder.count")}
                   value={
                     <>
-                      <span>{formatInteger(holderData?.data.holder_count, locale)}</span>
+                      <span>{formatInteger(holderMeta?.holder_count, locale)}</span>
                       {activeTab !== "holders" && (
                         <QueryNotice
                           compact
@@ -228,7 +237,12 @@ export function TokenDetailPage({
           meta={holders.error ? undefined : holders.data?.meta}
           loading={holders.isLoading}
           locale={locale}
-          onNext={() => holderPager.next(holders.data?.next_cursor)}
+          onNext={() => {
+            if (holders.data?.next_cursor) {
+              setPin({ address, generation, release: holders.data.meta.release_id });
+              holderPager.next(holders.data.next_cursor);
+            }
+          }}
           onPrevious={holderPager.previous}
           onReset={holderPager.reset}
           page={holderPager.page}

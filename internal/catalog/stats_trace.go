@@ -39,12 +39,6 @@ func (catalog *Postgres) BlockStats(ctx context.Context, request BlockStatsReque
 	if err != nil {
 		return nil, err
 	}
-	if err := requireStageRange(ctx, tx, request.ChainID, request.FromBlock, request.ToBlock, StageStats); err != nil {
-		return nil, err
-	}
-	if err := requireStageRange(ctx, tx, request.ChainID, request.FromBlock, request.ToBlock, StageToken); err != nil {
-		return nil, err
-	}
 	rows, err := func() ([]dbgen.CatalogBlockStatsRow, error) {
 		var queryValue0 pgtype.Numeric
 		if err := queryValue0.Scan(request.ChainID); err != nil {
@@ -86,59 +80,6 @@ func (catalog *Postgres) BlockStats(ctx context.Context, request BlockStatsReque
 		return nil, err
 	}
 	return items, nil
-}
-
-func requireStageRange(ctx context.Context, tx pgx.Tx, chainID, fromBlock, toBlock string, stage Stage) error {
-	var blockNumber string
-	var blockHash []byte
-	var state pgtype.Text
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(chainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(fromBlock); err != nil {
-			return err
-		}
-		var queryValue2 pgtype.Numeric
-		if err := queryValue2.Scan(toBlock); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).CatalogFirstIncompleteStageInRange(ctx, dbgen.CatalogFirstIncompleteStageInRangeParams{ChainID: queryValue0, FromBlock: queryValue1, ToBlock: queryValue2, Stage: string(stage), StageVersion: int32(stage.Version())})
-		if err != nil {
-			return err
-		}
-		blockNumber = queryRow.HeightsNumber
-		blockHash = queryRow.BlockHash
-		state = queryRow.State
-		return nil
-	}()
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("check %s stage range: %w", stage, err)
-	}
-	if !decimal.ValidUint256(blockNumber) {
-		return ErrCorruptData
-	}
-	if len(blockHash) == 0 {
-		return StageUnavailableError{Stage: StageCore, State: StageMissing, BlockNumber: blockNumber}
-	}
-	encodedHash, err := lowerHex(blockHash)
-	if err != nil {
-		return err
-	}
-	if !state.Valid {
-		return StageUnavailableError{Stage: stage, State: StageMissing, BlockNumber: blockNumber, BlockHash: encodedHash}
-	}
-	switch StageState(state.String) {
-	case StageUnavailable, StageFailed:
-		return StageUnavailableError{Stage: stage, State: StageState(state.String), BlockNumber: blockNumber, BlockHash: encodedHash}
-	default:
-		return fmt.Errorf("%w: invalid incomplete stage state", ErrCorruptData)
-	}
 }
 
 func scanBlockStat(row dbgen.CatalogBlockStatsRow) (BlockStat, error) {
@@ -196,9 +137,11 @@ func scanBlockStat(row dbgen.CatalogBlockStatsRow) (BlockStat, error) {
 		} else {
 			tps = value
 		}
-		stat.TokenEventCount = row.TokenTokenEventCount
-		stat.TokenTransferCount = row.TokenTokenTransferCount
-		stat.NFTTransferCount = row.TokenNftTransferCount
+		if row.TokenComplete {
+			stat.TokenEventCount = &row.TokenTokenEventCount
+			stat.TokenTransferCount = &row.TokenTokenTransferCount
+			stat.NFTTransferCount = &row.TokenNftTransferCount
+		}
 		if !row.ComputedAt.Valid {
 			return errors.New("invalid stored query value")
 		}
@@ -212,8 +155,7 @@ func scanBlockStat(row dbgen.CatalogBlockStatsRow) (BlockStat, error) {
 	}
 	if err := validateChainID(stat.ChainID); err != nil || !decimal.ValidUint256(stat.BlockNumber) ||
 		!canonicalInt64(stat.TransactionCount) || !decimal.ValidUint256(stat.GasUsed) || !decimal.ValidUint256(stat.GasLimit) ||
-		!decimal.ValidUint256(stat.BlockTimestamp) || !decimal.ValidUint256(stat.TokenEventCount) ||
-		!decimal.ValidUint256(stat.TokenTransferCount) || !decimal.ValidUint256(stat.NFTTransferCount) {
+		!decimal.ValidUint256(stat.BlockTimestamp) {
 		return BlockStat{}, ErrCorruptData
 	}
 	var err error
@@ -268,14 +210,9 @@ func (catalog *Postgres) AggregateStats(ctx context.Context, request AggregateSt
 		return AggregateStats{}, err
 	}
 	request.ToBlock = snapshot.BlockNumber
-	for _, stage := range []Stage{StageStats, StageToken} {
-		if err := requireStageRange(ctx, tx, request.ChainID, request.FromBlock, request.ToBlock, stage); err != nil {
-			return AggregateStats{}, err
-		}
-	}
 	result := AggregateStats{
 		ChainID: request.ChainID, FromBlock: request.FromBlock, ToBlock: request.ToBlock,
-		Snapshot: snapshot, CoreComplete: true, StatsComplete: true, TokenComplete: true,
+		Snapshot: snapshot, CoreComplete: true, StatsComplete: true,
 	}
 	var weightedTPS pgtype.Text
 	if err := func() error {
@@ -300,9 +237,12 @@ func (catalog *Postgres) AggregateStats(ctx context.Context, request AggregateSt
 		result.GasUsed = queryRow.GasUsed
 		result.BurnedWei = queryRow.BurnedWei
 		result.BlobBurnedWei = queryRow.BlobBurnedWei
-		result.TokenEventCount = queryRow.TokenEventCount
-		result.TokenTransferCount = queryRow.Erc20TransferCount
-		result.NFTTransferCount = queryRow.NftTransferCount
+		result.TokenComplete = queryRow.TokenComplete
+		if result.TokenComplete {
+			result.TokenEventCount = &queryRow.TokenEventCount
+			result.TokenTransferCount = &queryRow.Erc20TransferCount
+			result.NFTTransferCount = &queryRow.NftTransferCount
+		}
 		weightedTPS = pgtype.Text{String: queryRow.WeightedTps, Valid: queryRow.WeightedTpsPresent}
 		return nil
 	}(); err != nil {
@@ -310,12 +250,15 @@ func (catalog *Postgres) AggregateStats(ctx context.Context, request AggregateSt
 	}
 	for _, value := range []string{
 		result.BlockCount, result.TransactionCount, result.GasUsed, result.BurnedWei,
-		result.BlobBurnedWei, result.TokenEventCount, result.TokenTransferCount,
-		result.NFTTransferCount,
+		result.BlobBurnedWei,
 	} {
 		if !decimal.ValidUint256(value) {
 			return AggregateStats{}, ErrCorruptData
 		}
+	}
+	expected, err := decimalRangeSize(request.FromBlock, request.ToBlock, catalog.options.MaxChartPoints)
+	if err != nil || result.BlockCount != fmt.Sprint(expected) {
+		return AggregateStats{}, ErrCorruptData
 	}
 	if weightedTPS.Valid {
 		if !canonicalFixedDecimal(weightedTPS.String, 18) {
@@ -443,10 +386,11 @@ func (catalog *Postgres) readTraceIdentity(ctx context.Context, chainID string, 
 }
 
 func (catalog *Postgres) resolveTraceIdentity(ctx context.Context, tx pgx.Tx, chainID string, transactionHash []byte) (traceIdentity, []byte, error) {
+	var queryValue0 pgtype.Numeric
 	var blockNumber, transactionIndex string
 	var blockHash []byte
 	err := func() error {
-		var queryValue0 pgtype.Numeric
+
 		if err := queryValue0.Scan(chainID); err != nil {
 			return err
 		}
@@ -460,7 +404,7 @@ func (catalog *Postgres) resolveTraceIdentity(ctx context.Context, tx pgx.Tx, ch
 		return nil
 	}()
 	if errors.Is(err, pgx.ErrNoRows) {
-		return traceIdentity{}, nil, ErrNotFound
+		return traceIdentity{}, nil, transactionMiss(ctx, tx, queryValue0)
 	}
 	if err != nil {
 		return traceIdentity{}, nil, fmt.Errorf("resolve canonical transaction inclusion: %w", err)
@@ -738,13 +682,13 @@ func (catalog *Postgres) projectTraceFrame(row dbgen.CatalogTransactionTraceRow)
 	if row.ParentPath != nil && len(*row.ParentPath) > catalog.options.MaxTextBytes {
 		return storedTraceFrame{}, ErrLimitExceeded
 	}
-	path, err := parseTracePath(row.TracePath)
+	path, err := ParseTracePath(row.TracePath)
 	if err != nil {
 		return storedTraceFrame{}, err
 	}
 	parentPath := []uint32{}
 	if row.ParentPath != nil {
-		parentPath, err = parseTracePath(*row.ParentPath)
+		parentPath, err = ParseTracePath(*row.ParentPath)
 		if err != nil {
 			return storedTraceFrame{}, err
 		}

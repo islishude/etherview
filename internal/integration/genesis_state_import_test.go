@@ -211,12 +211,11 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 	var codeObservations int
 	if err := db.QueryRow(ctx, `
 		SELECT count(*)
-		FROM contract_code_observations
+		FROM canonical_contract_code_observations
 		WHERE chain_id = 777
 		  AND block_hash = decode($1, 'hex')
 		  AND address = decode('2000000000000000000000000000000000000002', 'hex')
 		  AND block_number = 0
-		  AND canonical
 		  AND code = decode('6001600055', 'hex')`,
 		integrationGenesisBlockHash,
 	).Scan(&codeObservations); err != nil {
@@ -264,6 +263,17 @@ func TestGenesisStateImportIsAtomicAndPersistsExactPredeployCode(t *testing.T) {
 		secondPage[0].Nonce != "3" || next != "" {
 		t.Fatalf("second genesis account page = %+v cursor=%q", secondPage, next)
 	}
+	batch, err := reader.ContractCreations(ctx, []common.Address{common.HexToAddress(secondPage[0].Address), common.HexToAddress(firstPage[0].Address)})
+	if err != nil || !batch.GenesisComplete || len(batch.Items) != 2 || batch.Items[1].Status != "unavailable" {
+		t.Fatalf("genesis predeploy and funded account: %+v, err=%v", batch, err)
+	}
+	predeploy := batch.Items[0]
+	if predeploy.Status != "found" || predeploy.Kind == nil || *predeploy.Kind != "genesis" ||
+		predeploy.BlockHash == nil || *predeploy.BlockHash != "0x"+integrationGenesisBlockHash ||
+		predeploy.BlockNumber == nil || *predeploy.BlockNumber != "0" ||
+		predeploy.Creator != nil || predeploy.TransactionHash != nil || predeploy.TransactionIndex != nil || predeploy.CreationBytecode != nil {
+		t.Fatalf("genesis deployment acquired synthetic transaction evidence: %+v", predeploy)
+	}
 	for _, account := range []gen.GenesisAccount{firstPage[0], secondPage[0]} {
 		kind := gen.Funding
 		if account.Type == "contract" {
@@ -300,15 +310,14 @@ func TestGenesisStateImportRollsBackOnExactCodeConflict(t *testing.T) {
 
 	if _, err := db.Exec(ctx, `
 		INSERT INTO contract_code_observations (
-		    chain_id, address, block_number, block_hash, code_hash, code, canonical
+		    chain_id, address, block_number, block_hash, code_hash, code
 		) VALUES (
 		    777,
 		    decode('2000000000000000000000000000000000000002', 'hex'),
 		    0,
 		    decode($1, 'hex'),
 		    decode($2, 'hex'),
-		    decode('ff', 'hex'),
-		    TRUE
+		    decode('ff', 'hex')
 		)`,
 		integrationGenesisBlockHash,
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

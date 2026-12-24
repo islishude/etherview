@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/config"
 	"github.com/islishude/etherview/internal/events"
 )
@@ -73,53 +72,33 @@ func TestServiceSSEWriteDeadlineIsPerFrameForHTTP1AndHTTP2(t *testing.T) {
 	}
 }
 
-func TestServiceCancellationClosesActiveHTTP2EventAndHomeStreams(t *testing.T) {
+func TestServiceCancellationClosesActiveHTTP2EventStreams(t *testing.T) {
 	source := &durableEventFixture{}
 	event := source.append("head", map[string]string{"number": "1"})
 	broker, err := events.NewDurableBroker(8, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	publications := make(chan HomePublication, 1)
-	publications <- HomePublication{
-		EventID: 1,
-		Data: HomeSnapshot{
-			Status: gen.Status{
-				ChainId: "1", LatestBlock: "1", IndexedBlock: "1", Lag: "0",
-				CoreReady: true, BackfillComplete: true,
-				Completeness: gen.Completeness{Core: gen.StageStateComplete},
-			},
-			Blocks: []gen.Block{}, Transactions: []gen.Transaction{},
-		},
-		CoverageStart: "0", CoverageEnd: "1",
-	}
 	cfg := config.Default()
 	cfg.Server.ShutdownTimeout = 2 * time.Second
 	handler, err := New(Options{
 		Config: cfg, Reader: fakeReader{}, Events: broker,
-		HomeSnapshots: homeSnapshotSourceFixture{channel: publications},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	baseURL, client, cancelService, done := startStreamTestService(t, cfg, handler, true)
 
-	eventResponse, err := client.Get(baseURL + "/api/v1/events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = eventResponse.Body.Close() }()
-	assertSSEEvent(t, bufio.NewReader(eventResponse.Body), event.ID, event.Type)
-	homeResponse, err := client.Get(baseURL + "/api/v1/home/stream")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = homeResponse.Body.Close() }()
-	if fields := readSSEFields(t, bufio.NewReader(homeResponse.Body)); fields["event"] != "snapshot" {
-		t.Fatalf("home stream fields=%v", fields)
-	}
-	if eventResponse.ProtoMajor != 2 || homeResponse.ProtoMajor != 2 {
-		t.Fatalf("protocols event=%s home=%s", eventResponse.Proto, homeResponse.Proto)
+	for range 2 {
+		response, err := client.Get(baseURL + "/api/v1/events")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		if response.ProtoMajor != 2 {
+			t.Fatalf("protocol=%s", response.Proto)
+		}
+		assertSSEEvent(t, bufio.NewReader(response.Body), event.ID, event.Type)
 	}
 
 	started := time.Now()

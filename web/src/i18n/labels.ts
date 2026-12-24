@@ -157,8 +157,6 @@ export function featureLabel(value: string, t: Translate): string {
       return t("feature.sourcify");
     case "nft_metadata":
       return t("feature.nftMetadata");
-    case "pricing":
-      return t("feature.pricing");
     case "user_operations":
       return t("feature.userOperations");
     default:
@@ -225,8 +223,6 @@ export function searchKindLabel(value: SearchResult["kind"], t: Translate): stri
       return t("searchKind.token");
     case "nft":
       return t("searchKind.nft");
-    case "label":
-      return t("searchKind.label");
   }
 }
 

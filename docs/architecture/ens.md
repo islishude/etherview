@@ -23,7 +23,13 @@ acceptance; full directory coverage remains deployment progress.
 The current-chain indexer under `internal/enssync` consumes core canonical
 blocks, log identities and coverage. `ens_sync_block_refs` and
 `ens_sync_event_refs` retain references and attachment evidence; their read
-views do not store a second copy of headers, raw logs or canonical truth.
+views read Core headers, logs and canonical selection directly. References,
+completed scans and resolution jobs pin both the attachment number and
+the sealed bundle revision. A same-hash Core repair rewinds historical
+coverage to the preceding block, or clears it at the manifest start.
+The collector replays forward in bounded batches. A refreshed header cannot
+revive a job against a retired revision. PostgreSQL checks retained event
+references at commit after the replacement logs have been written.
 Protocol projections, discovery origins, independent cursors, retry budgets,
 leases and observations remain PostgreSQL-owned. A reviewed manifest binds the
 current chain/genesis, v1/v2 revisions, deployments, implementations and coin type.
@@ -43,9 +49,23 @@ events cannot invalidate newer exact reads. Relevant later core logs and reorgs
 withdraw results independently of the scan cursor. Finite validity, half-period
 refresh and no renewal on failure bound unobserved changes.
 
+Collection pins the target hash, attachment and bundle revision before
+reading deployment evidence. A terminal failure also requires the selected
+target and the previously scanned parent to remain canonical. If a reorg
+or repair supersedes that work, the collector drops the round and rechecks
+the cursor on the next poll. A deployment mismatch on current evidence
+still stops collection for that source.
+
+PostgreSQL supplies the observation time during the job check after
+resolution or when reading a reusable projection. Workers derive freshness,
+refresh and retention from that sample, subject to earlier dependency
+expiry. Publication still rejects future observations on the database clock.
+
 `enrich` and `all` use the same workers and PostgreSQL inputs. Sync pins code, storage and resolver calls to a single endpoint for each resolution group.
-Source publication, immutable catalog version and `names` outbox event commit
-atomically. API reads are database-only and retain exact snapshot identity.
+Discovery and effective publication each commit their `names` hints in
+the transaction that changes the source. Prefix lookup uses the forward
+candidate index and checks canonical origins. Address batches keep their
+own immutable publication references independently of search.
 One configured source retains manifest/policy and deployment identity without
 official/custom classification. Unknown is distinct from not found. Independent
 profile jobs publish current registration rights, management semantics and protocol

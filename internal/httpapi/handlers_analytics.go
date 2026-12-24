@@ -10,8 +10,19 @@ import (
 	"github.com/islishude/etherview/internal/catalog"
 )
 
+func unverifiedAssets(items []catalog.UnverifiedAsset) []gen.UnverifiedAsset {
+	result := make([]gen.UnverifiedAsset, len(items))
+	for i, item := range items {
+		result[i].TokenAddress = item.TokenAddress
+		if item.TokenID != "" {
+			result[i].TokenId = &item.TokenID
+		}
+	}
+	return result
+}
+
 func (h *Handler) nftBalances(w http.ResponseWriter, r *http.Request) {
-	owner, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	owner, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -27,11 +38,11 @@ func (h *Handler) nftBalances(w http.ResponseWriter, r *http.Request) {
 		items[index] = nftBalanceModel(page.Items[index])
 	}
 	meta := h.catalogPageMeta(r, page.NextCursor, page.Snapshot)
-	writeJSON(w, http.StatusOK, gen.NFTBalanceListResponse{Data: items, Meta: meta})
+	writeJSON(w, http.StatusOK, gen.NFTBalanceListResponse{Data: items, Meta: meta, Unverified: unverifiedAssets(page.Unverified)})
 }
 
 func (h *Handler) erc20Balances(w http.ResponseWriter, r *http.Request) {
-	owner, limit, cursor, ok := parseCatalogAddressPage(w, r)
+	owner, limit, cursor, ok := h.parseCatalogAddressPage(w, r)
 	if !ok {
 		return
 	}
@@ -57,7 +68,8 @@ func (h *Handler) erc20Balances(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, gen.ERC20BalanceListResponse{
-		Data: items, Meta: h.catalogPageMeta(r, page.NextCursor, page.Snapshot),
+		Unverified: unverifiedAssets(page.Unverified),
+		Data:       items, Meta: h.catalogPageMeta(r, page.NextCursor, page.Snapshot),
 	})
 }
 

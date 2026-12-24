@@ -25,6 +25,7 @@ type SchemaStatus struct {
 }
 
 type ChainIdentity struct {
+	DatasetID   string
 	ChainID     string
 	GenesisHash common.Hash
 }
@@ -200,5 +201,5 @@ func ReadChainIdentity(ctx context.Context, db dbaccess.Database, chainID string
 	if err != nil {
 		return ChainIdentity{}, fmt.Errorf("decode stored genesis hash: %w", err)
 	}
-	return ChainIdentity{ChainID: row.ChainID, GenesisHash: hash}, nil
+	return ChainIdentity{ChainID: row.ChainID, GenesisHash: hash, DatasetID: row.DatasetID}, nil
 }

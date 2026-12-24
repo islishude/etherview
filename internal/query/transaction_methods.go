@@ -49,6 +49,10 @@ func (r *PostgresReader) projectTransactionMethods(
 	requestRecords := make(map[int]int, len(records))
 	for index := range records {
 		record := &records[index]
+		// Trace can be replayed independently of the ABI publication.
+		if record.method.decodedSource.String == string(abicontract.SourceProxyImplementation) {
+			record.method.decodedSignature = pgtype.Text{}
+		}
 		if record.Model.To == nil || strongPublishedMethod(record.method) {
 			projectTransactionMethod(
 				&record.Model, record.method.executionResolution, record.method.decodedSignature,

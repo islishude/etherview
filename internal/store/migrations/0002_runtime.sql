@@ -137,6 +137,8 @@ $$;
 -- Tables
 
 CREATE TABLE durable_jobs (
+    block_attachment bigint,
+    bundle_revision bigint,
     id bigint NOT NULL GENERATED ALWAYS AS IDENTITY (
         SEQUENCE NAME durable_jobs_id_seq
         START WITH 1
@@ -179,6 +181,22 @@ CREATE TABLE durable_jobs (
     CONSTRAINT durable_jobs_pkey PRIMARY KEY (id),
     CONSTRAINT durable_jobs_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
+
+-- Keep the identity taken at claim even if the same hash returns before
+-- the worker finishes. Renewals preserve the original attachment and bundle revision.
+CREATE FUNCTION capture_job_attachment() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.kind='enrichment' AND (TG_OP='INSERT' OR (NEW.lease_token IS NOT NULL AND NEW.lease_token IS DISTINCT FROM OLD.lease_token)) THEN
+        SELECT attachment, bundle_revision INTO NEW.block_attachment, NEW.bundle_revision
+        FROM canonical_blocks
+        WHERE chain_id=NEW.chain_id AND block_hash=decode(substr(NEW.payload->>'block_hash',3),'hex')
+          AND number::text=NEW.payload->>'block_number';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER durable_job_attachment BEFORE INSERT OR UPDATE OF lease_token ON durable_jobs
+FOR EACH ROW EXECUTE FUNCTION capture_job_attachment();
 
 CREATE TABLE block_journals (
     chain_id numeric(78,0) NOT NULL,
@@ -286,6 +304,7 @@ CREATE TABLE reorg_events (
 );
 
 CREATE TABLE repair_requests (
+    holder_refresh_at timestamptz,
     id bigint NOT NULL GENERATED ALWAYS AS IDENTITY (
         SEQUENCE NAME repair_requests_id_seq
         START WITH 1
@@ -316,14 +335,7 @@ CREATE TABLE repair_requests (
 );
 
 CREATE TABLE runtime_events (
-    id bigint NOT NULL GENERATED ALWAYS AS IDENTITY (
-        SEQUENCE NAME runtime_events_id_seq
-        START WITH 1
-        INCREMENT BY 1
-        NO MINVALUE
-        NO MAXVALUE
-        CACHE 1
-    ),
+    id bigint NOT NULL,
     chain_id numeric(78,0) NOT NULL,
     event_type text NOT NULL,
     payload jsonb NOT NULL,
@@ -334,7 +346,27 @@ CREATE TABLE runtime_events (
     CONSTRAINT runtime_events_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
 
+CREATE SEQUENCE runtime_events_id_seq OWNED BY runtime_events.id;
+
+CREATE FUNCTION assign_runtime_event_id() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+BEGIN
+    -- An identity default would run before the lock and let a later commit
+    -- fall behind an observed cursor. Take the first lock shared by deferred
+    -- proxy, chart and browsing publication, even for earlier Core events.
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        'etherview:proxy-interaction-coverage:' || NEW.chain_id::text, 0
+    ));
+    NEW.id := nextval('runtime_events_id_seq');
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER runtime_event_id BEFORE INSERT ON runtime_events
+    FOR EACH ROW EXECUTE FUNCTION assign_runtime_event_id();
+
 CREATE TABLE sync_runtime_status (
+    writer_term bigint NOT NULL,
+    indexed_hash bytea,
     chain_id numeric(78,0) NOT NULL,
     latest_number numeric(78,0),
     indexed_number numeric(78,0),
@@ -344,33 +376,33 @@ CREATE TABLE sync_runtime_status (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     highest_covered_number numeric(78,0),
     backfill_complete boolean DEFAULT false NOT NULL,
-    CONSTRAINT sync_runtime_status_backfill_complete_check CHECK (((NOT backfill_complete) OR ((latest_number IS NOT NULL) AND (indexed_number IS NOT NULL) AND (highest_covered_number IS NOT NULL) AND (indexed_number >= latest_number) AND (indexed_number <= highest_covered_number)))),
-    CONSTRAINT sync_runtime_status_check CHECK (((NOT ready) OR ((latest_number IS NOT NULL) AND (indexed_number IS NOT NULL) AND (indexed_number >= latest_number)))),
+    CONSTRAINT sync_runtime_status_head_check CHECK (
+        NOT (ready OR backfill_complete) OR
+        (latest_number IS NOT NULL AND indexed_number IS NOT NULL
+         AND highest_covered_number IS NOT NULL AND indexed_number = latest_number
+         AND highest_covered_number = indexed_number)
+    ),
     CONSTRAINT sync_runtime_status_highest_covered_number_check CHECK (((highest_covered_number IS NULL) OR ((highest_covered_number >= (0)::numeric) AND ((indexed_number IS NULL) OR (indexed_number <= highest_covered_number))))),
     CONSTRAINT sync_runtime_status_indexed_number_check CHECK (((indexed_number IS NULL) OR (indexed_number >= (0)::numeric))),
     CONSTRAINT sync_runtime_status_last_error_code_check CHECK ((length(last_error_code) <= 64)),
     CONSTRAINT sync_runtime_status_last_error_code_check1 CHECK ((last_error_code ~ '^[a-z0-9_]*$'::text)),
     CONSTRAINT sync_runtime_status_latest_number_check CHECK (((latest_number IS NULL) OR (latest_number >= (0)::numeric))),
-    CONSTRAINT sync_runtime_status_ready_requires_backfill_check CHECK (((NOT ready) OR backfill_complete)),
     CONSTRAINT sync_runtime_status_pkey PRIMARY KEY (chain_id),
     CONSTRAINT sync_runtime_status_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
 );
 
-CREATE TABLE sync_runtime_status_writer_leases (
-    chain_id numeric(78,0) NOT NULL,
-    reporter_id text NOT NULL,
-    observed_latest_number numeric(78,0),
-    observed_latest_known boolean CONSTRAINT sync_runtime_status_writer_lease_observed_latest_known_not_null NOT NULL,
-    safety_halt boolean DEFAULT false NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT sync_runtime_status_writer_leases_check CHECK (((observed_latest_known AND (observed_latest_number IS NOT NULL) AND (observed_latest_number >= (0)::numeric)) OR ((NOT observed_latest_known) AND (observed_latest_number IS NULL)))),
-    CONSTRAINT sync_runtime_status_writer_leases_reporter_id_check CHECK (((length(reporter_id) >= 1) AND (length(reporter_id) <= 128))),
-    CONSTRAINT sync_runtime_status_writer_leases_pkey PRIMARY KEY (chain_id),
-    CONSTRAINT sync_runtime_status_writer_leases_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
-);
+CREATE VIEW current_sync_status AS
+SELECT s.chain_id,s.latest_number,s.indexed_number,s.highest_covered_number,
+       s.backfill_complete,s.last_poll_at,coalesce(w.halt_code,s.last_error_code) AS last_error_code,
+       (s.ready AND s.last_poll_at >= clock_timestamp()-interval '1 minute'
+        AND w.halt_code IS NULL AND w.term=s.writer_term AND w.expires_at>clock_timestamp()
+        AND EXISTS (SELECT FROM core_coverage_ranges r
+                     JOIN canonical_blocks c ON c.chain_id=r.chain_id AND c.number=r.range_end
+                     WHERE r.chain_id=s.chain_id AND c.number=s.indexed_number AND c.block_hash=s.indexed_hash)) IS TRUE AS ready
+FROM sync_runtime_status s LEFT JOIN chain_writers w USING(chain_id);
 
 CREATE TABLE transactional_outbox (
+    inputs_pending boolean NOT NULL DEFAULT false,
     id bigint NOT NULL GENERATED ALWAYS AS IDENTITY (
         SEQUENCE NAME transactional_outbox_id_seq
         START WITH 1
@@ -428,5 +460,6 @@ CREATE CONSTRAINT TRIGGER durable_jobs_terminal_publication AFTER INSERT OR UPDA
 
 CREATE TRIGGER durable_stage_publications_append_only BEFORE DELETE OR UPDATE ON durable_stage_publications FOR EACH ROW EXECUTE FUNCTION reject_durable_stage_publication_mutation();
 
+CREATE INDEX execution_inputs_pending ON transactional_outbox(chain_id,id) WHERE inputs_pending;
 CREATE INDEX push_core_sources ON transactional_outbox(chain_id,id) WHERE topic='core.block.canonical' AND generation=1;
 CREATE INDEX push_token_sources ON durable_stage_publications(chain_id,committed_at,job_id,job_generation) WHERE stage='token' AND stage_version=2 AND state='complete';

@@ -15,7 +15,7 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
-	"github.com/jackc/pgx/v5"
+
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -23,12 +23,28 @@ const MaximumExportBytes = 16 << 20
 
 type Export struct {
 	Bytes       []byte
+	FinalizedAt time.Time
 	BlockNumber string
 	BlockHash   string
 }
 
-func (s *Service) Export(ctx context.Context, user string, input gen.AddressExportRequest) (Export, error) {
+// ExportRangeError describes an unavailable interval without exposing the
+// account, filter or database failure.
+type ExportRangeError struct {
+	From, To                     time.Time
+	FinalizedBlock, MissingBlock string
+	MissingTime                  time.Time
+}
+
+func (*ExportRangeError) Error() string { return "requested activity range is unavailable" }
+func (*ExportRangeError) Unwrap() error { return ErrUnavailable }
+
+func (s *Service) Export(ctx context.Context, user, session string, input gen.AddressExportRequest) (Export, error) {
 	owner, err := uid(user)
+	if err != nil {
+		return Export{}, err
+	}
+	sid, err := uid(session)
 	if err != nil {
 		return Export{}, err
 	}
@@ -63,34 +79,50 @@ func (s *Service) Export(ctx context.Context, user string, input gen.AddressExpo
 		defer c()
 		_ = dbgen.New(s.db).ExportRelease(cleanup, token)
 	}()
-	var out Export
-	err = dbaccess.WithTransactionOptions(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(q *dbgen.Queries) error {
-		tip, e := q.WatchTip(ctx, s.numeric)
-		if e != nil {
-			return ErrUnavailable
+	// Only the admission needs to survive a crashed HTTP request. Keep
+	// filters, pins, progress and the file private to this synchronous download.
+	q := dbgen.New(s.db)
+	bounds := dbgen.ExportCoverageParams{ChainID: s.numeric, UserID: owner, SessionID: sid, Admission: token,
+		FromTimestamp: epochNumeric(input.From), ToTimestamp: epochNumeric(input.To), Tokens: input.Kind != "transaction"}
+	pin, err := q.ExportCoverage(ctx, bounds)
+	if err != nil {
+		return Export{}, ErrUnavailable
+	}
+	first, until := time.Unix(pin.AvailableFrom, 0).UTC(), time.Unix(pin.FinalizedAt+1, 0).UTC()
+	if input.From.Before(first) || input.To.After(until) || pin.MissingNumber != "" {
+		return Export{}, &ExportRangeError{From: first, To: until, FinalizedBlock: pin.FinalizedNumber, MissingBlock: pin.MissingNumber, MissingTime: time.Unix(pin.MissingTime, 0).UTC()}
+	}
+	out := Export{BlockNumber: pin.FinalizedNumber, BlockHash: "0x" + hex.EncodeToString(pin.BlockHash), FinalizedAt: until.Add(-time.Second)}
+	const maxRows = 10000
+	page := dbgen.ExportActivityParams{ChainID: s.numeric, FirstNumber: pin.FirstNumber, LastNumber: pin.LastNumber,
+		AfterNumber: pin.FirstNumber, AfterIndex: -1, Kind: string(input.Kind), Direction: string(input.Direction), Address: strings.ToLower(address.Hex())}
+	var rows [][]byte
+	for pin.FirstNumber.Valid {
+		page.PageSize = int32(min(512, maxRows+1-len(rows)))
+		batch, err := q.ExportActivity(ctx, page)
+		if err != nil {
+			return Export{}, err
 		}
-		out.BlockNumber = tip.BlockNumber
-		out.BlockHash = "0x" + hex.EncodeToString(tip.BlockHash)
-		from, to := epochNumeric(input.From), epochNumeric(input.To)
-		coverage, e := q.ExportCoverage(ctx, dbgen.ExportCoverageParams{ChainID: s.numeric, Tip: number(tip.BlockNumber), FromTimestamp: from, ToTimestamp: to})
-		if e != nil {
-			return e
+		if len(rows)+len(batch) > maxRows {
+			return Export{}, ErrExportLimit
 		}
-		if !coverage.CoreComplete || (input.Kind != "transaction" && !coverage.TokenComplete) {
-			return ErrUnavailable
+		for _, row := range batch {
+			rows = append(rows, row.Activity)
 		}
-		rows, e := q.ExportActivity(ctx, dbgen.ExportActivityParams{ChainID: s.numeric, Tip: number(tip.BlockNumber), FromTimestamp: from, ToTimestamp: to, Kind: string(input.Kind), Direction: string(input.Direction), Address: strings.ToLower(address.Hex())})
-		if e != nil {
-			return e
+		if len(batch) < int(page.PageSize) {
+			break
 		}
-		if len(rows) > 10000 {
-			return ErrExportLimit
-		}
-		out.Bytes, e = encodeCSV(ctx, s.chain, out, rows, address.Hex())
-		return e
-	})
+		last := batch[len(batch)-1]
+		page.AfterNumber, page.AfterIndex, page.AfterKey = last.BlockNumber, last.TxIndex, last.SourceKey
+	}
+	out.Bytes, err = encodeCSV(ctx, s.chain, out, rows, address.Hex())
 	if err != nil {
 		return Export{}, err
+	}
+	bounds.PinnedHash = pin.BlockHash
+	current, err := q.ExportCoverage(ctx, bounds)
+	if err != nil || current.MissingNumber != "" || current.CoreRevision != pin.CoreRevision || current.TokenRevision != pin.TokenRevision {
+		return Export{}, ErrUnavailable
 	}
 	return out, nil
 }
@@ -112,7 +144,7 @@ func epochNumeric(t time.Time) pgtype.Numeric {
 	return number(fmt.Sprintf("%d.%09d", t.Unix(), t.Nanosecond()))
 }
 
-// encodeCSV finishes the bounded file before its snapshot transaction is closed.
+// encodeCSV builds a bounded file before the final eligibility check.
 func encodeCSV(ctx context.Context, chain string, snapshot Export, rows [][]byte, address string) ([]byte, error) {
 	var buffer bytes.Buffer
 	writer := csv.NewWriter(&buffer)

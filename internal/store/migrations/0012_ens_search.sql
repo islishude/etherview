@@ -1,311 +1,5 @@
 -- Fresh-database baseline: ens search.
 
--- Functions
-
-CREATE FUNCTION prune_search_catalog(requested_chain_id numeric, requested_retention_generations bigint DEFAULT 100000) RETURNS bigint
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    cleanup_generation BIGINT;
-    cleanup_min_generation BIGINT;
-BEGIN
-    IF requested_retention_generations < 1000 OR requested_retention_generations > 10000000 THEN
-        RAISE EXCEPTION 'search catalog retention must be between 1000 and 10000000 generations';
-    END IF;
-    INSERT INTO search_catalog_generations (chain_id)
-    VALUES (requested_chain_id)
-    ON CONFLICT (chain_id) DO NOTHING;
-    UPDATE search_catalog_generations
-    SET generation = generation + 1,
-        retention_generations = requested_retention_generations,
-        updated_at = now()
-    WHERE chain_id = requested_chain_id
-    RETURNING generation INTO cleanup_generation;
-
-    WITH ranked AS (
-        SELECT document.id,
-               row_number() OVER (
-                   PARTITION BY document.source_kind, document.logical_identity
-                   ORDER BY document.block_number DESC NULLS LAST,
-                            document.valid_from_generation DESC,
-                            document.id DESC
-               ) AS position
-        FROM search_catalog_documents AS document
-        JOIN canonical_blocks AS canonical
-          ON canonical.chain_id = document.chain_id
-         AND canonical.number = document.block_number
-         AND canonical.block_hash = document.block_hash
-        JOIN chain_finality AS finality
-          ON finality.chain_id = document.chain_id
-         AND finality.finalized_number IS NOT NULL
-         AND document.block_number <= finality.finalized_number
-        WHERE document.chain_id = requested_chain_id
-          AND document.valid_to_generation IS NULL
-          AND document.source_kind IN ('name', 'token', 'code')
-          AND document.source_canonical IS TRUE
-    )
-    UPDATE search_catalog_documents AS document
-    SET valid_to_generation = cleanup_generation
-    FROM ranked
-    WHERE document.id = ranked.id AND ranked.position > 1;
-
-    cleanup_min_generation := GREATEST(0, cleanup_generation - requested_retention_generations);
-    UPDATE search_catalog_generations
-    SET min_generation = GREATEST(min_generation, cleanup_min_generation), updated_at = now()
-    WHERE chain_id = requested_chain_id;
-
-    DELETE FROM search_catalog_documents
-    WHERE chain_id = requested_chain_id
-      AND valid_to_generation IS NOT NULL
-      AND valid_to_generation <= cleanup_min_generation;
-    RETURN cleanup_min_generation;
-END
-$$;
-
-CREATE FUNCTION record_search_catalog_document() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    source_chain NUMERIC(78, 0);
-    old_identity TEXT;
-    new_identity TEXT;
-    logical_identity_value TEXT;
-    next_generation BIGINT;
-BEGIN
-    IF TG_OP = 'UPDATE' AND OLD.chain_id IS DISTINCT FROM NEW.chain_id THEN
-        RAISE EXCEPTION 'search catalog source chain_id is immutable';
-    END IF;
-    -- Conditional name upserts deliberately perform a no-op UPDATE to make an
-    -- identical concurrent observation visible to the losing statement. Do
-    -- not create a catalog generation for that idempotent write.
-    IF TG_OP = 'UPDATE' AND OLD IS NOT DISTINCT FROM NEW THEN
-        RETURN NEW;
-    END IF;
-    IF TG_OP = 'DELETE' THEN
-        source_chain := OLD.chain_id;
-    ELSE
-        source_chain := NEW.chain_id;
-    END IF;
-
-    IF TG_TABLE_NAME = 'operator_labels' THEN
-        IF TG_OP <> 'INSERT' THEN old_identity := OLD.id::text; END IF;
-        IF TG_OP <> 'DELETE' THEN
-            new_identity := NEW.id::text;
-            logical_identity_value := NEW.id::text;
-        END IF;
-    ELSIF TG_TABLE_NAME = 'name_records' THEN
-        IF TG_OP <> 'INSERT' THEN
-            old_identity := jsonb_build_array(encode(OLD.registry, 'hex'), OLD.name, encode(OLD.block_hash, 'hex'))::text;
-        END IF;
-        IF TG_OP <> 'DELETE' THEN
-            new_identity := jsonb_build_array(encode(NEW.registry, 'hex'), NEW.name, encode(NEW.block_hash, 'hex'))::text;
-            logical_identity_value := jsonb_build_array(encode(NEW.registry, 'hex'), lower(NEW.name))::text;
-        END IF;
-    ELSIF TG_TABLE_NAME = 'token_contracts' THEN
-        IF TG_OP <> 'INSERT' THEN
-            old_identity := jsonb_build_array(encode(OLD.address, 'hex'), encode(OLD.code_hash, 'hex'), encode(OLD.observed_block_hash, 'hex'))::text;
-        END IF;
-        IF TG_OP <> 'DELETE' THEN
-            new_identity := jsonb_build_array(encode(NEW.address, 'hex'), encode(NEW.code_hash, 'hex'), encode(NEW.observed_block_hash, 'hex'))::text;
-            logical_identity_value := encode(NEW.address, 'hex');
-        END IF;
-    ELSIF TG_TABLE_NAME = 'verified_contracts' THEN
-        IF TG_OP <> 'INSERT' THEN
-            old_identity := jsonb_build_array(encode(OLD.address, 'hex'), encode(OLD.code_hash, 'hex'), OLD.valid_from_block::text)::text;
-        END IF;
-        IF TG_OP <> 'DELETE' THEN
-            new_identity := jsonb_build_array(encode(NEW.address, 'hex'), encode(NEW.code_hash, 'hex'), NEW.valid_from_block::text)::text;
-            logical_identity_value := new_identity;
-        END IF;
-    ELSIF TG_TABLE_NAME = 'contract_code_observations' THEN
-        IF TG_OP <> 'INSERT' THEN
-            old_identity := jsonb_build_array(encode(OLD.address, 'hex'), encode(OLD.block_hash, 'hex'))::text;
-        END IF;
-        IF TG_OP <> 'DELETE' THEN
-            new_identity := jsonb_build_array(encode(NEW.address, 'hex'), encode(NEW.block_hash, 'hex'))::text;
-            logical_identity_value := encode(NEW.address, 'hex');
-        END IF;
-    ELSE
-        RAISE EXCEPTION 'unsupported search catalog source table %', TG_TABLE_NAME;
-    END IF;
-
-    INSERT INTO search_catalog_generations (chain_id)
-    VALUES (source_chain)
-    ON CONFLICT (chain_id) DO NOTHING;
-    UPDATE search_catalog_generations
-    SET generation = generation + 1, updated_at = now()
-    WHERE chain_id = source_chain
-    RETURNING generation INTO next_generation;
-
-    UPDATE search_catalog_documents
-    SET valid_to_generation = next_generation
-    WHERE chain_id = source_chain
-      AND source_kind = TG_ARGV[0]
-      AND source_identity = old_identity
-      AND valid_to_generation IS NULL;
-
-    IF TG_OP = 'UPDATE' AND old_identity IS DISTINCT FROM new_identity THEN
-        UPDATE search_catalog_documents
-        SET valid_to_generation = next_generation
-        WHERE chain_id = source_chain
-          AND source_kind = TG_ARGV[0]
-          AND source_identity = new_identity
-          AND valid_to_generation IS NULL;
-    END IF;
-
-    IF TG_OP = 'DELETE' THEN
-        RETURN OLD;
-    END IF;
-
-    IF TG_TABLE_NAME = 'operator_labels' THEN
-        INSERT INTO search_catalog_documents (
-            chain_id, source_kind, source_identity, logical_identity, valid_from_generation,
-            result_kind, result_key, result_label, exact_terms, partial_terms
-        ) VALUES (
-            NEW.chain_id, 'label', new_identity, logical_identity_value, next_generation,
-            NEW.object_kind, NEW.object_key, NEW.label,
-            ARRAY[lower(NEW.label), lower(NEW.object_key)], ARRAY[lower(NEW.label)]
-        );
-    ELSIF TG_TABLE_NAME = 'name_records' THEN
-        INSERT INTO search_catalog_documents (
-            chain_id, source_kind, source_identity, logical_identity, valid_from_generation,
-            result_kind, result_key, result_label, exact_terms, partial_terms,
-            block_number, block_hash, target_address, source_canonical
-        ) VALUES (
-            NEW.chain_id, 'name', new_identity, logical_identity_value, next_generation,
-            'address', '0x' || encode(NEW.address, 'hex'), NEW.name,
-            ARRAY[lower(NEW.name)], ARRAY[lower(NEW.name)],
-            NEW.block_number, NEW.block_hash, NEW.address, NEW.canonical
-        );
-    ELSIF TG_TABLE_NAME = 'token_contracts' THEN
-        INSERT INTO search_catalog_documents (
-            chain_id, source_kind, source_identity, logical_identity, valid_from_generation,
-            result_kind, result_key, result_label, exact_terms, partial_terms,
-            block_number, block_hash, target_address, code_hash, source_canonical
-        ) VALUES (
-            NEW.chain_id, 'token', new_identity, logical_identity_value, next_generation,
-            'token', '0x' || encode(NEW.address, 'hex'),
-            COALESCE(NULLIF(NEW.name, ''), NULLIF(NEW.symbol, ''), 'Token 0x' || encode(NEW.address, 'hex')),
-            array_remove(ARRAY[lower('0x' || encode(NEW.address, 'hex')), lower(COALESCE(NEW.name, '')), lower(COALESCE(NEW.symbol, ''))], ''),
-            array_remove(ARRAY[lower(COALESCE(NEW.name, '')), lower(COALESCE(NEW.symbol, ''))], ''),
-            NEW.observed_block_number, NEW.observed_block_hash, NEW.address, NEW.code_hash, TRUE
-        );
-    ELSIF TG_TABLE_NAME = 'verified_contracts' THEN
-        INSERT INTO search_catalog_documents (
-            chain_id, source_kind, source_identity, logical_identity, valid_from_generation,
-            result_kind, result_key, result_label, exact_terms, partial_terms,
-            target_address, code_hash, valid_from_block, valid_to_block
-        ) VALUES (
-            NEW.chain_id, 'verified_contract', new_identity, logical_identity_value, next_generation,
-            'contract', '0x' || encode(NEW.address, 'hex'), NEW.contract_name,
-            ARRAY[lower('0x' || encode(NEW.address, 'hex')), lower(NEW.contract_name)],
-            ARRAY[lower(NEW.contract_name)], NEW.address, NEW.code_hash,
-            NEW.valid_from_block, NEW.valid_to_block
-        );
-    ELSIF TG_TABLE_NAME = 'contract_code_observations' THEN
-        INSERT INTO search_catalog_documents (
-            chain_id, source_kind, source_identity, logical_identity, valid_from_generation,
-            block_number, block_hash, target_address, code_hash, source_canonical
-        ) VALUES (
-            NEW.chain_id, 'code', new_identity, logical_identity_value, next_generation,
-            NEW.block_number, NEW.block_hash, NEW.address, NEW.code_hash, NEW.canonical
-        );
-    END IF;
-    RETURN NEW;
-END
-$$;
-
-CREATE FUNCTION record_verified_contract_search_catalog_document() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    source_chain NUMERIC(78, 0);
-    old_identity TEXT;
-    new_identity TEXT;
-    logical_identity_value TEXT;
-    next_generation BIGINT;
-BEGIN
-    IF TG_OP = 'UPDATE' AND OLD.chain_id IS DISTINCT FROM NEW.chain_id THEN
-        RAISE EXCEPTION 'search catalog source chain_id is immutable';
-    END IF;
-    IF TG_OP = 'UPDATE' AND OLD IS NOT DISTINCT FROM NEW THEN
-        RETURN NEW;
-    END IF;
-    IF TG_OP = 'DELETE' THEN
-        source_chain := OLD.chain_id;
-        old_identity := jsonb_build_array(
-            encode(OLD.address, 'hex'), encode(OLD.code_hash, 'hex'),
-            OLD.valid_from_block::text, OLD.verification_job_id::text
-        )::text;
-    ELSE
-        source_chain := NEW.chain_id;
-        new_identity := jsonb_build_array(
-            encode(NEW.address, 'hex'), encode(NEW.code_hash, 'hex'),
-            NEW.valid_from_block::text, NEW.verification_job_id::text
-        )::text;
-        logical_identity_value := jsonb_build_array(
-            encode(NEW.address, 'hex'), encode(NEW.code_hash, 'hex'),
-            NEW.valid_from_block::text
-        )::text;
-        IF TG_OP = 'UPDATE' THEN
-            old_identity := jsonb_build_array(
-                encode(OLD.address, 'hex'), encode(OLD.code_hash, 'hex'),
-                OLD.valid_from_block::text, OLD.verification_job_id::text
-            )::text;
-        END IF;
-    END IF;
-
-    INSERT INTO search_catalog_generations (chain_id)
-    VALUES (source_chain)
-    ON CONFLICT (chain_id) DO NOTHING;
-    UPDATE search_catalog_generations
-    SET generation = generation + 1, updated_at = now()
-    WHERE chain_id = source_chain
-    RETURNING generation INTO next_generation;
-
-    UPDATE search_catalog_documents
-    SET valid_to_generation = next_generation
-    WHERE chain_id = source_chain
-      AND source_kind = 'verified_contract'
-      AND source_identity = old_identity
-      AND valid_to_generation IS NULL;
-
-    IF TG_OP = 'UPDATE' AND old_identity IS DISTINCT FROM new_identity THEN
-        UPDATE search_catalog_documents
-        SET valid_to_generation = next_generation
-        WHERE chain_id = source_chain
-          AND source_kind = 'verified_contract'
-          AND source_identity = new_identity
-          AND valid_to_generation IS NULL;
-    END IF;
-    IF TG_OP = 'DELETE' THEN
-        RETURN OLD;
-    END IF;
-
-    INSERT INTO search_catalog_documents (
-        chain_id, source_kind, source_identity, logical_identity,
-        valid_from_generation, result_kind, result_key, result_label,
-        exact_terms, partial_terms, target_address, code_hash,
-        valid_from_block, valid_to_block, verification_match_type,
-        verification_request_digest, verification_job_id
-    ) VALUES (
-        NEW.chain_id, 'verified_contract', new_identity,
-        logical_identity_value, next_generation, 'contract',
-        '0x' || encode(NEW.address, 'hex'), NEW.contract_name,
-        ARRAY[
-            lower('0x' || encode(NEW.address, 'hex')),
-            lower(NEW.contract_name)
-        ], ARRAY[lower(NEW.contract_name)], NEW.address, NEW.code_hash,
-        NEW.valid_from_block, NEW.valid_to_block, NEW.match_type,
-        NEW.request_digest, NEW.verification_job_id
-    );
-    RETURN NEW;
-END
-$$;
-
-
--- Tables
-
 CREATE TABLE operator_labels (
     id bigint NOT NULL GENERATED ALWAYS AS IDENTITY (
         SEQUENCE NAME operator_labels_id_seq
@@ -350,7 +44,8 @@ CREATE TABLE ens_sync_block_refs (
     source_id bigint NOT NULL,
     chain_id numeric(78,0) NOT NULL,
     hash bytea NOT NULL,
-    core_canonical_at timestamptz NOT NULL,
+    core_attachment bigint NOT NULL,
+    core_bundle_revision bigint NOT NULL,
     PRIMARY KEY (source_id, hash),
     FOREIGN KEY (source_id, chain_id) REFERENCES ens_sync_sources(id, source_chain_id),
     FOREIGN KEY (chain_id, hash) REFERENCES blocks(chain_id, hash)
@@ -359,7 +54,7 @@ CREATE TABLE ens_sync_block_refs (
 CREATE VIEW ens_sync_blocks AS
 SELECT r.source_id,b.number,b.hash,b.parent_hash,
        to_timestamp(b.timestamp::double precision)::timestamptz AS block_time,
-       COALESCE(c.block_hash=b.hash AND c.updated_at=r.core_canonical_at,false)::boolean AS canonical
+       COALESCE(c.block_hash=b.hash AND c.attachment=r.core_attachment AND c.bundle_revision=r.core_bundle_revision,false)::boolean AS canonical
 FROM ens_sync_block_refs r JOIN blocks b ON b.chain_id=r.chain_id AND b.hash=r.hash
 LEFT JOIN canonical_blocks c ON c.chain_id=b.chain_id AND c.number=b.number;
 
@@ -369,6 +64,7 @@ CREATE TABLE ens_sync_progress (
     source_id bigint PRIMARY KEY REFERENCES ens_sync_sources(id),
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     projection_revision bigint NOT NULL DEFAULT 1 CHECK (projection_revision > 0),
+    history_revision bigint NOT NULL DEFAULT 1,
     target_number numeric(78,0),
     target_hash bytea,
     scanned_number numeric(78,0),
@@ -382,6 +78,28 @@ CREATE TABLE ens_sync_progress (
     FOREIGN KEY (source_id, target_hash) REFERENCES ens_sync_block_refs(source_id, hash),
     FOREIGN KEY (source_id, scanned_hash) REFERENCES ens_sync_block_refs(source_id, hash)
 );
+
+-- A same-hash correction can be below the scanned tip. Resume at the
+-- affected block without revoking exact observations at unrelated targets.
+-- A reorg instead follows the old branch through the bounded rewind cursor.
+CREATE FUNCTION rewind_repaired_ens_history() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+BEGIN
+    UPDATE ens_sync_progress p
+    SET scanned_number=CASE WHEN OLD.number>s.start_number THEN OLD.number-1 END,
+        scanned_hash=CASE WHEN OLD.number>s.start_number THEN b.parent_hash END,
+        history_revision=p.history_revision+1, healthy_until=NULL, failure_code='core_repair'
+    FROM ens_sync_sources s JOIN blocks b ON b.chain_id=s.source_chain_id
+    WHERE p.source_id=s.id AND b.chain_id=OLD.chain_id AND b.hash=OLD.block_hash
+      AND OLD.number BETWEEN s.start_number AND p.scanned_number
+      AND EXISTS (SELECT FROM ens_sync_block_refs r WHERE r.source_id=s.id
+          AND r.hash=OLD.block_hash AND r.core_attachment=OLD.attachment)
+      AND p.state IN ('active','pending');
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER rewind_repaired_ens_history AFTER UPDATE OF bundle_revision ON canonical_blocks
+FOR EACH ROW WHEN (OLD.attachment=NEW.attachment AND OLD.bundle_revision<>NEW.bundle_revision)
+EXECUTE FUNCTION rewind_repaired_ens_history();
 
 CREATE TABLE ens_sync_deployments (
     source_id bigint NOT NULL REFERENCES ens_sync_sources(id),
@@ -404,6 +122,8 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
       AND NOT EXISTS (SELECT 1 FROM unnest(topics) AS topic WHERE topic IS NULL OR octet_length(topic) <> 32)
 $$;
 
+-- Core replaces logs in one transaction on repair. Validate each retained
+-- position against the rewritten set at commit, not between delete and insert.
 CREATE TABLE ens_sync_event_refs (
     source_id bigint NOT NULL,
     chain_id numeric(78,0) NOT NULL,
@@ -413,7 +133,7 @@ CREATE TABLE ens_sync_event_refs (
     PRIMARY KEY (source_id, block_hash, log_index),
     FOREIGN KEY (source_id, chain_id) REFERENCES ens_sync_sources(id, source_chain_id),
     FOREIGN KEY (source_id, block_hash) REFERENCES ens_sync_block_refs(source_id, hash),
-    FOREIGN KEY (chain_id, block_number, block_hash, log_index) REFERENCES logs(chain_id, block_number, block_hash, log_index)
+    FOREIGN KEY (chain_id, block_number, block_hash, log_index) REFERENCES logs(chain_id, block_number, block_hash, log_index) DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE VIEW ens_sync_events AS
@@ -514,7 +234,8 @@ CREATE TABLE ens_sync_jobs (
     generation bigint NOT NULL CHECK (generation > 0),
     source_revision bigint NOT NULL CHECK (source_revision > 0),
     target_hash bytea NOT NULL,
-    core_canonical_at timestamptz,
+    core_attachment bigint,
+    core_bundle_revision bigint,
     state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'leased', 'complete', 'failed')),
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     max_attempts integer NOT NULL CHECK (max_attempts BETWEEN 1 AND 100),
@@ -555,33 +276,7 @@ CREATE TABLE ens_sync_job_watches (
  PRIMARY KEY(source_id,job_id,address),
  FOREIGN KEY(source_id,job_id) REFERENCES ens_sync_jobs(source_id,id) ON DELETE CASCADE
 );
-CREATE FUNCTION ens_sync_job_current(job bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
- -- Bound join planning before expanding the core-backed block views. This
- -- predicate also runs during publication while the chain lock is held.
- WITH candidate_job AS MATERIALIZED (
-  SELECT j.id,j.source_id,j.target_hash,j.core_canonical_at,s.source_chain_id,s.genesis_hash
-  FROM ens_sync_jobs j
-  JOIN ens_sync_sources s ON s.id=j.source_id
-  JOIN ens_sync_progress p ON p.source_id=s.id AND p.revision=j.source_revision
-  JOIN ens_sync_candidates c ON c.id=j.candidate_id AND c.source_id=s.id
-  WHERE j.id=job AND j.generation>=c.minimum_generation AND p.state NOT IN ('halted','unsupported')
- )
- SELECT EXISTS(SELECT 1 FROM candidate_job j
- JOIN ens_sync_blocks b ON b.source_id=j.source_id AND b.hash=j.target_hash AND b.canonical
- JOIN canonical_blocks cb ON cb.chain_id=j.source_chain_id AND cb.number=b.number AND cb.block_hash=b.hash AND cb.updated_at=j.core_canonical_at
- JOIN chains ch ON ch.chain_id=j.source_chain_id AND ch.genesis_hash=j.genesis_hash
- WHERE NOT EXISTS(SELECT 1 FROM ens_sync_job_watches w
-  JOIN logs l ON l.chain_id=j.source_chain_id AND l.address=w.address AND l.block_number>b.number
-  JOIN canonical_blocks live ON live.chain_id=l.chain_id AND live.number=l.block_number AND live.block_hash=l.block_hash
-  WHERE w.source_id=j.source_id AND w.job_id=j.id)
- AND NOT EXISTS(SELECT 1 FROM ens_sync_job_dependencies d
-  JOIN ens_sync_projections f ON f.source_id=d.source_id AND f.kind=d.kind AND f.key=d.key AND f.revision=d.revision
-  JOIN ens_sync_blocks fb ON fb.source_id=f.source_id AND fb.hash=f.block_hash
-  WHERE d.source_id=j.source_id AND d.job_id=j.id AND (NOT fb.canonical OR fb.number>b.number OR EXISTS(
-   SELECT 1 FROM ens_sync_projections n JOIN ens_sync_blocks nb ON nb.source_id=n.source_id AND nb.hash=n.block_hash AND nb.canonical
-   WHERE n.source_id=d.source_id AND n.kind=d.kind AND n.key=d.key AND n.revision>d.revision)))
- );
-$$;
+
 
 CREATE TABLE ens_sync_observations (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -612,8 +307,39 @@ CREATE TABLE ens_sync_observations (
     FOREIGN KEY (source_id, block_hash) REFERENCES ens_sync_block_refs(source_id, hash)
 );
 
+CREATE FUNCTION ens_sync_job_current(job bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+ -- Bound join planning before expanding the core-backed block views. This
+ -- predicate also runs during publication while the chain lock is held.
+ WITH candidate_job AS MATERIALIZED (
+  SELECT j.id,j.source_id,j.candidate_id,j.generation,p.scanned_number,j.target_hash,j.core_attachment,j.core_bundle_revision,s.source_chain_id,s.genesis_hash
+  FROM ens_sync_jobs j
+  JOIN ens_sync_sources s ON s.id=j.source_id
+  JOIN ens_sync_progress p ON p.source_id=s.id AND p.revision=j.source_revision
+  JOIN ens_sync_candidates c ON c.id=j.candidate_id AND c.source_id=s.id
+  WHERE j.id=job AND j.generation>=c.minimum_generation AND p.state NOT IN ('halted','unsupported')
+ )
+ SELECT EXISTS(SELECT 1 FROM candidate_job j
+ JOIN ens_sync_blocks b ON b.source_id=j.source_id AND b.hash=j.target_hash AND b.canonical
+ JOIN canonical_blocks cb ON cb.chain_id=j.source_chain_id AND cb.number=b.number AND cb.block_hash=b.hash AND cb.attachment=j.core_attachment AND cb.bundle_revision=j.core_bundle_revision
+ JOIN chains ch ON ch.chain_id=j.source_chain_id AND ch.genesis_hash=j.genesis_hash
+ WHERE (j.scanned_number>=b.number OR NOT EXISTS (
+  SELECT 1 FROM ens_sync_observations o WHERE o.source_id=j.source_id AND o.candidate_id=j.candidate_id
+  AND o.generation=j.generation AND o.evidence='projection'))
+ AND NOT EXISTS(SELECT 1 FROM ens_sync_job_watches w
+  JOIN logs l ON l.chain_id=j.source_chain_id AND l.address=w.address AND l.block_number>b.number
+  JOIN canonical_blocks live ON live.chain_id=l.chain_id AND live.number=l.block_number AND live.block_hash=l.block_hash
+  WHERE w.source_id=j.source_id AND w.job_id=j.id)
+ AND NOT EXISTS(SELECT 1 FROM ens_sync_job_dependencies d
+  JOIN ens_sync_projections f ON f.source_id=d.source_id AND f.kind=d.kind AND f.key=d.key AND f.revision=d.revision
+  JOIN ens_sync_blocks fb ON fb.source_id=f.source_id AND fb.hash=f.block_hash
+  WHERE d.source_id=j.source_id AND d.job_id=j.id AND (NOT fb.canonical OR fb.number>b.number OR EXISTS(
+   SELECT 1 FROM ens_sync_projections n JOIN ens_sync_blocks nb ON nb.source_id=n.source_id AND nb.hash=n.block_hash AND nb.canonical
+   WHERE n.source_id=d.source_id AND n.kind=d.kind AND n.key=d.key AND n.revision>d.revision)))
+ );
+$$;
+
 -- Source publications are immutable building blocks for effective
--- effective selection, catalog and durable names-event publication.
+-- effective selection and durable names-event publication.
 CREATE TABLE ens_sync_publications (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source_id bigint NOT NULL,
@@ -653,7 +379,8 @@ CREATE TABLE ens_sync_scans (
     source_id bigint NOT NULL,
     block_number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL,
-    core_canonical_at timestamptz,
+    core_attachment bigint NOT NULL,
+    core_bundle_revision bigint NOT NULL,
     PRIMARY KEY (source_id, block_hash),
     FOREIGN KEY (source_id, block_hash) REFERENCES ens_sync_block_refs(source_id, hash)
 );
@@ -745,38 +472,18 @@ CREATE FUNCTION ens_name_known(source bigint, requested_name text) RETURNS boole
  o.kind IN ('import','genesis') OR (o.kind='event' AND EXISTS(SELECT 1 FROM ens_sync_blocks b WHERE b.source_id=source AND b.canonical AND '0x'||encode(b.hash,'hex')=split_part(o.identity,'/',1)))
  OR (o.kind='reverse_result' AND EXISTS(SELECT 1 FROM ens_sync_observations r JOIN ens_sync_blocks b ON b.source_id=r.source_id AND b.hash=r.block_hash AND b.canonical WHERE r.source_id=source AND r.candidate_id::text=o.identity AND r.name=requested_name))));
 $$;
-CREATE FUNCTION record_ens_name_document(source bigint, requested_name text) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE next_generation bigint; chain numeric; policy bytea; forward_id bigint; profile_id bigint;
+-- Forward discovery changes the list of names even before a resolution
+-- exists. Effective publications already emit their own names event.
+CREATE FUNCTION notify_ens_discovered_name() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 BEGIN
- SELECT target_chain_id,policy_digest INTO chain,policy FROM ens_sync_sources WHERE id=source;
- SELECT max(id) INTO forward_id FROM ens_effective_publications WHERE target_chain_id=chain AND policy_digest=policy AND direction='forward' AND lookup_key=requested_name;
- SELECT max(id) INTO profile_id FROM ens_effective_publications WHERE target_chain_id=chain AND policy_digest=policy AND direction='profile' AND lookup_key=requested_name;
- INSERT INTO search_catalog_generations(chain_id) VALUES(chain) ON CONFLICT DO NOTHING;
- UPDATE search_catalog_generations SET generation=generation+1,updated_at=now() WHERE chain_id=chain RETURNING generation INTO next_generation;
- UPDATE search_catalog_documents SET valid_to_generation=next_generation WHERE chain_id=chain AND source_kind='name' AND logical_identity=requested_name AND valid_to_generation IS NULL;
- INSERT INTO search_catalog_documents(chain_id,source_kind,source_identity,logical_identity,valid_from_generation,result_kind,result_key,result_label,exact_terms,partial_terms,source_canonical,name_source_id,name_publication_id,name_profile_publication_id)
- VALUES(chain,'name','name:'||source||':'||requested_name,requested_name,next_generation,'name',requested_name,requested_name,ARRAY[requested_name],ARRAY[requested_name],true,source,forward_id,profile_id);
- INSERT INTO runtime_events(chain_id,event_type,payload) VALUES(chain,'names',jsonb_build_object('directory',next_generation::text));
-END;
-$$;
-CREATE FUNCTION record_ens_effective_search_document() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE source bigint;
-BEGIN
- IF NEW.direction='primary' THEN RETURN NEW; END IF;
- SELECT source_id INTO source FROM ens_effective_policies WHERE target_chain_id=NEW.target_chain_id AND policy_digest=NEW.policy_digest;
- PERFORM record_ens_name_document(source,NEW.lookup_key); RETURN NEW;
-END;
-$$;
-CREATE TRIGGER ens_effective_search_catalog AFTER INSERT ON ens_effective_publications FOR EACH ROW EXECUTE FUNCTION record_ens_effective_search_document();
-CREATE FUNCTION record_ens_discovered_name() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE candidate ens_sync_candidates;
-BEGIN
- SELECT * INTO candidate FROM ens_sync_candidates WHERE id=NEW.candidate_id;
- IF candidate.direction='forward' THEN PERFORM record_ens_name_document(NEW.source_id,candidate.lookup_key); END IF;
+ INSERT INTO runtime_events(chain_id,event_type,payload)
+ SELECT s.target_chain_id,'names',jsonb_build_object('directory',c.id::text)
+ FROM ens_sync_candidates c JOIN ens_sync_sources s ON s.id=c.source_id
+ WHERE c.source_id=NEW.source_id AND c.id=NEW.candidate_id AND c.direction='forward';
  RETURN NEW;
 END;
 $$;
-CREATE TRIGGER ens_discovered_name AFTER INSERT ON ens_sync_candidate_origins FOR EACH ROW EXECUTE FUNCTION record_ens_discovered_name();
+CREATE TRIGGER ens_discovered_name AFTER INSERT ON ens_sync_candidate_origins FOR EACH ROW EXECUTE FUNCTION notify_ens_discovered_name();
 
 CREATE FUNCTION notify_ens_source_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -829,105 +536,28 @@ CREATE TABLE ens_sync_replays (
 );
 CREATE TRIGGER ens_sync_replays_immutable BEFORE UPDATE ON ens_sync_replays FOR EACH ROW EXECUTE FUNCTION reject_ens_sync_mutation();
 
-CREATE TABLE search_catalog_documents (
-    id bigint NOT NULL GENERATED ALWAYS AS IDENTITY (
-        SEQUENCE NAME search_catalog_documents_id_seq
-        START WITH 1
-        INCREMENT BY 1
-        NO MINVALUE
-        NO MAXVALUE
-        CACHE 1
-    ),
-    chain_id numeric(78,0) NOT NULL,
-    source_kind text NOT NULL,
-    source_identity text NOT NULL,
-    logical_identity text NOT NULL,
-    valid_from_generation bigint NOT NULL,
-    valid_to_generation bigint,
-    result_kind text,
-    result_key text,
-    result_label text,
-    exact_terms text[] DEFAULT '{}'::text[] NOT NULL,
-    partial_terms text[] DEFAULT '{}'::text[] NOT NULL,
-    block_number numeric(78,0),
-    block_hash bytea,
-    target_address bytea,
-    code_hash bytea,
-    valid_from_block numeric(78,0),
-    valid_to_block numeric(78,0),
-    source_canonical boolean,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    verification_match_type text,
-    verification_request_digest bytea,
-    verification_job_id uuid,
-    name_source_id bigint REFERENCES ens_sync_sources(id),
-    name_profile_publication_id bigint REFERENCES ens_effective_publications(id),
-    name_publication_id bigint REFERENCES ens_effective_publications(id),
-    CONSTRAINT search_catalog_documents_block_hash_check CHECK (((block_hash IS NULL) OR (octet_length(block_hash) = 32))),
-    CONSTRAINT search_catalog_documents_check CHECK (((valid_to_generation IS NULL) OR (valid_to_generation > valid_from_generation))),
-    CONSTRAINT search_catalog_documents_check1 CHECK (((result_kind IS NULL) = (result_key IS NULL))),
-    CONSTRAINT search_catalog_documents_check2 CHECK (((result_kind IS NULL) = (result_label IS NULL))),
-    CONSTRAINT search_catalog_documents_check3 CHECK (((block_number IS NULL) = (block_hash IS NULL))),
-    CONSTRAINT search_catalog_documents_check4 CHECK (((valid_to_block IS NULL) OR (valid_from_block IS NOT NULL))),
-    CONSTRAINT search_catalog_documents_check5 CHECK (((valid_to_block IS NULL) OR (valid_to_block >= valid_from_block))),
-    CONSTRAINT search_catalog_documents_check6 CHECK ((((source_kind = 'code'::text) AND (result_kind IS NULL) AND (target_address IS NOT NULL) AND (code_hash IS NOT NULL)) OR ((source_kind <> 'code'::text) AND (result_kind IS NOT NULL)))),
-    CONSTRAINT search_catalog_documents_code_hash_check CHECK (((code_hash IS NULL) OR (octet_length(code_hash) = 32))),
-    CONSTRAINT search_catalog_documents_logical_identity_check CHECK (((length(logical_identity) >= 1) AND (length(logical_identity) <= 1024))),
-    CONSTRAINT search_catalog_documents_result_key_check CHECK (((result_key IS NULL) OR ((length(result_key) >= 1) AND (length(result_key) <= 256)))),
-    CONSTRAINT search_catalog_documents_result_kind_check CHECK (((result_kind IS NULL) OR (result_kind = ANY (ARRAY['address'::text, 'block'::text, 'transaction'::text, 'token'::text, 'contract'::text, 'name'::text])))),
-    CONSTRAINT search_catalog_documents_result_label_check CHECK (((result_label IS NULL) OR ((length(result_label) >= 1) AND (length(result_label) <= 4096)))),
-    CONSTRAINT search_catalog_documents_source_identity_check CHECK (((length(source_identity) >= 1) AND (length(source_identity) <= 1024))),
-    CONSTRAINT search_catalog_documents_source_kind_check CHECK ((source_kind = ANY (ARRAY['label'::text, 'name'::text, 'token'::text, 'verified_contract'::text, 'code'::text]))),
-    CONSTRAINT search_catalog_documents_target_address_check CHECK (((target_address IS NULL) OR (octet_length(target_address) = 20))),
-    CONSTRAINT search_catalog_documents_valid_from_generation_check CHECK ((valid_from_generation >= 1)),
-    CONSTRAINT search_catalog_verified_result_shape CHECK ((((source_kind <> 'verified_contract'::text) AND (verification_match_type IS NULL) AND (verification_request_digest IS NULL) AND (verification_job_id IS NULL)) OR ((source_kind = 'verified_contract'::text) AND (((verification_match_type IS NULL) AND (verification_request_digest IS NULL) AND (verification_job_id IS NULL)) OR ((verification_match_type = ANY (ARRAY['full'::text, 'partial'::text])) AND (octet_length(verification_request_digest) = 32) AND (verification_job_id IS NOT NULL)))))),
-    CONSTRAINT search_catalog_documents_chain_id_source_kind_source_identi_key UNIQUE (chain_id, source_kind, source_identity, valid_from_generation),
-    CONSTRAINT search_catalog_documents_pkey PRIMARY KEY (id),
-    CONSTRAINT search_catalog_documents_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
-);
+-- Prefix seeks use byte ordering independent of the database locale.
+-- Only the searchable prefix of on-chain metadata belongs in a B-tree.
+CREATE INDEX operator_labels_prefix ON operator_labels (chain_id, lower(label) COLLATE "C", object_kind, object_key);
+CREATE INDEX ens_names_prefix ON ens_sync_candidates (source_id, coin_type, lookup_key COLLATE "C") WHERE direction='forward';
+CREATE INDEX token_names_prefix ON token_contracts (chain_id, lower(left(name,256)) COLLATE "C", address);
+CREATE INDEX token_symbols_prefix ON token_contracts (chain_id, lower(left(symbol,256)) COLLATE "C", address);
+CREATE INDEX verified_names_prefix ON verified_contracts (chain_id, lower(contract_name) COLLATE "C", address);
 
-CREATE TABLE search_catalog_generations (
-    chain_id numeric(78,0) NOT NULL,
-    generation bigint DEFAULT 0 NOT NULL,
-    min_generation bigint DEFAULT 0 NOT NULL,
-    retention_generations bigint DEFAULT 100000 NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT search_catalog_generations_check CHECK (((min_generation >= 0) AND (min_generation <= generation))),
-    CONSTRAINT search_catalog_generations_generation_check CHECK ((generation >= 0)),
-    CONSTRAINT search_catalog_generations_retention_generations_check CHECK (((retention_generations >= 1000) AND (retention_generations <= 10000000))),
-    CONSTRAINT search_catalog_generations_pkey PRIMARY KEY (chain_id),
-    CONSTRAINT search_catalog_generations_chain_id_fkey FOREIGN KEY (chain_id) REFERENCES chains(chain_id)
-);
-
-
--- Dependency completion
-
--- Preserve NOT VALID catalog state; inline CHECK is validated by CREATE TABLE.
-ALTER TABLE search_catalog_documents ADD CONSTRAINT search_catalog_documents_name_identity_check CHECK ((source_kind='name' AND name_source_id IS NOT NULL) OR (source_kind<>'name' AND name_source_id IS NULL AND name_publication_id IS NULL AND name_profile_publication_id IS NULL)) NOT VALID;
-
-
--- Indexes
-
-
-
-
-
-
-CREATE INDEX search_catalog_documents_generation_idx ON search_catalog_documents USING btree (chain_id, valid_from_generation, valid_to_generation, source_kind);
-
-CREATE INDEX search_catalog_documents_terms_idx ON search_catalog_documents USING gin (exact_terms);
-
-
--- Triggers
-
-CREATE TRIGGER contract_code_observations_search_catalog_trigger AFTER INSERT OR DELETE OR UPDATE ON contract_code_observations FOR EACH ROW EXECUTE FUNCTION record_search_catalog_document('code');
-
-
-CREATE TRIGGER operator_labels_search_catalog_trigger AFTER INSERT OR DELETE OR UPDATE ON operator_labels FOR EACH ROW EXECUTE FUNCTION record_search_catalog_document('label');
-
-CREATE TRIGGER token_contracts_search_catalog_trigger AFTER INSERT OR DELETE OR UPDATE ON token_contracts FOR EACH ROW EXECUTE FUNCTION record_search_catalog_document('token');
-
-CREATE TRIGGER verified_contracts_search_catalog_trigger AFTER INSERT OR DELETE OR UPDATE ON verified_contracts FOR EACH ROW EXECUTE FUNCTION record_verified_contract_search_catalog_document();
+-- A correction can replace a label or observation within its chain only.
+CREATE FUNCTION reject_search_chain_change() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+ RAISE EXCEPTION 'search source chain_id is immutable';
+END;
+$$;
+CREATE TRIGGER operator_labels_chain_guard BEFORE UPDATE OF chain_id ON operator_labels
+FOR EACH ROW WHEN (OLD.chain_id IS DISTINCT FROM NEW.chain_id) EXECUTE FUNCTION reject_search_chain_change();
+CREATE TRIGGER token_contracts_chain_guard BEFORE UPDATE OF chain_id ON token_contracts
+FOR EACH ROW WHEN (OLD.chain_id IS DISTINCT FROM NEW.chain_id) EXECUTE FUNCTION reject_search_chain_change();
+CREATE TRIGGER contract_code_observations_chain_guard BEFORE UPDATE OF chain_id ON contract_code_observations
+FOR EACH ROW WHEN (OLD.chain_id IS DISTINCT FROM NEW.chain_id) EXECUTE FUNCTION reject_search_chain_change();
+CREATE TRIGGER verified_contracts_chain_guard BEFORE UPDATE OF chain_id ON verified_contracts
+FOR EACH ROW WHEN (OLD.chain_id IS DISTINCT FROM NEW.chain_id) EXECUTE FUNCTION reject_search_chain_change();
 
 -- Bounded address-keyset discovery consumes core inclusions and receipts.
 CREATE INDEX ens_core_sender_discovery ON transaction_inclusions(chain_id,lower(raw->>'from'));

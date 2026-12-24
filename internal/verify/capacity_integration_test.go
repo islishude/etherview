@@ -22,7 +22,7 @@ func capacitySubmission(index int) SubmissionV2 {
 func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	db := bytecodeDBPostgres(t)
 	repo, _ := NewPostgresRepository(db, RepositoryOptions{MaxQueuedJobs: 6, MaxUserJobs: 5})
-	service, _ := NewService(repo, 5<<20, nil)
+	service, _ := NewService(repo, 5<<20)
 	user := WithAdmissionPrincipal(t.Context(), "user:first")
 	first, _, err := service.SubmitV2(user, capacitySubmission(0))
 	if err != nil {
@@ -30,8 +30,14 @@ func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	}
 	other := WithAdmissionPrincipal(t.Context(), "user:second")
 	duplicate, created, err := service.SubmitV2(other, capacitySubmission(0))
-	if err != nil || created || duplicate.ID != first.ID {
+	if err != nil || !created || duplicate.ID == first.ID {
 		t.Fatalf("dedup %v %v", created, err)
+	}
+	if _, found, err := service.JobWithOutcome(other, first.ID); err != nil || found {
+		t.Fatalf("cross-principal results found=%v err=%v", found, err)
+	}
+	if _, found, err := service.Job(user, first.ID); err != nil || !found {
+		t.Fatalf("owner results found=%v err=%v", found, err)
 	}
 	var owner string
 	if err = db.QueryRow(t.Context(), `SELECT admission_principal FROM verification_jobs WHERE id=$1::uuid`, first.ID).Scan(&owner); err != nil || owner != "user:first" {
@@ -58,8 +64,8 @@ func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	if success != 4 || limited != 8 {
 		t.Fatalf("success=%d limited=%d", success, limited)
 	}
-	if _, _, err = service.SubmitV2(other, capacitySubmission(20)); err != nil {
-		t.Fatal(err)
+	if same, created, err := service.SubmitV2(other, capacitySubmission(0)); err != nil || created || same.ID != duplicate.ID {
+		t.Fatalf("principal retry %v %v", created, err)
 	}
 	_, _, err = service.SubmitV2(other, capacitySubmission(21))
 	var typed ServiceError
@@ -88,7 +94,7 @@ func TestVerificationCapacityConcurrentPrincipalsDedupAndRelease(t *testing.T) {
 	if _, err = dbgen.New(db).VerifyCleanupInputs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	summary, found, err := repo.JobSummary(t.Context(), lease.Job.ID)
+	summary, found, err := repo.JobSummary(user, lease.Job.ID)
 	if err != nil || !found || summary.Status != JobFailed {
 		t.Fatalf("summary=%+v %v", summary, err)
 	}
@@ -103,7 +109,7 @@ func TestVerificationLargeCompactInputAndSummary(t *testing.T) {
 		t.Run(fmt.Sprint(multipart), func(t *testing.T) {
 			db := bytecodeDBPostgres(t)
 			repo, _ := NewPostgresRepository(db, RepositoryOptions{})
-			service, _ := NewService(repo, 5<<20, nil)
+			service, _ := NewService(repo, 5<<20)
 			size := 3 << 20
 			if multipart {
 				size = 3 << 19
@@ -165,7 +171,7 @@ func TestVerificationLargeCompactInputAndSummary(t *testing.T) {
 func TestVerificationGlobalByteBudget(t *testing.T) {
 	db := bytecodeDBPostgres(t)
 	repo, _ := NewPostgresRepository(db, RepositoryOptions{MaxQueuedBytes: 1024})
-	service, _ := NewService(repo, 5<<20, nil)
+	service, _ := NewService(repo, 5<<20)
 	_, _, err := service.SubmitV2(context.Background(), capacitySubmission(1))
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +189,7 @@ func TestVerificationInputRetentionIsBoundedAndPreservesRecentFailures(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := NewService(repo, 5<<20, nil)
+	service, err := NewService(repo, 5<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

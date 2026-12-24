@@ -13,7 +13,7 @@ CREATE TABLE balance_acquisitions (
 );
 CREATE INDEX balance_acquisitions_pending ON balance_acquisitions(chain_id, available_at, id);
 
--- A verified BAL-bearing header is required before the processor submits work.
+-- Only a block with a BAL commitment needs acquisition.
 CREATE TABLE bal_acquisitions (
     observations bytea CHECK (octet_length(observations)<=33554432 AND octet_length(observations)%52=0),
     CHECK ((code='ready')=(observations IS NOT NULL)),
@@ -25,11 +25,12 @@ CREATE TABLE bal_acquisitions (
     endpoint text NOT NULL DEFAULT '',
     attempts integer NOT NULL DEFAULT 0,
     claim_token uuid,
-    lease_until timestamptz NOT NULL DEFAULT '-infinity',
+    lease_until timestamptz NOT NULL DEFAULT clock_timestamp(),
     code text NOT NULL DEFAULT 'pending' CHECK (code IN ('pending','ready','unavailable','invalid')),
     PRIMARY KEY (chain_id,block_number,block_hash),
     FOREIGN KEY (chain_id,block_number,block_hash) REFERENCES blocks(chain_id,number,hash)
 );
+CREATE INDEX bal_acquisitions_recent ON bal_acquisitions(chain_id,block_number DESC) WHERE code='pending';
 CREATE INDEX bal_acquisitions_pending ON bal_acquisitions(chain_id,lease_until,block_number) WHERE code='pending';
 
 -- Retire abandoned work on replay or cancellation, at most one handoff
@@ -59,6 +60,7 @@ FOR EACH ROW WHEN (NEW.kind='enrichment' AND NEW.stage='native_balance' AND NEW.
 EXECUTE FUNCTION retire_balance_input();
 
 CREATE TABLE block_inputs (
+    claim_token uuid,
     chain_id numeric(78,0) NOT NULL,
     block_number numeric(78,0) NOT NULL,
     block_hash bytea NOT NULL,
@@ -66,14 +68,43 @@ CREATE TABLE block_inputs (
     version integer NOT NULL CHECK (version=1),
     generation bigint NOT NULL CHECK (generation>0),
     attempts integer NOT NULL DEFAULT 0,
-    lease_until timestamptz NOT NULL DEFAULT '-infinity',
+    lease_until timestamptz NOT NULL DEFAULT clock_timestamp(),
     error_code text NOT NULL DEFAULT '',
     evidence jsonb,
     PRIMARY KEY (chain_id,block_number,block_hash,kind,version),
     FOREIGN KEY (chain_id,block_number,block_hash) REFERENCES blocks(chain_id,number,hash)
 );
-CREATE INDEX block_inputs_pending ON block_inputs(chain_id,lease_until,block_number)
+CREATE INDEX block_inputs_recent ON block_inputs(chain_id,kind,block_number DESC)
 WHERE evidence IS NULL AND error_code='';
+CREATE INDEX block_inputs_pending ON block_inputs(chain_id,kind,lease_until,block_number)
+WHERE evidence IS NULL AND error_code='';
+
+-- Preserve the source and exact response when a repair or a new State Diff
+-- observation replaces execution inputs. Retired inputs cannot serve reads.
+CREATE TABLE execution_input_history (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    chain_id numeric(78,0) NOT NULL,
+    block_number numeric(78,0) NOT NULL,
+    block_hash bytea NOT NULL,
+    kind text NOT NULL,
+    version integer NOT NULL,
+    generation bigint NOT NULL,
+    evidence jsonb NOT NULL,
+    error_code text NOT NULL,
+    retired_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX execution_input_history_block ON execution_input_history(chain_id,block_hash,kind);
+
+CREATE FUNCTION retain_execution_input() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO execution_input_history(chain_id,block_number,block_hash,kind,version,generation,evidence,error_code)
+    VALUES(OLD.chain_id,OLD.block_number,OLD.block_hash,OLD.kind,OLD.version,OLD.generation,OLD.evidence,OLD.error_code);
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER retain_execution_input AFTER DELETE OR UPDATE OF generation ON block_inputs
+FOR EACH ROW WHEN (OLD.evidence IS NOT NULL AND OLD.kind IN ('trace@4','state_diff@3','full_prestate@1'))
+EXECUTE FUNCTION retain_execution_input();
 
 CREATE TABLE account_inputs (
     chain_id numeric(78,0) NOT NULL,
@@ -120,6 +151,16 @@ CREATE TABLE stage_state_inputs (
     UNIQUE(group_id,request_hash)
 );
 CREATE INDEX stage_state_inputs_pending ON stage_state_inputs(lease_until,id) WHERE outcome='';
+
+CREATE FUNCTION retire_holder_inputs() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+BEGIN
+    DELETE FROM state_input_groups WHERE chain_id=OLD.chain_id AND block_hash=OLD.block_hash
+      AND consumer='holder/'||OLD.id::text;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER retire_holder_inputs AFTER UPDATE OF state ON erc20_holder_snapshots
+FOR EACH ROW WHEN (OLD.state='balances' AND NEW.state<>'balances') EXECUTE FUNCTION retire_holder_inputs();
 
 CREATE TABLE sync_capabilities (
     chain_id numeric(78,0) PRIMARY KEY REFERENCES chains(chain_id),

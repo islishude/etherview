@@ -59,6 +59,51 @@ test("block pagination survives indexing publications but stops on a reorg", asy
   await expect(block).toHaveText("3");
 });
 
+test("home withdraws an orphan while its same-height replacement is unavailable", async ({
+  context,
+  page,
+}) => {
+  await context.addCookies([
+    { name: "etherview_e2e_home", value: `reorg-${Date.now()}`, url: "http://127.0.0.1:4173" },
+  ]);
+  const block = page.getByRole("link", { name: "#2", exact: true });
+  const previous = `/blocks/0x${"2".repeat(64)}`;
+  const replacement = `/blocks/0x${"3".padStart(64, "0")}`;
+  let release = () => {};
+  const recovered = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let attempts = 0;
+  await page.route(
+    "**/api/v1/home?min_event_id=f1c13d90-62df-4502-811a-a777f38bce24.2",
+    async (route) => {
+      if (++attempts === 1) {
+        await route.fulfill({
+          status: 503,
+          json: {
+            error: { code: "home_snapshot_unavailable", message: "Retry", request_id: "home" },
+          },
+        });
+        return;
+      }
+      await recovered;
+      await route.continue();
+    },
+  );
+  const events = page.waitForResponse("**/api/v1/events");
+  await page.goto("/");
+  await events;
+  await expect(block).toHaveAttribute("href", previous);
+  await page.evaluate(() => fetch("/__e2e/home/reorg", { method: "POST" }));
+  await expect.poll(() => attempts).toBe(2);
+  await expect(block).toHaveCount(0);
+  await expect(page.locator('a[href^="/tx/"]')).toHaveCount(0);
+  release();
+  await expect(block).toHaveAttribute("href", replacement);
+  await expect(page.locator('a[href^="/tx/"]')).toHaveCount(1);
+  expect(attempts).toBe(2);
+});
+
 test("native EventSource recovers from an expired cursor without duplicate instances", async ({
   page,
   context,
@@ -134,7 +179,9 @@ test("native EventSource recovers from an expired cursor without duplicate insta
   const beforeRecovery = blockReads;
   await page.evaluate(() => fetch("/__e2e/events/expire", { method: "POST" }));
   await expect.poll(() => cursors.length, { timeout: 10000 }).toBe(3);
-  await expect.poll(() => cursors).toEqual([undefined, "2", undefined]);
+  await expect
+    .poll(() => cursors)
+    .toEqual([undefined, "f1c13d90-62df-4502-811a-a777f38bce24.2", undefined]);
   await expect
     .poll(() => page.evaluate(() => Reflect.get(window, "eventSourceProbe").opened))
     .toBe(2);

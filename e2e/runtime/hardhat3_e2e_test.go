@@ -421,10 +421,10 @@ func runHardhat3Mode(
 			deployment.InitializationData.BeaconProxyA,
 			deployment.InitializationData.BeaconProxyB,
 		}[index]
-		verifyHardhatAddressWithForce(t, ctx, h, apiKey,
+		verifyHardhatAddress(t, ctx, h, apiKey,
 			fmt.Sprintf("beacon-proxy-%d", index+1),
 			"@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol:BeaconProxy",
-			proxy, []any{deployment.Beacon.Beacon, initializer}, index > 0)
+			proxy, []any{deployment.Beacon.Beacon, initializer})
 	}
 	for _, address := range []string{
 		deployment.Implementation, deployment.CWIA.ArtifactSource,
@@ -433,8 +433,8 @@ func runHardhat3Mode(
 	} {
 		waitHardhatSource(t, ctx, h, apiKey, address)
 	}
-	verifyHardhatAddressWithForce(t, ctx, h, apiKey, "cwia-implementation",
-		"contracts/MyAccount.sol:MyAccount", deployment.CWIA.Implementation, nil, true)
+	verifyHardhatAddress(t, ctx, h, apiKey, "cwia-implementation",
+		"contracts/MyAccount.sol:MyAccount", deployment.CWIA.Implementation, nil)
 	waitHardhatSource(t, ctx, h, apiKey, deployment.CWIA.Implementation)
 	waitHardhatProxyResolution(t, ctx, h, deployment.Proxy, "uups")
 	waitHardhatProxyResolution(t, ctx, h, deployment.Transparent.Proxy, "transparent")
@@ -471,9 +471,18 @@ func runHardhat3Mode(
 	waitHardhatSource(t, ctx, h, apiKey, deployment.Beacon.Beacon)
 
 	before = hardhatProxyJobCount(t, ctx, h)
-	if _, err := submitHardhatProxy(t, ctx, h, apiKey, deployment.Proxy, deployment.ImplementationV2); err == nil {
-		t.Fatal("wrong expected implementation was accepted")
-	}
+	// Source publication and proxy target refresh can finish in either order.
+	// Require the mismatch once the target is available, before admitting any job.
+	waitFor(t, ctx, "reject wrong expected implementation", func() (bool, string, error) {
+		_, err := submitHardhatProxy(t, ctx, h, apiKey, deployment.Proxy, deployment.ImplementationV2)
+		if errors.Is(err, errHardhatProxyTargetUnavailable) {
+			return false, err.Error(), nil
+		}
+		if !errors.Is(err, errHardhatImplementationMismatch) {
+			t.Fatalf("wrong expected implementation error=%v", err)
+		}
+		return true, "", nil
+	})
 	if after := hardhatProxyJobCount(t, ctx, h); after != before {
 		t.Fatalf("wrong expected implementation created jobs: before=%d after=%d", before, after)
 	}
@@ -483,9 +492,27 @@ func runHardhat3Mode(
 		deployment.Beacon.Proxies[0],
 		deployment.Beacon.Proxies[1],
 	}
+	var originalGUID string
 	for _, proxy := range initialBindings {
-		submitAndWaitHardhatProxy(t, ctx, h, apiKey, proxy, deployment.Implementation)
+		guid := submitAndWaitHardhatProxy(t, ctx, h, apiKey, proxy, deployment.Implementation)
+		if proxy == deployment.Proxy {
+			originalGUID = guid
+		}
 		assertHardhatProxySource(t, ctx, h, apiKey, proxy, deployment.Implementation, true)
+	}
+	h.enterPhase("proxy job reuse after API restart")
+	h.compose(ctx, "restart", h.apiService)
+	h.resolveAPI(ctx)
+	h.waitReady(ctx)
+	var binding gen.VerificationJobResponse
+	payload, err := json.Marshal(gen.SubmitProxyVerificationJSONBody{ExpectedImplementation: &deployment.Implementation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeVerificationRequest(t, ctx, h, apiKey, http.MethodPost,
+		"/api/v1/contracts/"+deployment.Proxy+"/proxy/verification", payload, &binding, http.StatusOK)
+	if binding.Data.Id.String() != originalGUID || binding.Data.Status != "succeeded" {
+		t.Fatalf("native proxy submission did not reuse completed job %s", originalGUID)
 	}
 	for _, clone := range []string{deployment.Clones.Standard, deployment.Clones.ImmutableArgs} {
 		submitAndWaitHardhatProxy(t, ctx, h, apiKey, clone, deployment.Implementation)
@@ -493,7 +520,14 @@ func runHardhat3Mode(
 	}
 	submitAndWaitHardhatProxy(t, ctx, h, apiKey, deployment.CWIA.Account, deployment.CWIA.Implementation)
 	waitHardhatVerifiedProxyBinding(t, ctx, h, deployment.CWIA.Account, deployment.CWIA.Implementation)
-	assertHardhatProxySource(t, ctx, h, apiKey, deployment.CWIA.Account, deployment.CWIA.Implementation, true)
+	for _, action := range []string{"getabi", "getsourcecode"} {
+		_, err := verificationEtherscanRequest(t, ctx, h, apiKey, http.MethodGet, url.Values{
+			"action": {action}, "address": {deployment.CWIA.Account},
+		})
+		if !errors.Is(err, errHardhatContractUnverified) {
+			t.Fatalf("%s must not treat the implementation as verified clone source: %v", action, err)
+		}
+	}
 	assertHardhatHistoricalMethod(
 		t, ctx, h, deployment.CWIA.Account, deployment.Transactions["cwiaSetStored"].Hash,
 		"setStored", "setStored(uint256)",
@@ -546,6 +580,17 @@ func runHardhat3Mode(
 	for _, proxy := range upgradedProxies {
 		submitAndWaitHardhatProxy(t, ctx, h, apiKey, proxy, deployment.ImplementationV2)
 		assertHardhatProxySource(t, ctx, h, apiKey, proxy, deployment.ImplementationV2, true)
+	}
+	var history gen.VerificationJobResponse
+	nativeVerificationRequest(t, ctx, h, apiKey, http.MethodGet,
+		"/api/v1/verifier/jobs/"+originalGUID, nil, &history, http.StatusOK)
+	if history.Data.Kind != "proxy" || history.Data.Status != "succeeded" || history.Data.Outcome == nil {
+		t.Fatal("native job lookup lost the original binding after upgrade")
+	}
+	proof, err := history.Data.Outcome.AsProxyVerificationSuccess()
+	if err != nil || !strings.EqualFold(proof.ProxyAddress, deployment.Proxy) ||
+		!strings.EqualFold(proof.ImplementationAddress, deployment.Implementation) {
+		t.Fatalf("historical proxy verification = %+v err=%v", proof, err)
 	}
 	h.enterPhase("anonymous verified artifact and native proxy API")
 	assertHardhatNativeProxyAPI(t, ctx, h, deployment, upgrade)
@@ -837,26 +882,11 @@ func verifyHardhatAddress(
 	apiKey, artifact, contract, address string,
 	constructorArguments []any,
 ) {
-	verifyHardhatAddressWithForce(t, ctx, h, apiKey, artifact, contract, address,
-		constructorArguments, false)
-}
-
-func verifyHardhatAddressWithForce(
-	t *testing.T,
-	ctx context.Context,
-	h *harness,
-	apiKey, artifact, contract, address string,
-	constructorArguments []any,
-	force bool,
-) {
 	t.Helper()
 	environment := map[string]string{"ETHERVIEW_API_KEY": apiKey}
 	arguments := []string{
 		"--build-profile", "production", "--network", "etherview",
 		"verify", "etherscan", "--contract", contract,
-	}
-	if force {
-		arguments = append(arguments, "--force")
 	}
 	if constructorArguments != nil {
 		encoded, err := json.Marshal(constructorArguments)
@@ -875,7 +905,7 @@ func submitAndWaitHardhatProxy(
 	ctx context.Context,
 	h *harness,
 	apiKey, proxy, implementation string,
-) {
+) string {
 	t.Helper()
 	var guid string
 	nextDiagnostic := time.Now().Add(5 * time.Second)
@@ -898,6 +928,7 @@ func submitAndWaitHardhatProxy(
 		return err == nil, guid, err
 	})
 	waitHardhatProxyStatus(t, ctx, h, apiKey, guid)
+	return guid
 }
 
 func runHardhatCommand(
@@ -977,8 +1008,10 @@ type etherscanEnvelope struct {
 }
 
 var (
+	errHardhatContractUnverified       = errors.New("contract source code not verified")
 	errHardhatImplementationUnverified = errors.New("proxy implementation source code not verified")
 	errHardhatProxyTargetUnavailable   = errors.New("proxy verification target unavailable")
+	errHardhatImplementationMismatch   = errors.New("wrong expected implementation")
 )
 
 func submitHardhatProxy(
@@ -988,44 +1021,55 @@ func submitHardhatProxy(
 	apiKey, proxy, expected string,
 ) (string, error) {
 	t.Helper()
-	raw, err := verificationEtherscanRequest(t, ctx, h, apiKey, http.MethodPost, url.Values{
-		"action":                 {"verifyproxycontract"},
-		"address":                {proxy},
-		"expectedimplementation": {expected},
-	})
+	payload, err := json.Marshal(gen.SubmitProxyVerificationJSONBody{ExpectedImplementation: &expected})
 	if err != nil {
+		t.Fatal(err)
+	}
+	status, raw := nativeVerificationResponse(t, ctx, h, apiKey, http.MethodPost, "/api/v1/contracts/"+proxy+"/proxy/verification", payload)
+	if status != http.StatusAccepted && status != http.StatusOK {
+		var failure gen.ErrorResponse
+		if err := json.Unmarshal(raw, &failure); err != nil {
+			return "", err
+		}
+		switch {
+		case status == http.StatusServiceUnavailable && failure.Error.Code == "proxy_verification_target_unavailable":
+			return "", errHardhatProxyTargetUnavailable
+		case status == http.StatusConflict && failure.Error.Code == "proxy_implementation_unverified":
+			return "", errHardhatImplementationUnverified
+		case status == http.StatusConflict && failure.Error.Code == "proxy_implementation_mismatch":
+			return "", errHardhatImplementationMismatch
+		default:
+			return "", fmt.Errorf("proxy verification status=%d code=%s", status, failure.Error.Code)
+		}
+	}
+	var result gen.VerificationJobResponse
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", err
 	}
-	var guid string
-	if err := json.Unmarshal(raw, &guid); err != nil {
-		return "", fmt.Errorf("decode proxy verification GUID: %w", err)
+	if result.Data.Kind != "proxy" || status == http.StatusAccepted && result.Data.Status != "queued" && result.Data.Status != "running" || status == http.StatusOK && result.Data.Status != "succeeded" {
+		return "", fmt.Errorf("unexpected proxy admission status=%d job=%+v", status, result.Data)
 	}
-	return guid, nil
+	return result.Data.Id.String(), nil
 }
 
 func waitHardhatProxyStatus(t *testing.T, ctx context.Context, h *harness, apiKey, guid string) {
 	t.Helper()
-	sawPending := false
 	waitFor(t, ctx, "proxy verification "+guid, func() (bool, string, error) {
-		raw, err := verificationEtherscanRequest(t, ctx, h, apiKey, http.MethodGet, url.Values{
-			"action": {"checkproxyverification"}, "guid": {guid},
-		})
-		if err != nil {
-			if strings.Contains(err.Error(), "Pending in queue") {
-				sawPending = true
-				return false, "pending", nil
-			}
-			return false, "", err
+		var result gen.VerificationJobResponse
+		nativeVerificationRequest(t, ctx, h, apiKey, http.MethodGet, "/api/v1/verifier/jobs/"+guid, nil, &result, http.StatusOK)
+		job := result.Data
+		if job.Kind != "proxy" || job.Id.String() != guid {
+			return false, "", fmt.Errorf("unexpected proxy verification job %s", job.Id)
 		}
-		var result string
-		if err := json.Unmarshal(raw, &result); err != nil {
-			return false, "", err
+		switch job.Status {
+		case "queued", "running":
+			return false, string(job.Status), nil
+		case "succeeded":
+			return true, "", nil
+		default:
+			return false, "", fmt.Errorf("proxy job %s ended with %s", guid, job.Status)
 		}
-		return result == "Pass - Verified", result, nil
 	})
-	if !sawPending {
-		t.Fatal("proxy verification completed without an observed pending state")
-	}
 }
 
 func waitHardhatSource(t *testing.T, ctx context.Context, h *harness, apiKey, address string) {
@@ -1172,7 +1216,6 @@ func waitHardhatProxyObservation(
 			 AND canonical.block_hash = observation.block_hash
 			WHERE observation.chain_id = 1
 			  AND observation.proxy_address = $1
-			  AND observation.canonical
 			ORDER BY observation.block_number DESC
 			LIMIT 1`, common.HexToAddress(proxy).Bytes()).Scan(&got)
 		return err == nil && strings.EqualFold(got, implementation), got, err
@@ -1202,7 +1245,6 @@ func waitHardhatDiamond(
 			     AND canonical.block_hash = snapshot.block_hash
 			    WHERE snapshot.chain_id = 1
 			      AND snapshot.diamond_address = $1
-			      AND snapshot.canonical
 			    ORDER BY snapshot.block_number DESC, snapshot.id DESC
 			    LIMIT 1
 			)
@@ -1220,8 +1262,7 @@ func waitHardhatDiamond(
 			     ON canonical.chain_id = event.chain_id
 			    AND canonical.number = event.block_number
 			    AND canonical.block_hash = event.block_hash
-			   WHERE event.chain_id = 1 AND event.diamond_address = $1
-			     AND event.canonical),
+			   WHERE event.chain_id = 1 AND event.diamond_address = $1),
 			  (SELECT count(*) FROM proxy_observations
 			   WHERE chain_id = 1 AND proxy_address = $1)`, diamond.Bytes()).Scan(
 			&state, &completeness, &validation, &standardCut,
@@ -1377,7 +1418,6 @@ func waitHardhatClone(
 			 AND canonical.block_hash = observation.block_hash
 			WHERE observation.chain_id = 1
 			  AND observation.proxy_address = $1
-			  AND observation.canonical
 			ORDER BY observation.block_number DESC
 			LIMIT 1`, common.HexToAddress(clone).Bytes()).Scan(
 			&gotImplementation, &gotKind, &gotPattern, &gotArgs,
@@ -1401,10 +1441,10 @@ func assertHardhatClonesHaveNoUpgrades(
 		var count int64
 		if err := h.db.QueryRow(ctx, `
 			SELECT count(*)
-			FROM proxy_upgrade_events
-			WHERE chain_id = 1
-			  AND emitter_address = $1
-			  AND canonical`, common.HexToAddress(clone).Bytes()).Scan(&count); err != nil {
+			FROM proxy_upgrade_events e JOIN canonical_blocks c
+			  ON c.chain_id=e.chain_id AND c.number=e.block_number AND c.block_hash=e.block_hash
+			WHERE e.chain_id = 1
+			  AND emitter_address = $1`, common.HexToAddress(clone).Bytes()).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		if count != 0 {
@@ -1853,8 +1893,9 @@ func hardhatUpgradeManagementDatabaseDiagnostic(
 		SELECT jsonb_build_object(
 		  'transaction_to', COALESCE((
 		    SELECT transaction.raw->>'to'
-		    FROM transactions AS transaction
-		    WHERE transaction.chain_id = 1 AND transaction.hash = $2
+		    FROM transaction_inclusions AS transaction
+            JOIN canonical_blocks AS c ON c.chain_id=transaction.chain_id AND c.number=transaction.block_number AND c.block_hash=transaction.block_hash
+		    WHERE transaction.chain_id = 1 AND transaction.tx_hash = $2
 		  ), ''),
 		  'observations', COALESCE((
 		    SELECT jsonb_agg(to_jsonb(row) ORDER BY row.block_number DESC)
@@ -1870,7 +1911,6 @@ func hardhatUpgradeManagementDatabaseDiagnostic(
 		       AND canonical.block_hash = observation.block_hash
 		      WHERE observation.chain_id = 1
 		        AND observation.proxy_address = $1
-		        AND observation.canonical
 		      ORDER BY observation.block_number DESC
 		      LIMIT 4
 		    ) AS row
@@ -2119,7 +2159,6 @@ func waitHardhatProxyResolution(
 			            AND uups.implementation_address = resolution.implementation_address
 			            AND uups.implementation_code_hash = resolution.implementation_code_hash
 			            AND uups.probe_state = 'compatible'
-			            AND uups.canonical = TRUE
 			      )
 			  )`,
 			common.HexToAddress(proxy).Bytes(), pattern).Scan(&count)
@@ -2183,7 +2222,6 @@ func waitHardhatBeaconImplementation(
 			 AND canonical.block_hash = observation.block_hash
 			WHERE observation.chain_id = 1
 			  AND observation.beacon_address = $1
-			  AND observation.canonical
 			ORDER BY observation.block_number DESC
 			LIMIT 1`, common.HexToAddress(beacon).Bytes()).Scan(&got)
 		return err == nil && strings.EqualFold(got, implementation), got, err

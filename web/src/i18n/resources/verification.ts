@@ -142,6 +142,15 @@ export const verificationResources = {
           "The verified proxy binding or target changed. Review the refreshed proxy identity before submitting again.",
         proxyTemporarilyUnavailable:
           "The latest proxy stage is temporarily unavailable. This call was not sent; the displayed published target is unchanged. Try again.",
+        reviewManagement: "Review management operation",
+        checkManagement:
+          "Verify the account, target and arguments before continuing to your wallet.",
+        confirm: "Confirm",
+        cancel: "Cancel",
+        awaitInclusion:
+          "The selected block does not yet include your transaction. Check its status before reading again.",
+        confirmManagement:
+          "Confirm {{signature}}\nOperator {{owner}}\nManager {{manager}}\nProxy {{proxy}}\nAffected proxies {{count}}\nArguments {{args}}\nValue (wei) {{value}}",
         upgradeRisk:
           "High-risk upgrade operation: verify the actual target and affected scope before confirming in the wallet.",
         ownershipRisk:
@@ -516,6 +525,13 @@ export const verificationResources = {
         bindingChanged: "已验证代理绑定或目标发生变化；再次提交前请检查刷新后的代理身份。",
         proxyTemporarilyUnavailable:
           "最新代理阶段暂时不可用。本次调用未发送，当前显示的已发布目标保持不变；请重试。",
+        reviewManagement: "核对管理操作",
+        checkManagement: "请先核对账户、目标与参数，确认后再前往钱包。",
+        confirm: "确认",
+        cancel: "取消",
+        awaitInclusion: "当前查询区块尚未确认包含刚提交的交易。请核对交易状态后再读取。",
+        confirmManagement:
+          "确认 {{signature}}\n操作者 {{owner}}\n管理合约 {{manager}}\n代理 {{proxy}}\n涉及代理数 {{count}}\n参数 {{args}}\n金额（wei）{{value}}",
         upgradeRisk: "高风险升级操作：在钱包中确认前，请核对实际目标和影响范围。",
         ownershipRisk: "高风险所有权操作：转移或放弃所有权可能移除所有关联代理的升级控制权。",
         selectorCollision:

@@ -5,15 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
-
-	"github.com/islishude/etherview/internal/decimal"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	dbaccess "github.com/islishude/etherview/internal/db"
-	pgx "github.com/jackc/pgx/v5"
-
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func (catalog *Postgres) TokenHolders(
@@ -31,66 +28,27 @@ func (catalog *Postgres) TokenHolders(
 	if err != nil {
 		return TokenHolderPage{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
+	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
 	if err != nil {
 		return TokenHolderPage{}, err
 	}
 	defer dbaccess.Rollback(ctx, tx)
 
-	snapshot, afterAddress, hasAfter, cursorEpoch, err := holderRequestSnapshot(ctx, tx, request, tokenAddress)
+	summary, afterAddress, err := holderPageSummary(ctx, tx, request, tokenAddress, checksummedToken)
 	if err != nil {
 		return TokenHolderPage{}, err
 	}
-	epoch, err := requireHolderCoverage(ctx, tx, snapshot)
-	if err != nil {
-		return TokenHolderPage{}, err
-	}
-	if hasAfter && epoch != cursorEpoch {
-		return TokenHolderPage{}, ErrInvalidCursor
-	}
-	contract, err := catalog.tokenContractAtSnapshot(ctx, tx, snapshot, tokenAddress)
-	if err != nil {
-		return TokenHolderPage{}, err
-	}
-	if contract.Standard != "erc20" || contract.Confidence != "high" && contract.Confidence != "verified" {
-		return TokenHolderPage{}, ErrNotApplicable
-	}
-	summary, err := readHolderSummary(
-		ctx, tx, snapshot, tokenAddress, checksummedToken, epoch,
-	)
-	if err != nil {
-		return TokenHolderPage{}, err
-	}
-	rows, err := func() ([]dbgen.CatalogHolderPageRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(request.ChainID); err != nil {
-			return nil, err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(summary.ObservedBlockNumber); err != nil {
-			return nil, err
-		}
-		return dbgen.New(tx).CatalogHolderPage(ctx, dbgen.CatalogHolderPageParams{RowLimit: int64(limit + 1), ChainID: queryValue0, TokenAddress: tokenAddress, BlockNumber: queryValue1, HasAfter: hasAfter, AfterAddress: afterAddress})
-	}()
+	rows, err := dbgen.New(tx).CatalogHolderPage(ctx, summary.ReleaseID, afterAddress, int64(limit+1))
 	if err != nil {
 		return TokenHolderPage{}, fmt.Errorf("query token holder page: %w", err)
 	}
 
 	items := make([]TokenHolder, 0, limit+1)
 	for _, storedRow := range rows {
-		var holder, blockHash []byte
-		var balance, blockNumber, confidence string
-		{
-			holder = storedRow.HolderAddress
-			balance = storedRow.LatestBalance
-			blockNumber = storedRow.LatestBlockNumber
-			blockHash = storedRow.BlockHash
-			confidence = storedRow.Confidence
-		}
+		holder, balance := storedRow.HolderAddress, storedRow.Balance
+		blockNumber, observedHash, confidence := summary.ObservedBlockNumber, summary.ObservedBlockHash, NFTStateConfidenceRPCExact
 		checksummedHolder, checksumErr := checksumAddressBytes(holder)
-		observedHash, hashErr := lowerHex(blockHash)
-		if checksumErr != nil || hashErr != nil || !decimal.ValidUint256(balance) ||
-			!decimal.ValidUint256(blockNumber) || confidence != NFTStateConfidenceRPCExact {
+		if checksumErr != nil || !decimal.ValidUint256(balance) || balance == "0" {
 			return TokenHolderPage{}, ErrCorruptData
 		}
 		items = append(items, TokenHolder{
@@ -110,8 +68,8 @@ func (catalog *Postgres) TokenHolders(
 		next, err = encodeCursor(tokenHolderCursor{
 			Version: cursorVersion, ChainID: request.ChainID,
 			TokenAddress:   "0x" + hex.EncodeToString(tokenAddress),
-			SnapshotNumber: snapshot.BlockNumber, SnapshotHash: snapshot.BlockHash,
-			PublicationEpoch: epoch, AfterAddress: "0x" + hex.EncodeToString(boundary),
+			SnapshotNumber: summary.Snapshot.BlockNumber, SnapshotHash: summary.Snapshot.BlockHash,
+			ReleaseID: summary.ReleaseID, AfterAddress: "0x" + hex.EncodeToString(boundary),
 		})
 		if err != nil {
 			return TokenHolderPage{}, err
@@ -127,6 +85,7 @@ func (catalog *Postgres) TokenHolderCount(
 	ctx context.Context,
 	chainID string,
 	tokenAddressText string,
+	releaseID int64,
 ) (TokenHolderSummary, error) {
 	if err := validateChainID(chainID); err != nil {
 		return TokenHolderSummary{}, err
@@ -135,162 +94,63 @@ func (catalog *Postgres) TokenHolderCount(
 	if err != nil {
 		return TokenHolderSummary{}, err
 	}
-	tx, err := catalog.beginRead(ctx)
-	if err != nil {
-		return TokenHolderSummary{}, err
-	}
-	defer dbaccess.Rollback(ctx, tx)
-	snapshot, err := readCompletedHolderSnapshot(ctx, tx, chainID, tokenAddress)
-	if err != nil {
-		return TokenHolderSummary{}, err
-	}
-	epoch, err := requireHolderCoverage(ctx, tx, snapshot)
-	if err != nil {
-		return TokenHolderSummary{}, err
-	}
-	contract, err := catalog.tokenContractAtSnapshot(ctx, tx, snapshot, tokenAddress)
-	if err != nil {
-		return TokenHolderSummary{}, err
-	}
-	if contract.Standard != "erc20" || contract.Confidence != "high" && contract.Confidence != "verified" {
-		return TokenHolderSummary{}, ErrNotApplicable
-	}
-	summary, err := readHolderSummary(ctx, tx, snapshot, tokenAddress, checksummedToken, epoch)
-	if err != nil {
-		return TokenHolderSummary{}, err
-	}
-	if err := commitRead(ctx, tx); err != nil {
-		return TokenHolderSummary{}, err
-	}
-	return summary, nil
+	// One statement selects both the immutable identity and its summary.
+	return holderSummary(ctx, dbgen.New(catalog.options.PositionDB), chainID, tokenAddress, checksummedToken, releaseID)
 }
 
-func holderRequestSnapshot(
-	ctx context.Context,
-	tx pgx.Tx,
-	request TokenHolderRequest,
-	tokenAddress []byte,
-) (Snapshot, []byte, bool, string, error) {
+func holderSummary(ctx context.Context, q *dbgen.Queries, chainID string, address []byte, token string, releaseID int64) (TokenHolderSummary, error) {
+	var chain pgtype.Numeric
+	if err := chain.Scan(chainID); err != nil {
+		return TokenHolderSummary{}, err
+	}
+	var row dbgen.CatalogHolderReadSnapshotRow
+	var err error
+	if releaseID == 0 {
+		row, err = q.CatalogHolderReadSnapshot(ctx, chain, address)
+	} else {
+		selected, queryErr := q.CatalogHolderRelease(ctx, chain, address, releaseID)
+		if errors.Is(queryErr, pgx.ErrNoRows) {
+			return TokenHolderSummary{}, ErrInvalidCursor
+		}
+		row, err = dbgen.CatalogHolderReadSnapshotRow(selected), queryErr
+	}
+	snapshot, err := completedSnapshot(chainID, row.Number, row.BlockHash, StageHolder, err)
+	if err != nil {
+		return TokenHolderSummary{}, err
+	}
+	if !decimal.ValidUint256(row.HolderCount) || !decimal.ValidUint256(row.TotalSupply) || row.TotalSupply != row.BalanceSum {
+		return TokenHolderSummary{}, ErrCorruptData
+	}
+	return TokenHolderSummary{
+		ChainID: chainID, TokenAddress: token, ReleaseID: row.ReleaseID, Snapshot: snapshot,
+		HolderCount: row.HolderCount, TotalSupply: row.TotalSupply, ReconciledBalanceSum: row.BalanceSum,
+		ObservedBlockNumber: row.Number, ObservedBlockHash: snapshot.BlockHash,
+	}, nil
+}
+
+func holderPageSummary(ctx context.Context, tx pgx.Tx, request TokenHolderRequest, tokenAddress []byte, token string) (TokenHolderSummary, []byte, error) {
+	q := dbgen.New(tx)
 	if request.Cursor == "" {
-		snapshot, err := readCompletedHolderSnapshot(ctx, tx, request.ChainID, tokenAddress)
-		return snapshot, make([]byte, 20), false, "", err
+		summary, err := holderSummary(ctx, q, request.ChainID, tokenAddress, token, request.ReleaseID)
+		return summary, make([]byte, 20), err
 	}
 	var cursor tokenHolderCursor
 	if err := decodeCursor(request.Cursor, &cursor); err != nil ||
 		cursor.Version != cursorVersion || cursor.ChainID != request.ChainID ||
-		cursor.TokenAddress != "0x"+hex.EncodeToString(tokenAddress) ||
-		!decimal.ValidUint256(cursor.PublicationEpoch) {
-		return Snapshot{}, nil, false, "", ErrInvalidCursor
+		cursor.TokenAddress != "0x"+hex.EncodeToString(tokenAddress) || cursor.ReleaseID < 1 ||
+		(request.ReleaseID != 0 && request.ReleaseID != cursor.ReleaseID) {
+		return TokenHolderSummary{}, nil, ErrInvalidCursor
 	}
 	after, err := decodeFixedHex(cursor.AfterAddress, 20)
 	if err != nil || cursor.AfterAddress != "0x"+hex.EncodeToString(after) {
-		return Snapshot{}, nil, false, "", ErrInvalidCursor
+		return TokenHolderSummary{}, nil, ErrInvalidCursor
 	}
-	snapshot := Snapshot{
-		ChainID: cursor.ChainID, BlockNumber: cursor.SnapshotNumber, BlockHash: cursor.SnapshotHash,
-	}
-	if err := validateCanonicalSnapshot(ctx, tx, snapshot); err != nil {
-		return Snapshot{}, nil, false, "", err
-	}
-	return snapshot, after, true, cursor.PublicationEpoch, nil
-}
-
-func requireHolderCoverage(ctx context.Context, tx pgx.Tx, snapshot Snapshot) (string, error) {
-	var configuredStart, covered, tokenBlocks, proxyBlocks, epoch string
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(snapshot.BlockNumber); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(snapshot.ChainID); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).CatalogHolderCoverage(ctx, queryValue0, queryValue1)
-		if err != nil {
-			return err
-		}
-		configuredStart = queryRow.ConfigurationConfiguredStart
-		covered = queryRow.CoveredBlocks
-		tokenBlocks = queryRow.TokenBlocks
-		proxyBlocks = queryRow.ProxyBlocks
-		epoch = queryRow.PublicationEpoch
-		return nil
-	}(); err != nil {
-		return "", fmt.Errorf("read holder coverage: %w", err)
-	}
-	want, ok := new(big.Int).SetString(snapshot.BlockNumber, 10)
-	if !ok {
-		return "", ErrCorruptData
-	}
-	want.Add(want, big.NewInt(1))
-	if configuredStart != "0" || covered != want.String() || tokenBlocks != want.String() ||
-		proxyBlocks != want.String() || !decimal.ValidUint256(epoch) {
-		return "", StageUnavailableError{
-			Stage: StageHolder, State: StageMissing,
-			BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
-		}
-	}
-	return epoch, nil
-}
-
-func readHolderSummary(
-	ctx context.Context,
-	tx pgx.Tx,
-	snapshot Snapshot,
-	tokenAddress []byte,
-	checksummedToken string,
-	epoch string,
-) (TokenHolderSummary, error) {
-	var blockNumber, state, holderCount, totalSupply, balanceSum string
-	var blockHash []byte
-	var coherent bool
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(snapshot.ChainID); err != nil {
-			return err
-		}
-		var queryValue1 pgtype.Numeric
-		if err := queryValue1.Scan(snapshot.BlockNumber); err != nil {
-			return err
-		}
-		queryRow, err := dbgen.New(tx).CatalogHolderTokenSnapshot(ctx, queryValue0, tokenAddress, queryValue1)
-		if err != nil {
-			return err
-		}
-		blockNumber = queryRow.SnapshotBlockNumber
-		blockHash = queryRow.BlockHash
-		state = queryRow.State
-		holderCount = queryRow.SnapshotHolderCount
-		totalSupply = queryRow.SnapshotTotalSupply
-		balanceSum = queryRow.SnapshotReconciledBalanceSum
-		coherent = queryRow.Coherent
-		return nil
-	}()
-	if errors.Is(err, pgx.ErrNoRows) {
-		return TokenHolderSummary{}, StageUnavailableError{
-			Stage: StageHolder, State: StageMissing,
-			BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
-		}
-	}
+	summary, err := holderSummary(ctx, q, request.ChainID, tokenAddress, token, cursor.ReleaseID)
 	if err != nil {
-		return TokenHolderSummary{}, fmt.Errorf("read holder token snapshot: %w", err)
+		return TokenHolderSummary{}, nil, err
 	}
-	if state != "complete" || !coherent {
-		return TokenHolderSummary{}, StageUnavailableError{
-			Stage: StageHolder, State: StageUnavailable,
-			BlockNumber: snapshot.BlockNumber, BlockHash: snapshot.BlockHash,
-		}
+	if summary.Snapshot.BlockNumber != cursor.SnapshotNumber || summary.Snapshot.BlockHash != cursor.SnapshotHash {
+		return TokenHolderSummary{}, nil, ErrInvalidCursor
 	}
-	observedHash, err := lowerHex(blockHash)
-	if err != nil || !decimal.ValidUint256(blockNumber) || !decimal.ValidUint256(holderCount) ||
-		!decimal.ValidUint256(totalSupply) || !decimal.ValidUint256(balanceSum) || totalSupply != balanceSum {
-		return TokenHolderSummary{}, ErrCorruptData
-	}
-	return TokenHolderSummary{
-		ChainID: snapshot.ChainID, TokenAddress: checksummedToken,
-		HolderCount: holderCount, TotalSupply: totalSupply, ReconciledBalanceSum: balanceSum,
-		ObservedBlockNumber: blockNumber, ObservedBlockHash: observedHash,
-		PublicationEpoch: epoch, Snapshot: snapshot,
-	}, nil
+	return summary, after, nil
 }

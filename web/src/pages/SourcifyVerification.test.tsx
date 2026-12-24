@@ -271,101 +271,27 @@ describe("Sourcify verification", () => {
     ]);
   });
 
-  it.each([false, true])(
-    "forwards and clears the separate Etherscan key (failure=%s)",
-    async (failure) => {
-      const etherscanKey = "etherscan-private-test-key";
-      const { fetcher, client } = setup({ kind: "sourcify_from_etherscan" });
-      await selectSourcify();
-      expect(screen.queryByLabelText(/^Etherscan API Key/)).toBeNull();
-      fireEvent.change(screen.getByLabelText("Sourcify submission method"), {
-        target: { value: "etherscan" },
-      });
-      const input = screen.getByLabelText(/^Etherscan API Key/);
-      expect(input).toHaveAttribute("type", "password");
-      expect(input).not.toBeRequired();
-      await userEvent.setup().click(screen.getByRole("checkbox"));
-      fireEvent.change(input, { target: { value: etherscanKey } });
-      expect(screen.getByRole("checkbox", { hidden: true })).not.toBeChecked();
-      if (failure) {
-        const original = fetcher.getMockImplementation()!;
-        fetcher.mockImplementation(async (url, init) =>
-          init?.method === "POST"
-            ? Response.json(
-                {
-                  error: {
-                    code: "verification_unavailable",
-                    message: "Verification is unavailable",
-                  },
-                },
-                { status: 503 },
-              )
-            : original(url, init),
-        );
-      }
-      await userEvent.setup().click(screen.getByRole("checkbox"));
-      await userEvent
-        .setup()
-        .click(
-          screen.getByRole("button", { name: "Import from Etherscan and publish to Sourcify" }),
-        );
-      await waitFor(() => expect(input).toHaveValue(""));
-      const post = fetcher.mock.calls.find(([, init]) => init?.method === "POST")!;
-      expect(new Headers(post[1]?.headers).get("X-API-Key")).toBeNull();
-      expect(JSON.parse(String(post[1]?.body))).toEqual({
-        chain_id: "1",
-        address,
-        etherscan_api_key: etherscanKey,
-      });
-      expect(
-        JSON.stringify(
-          client
-            .getMutationCache()
-            .getAll()
-            .map((mutation) => mutation.state.variables),
-        ),
-      ).not.toContain(etherscanKey);
-      expect(
-        JSON.stringify(
-          client
-            .getQueryCache()
-            .getAll()
-            .map((query) => query.queryKey),
-        ),
-      ).not.toContain(etherscanKey);
-      expect(
-        location.href + JSON.stringify(localStorage) + JSON.stringify(sessionStorage),
-      ).not.toContain(etherscanKey);
-      fireEvent.change(input, { target: { value: etherscanKey } });
-      fireEvent.change(screen.getByLabelText("Sourcify submission method"), {
-        target: { value: "sources" },
-      });
-      fireEvent.change(screen.getByLabelText("Sourcify submission method"), {
-        target: { value: "etherscan" },
-      });
-      expect(screen.getByLabelText(/^Etherscan API Key/)).toHaveValue("");
-    },
-  );
-
-  it.each(["has space", "密钥", "x".repeat(257)])(
-    "rejects an invalid Etherscan credential before posting",
-    async (value) => {
-      const { fetcher } = setup();
-      await selectSourcify();
-      fireEvent.change(screen.getByLabelText("Sourcify submission method"), {
-        target: { value: "etherscan" },
-      });
-      fireEvent.change(screen.getByLabelText(/^Etherscan API Key/), { target: { value } });
-      await userEvent.setup().click(screen.getByRole("checkbox"));
-      await userEvent
-        .setup()
-        .click(
-          screen.getByRole("button", { name: "Import from Etherscan and publish to Sourcify" }),
-        );
-      expect(await screen.findByRole("alert")).toBeVisible();
-      expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
-    },
-  );
+  it("publishes through Etherscan with only a chain and address after consent", async () => {
+    const { fetcher } = setup({ kind: "sourcify_from_etherscan" });
+    await selectSourcify();
+    fireEvent.change(screen.getByLabelText("Sourcify submission method"), {
+      target: { value: "etherscan" },
+    });
+    expect(screen.queryByLabelText(/^Etherscan API Key/)).toBeNull();
+    const button = screen.getByRole("button", {
+      name: "Import from Etherscan and publish to Sourcify",
+    });
+    expect(button).toBeDisabled();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(button);
+    await waitFor(() =>
+      expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true),
+    );
+    const post = fetcher.mock.calls.find(([, init]) => init?.method === "POST")!;
+    expect(new Headers(post[1]?.headers).get("X-API-Key")).toBeNull();
+    expect(JSON.parse(String(post[1]?.body))).toEqual({ chain_id: "1", address });
+  });
 
   it("hides the entry when the capability is disabled", async () => {
     const { fetcher } = setup({ enabled: false });

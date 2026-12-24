@@ -25,20 +25,17 @@ ON CONFLICT (chain_id, number, hash) DO UPDATE SET
 WITH decoded AS (
     SELECT item.ordinality,
            decode(item.value->>'hash', 'hex') AS hash,
-           (item.value->>'tx_type')::numeric AS tx_type,
-           item.value->'raw' AS raw
+           (item.value->>'tx_type')::numeric AS tx_type
     FROM jsonb_array_elements(sqlc.arg('rows')::jsonb) WITH ORDINALITY AS item(value, ordinality)
 ), input AS (
-    SELECT DISTINCT ON (hash) hash, tx_type, raw
+    SELECT DISTINCT ON (hash) hash, tx_type
     FROM decoded
     ORDER BY hash, ordinality DESC
 )
-INSERT INTO transactions (chain_id, hash, tx_type, raw)
-SELECT sqlc.arg('chain_id')::numeric, hash, tx_type, raw
+INSERT INTO transactions (chain_id, hash, tx_type)
+SELECT sqlc.arg('chain_id')::numeric, hash, tx_type
 FROM input
-ON CONFLICT (chain_id, hash) DO UPDATE SET
-    tx_type = EXCLUDED.tx_type,
-    raw = EXCLUDED.raw;
+ON CONFLICT (chain_id, hash) DO NOTHING;
 
 -- name: StorePutTransactionInclusionsBatch :exec
 WITH decoded AS (
@@ -141,20 +138,36 @@ ON CONFLICT (chain_id, block_number, block_hash, withdrawal_index)
 DO UPDATE SET raw = EXCLUDED.raw;
 
 -- name: StoreInsertCanonicalBlocksBatch :exec
-INSERT INTO canonical_blocks (chain_id, number, block_hash)
-SELECT sqlc.arg('chain_id')::numeric, row.number::numeric, decode(row.hash, 'hex')
-FROM jsonb_to_recordset(sqlc.arg('rows')::jsonb) AS row(number text, hash text)
-ORDER BY row.number::numeric;
+WITH inserted AS (
+    INSERT INTO canonical_blocks (chain_id, number, block_hash, attachment, bundle_revision)
+    SELECT sqlc.arg('chain_id')::numeric, row.number::numeric, decode(row.hash, 'hex'),row.seq,row.revision
+    FROM jsonb_to_recordset(sqlc.arg('rows')::jsonb) AS row(number text, hash text, seq bigint, revision bigint)
+    ORDER BY row.number::numeric
+    RETURNING chain_id,number,block_hash,attachment
+)
+INSERT INTO canonical_attachments(chain_id,number,block_hash,attached_seq)
+SELECT chain_id,number,block_hash,attachment FROM inserted;
 
 -- name: StoreDeleteCanonicalBlocksBatch :execrows
 WITH input AS (
-    SELECT row.number::numeric AS number, decode(row.hash, 'hex') AS hash
-    FROM jsonb_to_recordset(sqlc.arg('rows')::jsonb) AS row(number text, hash text)
+    SELECT (item.value->>'number')::numeric AS number, decode(item.value->>'hash', 'hex') AS hash, (item.value->>'seq')::bigint AS seq
+    FROM jsonb_array_elements(sqlc.arg('rows')::jsonb) AS item(value)
 ), rewind_consensus_discovery AS (
     UPDATE consensus_discovery_cursors
     SET next_number=GREATEST(next_number,(SELECT max(number) FROM input)),
         generation=generation+1
     WHERE chain_id=sqlc.arg('chain_id')::numeric AND EXISTS (SELECT 1 FROM input)
+), withdraw_balances AS (
+    DELETE FROM native_balance_publications p USING input i
+    WHERE p.chain_id=sqlc.arg('chain_id')::numeric AND p.block_number=i.number AND p.block_hash=i.hash
+), withdraw_bal_inputs AS (
+    DELETE FROM bal_acquisitions a USING input i
+    WHERE a.chain_id=sqlc.arg('chain_id')::numeric AND a.block_number=i.number AND a.block_hash=i.hash
+), closed AS (
+    UPDATE canonical_attachments h SET detached_seq=i.seq
+    FROM input i JOIN canonical_blocks c ON c.number=i.number AND c.block_hash=i.hash
+    WHERE c.chain_id=sqlc.arg('chain_id')::numeric AND h.chain_id=c.chain_id
+      AND h.number=c.number AND h.attached_seq=c.attachment AND h.detached_seq IS NULL
 )
 DELETE FROM canonical_blocks AS canonical
 USING input
@@ -173,106 +186,6 @@ FROM input
 WHERE journal.chain_id = sqlc.arg('chain_id')::numeric
   AND journal.block_hash = input.hash;
 
--- name: StoreSetDerivedCanonicalBatch :exec
-WITH input AS (
-    SELECT decode(value, 'hex') AS hash
-    FROM jsonb_array_elements_text(sqlc.arg('block_hashes')::jsonb)
-), update_contract_code AS (
-    UPDATE contract_code_observations AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_proxy AS (
-    UPDATE proxy_observations AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_beacon AS (
-    UPDATE beacon_implementation_observations AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_uups AS (
-    UPDATE uups_implementation_observations AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_detection AS (
-    UPDATE proxy_detection_evidence AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_proxy_upgrades AS (
-    UPDATE proxy_upgrade_events AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_proxy_initializations AS (
-    UPDATE proxy_initialization_events AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_diamond_snapshots AS (
-    UPDATE diamond_loupe_snapshots AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_diamond_cuts AS (
-    UPDATE diamond_cut_events AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_contract_abis AS (
-    UPDATE contract_abis AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_abi_decodings AS (
-    UPDATE abi_decodings AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_effective_identities AS (
-    UPDATE transaction_effective_execution_identities AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_token_events AS (
-    UPDATE token_events AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_token_deltas AS (
-    UPDATE token_balance_deltas AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_holder_balances AS (
-    UPDATE erc20_holder_balances AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_holder_snapshots AS (
-    UPDATE erc20_holder_snapshots AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_trace_attributions AS (
-    UPDATE trace_log_attributions AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_traces AS (
-    UPDATE normalized_traces AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_execution_resolutions AS (
-    UPDATE transaction_execution_code_resolutions AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_authorizations AS (
-    UPDATE eip7702_authorizations AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_state_changes AS (
-    UPDATE transaction_state_changes AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), invalidate_native_balance_publications AS (
- DELETE FROM native_balance_publications AS target USING input WHERE target.chain_id=sqlc.arg(chain_id)::numeric AND target.block_hash=input.hash AND NOT sqlc.arg(canonical)::boolean
-), update_native_balance_observations AS (
- UPDATE native_balance_observations AS target SET canonical=sqlc.arg(canonical) FROM input WHERE target.chain_id=sqlc.arg(chain_id)::numeric AND target.block_hash=input.hash
-), invalidate_bal_acquisitions AS (
- DELETE FROM bal_acquisitions AS target USING input WHERE target.chain_id=sqlc.arg(chain_id)::numeric AND target.block_hash=input.hash AND NOT sqlc.arg(canonical)::boolean
-), update_user_operations AS (
-    UPDATE erc4337_user_operations AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_user_operation_events AS (
-    UPDATE erc4337_user_operation_events AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_user_operation_participants AS (
-    UPDATE erc4337_user_operation_participants AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_consensus AS (
-    UPDATE consensus_observations AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_blob AS (
-    UPDATE blob_manifests AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_requests AS (
-    UPDATE execution_request_sets AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-), update_statistics AS (
-    UPDATE block_statistics AS target SET canonical = sqlc.arg('canonical')
-    FROM input WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash
-)
-UPDATE address_activities AS target
-SET canonical = sqlc.arg('canonical')
-FROM input
-WHERE target.chain_id = sqlc.arg('chain_id')::numeric AND target.block_hash = input.hash;
-
 -- name: StoreInsertCoreOutboxBatch :exec
 WITH decoded AS (
     SELECT item.ordinality,
@@ -286,14 +199,85 @@ WITH decoded AS (
     ORDER BY topic, message_key, ordinality DESC
 )
 INSERT INTO transactional_outbox (
-    chain_id, topic, message_key, payload, generation
+    chain_id, topic, message_key, payload, generation, inputs_pending
 )
-SELECT sqlc.arg('chain_id')::numeric, topic, message_key, payload, 1
+SELECT sqlc.arg('chain_id')::numeric, topic, message_key, payload, 1, topic='core.block.canonical'
 FROM input
 ON CONFLICT (chain_id, topic, message_key) DO UPDATE SET
     payload = EXCLUDED.payload,
     generation = transactional_outbox.generation + 1,
+    inputs_pending = EXCLUDED.inputs_pending,
     available_at = clock_timestamp(),
     published_at = NULL,
     attempts = 0,
     last_error = NULL;
+
+-- name: StoreConfigureIndex :exec
+INSERT INTO core_index_configuration (chain_id, configured_start)
+VALUES (sqlc.arg(chain_id)::text::numeric, sqlc.arg(configured_start)::text::numeric);
+
+-- name: StoreChainWindow :one
+SELECT range_start::text AS first_height, range_end::text AS last_height
+FROM core_coverage_ranges
+WHERE chain_id = sqlc.arg(chain_id)::text::numeric;
+
+-- name: StoreSetChainWindow :exec
+INSERT INTO core_coverage_ranges (chain_id, range_start, range_end)
+VALUES (sqlc.arg(chain_id)::text::numeric, sqlc.arg(first_height)::text::numeric,
+        sqlc.arg(last_height)::text::numeric)
+ON CONFLICT (chain_id) DO UPDATE
+SET range_start = EXCLUDED.range_start, range_end = EXCLUDED.range_end;
+
+-- name: StoreClaimBackfill :one
+INSERT INTO core_backfill_leases (
+    chain_id, range_start, range_end, owner, lease_token, claimed_at, expires_at, left_attachment, writer_term
+) VALUES (
+    sqlc.arg(chain_id)::text::numeric, sqlc.arg(first_height)::text::numeric,
+    sqlc.arg(last_height)::text::numeric, sqlc.arg(owner), sqlc.arg(lease_token)::text::uuid,
+    clock_timestamp(), clock_timestamp() + sqlc.arg(ttl_us)::bigint * interval '1 microsecond',
+    (SELECT attachment FROM canonical_blocks WHERE chain_id=sqlc.arg(chain_id)::text::numeric
+     AND number=sqlc.arg(last_height)::text::numeric + 1), sqlc.arg(writer_term)::bigint
+)
+ON CONFLICT (chain_id) DO UPDATE SET
+    writer_term=EXCLUDED.writer_term, left_attachment=EXCLUDED.left_attachment, range_start = EXCLUDED.range_start, range_end = EXCLUDED.range_end,
+    owner = EXCLUDED.owner, lease_token = EXCLUDED.lease_token,
+    claimed_at = EXCLUDED.claimed_at, expires_at = EXCLUDED.expires_at
+WHERE core_backfill_leases.expires_at <= clock_timestamp()
+   OR (EXCLUDED.writer_term>0 AND core_backfill_leases.writer_term<>EXCLUDED.writer_term)
+RETURNING expires_at;
+
+-- name: StoreRenewBackfill :one
+UPDATE core_backfill_leases
+SET expires_at = clock_timestamp() + sqlc.arg(ttl_us)::bigint * interval '1 microsecond'
+WHERE chain_id = sqlc.arg(chain_id)::text::numeric
+  AND owner = sqlc.arg(owner)
+  AND lease_token = sqlc.arg(lease_token)::text::uuid
+  AND expires_at > clock_timestamp()
+RETURNING expires_at;
+
+-- name: StoreReleaseBackfill :execrows
+DELETE FROM core_backfill_leases
+WHERE chain_id = sqlc.arg(chain_id)::text::numeric
+  AND range_start = sqlc.arg(first_height)::text::numeric
+  AND range_end = sqlc.arg(last_height)::text::numeric
+  AND owner = sqlc.arg(owner)
+  AND lease_token = sqlc.arg(lease_token)::text::uuid
+  AND expires_at > clock_timestamp();
+
+-- name: StoreLockBackfillOwner :one
+SELECT lease_token
+FROM core_backfill_leases
+WHERE chain_id = sqlc.arg(chain_id)::text::numeric
+  AND range_start = sqlc.arg(first_height)::text::numeric
+  AND range_end = sqlc.arg(last_height)::text::numeric
+  AND owner = sqlc.arg(owner)
+  AND lease_token = sqlc.arg(lease_token)::text::uuid
+  AND expires_at > clock_timestamp()
+FOR UPDATE;
+
+-- name: StoreCancelDetachedBackfill :exec
+DELETE FROM core_backfill_leases WHERE chain_id = sqlc.arg(chain_id)::text::numeric;
+
+-- name: StoreClearDetachedSafe :exec
+UPDATE chain_finality SET safe_number = NULL, safe_hash = NULL, updated_at = now()
+WHERE chain_id = sqlc.arg(chain_id)::text::numeric;

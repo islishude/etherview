@@ -142,6 +142,12 @@ func (adapter proxyReaderAdapter) proxyDetails(detail query.ProxyDetail) (gen.Pr
 		Snapshot: snapshot,
 		Evidence: make([]gen.ProxyRecognitionEvidence, len(detail.Evidence)),
 	}
+	if detail.InteractionID != "" {
+		model.InteractionId = &detail.InteractionID
+	}
+	if detail.InteractionCodeHash != "" {
+		model.InteractionCodeHash = &detail.InteractionCodeHash
+	}
 	if len(detail.Detection) != 0 {
 		if len(detail.Detection) > 4<<20 {
 			return gen.ProxyDetails{}, errors.New("proxy detection exceeds the public bound")

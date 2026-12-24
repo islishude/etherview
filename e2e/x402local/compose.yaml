@@ -12,6 +12,7 @@ x-api-environment: &api-environment
   <<: *common-environment
   ETHERVIEW_API_KEY_PEPPER: x402-local-api-key-pepper-000000000000000000000000000000000
   ETHERVIEW_SESSION_PEPPER: x402-local-session-pepper-000000000000000000000000000000000
+  ETHERVIEW_X402_FACILITATOR_ALLOWED_CIDRS: "${X402_LOCAL_IPV4_SUBNET:-172.30.73.0/24},fd00:402:73::/64"
   ETHERVIEW_X402_FACILITATOR_HEADERS: '{"eip155:31337":{"Authorization":"Bearer preview-only-facilitator-token-0000000000000000"}}'
   ETHERVIEW_X402_FINGERPRINT_PEPPER: x402-local-fingerprint-pepper-0000000000000000000000000000000
 
@@ -218,7 +219,7 @@ networks:
     enable_ipv6: true
     ipam:
       config:
-        - subnet: 172.30.73.0/24
+        - subnet: "${X402_LOCAL_IPV4_SUBNET:-172.30.73.0/24}"
         - subnet: "fd00:402:73::/64"
 
 volumes:

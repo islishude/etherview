@@ -31,7 +31,6 @@ func productionComponentKeys(cfg config.Config, roles []components.Role, wakeEna
 		case components.RoleAPI:
 			add("07-sync-capabilities")
 			add("08-runtime-event-relay")
-			add("09-home-snapshot-feed")
 			add("20-public-api")
 			if cfg.Features.X402Topups {
 				add("21-topup-reconciliation")
@@ -73,6 +72,7 @@ func productionComponentKeys(cfg config.Config, roles []components.Role, wakeEna
 			add("10-core-sync")
 			add("11-bal-acquisition")
 			add("11-balance-acquisition")
+			add("11-execution-inputs")
 			add("11-stage-state-inputs")
 			add("12-genesis-state")
 			add("13-core-repair")
@@ -95,6 +95,7 @@ func productionComponentKeys(cfg config.Config, roles []components.Role, wakeEna
 				}
 			}
 			add("30-enrichment-outbox")
+			add("34-holder-releases")
 			addWorkerComponentKeys(add, "35-core-enrichment", cfg.Runtime.WorkerCount)
 		case components.RoleTrace:
 			if traceWorkersEnabled(cfg.Features) {
@@ -113,7 +114,7 @@ func productionComponentKeys(cfg config.Config, roles []components.Role, wakeEna
 		case components.RoleMaintenance:
 			add("44-historical-analytics-rollup")
 			addWorkerComponentKeys(add, "45-maintenance", cfg.Runtime.WorkerCount)
-			add("46-search-catalog-maintenance")
+			add("46-catalog-maintenance")
 			if cfg.Features.UserAuth {
 				add("47-user-auth-cleanup")
 				if cfg.Push.Enabled {

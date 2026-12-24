@@ -175,6 +175,8 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 			t.Fatalf("coverage %s, want complete=%t through=%q highest=%q first=%q gaps=%q", data, complete, through, highest, firstGap, gaps)
 		}
 	}
+	missing(unseen, "block_number=5", 503, "not_ready", "")
+	watchLive(t, db)
 	missing(unseen, "block_number=5", 404, "not_found", "")
 	missing(unseen, "block_number=0", 503, "capability_unavailable", "balance_baseline_missing")
 	coverage(false, "", "", "", "0")
@@ -377,6 +379,7 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &response) != nil || response.Data.BlockHash != hash(4).Hex() || response.Data.Balance != "7" {
 		t.Fatalf("in-flight read mixed branches: %d %s", rec.Code, rec.Body)
 	}
+	watchLive(t, db)
 	missing(rpcOnly, "block_hash="+hash(4).Hex(), 404, "not_found", "")
 }
 
@@ -393,8 +396,8 @@ func TestHistoricalNativeBalancePartitionPlan(t *testing.T) {
 		  FROM (VALUES(999999),(1000001)) t(n);
 		INSERT INTO canonical_blocks(chain_id,number,block_hash)
 		  SELECT chain_id,number,hash FROM blocks;
-		INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact,canonical)
-		  SELECT 1,number,hash,substr(sha256(a::text::bytea),1,20),a,true,true
+		INSERT INTO native_balance_observations(chain_id,block_number,block_hash,address,balance,rpc_exact)
+		  SELECT 1,number,hash,substr(sha256(a::text::bytea),1,20),a,true
 		  FROM blocks CROSS JOIN generate_series(1,10000) a
 		  WHERE number=999999 OR a<>120;
 		INSERT INTO browsing_coverage(chain_id,stage,stage_version,configuration_digest,covered)
@@ -406,11 +409,12 @@ func TestHistoricalNativeBalancePartitionPlan(t *testing.T) {
 	address := sha256.Sum256([]byte("120"))
 	for _, height := range []string{"999999", "1000001"} {
 		hash := sha256.Sum256([]byte(height))
-		args := []any{height, [][]byte{address[:20]}, "1", hash[:]}
+		args := []any{height, "1", hash[:], [][]byte{address[:20]}}
 		statement := testpgx.Statement("NativeBalanceRead")
 		var observed []byte
 		var baseline, balance string
-		if err := db.QueryRow(ctx, statement, args...).Scan(&observed, &baseline, &balance); err != nil || baseline != "999999" || balance != "120" {
+		var disputed bool
+		if err := db.QueryRow(ctx, statement, args...).Scan(&observed, &baseline, &balance, &disputed); err != nil || disputed || baseline != "999999" || balance != "120" {
 			t.Fatalf("height=%s baseline=%s balance=%s error=%v", height, baseline, balance, err)
 		}
 		rows, err := db.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+statement, args...)

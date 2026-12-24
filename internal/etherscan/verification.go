@@ -13,14 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/islishude/etherview/internal/decimal"
-	pgx "github.com/jackc/pgx/v5"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
-
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/auth"
-	dbaccess "github.com/islishude/etherview/internal/db"
-	dbgen "github.com/islishude/etherview/internal/db/gen"
+	"github.com/islishude/etherview/internal/decimal"
 	"github.com/islishude/etherview/internal/verify"
 )
 
@@ -47,312 +41,15 @@ type etherscanVerificationForm struct {
 	licenseType          string
 }
 
-type proxyVerificationTarget struct {
-	proxyCodeHash          []byte
-	blockHash              []byte
-	contextBlockNumber     string
-	contextBlockHash       []byte
-	kind                   string
-	pattern                string
-	standardVersion        pgtype.Text
-	implementationAddress  []byte
-	implementationCodeHash []byte
-	adminAddress           []byte
-	adminCodeHash          []byte
-	beaconAddress          []byte
-	beaconCodeHash         []byte
-	managementKind         string
-	managementAddress      []byte
-	managementCodeHash     []byte
-	observationGeneration  int64
-	artifactResolution     pgtype.Int8
-	beaconGeneration       pgtype.Int8
-	uupsGeneration         pgtype.Int8
-	proxyVerified          bool
-	implementationVerified bool
-	managementVerified     bool
-	existingBindingID      pgtype.Text
-}
-
-func (b *PostgresBackend) submitProxyVerification(ctx context.Context, values url.Values) (string, error) {
-	if b.verification == nil {
-		return "", ErrVerificationUnavailable
-	}
-	address, addressBytes, err := parseAddressParameter(values.Get("address"), "address")
-	if err != nil {
-		return "", err
-	}
-	var target proxyVerificationTarget
-	err = func() error {
-		queryRow, err := dbgen.New(b.db).EtherscanProxyVerificationTarget(ctx, dbaccess.NumericFromUint64(b.chainID), addressBytes)
-		if err != nil {
-			return err
-		}
-		target.proxyCodeHash = queryRow.ProxyCodeHash
-		target.blockHash = queryRow.BlockHash
-		target.contextBlockNumber = queryRow.CurrentProxyContextNumber
-		target.contextBlockHash = queryRow.ContextHash
-		target.kind = queryRow.ProxyKind
-		target.pattern = queryRow.ProxyPattern
-		target.standardVersion = pgtype.Text{String: queryRow.StandardVersion, Valid: queryRow.StandardVersionPresent}
-		target.implementationAddress = queryRow.ImplementationAddress
-		target.implementationCodeHash = queryRow.ImplementationCodeHash
-		target.adminAddress = queryRow.AdminAddress
-		target.adminCodeHash = queryRow.AdminCodeHash
-		target.beaconAddress = queryRow.BeaconAddress
-		target.beaconCodeHash = queryRow.BeaconCodeHash
-		target.managementKind = queryRow.ManagementKind
-		target.managementAddress = queryRow.ManagementAddress
-		target.managementCodeHash = queryRow.ManagementCodeHash
-		target.observationGeneration = queryRow.ObservationGenerationID
-		target.artifactResolution = pgtype.Int8{Int64: queryRow.ArtifactResolutionID, Valid: queryRow.ArtifactResolutionPresent}
-		var resultValue18 pgtype.Int8
-		if queryRow.BeaconGenerationID != nil {
-			resultValue18 = pgtype.Int8{Int64: *queryRow.BeaconGenerationID, Valid: true}
-		}
-		target.beaconGeneration = resultValue18
-		var resultValue20 pgtype.Int8
-		if queryRow.UupsGenerationID != nil {
-			resultValue20 = pgtype.Int8{Int64: *queryRow.UupsGenerationID, Valid: true}
-		}
-		target.uupsGeneration = resultValue20
-		target.proxyVerified = queryRow.ProxyVerified
-		target.implementationVerified = queryRow.ImplementationVerified
-		target.managementVerified = queryRow.ManagementVerified
-		target.existingBindingID = pgtype.Text{String: queryRow.BindingJobID, Valid: queryRow.BindingJobPresent}
-		return nil
-	}()
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrProxyVerificationTargetUnavailable
-	}
-	if err != nil {
-		return "", fmt.Errorf("query proxy verification target: %w", err)
-	}
-	if !validExactProxyVerificationTarget(target) {
-		return "", ErrProxyVerificationTargetUnavailable
-	}
-	if !target.proxyVerified {
-		return "", ErrProxySourceUnverified
-	}
-	if !target.implementationVerified {
-		return "", ErrProxyImplementationUnverified
-	}
-	if !target.managementVerified {
-		return "", ErrProxyVerificationTargetUnavailable
-	}
-	implementation := common.BytesToAddress(target.implementationAddress)
-	if expected := values.Get("expectedimplementation"); expected != "" {
-		parsedExpected, _, parseErr := parseAddressParameter(expected, "expectedimplementation")
-		if parseErr != nil {
-			return "", parseErr
-		}
-		if parsedExpected != implementation {
-			return "", ErrProxyExpectedImplementationMismatch
-		}
-	}
-	if target.existingBindingID.Valid {
-		// Ordinary canonical-tip growth must not churn the opaque binding ID.
-		// The query returns an existing ID only when its exact proxy generation
-		// and every participating code-identity epoch are still current.
-		if !validVerificationGUID(target.existingBindingID.String) {
-			return "", errors.New("stored proxy binding has an invalid verification job ID")
-		}
-		return target.existingBindingID.String, nil
-	}
-	request := verify.SubmissionV2{
-		Kind: verify.JobProxy,
-		Target: &verify.VerificationTarget{
-			ChainID:     b.chainID,
-			Address:     strings.ToLower(address.Hex()),
-			CodeHash:    "0x" + hex.EncodeToString(target.proxyCodeHash),
-			AtBlockHash: "0x" + hex.EncodeToString(target.blockHash),
-		},
-		ProxyTarget: &verify.ProxyVerificationTarget{
-			Kind:                         target.kind,
-			Pattern:                      target.pattern,
-			StandardVersion:              target.standardVersion.String,
-			SubmissionContextBlockNumber: target.contextBlockNumber,
-			SubmissionContextBlockHash:   "0x" + hex.EncodeToString(target.contextBlockHash),
-			ImplementationAddress:        strings.ToLower(implementation.Hex()),
-			ImplementationCodeHash:       "0x" + hex.EncodeToString(target.implementationCodeHash),
-			AdminAddress:                 optionalProxyHex(target.adminAddress),
-			AdminCodeHash:                optionalProxyHex(target.adminCodeHash),
-			BeaconAddress:                optionalProxyHex(target.beaconAddress),
-			BeaconCodeHash:               optionalProxyHex(target.beaconCodeHash),
-			ManagementKind:               target.managementKind,
-			ManagementAddress:            optionalProxyHex(target.managementAddress),
-			ManagementCodeHash:           optionalProxyHex(target.managementCodeHash),
-			ObservationGenerationID:      strconv.FormatInt(target.observationGeneration, 10),
-			ArtifactResolutionID:         optionalProxyGeneration(target.artifactResolution),
-			BeaconGenerationID:           optionalProxyGeneration(target.beaconGeneration),
-			UUPSGenerationID:             optionalProxyGeneration(target.uupsGeneration),
-			ExpectedImplementation:       strings.ToLower(implementation.Hex()),
-		},
-	}
-	job, _, err := b.verification.SubmitV2(verificationAdmissionContext(ctx), request)
-	if err != nil {
-		return "", translateVerificationServiceError(err)
-	}
-	if !validVerificationGUID(job.ID) {
-		return "", errors.New("verification service returned an invalid proxy job ID")
-	}
-	return job.ID, nil
-}
-
-func validExactProxyVerificationTarget(target proxyVerificationTarget) bool {
-	if !validProxyCodeIdentity(target.implementationAddress, target.implementationCodeHash) ||
-		len(target.proxyCodeHash) != 32 || !nonZeroProxyBytes(target.proxyCodeHash) ||
-		len(target.blockHash) != 32 || !nonZeroProxyBytes(target.blockHash) ||
-		len(target.contextBlockHash) != 32 || !nonZeroProxyBytes(target.contextBlockHash) ||
-		!validOptionalProxyCodeIdentity(target.adminAddress, target.adminCodeHash) ||
-		!validOptionalProxyCodeIdentity(target.beaconAddress, target.beaconCodeHash) ||
-		!validOptionalProxyCodeIdentity(target.managementAddress, target.managementCodeHash) ||
-		target.observationGeneration <= 0 || !validProxyContextBlockNumber(target.contextBlockNumber) ||
-		(target.standardVersion.Valid && target.standardVersion.String != "5.6.1") {
-		return false
-	}
-	switch target.kind {
-	case "eip1167", "cwia":
-		if target.pattern != "clone" {
-			return false
-		}
-	case "eip1967":
-		if target.pattern != "erc1967" && target.pattern != "transparent" &&
-			target.pattern != "uups" {
-			return false
-		}
-	case "beacon":
-		if target.pattern != "beacon" {
-			return false
-		}
-	default:
-		return false
-	}
-	switch target.pattern {
-	case "transparent":
-		return target.artifactResolution.Valid && target.artifactResolution.Int64 > 0 &&
-			!target.beaconGeneration.Valid && !target.uupsGeneration.Valid && target.standardVersion.Valid &&
-			target.standardVersion.String == "5.6.1" &&
-			target.managementKind == "proxy_admin" &&
-			validProxyCodeIdentity(target.adminAddress, target.adminCodeHash) &&
-			bytes.Equal(target.adminAddress, target.managementAddress) &&
-			bytes.Equal(target.adminCodeHash, target.managementCodeHash) &&
-			len(target.beaconAddress) == 0
-	case "uups":
-		return target.artifactResolution.Valid && target.artifactResolution.Int64 > 0 &&
-			!target.beaconGeneration.Valid && target.uupsGeneration.Valid &&
-			target.uupsGeneration.Int64 > 0 && target.standardVersion.Valid &&
-			target.standardVersion.String == "5.6.1" &&
-			target.managementKind == "none" && len(target.adminAddress) == 0 &&
-			len(target.beaconAddress) == 0 && len(target.managementAddress) == 0
-	case "beacon":
-		return target.artifactResolution.Valid && target.artifactResolution.Int64 > 0 &&
-			target.beaconGeneration.Valid && target.beaconGeneration.Int64 > 0 &&
-			!target.uupsGeneration.Valid && target.standardVersion.Valid &&
-			target.standardVersion.String == "5.6.1" &&
-			target.managementKind == "upgradeable_beacon" &&
-			validProxyCodeIdentity(target.beaconAddress, target.beaconCodeHash) &&
-			bytes.Equal(target.beaconAddress, target.managementAddress) &&
-			bytes.Equal(target.beaconCodeHash, target.managementCodeHash) &&
-			len(target.adminAddress) == 0
-	case "clone":
-		return !target.artifactResolution.Valid && !target.beaconGeneration.Valid && !target.uupsGeneration.Valid &&
-			!target.standardVersion.Valid && target.managementKind == "none" && len(target.adminAddress) == 0 &&
-			len(target.beaconAddress) == 0 && len(target.managementAddress) == 0
-	case "erc1967":
-		return target.artifactResolution.Valid && target.artifactResolution.Int64 > 0 &&
-			!target.beaconGeneration.Valid && !target.uupsGeneration.Valid && target.standardVersion.Valid &&
-			target.standardVersion.String == "5.6.1" &&
-			target.managementKind == "none" && len(target.adminAddress) == 0 &&
-			len(target.beaconAddress) == 0 && len(target.managementAddress) == 0
-	default:
-		return false
-	}
-}
-
-func validProxyContextBlockNumber(value string) bool {
-	_, err := parseCanonicalDecimal(value)
-	return err == nil
-}
-
-func validProxyCodeIdentity(address, codeHash []byte) bool {
-	return len(address) == 20 && len(codeHash) == 32 &&
-		nonZeroProxyBytes(address) && nonZeroProxyBytes(codeHash)
-}
-
-func nonZeroProxyBytes(value []byte) bool {
-	for _, item := range value {
-		if item != 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func validOptionalProxyCodeIdentity(address, codeHash []byte) bool {
-	if len(address) == 0 || len(codeHash) == 0 {
-		return len(address) == 0 && len(codeHash) == 0
-	}
-	return validProxyCodeIdentity(address, codeHash)
-}
-
-func optionalProxyHex(value []byte) string {
-	if len(value) == 0 {
-		return ""
-	}
-	return "0x" + hex.EncodeToString(value)
-}
-
-func optionalProxyGeneration(value pgtype.Int8) string {
-	if !value.Valid {
-		return ""
-	}
-	return strconv.FormatInt(value.Int64, 10)
-}
-
-func (b *PostgresBackend) proxyVerificationStatus(ctx context.Context, values url.Values) (string, error) {
-	if b.verification == nil {
-		return "", ErrVerificationUnavailable
-	}
-	guid, err := oneVerificationValue(values, "guid", true)
-	if err != nil || !validVerificationGUID(guid) {
-		return "", invalidParameter("guid must be a UUID")
-	}
-	job, found, err := b.verification.Job(ctx, guid)
-	if err != nil {
-		return "", translateVerificationServiceError(err)
-	}
-	if !found || job.Kind != verify.JobProxy {
-		return "", ErrVerificationJobNotFound
-	}
-	switch job.Status {
-	case verify.JobQueued, verify.JobRunning:
-		return "", ErrPending
-	case verify.JobSucceeded:
-		var outcome struct {
-			Kind string `json:"kind"`
-		}
-		if json.Unmarshal(job.Outcome, &outcome) != nil ||
-			outcome.Kind != "proxy_verification_success" {
-			return "", errors.New("succeeded proxy verification job has an invalid outcome")
-		}
-		return "Pass - Verified", nil
-	case verify.JobFailed, verify.JobCancelled:
-		return "", ErrProxyVerificationFailed
-	default:
-		return "", errors.New("proxy verification job has an invalid status")
-	}
-}
-
 func (b *PostgresBackend) submitSourceVerification(ctx context.Context, values url.Values) (string, error) {
 	if b.verification == nil {
 		return "", ErrVerificationUnavailable
 	}
-	form, addressBytes, address, err := parseEtherscanVerificationForm(values, b.maxVerificationInputBytes)
+	form, address, err := parseEtherscanVerificationForm(values, b.maxVerificationInputBytes)
 	if err != nil {
 		return "", err
 	}
-	target, err := b.resolveVerificationTarget(ctx, addressBytes, address)
+	target, err := b.ResolveVerificationTarget(ctx, address)
 	if err != nil {
 		return "", err
 	}
@@ -390,7 +87,7 @@ func (b *PostgresBackend) sourceVerificationStatus(ctx context.Context, values u
 	if err != nil || !validVerificationGUID(guid) {
 		return "", invalidParameter("guid must be a UUID")
 	}
-	job, found, err := b.verification.Job(ctx, guid)
+	job, found, err := b.verification.Job(verificationAdmissionContext(ctx), guid)
 	if err != nil {
 		return "", translateVerificationServiceError(err)
 	}
@@ -430,8 +127,9 @@ func translateVerificationServiceError(err error) error {
 	return fmt.Errorf("verification service: %w", err)
 }
 
-func (b *PostgresBackend) resolveVerificationTarget(ctx context.Context, _ []byte, address string) (verify.VerificationTarget, error) {
-	target, err := verify.ResolveTarget(ctx, b.db, b.chainID, address, b.maxVerificationInputBytes)
+func (b *PostgresBackend) ResolveVerificationTarget(ctx context.Context, address string) (verify.VerificationTarget, error) {
+	resolver := verify.TargetResolver{DB: b.db, ChainID: b.chainID, MaxInputBytes: b.maxVerificationInputBytes}
+	target, err := resolver.ResolveVerificationTarget(ctx, address, nil)
 	if errors.Is(err, verify.ErrTargetUnavailable) {
 		return verify.VerificationTarget{}, ErrVerificationTargetUnavailable
 	}
@@ -441,82 +139,70 @@ func (b *PostgresBackend) resolveVerificationTarget(ctx context.Context, _ []byt
 	return target, nil
 }
 
-// ResolveVerificationTarget returns only locally authoritative canonical facts
-// for the configured chain. Native and interoperability submission handlers
-// use this same resolver so neither boundary can accept a client-selected code
-// hash, block hash, runtime bytecode, or creation input.
-func (b *PostgresBackend) ResolveVerificationTarget(ctx context.Context, rawAddress string) (verify.VerificationTarget, error) {
-	address, addressBytes, err := parseAddressParameter(rawAddress, "address")
-	if err != nil {
-		return verify.VerificationTarget{}, ErrVerificationTargetUnavailable
-	}
-	return b.resolveVerificationTarget(ctx, addressBytes, address.String())
-}
-
-func parseEtherscanVerificationForm(values url.Values, maximum int) (etherscanVerificationForm, []byte, string, error) {
+func parseEtherscanVerificationForm(values url.Values, maximum int) (etherscanVerificationForm, string, error) {
 	if err := validateVerificationFormKeys(values); err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
-	address, addressBytes, err := parseAddressParameter(values.Get("contractaddress"), "contractaddress")
+	address, err := parseAddressParameter(values.Get("contractaddress"), "contractaddress")
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	sourceEntries := values["sourceCode"]
 	if len(sourceEntries) != 1 || strings.TrimSpace(sourceEntries[0]) == "" || len(sourceEntries[0]) > maximum {
-		return etherscanVerificationForm{}, nil, "", invalidParameter("sourceCode must contain at most %d bytes", maximum)
+		return etherscanVerificationForm{}, "", invalidParameter("sourceCode must contain at most %d bytes", maximum)
 	}
 	sourceCode := sourceEntries[0]
 	codeFormat, err := oneVerificationValue(values, "codeformat", true)
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	contractName, err := oneVerificationValue(values, "contractname", true)
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	compilerVersion, err := oneVerificationValue(values, "compilerversion", true)
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 
 	constructorArguments, err := aliasedVerificationValue(values, "constructorArguments", "constructorArguements")
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	constructorArguments, err = normalizeVerificationHex(constructorArguments, "constructorArguments", maximum)
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	licenseType, err := oneVerificationValue(values, "licenseType", false)
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	if licenseType == "" {
 		licenseType = "1"
 	}
 	license, parseErr := strconv.ParseUint(licenseType, 10, 8)
 	if parseErr != nil || license < 1 || license > 14 || strconv.FormatUint(license, 10) != licenseType {
-		return etherscanVerificationForm{}, nil, "", invalidParameter("licenseType must be between 1 and 14")
+		return etherscanVerificationForm{}, "", invalidParameter("licenseType must be between 1 and 14")
 	}
 
 	if codeFormat == "vyper-json" {
 		form, err := parseVyperVerificationForm(values, sourceCode, contractName, compilerVersion, maximum)
 		form.constructorArguments, form.licenseType = constructorArguments, licenseType
-		return form, addressBytes, address.String(), err
+		return form, address.String(), err
 	}
 	language := verify.LanguageSolidity
 	switch codeFormat {
 	case "solidity-single-file", "solidity-standard-json-input":
 	default:
-		return etherscanVerificationForm{}, nil, "", invalidParameter("unsupported codeformat")
+		return etherscanVerificationForm{}, "", invalidParameter("unsupported codeformat")
 	}
 	if compilerVersion == "" {
-		return etherscanVerificationForm{}, nil, "", invalidParameter("compilerversion is required")
+		return etherscanVerificationForm{}, "", invalidParameter("compilerversion is required")
 	}
 
 	settings, err := parseVerificationCompilerSettings(values, language)
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	var standardJSON json.RawMessage
 	var identifier string
@@ -539,16 +225,16 @@ func parseEtherscanVerificationForm(values url.Values, maximum int) (etherscanVe
 		)
 	}
 	if err != nil {
-		return etherscanVerificationForm{}, nil, "", err
+		return etherscanVerificationForm{}, "", err
 	}
 	if len(standardJSON) > maximum {
-		return etherscanVerificationForm{}, nil, "", invalidParameter("compiler input exceeds %d bytes", maximum)
+		return etherscanVerificationForm{}, "", invalidParameter("compiler input exceeds %d bytes", maximum)
 	}
 	return etherscanVerificationForm{
 		language: language, compilerVersion: compilerVersion,
 		contractIdentifier: identifier, standardJSON: standardJSON,
 		constructorArguments: constructorArguments, licenseType: licenseType,
-	}, addressBytes, address.String(), nil
+	}, address.String(), nil
 }
 
 type verificationCompilerSettings struct {
@@ -614,7 +300,7 @@ func parseVerificationCompilerSettings(values url.Values, language verify.Langua
 		if language != verify.LanguageSolidity {
 			return settings, invalidParameter("libraries are only valid for Solidity")
 		}
-		parsedAddress, _, parseErr := parseAddressParameter(address, fmt.Sprintf("libraryaddress%d", index))
+		parsedAddress, parseErr := parseAddressParameter(address, fmt.Sprintf("libraryaddress%d", index))
 		if parseErr != nil {
 			return settings, parseErr
 		}

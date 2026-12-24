@@ -50,7 +50,7 @@ func TestRequestBudgetOnlyExemptsExactGETStreams(t *testing.T) {
 		method, path string
 		exempt       bool
 	}{
-		{"GET", "/api/v1/events", true}, {"GET", "/api/v1/home/stream", true},
+		{"GET", "/api/v1/events", true},
 		{"POST", "/api/v1/events", false}, {"GET", "/api/v1/events/extra", false},
 	} {
 		RequestBudget(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {

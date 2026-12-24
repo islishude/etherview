@@ -16,11 +16,15 @@ import (
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func collectionError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+		return ErrFenceLost
 	}
 	for _, known := range []error{ErrFenceLost, ErrInvalidEvent, ErrCollectionLimit, ErrUnsupportedDeployment, ErrSourceIdentity, ErrSourceIntegrity, ErrCoverageGap, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, known) {
@@ -28,14 +32,6 @@ func collectionError(err error) error {
 		}
 	}
 	return ErrStorage
-}
-func (c *Collector) lock(ctx context.Context, q *dbgen.Queries, source int64) (dbgen.EnsSyncProgress, error) {
-	{
-		if err := q.StoreLegacyLockChainStatement1(ctx, &c.manifest.SourceChainID); err != nil {
-			return dbgen.EnsSyncProgress{}, err
-		}
-	}
-	return q.LockENSSyncSource(ctx, source)
 }
 func (c *Collector) discoverAddresses(ctx context.Context, source int64) error {
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
@@ -47,7 +43,9 @@ func (c *Collector) discoverAddresses(ctx context.Context, source int64) error {
 			return e
 		}
 		chain, _ := unsignedNumeric(c.manifest.TargetChainID)
-		rows, e := q.ListENSSyncKnownAddresses(ctx, int32(c.options.MaxAddresses), chain, cursor.AfterAddress)
+		// Every source applies the exclusive boundary before LIMIT.
+		boundary := common.BytesToAddress(cursor.AfterAddress)
+		rows, e := q.ListENSSyncKnownAddresses(ctx, int32(c.options.MaxAddresses), chain, boundary.Bytes())
 		if e != nil {
 			return e
 		}
@@ -88,7 +86,7 @@ func candidateOrigin(ctx context.Context, q *dbgen.Queries, source int64, coin s
 func (c *Collector) rewind(ctx context.Context, source int64, expected dbgen.EnsSyncProgress) (bool, error) {
 	changed := false
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
-		current, e := c.lock(ctx, q, source)
+		current, e := q.LockENSSyncSource(ctx, source)
 		if e != nil {
 			return e
 		}
@@ -106,7 +104,7 @@ func (c *Collector) rewind(ctx context.Context, source int64, expected dbgen.Ens
 		rewind := dbgen.RewindENSSyncProgressParams{SourceID: source, Revision: current.Revision}
 		invalid := 0
 		for i, row := range rows {
-			if i == c.options.MaxBlocks || (row.CurrentCanonical && row.CoreCanonicalAt.Valid && row.CurrentAttachment.Valid && row.CoreCanonicalAt.Time.Equal(row.CurrentAttachment.Time)) {
+			if i == c.options.MaxBlocks || row.CurrentCanonical {
 				rewind.ScannedNumber = row.Number
 				rewind.ScannedHash = row.Hash
 				break
@@ -141,42 +139,15 @@ func putHeader(ctx context.Context, q *dbgen.Queries, source int64, h *types.Hea
 	}
 	return nil
 }
-func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.EnsSyncProgress, target *types.Header, deployments []verifiedDeployment, blocks []collectedBlock) error {
+func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.EnsSyncProgress, selected collectedBlock, deployments []verifiedDeployment, blocks []collectedBlock) error {
+	target := selected.Header
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
-		progress, e := c.lock(ctx, q, source)
+		progress, e := q.LockENSSyncSource(ctx, source)
 		if e != nil {
 			return e
 		}
 		if progress.Revision != expected.Revision || !bytes.Equal(progress.ScannedHash, expected.ScannedHash) || progress.State == "halted" || progress.State == "unsupported" {
 			return ErrFenceLost
-		}
-		chain, _ := unsignedNumeric(c.manifest.SourceChainID)
-		{
-			tip, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(target.Number.Uint64()))
-			if errors.Is(e, pgx.ErrNoRows) {
-				return ErrCoverageGap
-			}
-			if e != nil {
-				return e
-			}
-			if !bytes.Equal(tip.Hash, target.Hash().Bytes()) {
-				return ErrFenceLost
-			}
-			for _, b := range blocks {
-				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(b.Header.Number.Uint64()))
-				if e != nil {
-					return ErrFenceLost
-				}
-				if !bytes.Equal(row.Hash, b.Header.Hash().Bytes()) || !row.UpdatedAt.Time.Equal(b.Attachment.Time) {
-					return ErrFenceLost
-				}
-			}
-			for _, d := range deployments {
-				row, e := q.GetENSSyncCoreBlock(ctx, chain, c.manifest.Genesis.Bytes(), dbaccess.NumericFromUint64(d.Deployment.Number))
-				if e != nil || !bytes.Equal(row.Hash, d.Deployment.Hash.Bytes()) {
-					return ErrFenceLost
-				}
-			}
 		}
 		if e = putHeader(ctx, q, source, target); e != nil {
 			return e
@@ -225,7 +196,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 			if e = c.projectBlock(ctx, q, source, b, &progress.ProjectionRevision); e != nil {
 				return e
 			}
-			if e = q.SaveENSSyncScan(ctx, dbgen.SaveENSSyncScanParams{SourceID: source, BlockNumber: dbaccess.NumericFromUint64(b.Header.Number.Uint64()), BlockHash: b.Header.Hash().Bytes(), CoreCanonicalAt: b.Attachment}); e != nil {
+			if e = q.SaveENSSyncScan(ctx, dbgen.SaveENSSyncScanParams{SourceID: source, BlockNumber: dbaccess.NumericFromUint64(b.Header.Number.Uint64()), BlockHash: b.Header.Hash().Bytes(), CoreAttachment: b.Attachment, CoreBundleRevision: b.BundleRevision}); e != nil {
 				return e
 			}
 			n, e = q.AdvanceENSSyncCoverage(ctx, source, b.Header.Hash().Bytes(), progress.Revision)
@@ -242,7 +213,38 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 			}
 		}
 		if progress.ProjectionRevision != expected.ProjectionRevision {
-			return q.EmitENSInvalidation(ctx, strconv.FormatInt(source, 10))
+			if err := q.EmitENSInvalidation(ctx, strconv.FormatInt(source, 10)); err != nil {
+				return err
+			}
+		}
+		chain, _ := unsignedNumeric(c.manifest.SourceChainID)
+		// Lock only for the final identity check. Never wait for Core
+		// while holding the source progress row or another canonical row.
+		check := func(number uint64, hash common.Hash, attachment, revision int64) error {
+			row, err := q.LockENSSyncCoreBlock(ctx, chain, dbaccess.NumericFromUint64(number))
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrFenceLost
+				}
+				return err
+			}
+			if !bytes.Equal(row.Hash, hash[:]) || attachment != 0 && (row.Attachment != attachment || row.BundleRevision != revision) {
+				return ErrFenceLost
+			}
+			return nil
+		}
+		if err := check(target.Number.Uint64(), target.Hash(), selected.Attachment, selected.BundleRevision); err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			if err := check(b.Header.Number.Uint64(), b.Header.Hash(), b.Attachment, b.BundleRevision); err != nil {
+				return err
+			}
+		}
+		for _, d := range deployments {
+			if err := check(d.Deployment.Number, d.Deployment.Hash, 0, 0); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
