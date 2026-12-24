@@ -204,6 +204,16 @@ P70 release gates remain independent.
 
 ## Evidence
 
+P30-T15, P30-T20 and P30-T24 bind verification and ABI attribution to
+deployment and execution identity. PostgreSQL race tests exercised
+redeployment, ABI upgrades, proxy traces and factory repair. Hardhat 3,
+Foundry, Vyper and automatic source discovery passed in both layouts.
+P30-T33 retains an independent component manifest alongside shared role
+parsing and halt classification. P30-T154 verified writer replacement
+with a higher term and persistent safety halts across restart. See the
+[local product runs](../reviews/backend-product-audit.md#local-product-acceptance)
+for topology coverage. P30-T158 retains independent DeFi reconciliation.
+
 ### Balance operations and offline reference tests, 2026-12-17
 
 **P30-T160 / M6.** Reopened and verified F01 and F04–F06. Reproduce F01–F10 with the PostgreSQL normal and race

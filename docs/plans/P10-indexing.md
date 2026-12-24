@@ -67,6 +67,16 @@ None. P70 retains final release gates.
 
 ## Evidence
 
+P10-T01 through P10-T05 share RPC error classification and validate
+receipt continuity against the block's first log index. Sealed facts survive
+detachment and reattachment. The writer extends one recent interval by
+adjacent backfill or bounded forward progress, checks overlapping forks
+before advancing and fences publication by lease. PostgreSQL tests covered
+A → B → A, lost commit replies, lease expiry and conflicting finality.
+Both layouts closed a 32-block gap during four arrivals with 74 inputs
+and zero final lag. [History measurements](../reviews/backend-product-audit.md#local-history-and-recovery)
+cover a bounded fixture. P70-T04 owns sustained throughput and storage.
+
 P10-T08 passed production all/split parity, including node request counts,
 offline trace replay and a bounded cache miss. PostgreSQL regressions cover
 lease takeover, endpoint failure, oversized inputs and reorgs during waits.

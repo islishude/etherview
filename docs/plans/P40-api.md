@@ -8,10 +8,10 @@ under P60-T20; notifications have no persisted history or replay.
 ## Outcome
 
 The explorer exposes a versioned spec-first native REST API, cursor-stable
-queries, explicit completeness, API-key quotas, real-time head/reorg events, and
-the agreed Etherscan V2 subset, including authoritative withdrawals, exact
-address holdings, EOA funding origin, per-block transaction counts, and advanced
-from/to filters. The compatibility boundary remains an explicit allowlist with
+queries, explicit completeness, API-key quotas, shared head/reorg events and
+[native developer reads](../architecture/api.md#developer-reads) for withdrawals,
+holdings, funding origin, block counts and indexed filters. The Etherscan V2
+adapter supports source verification workflows with
 no RPC proxy, event-derived balances, unbounded holder enumeration, or second
 correctness store.
 
@@ -36,7 +36,7 @@ canonical snapshot with explicit admission, size, time, and coverage limits.
 | P40-T03 | done   | P20, P10, P40-T02                  | Token/NFT, contract/source/ABI, stats, pending and verification APIs, canonical NFT metadata and latest completed NFT-owner/statistics reads                                           | capability matrix, OpenAPI/generation, metadata/catalog, PostgreSQL canonicality/reorg and HTTP tests                    |
 | P40-T04 | done   | P40-T01                            | API-key lifecycle, bounded anonymous/keyed local rate buckets and Redis fallback, CORS, health, metrics                                                                                | auth/rate, deterministic cardinality, Redis-fallback race, and metric tests                                              |
 | P40-T05 | done   | P40-T02                            | Head/reorg SSE with per-write deadlines, non-blocking durable replay, cache-invalidation circuit breaking and typed mempool failure states                                             | HTTP/1.1/HTTP/2, cancellation, replay/reconnect/reorg, Redis/mempool race and runtime tests                              |
-| P40-T06 | done   | P40-T02, P40-T03, P40-T04          | Agreed `/v2/api` Etherscan compatibility with authoritative withdrawals, holdings, funding, block counts, advanced indexed filters, bounded pagination/work windows, and prepaid reads | contract/golden, generation, PostgreSQL query-plan/coverage/reorg/state/race, billing, and runtime parity tests          |
+| P40-T06 | done   | P40-T02, P40-T03, P40-T04          | Bounded prepaid native queries and `/v2/api` source verification for Foundry and Hardhat | Generated contracts, PostgreSQL coverage, billing and tool parity |
 | P40-T07 | done   | P20-T11, P40-T02, P40-T03          | Transaction-scoped logs, token transfers, trace/state changes, successful internal ETH transfers, EIP-7708 log decoding and exact-block token decimals                                 | contract/cursor, identity/reorg/capability, billing inventory, PostgreSQL and generation tests                           |
 | P40-T08 | done   | P40-T02, P40-T07                   | Snapshot-stable address transaction/internal-call/ERC-20/NFT activity and canonical withdrawals with numeric index ordering                                                            | contract/cursor, migration/query, reorg/capability, billing inventory and integration tests                              |
 | P40-T09 | done   | P40-T02, P40-T05                   | Writer-authoritative version-fenced home snapshots and centralized SSE fanout with bounded cancellation-safe waits                                                                     | contract/generation, replay, version-floor/concurrency and integration tests                                             |
@@ -46,8 +46,8 @@ canonical snapshot with explicit admission, size, time, and coverage limits.
 | P40-T15 | done   | P40-T12                            | Endpoint-scoped mempool replacement observations and unified included/pending/replaced transaction detail API                                                                          | migration, PostgreSQL, OpenAPI, handler, writer-routing, integration, and runtime E2E tests                              |
 | P40-T17 | done   | P20-T13, P30-T15, P40-T02          | Exact transaction-list Method projections from published execution identity and verified ABI selectors                                                                                 | OpenAPI/generation, exact identity/canonicality, selector collisions, pagination and integration tests                   |
 | P40-T20 | done   | P20-T17, P40-T02, P40-T07, P40-T08 | Generated global/detail/transaction/address UserOperation resources, userOpHash search, and configuration-bound pagination                                                             | OpenAPI/generation, HTTP/query, coverage/cursor, raw-value, configuration, and runtime parity tests                      |
-| P40-T21 | done   | P20-T18, P40-T03, P40-T06, P60-T13 | Native and billable Etherscan holder list/count from the latest completed coherent canonical snapshot                                                                                  | Snapshot lag/refresh/reorg, cursor, billing, compatibility, PostgreSQL race and production schema tests                  |
-| P40-T22 | done   | P20-T19, P20-T20, P40-T12, P60-T13 | Consensus/blob metadata and slot provenance; session/CSRF-protected free browser content GET and key-only weight-5 V2 blob reads                                                       | Generated contracts, freshness/integrity, authentication, debit/release and all/split archive acceptance                 |
+| P40-T21 | done   | P20-T18, P40-T03, P40-T06, P60-T13 | Native Holder list/count from one confirmed release for browser and priced developer reads | Snapshot lag/refresh/reorg, cursor, billing, PostgreSQL race and production schema tests |
+| P40-T22 | done   | P20-T19, P20-T20, P40-T12, P60-T13 | Consensus/blob metadata and slot provenance; session/CSRF-protected free browser content GET and key-only weight-5 native developer reads | Generated contracts, freshness/integrity, authentication, debit/release and all/split archive acceptance |
 | P40-T23 | done   | P60-T18, P40-T08                   | SIWE/CSRF-authenticated address CSV exports, writer snapshot/coverage checks, bounded PostgreSQL admission, and exact complete files                                                   | OpenAPI/generation, snapshot/reorg, row/byte/time limits, JSON-only failure, concurrency, and runtime regressions        |
 | P40-T24 | done   | P20-T21                            | Exact-block execution request API with typed fields and publication-bound pagination                                                                                                   | generated contracts, HTTP validation, PostgreSQL snapshots/cursors and runtime parity                                    |
 | P40-T25 | done   | P40-T08, P40-T20                   | Published partial browsing across native explorer pages with publication-fenced cursors and explicit completeness                                                                      | PostgreSQL publication/replay/reorg, API, bilingual browser and all/split regression gates                               |
@@ -75,7 +75,7 @@ in three steps.
    Add a narrow `internal/publicquery` contract and a history reader on the
    writer's read-only snapshot. Wire `internal/httpapi` and
    `internal/app/runtime_api.go` without RPC or demand submission. Regenerate
-   Go, sqlc and TypeScript outputs. Keep Etherscan latest-only behavior.
+   Go, sqlc and TypeScript outputs. Preserve existing latest reads.
 3. Extend state, HTTP and PostgreSQL tests with the same fixtures. Use an
    independent oracle, deny RPC and check acquisition/observation counts before
    and after. Run focused checks, `make openapi-check`, `make generate-check`,
@@ -125,7 +125,7 @@ in three steps.
       independent profile/resolution validity and bounded transaction/event pages.
 - [x] Consensus/requests/blob metadata are PostgreSQL-only. Content reads close
       snapshots before object access and recheck integrity/publication. Browser GET
-      is session/CSRF-protected and free; V2 requires an API key and weight-5 billing
+      is session/CSRF-protected and free; developer reads require an API key and weight-5 billing
       with existing operator/disabled-billing exceptions.
 - [x] CSV retains SIWE/CSRF, one writer snapshot and continuous coverage; limits
       remain 31 days, 10,000 rows, 16 MiB, 15 seconds, five starts/minute/account,
@@ -148,6 +148,18 @@ Full directory coverage remains separately reported deployment progress; P70
 retains its release security, capacity, recovery and other existing gates.
 
 ## Evidence
+
+P40-T06 reconciled the [36-action inventory](../architecture/product-scope.md#disposition-of-36-v2-actions).
+The owner confirmed no external clients or service contracts at cutover.
+GET and POST rejected 32 retired actions before dispatch or reservation.
+Foundry and Hardhat exercised ABI/source preflight, submission and polling.
+OpenAPI and generated client checks passed. P40-T05 and P40-T09 use shared
+refresh hints and versioned snapshots. PostgreSQL replay verified that
+typed trace and log reads stay within one generation.
+
+The original quantity readers accepted some signed text through
+`big.Int.SetString`. Check compatibility and pin affected endpoints
+before tightening any remaining public quantity parsing.
 
 ### Historical native balances, 2026-12-17
 

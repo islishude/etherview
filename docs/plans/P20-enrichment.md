@@ -214,6 +214,18 @@ retains its release security, capacity, recovery and other existing gates.
 
 ## Evidence
 
+P20-T01 binds each result to its own evidence and target. Coverage and
+correction tests withheld first funding across gaps, invalidated Holder
+cursors on same-hash repair and kept unrelated DeFi partitions readable.
+P20-T02 and P30-T20 share `abidecode` across readers, workers and selector
+indexing. Corpus, fuzz and PostgreSQL checks covered fork and transaction
+isolation, ambiguous layouts, candidate budgets and zero selectors.
+The [product audit](../reviews/backend-product-audit.md#product-audit)
+also covers NFT ownership, ERC-4337, ENS, Beacon, Blob and 18 chart metrics.
+For P20-T18, 4,096 fixture addresses produced 3,856 positive members.
+P70-T04 still needs real archive acquisition, retention and reclamation
+under continued arrivals.
+
 ### P20-T40 receipt log decoding
 
 `internal/integration/amsterdam_test.go` verifies that Core ingestion alone

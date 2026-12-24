@@ -51,6 +51,14 @@ None. P70 retains final release gates.
 
 ## Evidence
 
+P00-T03 through P00-T05 share [dependency and state ownership](../architecture/overview.md#code-dependencies-and-state-ownership)
+across the CLI, Go packages and embedded browser. The production build
+checks static and lazy imports. Review found no runtime cycles across 207
+browser modules; the tagged Go build resolved 98 packages. Managed PostgreSQL
+and race tests verified exact unsigned NUMERIC bindings, including login on
+chain 10000 and push matching across heights 9 and 10. Nullable values,
+arbitrary-precision balances and raw decimal input retain separate validation.
+
 P00-T03/P00-T04/P00-T05 passed CLI/configuration, generated API/SQL,
 PostgreSQL migration, frontend build/deep-link and component-parity checks at
 their delivery revisions. Native pgx and neutral contracts passed exact-value,

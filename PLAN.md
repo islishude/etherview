@@ -24,21 +24,20 @@ Validator browsing, MEV accounting and L2-specific batch semantics are not core 
 | P10 | [Indexing](docs/plans/P10-indexing.md)                                            | done        | P00                          | Sync-owned execution and Beacon acquisition, bounded full-history indexing/backfill, immutable bundles, batched persistence, canonicality, finality, reorgs, and repair                                                                                                                                                                      |
 | P20 | [Enrichment & Durable Archives](docs/plans/P20-enrichment.md)                     | done        | P10                          | Tokens/NFT metadata/holders, current-chain ENS, UserOperations, ABI/proxy decoding, traces, balances, receipt-based EIP-7708 decoding, statistics, optional consensus/requests, and durable blob archives; ENS v1/v2 discovery, registration profiles and publication                                                                        |
 | P30 | [Contract Platform & Runtime Operations](docs/plans/P30-contract-verification.md) | in_progress | P00, P10, P20                | Local verification, Sourcify source import/publication, automatic source discovery, contract intelligence, runtime/deployment, telemetry, optional accelerators, Caddy HTTPS, Kubo and Lighthouse/archive Preview with genesis ERC-4337, local ENS and Rundler; ENS under enrich, local production parity and independent Mainnet acceptance |
-| P40 | [API & Data Exports](docs/plans/P40-api.md)                                       | done        | P10; incremental P20/P30     | Native REST/search/SSE, canonical NFT metadata/ENS snapshots, Etherscan V2, UserOperation/holder queries, consensus/requests/blob downloads, CSV, and bounded quotas; database-only ENS detail/search/history, publication snapshots and status/events                                                                                       |
+| P40 | [API & Data Exports](docs/plans/P40-api.md)                                       | done        | P10; incremental P20/P30     | Native explorer and developer reads, shared SSE, verification adapter, NFT/ENS snapshots, UserOperation/holder queries, consensus/requests/blob downloads, CSV and quotas |
 | P50 | [Web](docs/plans/P50-web.md)                                                      | done        | P40; incremental P20/P30     | Bilingual route-lazy embedded SPA, precompressed assets, manual explorer browsing with live home/status and task progress, guarded NFT links, ENS display, injected-wallet interaction, session-authenticated verification, and optional browser Turnstile protection; manual name/detail/history reads and expired-label hiding             |
 | P60 | [User Accounts, Billing & Personal Tools](docs/plans/P60-user-auth-billing.md)    | done        | P10, P20, P30, P40, P50      | SIWE sessions, profiles, administration, scoped user API keys, prepaid API credit, x402 top-ups and standalone multi-chain facilitator with automatic payment reconciliation and verification retry (Rustack KMS and dual-Anvil local acceptance complete), private watches, and one-shot browser push                                       |
-| P70 | [Release](docs/plans/P70-release.md)                                              | blocked     | P10, P20, P30, P40, P50, P60 | Security, conformance, performance, E2E, documentation, and v1 release                                                                                                                                                                                                                                                                       |
-| P80 | [Architecture consolidation](docs/plans/P80-architecture.md)                      | done        | P00                          | Consolidate duplicated contracts and verify dependency direction across runtime and browser modules                                                                                                                                                                                                                                          |
-| P81 | [Backend rewrite](docs/plans/P81-backend.md)                                      | in_progress | P00                          | One continuous public chain, independent evidence and publication, native reads and durable user operations                                                                                                                                                                                                                                  |
+| P70 | [Release](docs/plans/P70-release.md)                                              | blocked     | P10, P20, P30, P40, P50, P60 | Security, conformance, performance, E2E, documentation, and v1 release |
 
 Allowed plan states are `planned`, `in_progress`, `blocked`, `done`, and
 `superseded`.
 
 ## Current Work
 
-[P81](docs/plans/P81-backend.md) owns the fresh-database backend rewrite.
-Its acceptance is independent of historical delivery evidence. Existing
-external acceptance and release blockers remain open.
+The [capability plans](docs/plans/index.md#consolidated-capability-ownership)
+own the shared contracts and backend implementation. The [product audit](docs/reviews/backend-product-audit.md#product-audit)
+records 133 decisions exercised in both layouts. [P70](docs/plans/P70-release.md#backend-release-acceptance)
+owns the five open external checks and deployment-scale measurements.
 
 [Native Balance Index V2](docs/architecture/native-balances.md) provides
 PostgreSQL-only historical ETH balances at fully covered canonical blocks,
@@ -108,9 +107,9 @@ historical acceptance, with independent evidence limits for Mainnet ENS, live
 payments, browser-provider delivery and local compiler/runtime fixtures.
 Routine maintenance does not reopen these milestones.
 
-P70-T01, P70-T02, P70-T03 and P70-T05 are dependency-ready and await final
-release conformance, security, recovery/soak and documentation acceptance.
-P70-T04 remains blocked on an operator-provisioned reference capacity environment;
+P70-T01, P70-T02 and P70-T05 await final conformance, security and documentation review.
+P70-T03 needs independent delivery, payment and disaster recovery evidence.
+P70-T04 needs a representative archive workload and reference capacity environment.
 P70-T06 depends on all five gates. [P70](docs/plans/P70-release.md#current-blockers)
 owns the clearing conditions. Feature acceptance does not close these gates.
 

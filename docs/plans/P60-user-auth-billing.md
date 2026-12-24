@@ -10,8 +10,9 @@ requests. Users and administrators remain separate from API-key identity and
 quota policy.
 
 Users fund permanent six-decimal API credit through Account-page x402 top-ups
-with a choice of payment chains and tokens. User-owned API keys spend that credit on all supported bounded
-Etherscan V2 reads, while native explorer reads stay free and operator keys
+with a choice of payment chains and tokens. User-owned API keys spend that credit on
+[native developer reads](../architecture/api.md#developer-reads) and ABI/source
+preflight. Public explorer reads stay free and operator keys
 retain an audited quota-controlled bypass.
 
 SIWE accounts also own private address watches and session-bound one-shot browser
@@ -38,7 +39,7 @@ private tools, and watch/notification/export limits do not debit prepaid credit.
 | P60-T09 | done   | P40, P50, P60-T03, P60-T05          | Scoped, user-owned API keys and a tabbed `/account` management workspace                                                                                             | PostgreSQL, browser, schema/runtime, Hardhat, Foundry, security, race, and aggregate gates pass                                           |
 | P60-T11 | done   | P60-T03, P60-T09                    | Prepaid accounts, append-only ledger, top-up intents and usage reservations with API/config/catalog contracts and typed persistence                                  | generation/config, migration, PostgreSQL concurrency and race tests                                                                       |
 | P60-T12 | done   | P60-T11, P60-T13                    | x402 v2 EIP-3009/Permit2 top-ups, replay identity, pending settlement/reconciliation, and disposable Anvil/Facilitator production parity                             | hostile protocol/transport, real local chain/ledger/usage/replay/outage, monolith/split tests; live gate passed under P60-T17             |
-| P60-T13 | done   | P60-T11                             | Complexity-weighted V2 pricing and etherview.* operation identities, account-wide reservations/debits, operator bypass and bounded response capture                  | Catalog/config completeness, quota/failure/race, namespace, generation, PostgreSQL and local payment parity                               |
+| P60-T13 | done   | P60-T11                             | Native developer pricing and etherview.* operation identities, account-wide reservations/debits, operator bypass and bounded response capture | Catalog/config completeness, quota/failure/race, namespace, generation, PostgreSQL and local payment parity |
 | P60-T14 | done   | P60-T12                             | Account balance/top-up/usage APIs, exact whole-token input, constrained wallet approval/signing and recoverable progress UI                                          | Generated client, exact decimal/bounds, wallet/session races, browser recovery and accessibility                                          |
 | P60-T16 | done   | P60-T03, P60-T05, P60-T13, P60-T14  | Auth/billing metrics, alerts, role-scoped Secret/Helm/Compose deployment, runbooks, administrator adjustment and reconciliation/rollback controls                    | deployment, security/race, browser/E2E, operations, common and role-parity gates                                                          |
 | P60-T17 | done   | P60-T16                             | One-shot live EIP-3009 and Permit2 top-up plus API-debit conformance                                                                                                 | testnet transactions and writer/chain/credit/usage reports                                                                                |
@@ -143,6 +144,15 @@ Earlier P60-T17 live evidence retains its original scope, and P70 release
 gates remain separate.
 
 ## Evidence
+
+P60-T13 maps four generated billing rows to one charge model. The 28
+native prices include two shared verification preflights. Historical
+charges retain their alias and amount. Submission and polling are unpriced.
+PostgreSQL race tests covered repricing, stale cursors and release on missing
+evidence. P60-T20 suppressed notification replay. P60-T32 recovered a
+dropped broadcast acknowledgement on two local chains, with eight credits
+totalling 800 and one debit of two per layout. [Independent delivery and
+ledger checks](P70-release.md#backend-release-acceptance) remain open.
 
 ### Facilitator and automatic payment recovery (P60-T32)
 

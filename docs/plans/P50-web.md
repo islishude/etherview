@@ -96,6 +96,14 @@ retains its release security, capacity, recovery and other existing gates.
 
 ## Evidence
 
+P50-T01 shares pagination, labels, log formatting and verification inputs.
+The dependency review passed 282 Chromium scenarios and 1,056 Vitest cases.
+P50-T11 replaced the dedicated home stream with shared refresh hints.
+P50-T14 browser runs withheld reads during an inclusion gap, then read at
+the receipt hash in both layouts. Changed proxy ownership or bindings
+stopped submission. P50-T74 serializes push subscription and session
+cleanup; [K04](P70-release.md#backend-release-acceptance) remains open.
+
 P50-T02/P50-T03/P50-T04/P50-T06/P50-T10/P50-T14/P50-T16/P50-T72/
 P50-T73/P50-T74/P50-T77 passed frontend unit, generated-client, embedded
 Chromium and responsive/accessibility checks at their feature revisions.

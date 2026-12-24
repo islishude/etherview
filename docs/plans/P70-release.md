@@ -24,8 +24,8 @@ release acceptance and publication only.
 | ------- | ------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
 | P70-T01 | todo    | P10, P20, P30, P40, P50, P60                | Execution/API/token/holder/proxy/verification/authentication/billing and database-only current-chain ENS v1/v2 conformance matrix | conformance suite         |
 | P70-T02 | todo    | P10, P20, P30, P40, P50, P60                | Threat model, security audit, dependency, compiler, session, holder/payment and ENS source/CCIP/publication review                | security gates            |
-| P70-T03 | todo    | P10, P20, P30, P40, P50, P60                | Monolith/split E2E, migration/rollback, outage, reorg, holder/payment and background ENS recovery/soak suite                      | release CI                |
-| P70-T04 | blocked | P10, P20, P30, P40, P50                     | 500 RPS reference capacity report including holder/ENS reads and concurrent background reconciliation, plus tuning guide          | load report               |
+| P70-T03 | blocked | P10, P20, P30, P40, P50, P60 | Monolith/split E2E, migration/rollback, outage, reorg, Holder/payment and ENS recovery/soak, push and disaster cutover | Release CI and independent K04, M07, N05 evidence |
+| P70-T04 | blocked | P10, P20, P30, P40, P50 | Full-history load, Holder rebuilds, fork costs, hot reads and 500 RPS reference capacity with concurrent Holder/ENS reconciliation, plus tuning guide | N01, N03 and capacity reports |
 | P70-T05 | todo    | P00, P10, P20, P30, P40, P50, P60           | User/operator/API/authentication/billing/holder/ENS synchronization and recovery/runbook/upgrade documentation                    | doc review and link check |
 | P70-T06 | todo    | P70-T01, P70-T02, P70-T03, P70-T04, P70-T05 | SBOM, checksums, signed multi-arch artifacts and v1.0.0 release                                                                   | release verification      |
 
@@ -40,6 +40,11 @@ release acceptance and publication only.
 - [ ] Every required feature plan and root release gate is complete with evidence.
 - [ ] Final-revision conformance and monolith/split acceptance cover the same
       public contracts, persistence, outages, reorgs, and payment semantics.
+- [ ] All 138 [product definitions](../reviews/backend-product-audit.md#product-audit) have an exercised
+      owner in both layouts. Missing evidence never becomes a definitive zero,
+      absence or first occurrence.
+- [ ] Both layouts pass K04, M07 and N05 with independent records and have
+      representative N01, N03, branch switch and hot read measurements.
 - [ ] Clean deployment, upgrade, rollback, backup/restore and repair are reproducible.
 - [ ] Security review has no unresolved critical/high finding.
 - [ ] The named reference environment sustains 500 read requests/second for
@@ -51,10 +56,9 @@ release acceptance and publication only.
 
 ## Current Blockers
 
-P00–P60 feature dependencies are complete, including P60-T17's live payments
-and P30-T150/P30-T151's local and representative Mainnet ENS publication checks.
-P70-T01, P70-T02, P70-T03 and P70-T05 are dependency-ready (`todo`); none of their
-final release suites has been claimed or completed.
+P70-T01, P70-T02 and P70-T05 await final review. P70-T03 and P70-T04
+need the independent evidence below. P30-T158 still requires independent
+position reconciliation against six deployed protocols in both layouts.
 
 ENS conformance/capacity must include profile jobs, name details/alias search,
 independent expiry and operation history. The
@@ -79,6 +83,61 @@ invalidation and refresh in the final capacity run.
 
 P70-T06 remains dependency-gated until P70-T01 through P70-T05 are complete.
 No release is authorized by documentation cleanup.
+
+### Backend release acceptance
+
+Use the [external checks](../reviews/backend-product-audit.md#external-acceptance-checks)
+as the baseline. Record results for both `all` and split roles against
+the release revision and image digest. All five external checks remain open.
+
+#### P70-T03: delivery, reconciliation and recovery
+
+- **K04** is paused at the operator's request. The operator received no
+  notification and the outcome is unknown. Never replay that delivery.
+  Once resumed, use a [provider route allowed by the sender](../operations/accounts.md#private-watches-notifications-and-csv-exports),
+  a signed-in test browser with notification permission, a new matching
+  event after the page closes and operator confirmation of receipt.
+  Keep the build, layout, browser, OS and permission state with the result.
+- **M07** needs a consistent ledger backup and independently retained
+  payment evidence covering the backup cutoff and subsequent outcomes.
+  Match network, intent and authorization, transaction, payer, asset,
+  recipient, amount, receipt and transfer to each reservation and credit.
+  Include outstanding or uncertain attempts. A designated test deployment
+  can supply the records without initiating new payments.
+- **N05** needs an empty, isolated target in a separate failure domain,
+  a matched database and object archive backup, source chain, Genesis
+  and dataset identities, an independently trusted finalized height and
+  full hash, and any intervening history. Retain delivery records and M07
+  evidence separately from the backup. Follow the [restore procedure](../operations/recovery.md#restore-a-backup)
+  with operational sends and payments disabled on the copy.
+- For unresolved Sourcify dispatches, follow the
+  [read-only reconciliation procedure](../operations/verification.md#sourcify-operations).
+  Preserve the original identity and unresolved outcome if the service
+  cannot confirm the result. Never issue a replacement POST as a probe.
+
+#### P70-T04: history and capacity
+
+- **N01 and N03** need the target chain and representative history range,
+  live observation window, sustained request and concurrency limits,
+  tracing and historical state allowances and the total cost or request
+  ceiling. Supply any separate head, archive, Trace, state or Beacon
+  sources needed by the workload. For N03 supply the
+  [reviewed Holder rules](../operations/recovery.md#holder-reconciliation)
+  and full or segmented rebuild targets. No eligible asset can be inferred
+  from a successful RPC call.
+- Measure sustained net catch-up rate and storage amplification under the
+  archive quota with live arrivals, large contract calls and a range of hot
+  addresses. Compare the first complete answer against an authenticated
+  checkpoint where supported. Measure full and segmented Holder rebuilds
+  over longer histories under a real state provider budget. Track storage
+  retention and reclamation during continued arrivals.
+- Measure branch switch time and hot read cost with large bundles, concurrent
+  publications, many affected Holder and DeFi releases, and repeated forks
+  with distinct event signatures. Include release invalidation and inactive
+  directory scans as history grows.
+- Run [the reference soak](../testing/performance.md#commands) for 30 minutes
+  at 500 RPS with Holder and ENS work active. Require at least 495 successful
+  RPS, p95 below 500 ms, errors below 0.1% and final lag at most two blocks.
 
 ## Evidence
 
