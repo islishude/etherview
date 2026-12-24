@@ -3,7 +3,7 @@
 `/v2/api` supports the Forge and Hardhat 3 source verification workflows.
 Use the [native developer API](api.md#developer-reads) for general reads
 and [native proxy verification](verification.md#submission-matching-and-derived-verification)
-for proxy bindings. The [original action inventory](p81/product-scope.md#36-个-v2-动作去向)
+for proxy bindings. The [original action inventory](p81/product-scope.md#disposition-of-36-v2-actions)
 records the disposition of all 36 actions, including aliases.
 
 ## Common request contract

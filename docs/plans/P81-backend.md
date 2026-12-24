@@ -704,7 +704,7 @@ Funding, receipts, verified assets and caller migration
 
 #### T06 verification adapter cutover
 
-Reconciled the [36-action inventory](../architecture/p81/product-scope.md#36-个-v2-动作去向)
+Reconciled the [36-action inventory](../architecture/p81/product-scope.md#disposition-of-36-v2-actions)
 with the [native developer catalog](../architecture/api.md#developer-reads)
 and the [source verification adapter](../architecture/etherscan-v2-compatibility.md).
 After the earlier L10 and L11 removals, the last 28 query actions and two
@@ -1727,8 +1727,8 @@ The Rustack test package passed vet and lint with
 
 #### Product audit
 
-The [second edition](../architecture/p81/product-scope.md#全部-138-项决策)
-and [architecture inventory](../architecture/p81/backend.md#22-138-项产品与架构对照)
+The [second edition](../architecture/p81/product-scope.md#all-138-product-decisions)
+and [architecture inventory](../architecture/p81/backend.md#22-architecture-mapping-for-all-138-product-decisions)
 have the same 138 unique IDs in the order below. Each row identifies
 the strongest relevant check and the next gap identified in this review.
 A gap identifies missing evidence. It does not imply the feature failed.

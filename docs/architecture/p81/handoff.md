@@ -1,35 +1,35 @@
-# Etherview P81 跨会话交接
+# Etherview P81 session handoff
 
-从仓库根目录开始。给新会话的指令可以直接复制下面这段。
+Start at the repository root. Copy the following instructions into the new session.
 
-> 继续 Etherview P81。先读 AGENTS.md、docs/plans/P81-backend.md 和 docs/architecture/p81/handoff.md。核对工作树、任务依赖、阻塞条件和最近的验收证据。保留已有改动，按确认的产品边界与架构设计继续当前可执行的工作，验证后在 P81 原任务下更新证据。
+> Continue Etherview P81. Read AGENTS.md, docs/plans/P81-backend.md and docs/architecture/p81/handoff.md first. Check the working tree, task dependencies, blockers and latest acceptance evidence. Preserve existing changes. Continue the work that is ready under the agreed product scope and architecture. After verification, update the evidence under the original P81 task.
 
-## 接续顺序
+## Resuming work
 
-1. 读[仓库约定](../../../AGENTS.md)和[开发指南](../../development.md)。检查 `git status --short --untracked-files=all`、`git diff --cached`、`git diff` 和相关未跟踪文件。切换分支、工作树或机器时，核实实现和计划是否一并带过来。
-2. 从[总计划](../../../PLAN.md#current-work)进入 [P81 工作项](../../plans/P81-backend.md#work-items)。核对[阻塞条件](../../plans/P81-backend.md#current-blockers)和[验收证据](../../plans/P81-backend.md#evidence)中列出的限制。接续已有的 `in_progress` 任务。开始新的 `todo` 前，确认依赖已完成，在原表中认领，避免与其他会话重复。
-3. 根据下表定位设计。用[产品分工](../../plans/P81-backend.md#product-coverage)确定编号，在[产品边界](product-scope.md#全部-138-项决策)查用户承诺和理由，在[架构第 22 节](backend.md#22-138-项产品与架构对照)查最低输入、发布条件和可消除的依赖。用[现行架构分册](../overview.md#domain-designs)和工作树核实已实现的部分。
-4. 按[测试指南](../../testing.md#common-gates)和 [Makefile](../../../Makefile)验证。把验收结果、仍缺的证据和解除阻塞的条件写回 [P81](../../plans/P81-backend.md#acceptance)。任务状态、依赖和验收记录只在计划里维护。
+1. Read the [repository instructions](../../../AGENTS.md) and [development guide](../../development.md). Inspect `git status --short --untracked-files=all`, `git diff --cached`, `git diff` and relevant untracked files. When switching branches, worktrees or machines, verify that both the implementation and plan carried over.
+2. Follow the [root plan](../../../PLAN.md#current-work) to the [P81 work items](../../plans/P81-backend.md#work-items). Check the [blockers](../../plans/P81-backend.md#current-blockers) and limitations in the [acceptance evidence](../../plans/P81-backend.md#evidence). Resume existing `in_progress` work. Before starting a new `todo`, verify that its dependencies are complete and claim it in the original table to avoid duplicating another session's work.
+3. Use the table below to locate the design. Find the IDs in [product coverage](../../plans/P81-backend.md#product-coverage), the user commitments and rationale in [product scope](product-scope.md#all-138-product-decisions), and the minimum inputs, publication conditions and removable dependencies in [section 22](backend.md#22-architecture-mapping-for-all-138-product-decisions). Check the [current architecture guides](../overview.md#domain-designs) and working tree to see what is implemented.
+4. Verify against the [testing guide](../../testing.md#common-gates) and [Makefile](../../../Makefile). Record acceptance results, missing evidence and conditions for clearing blockers in [P81](../../plans/P81-backend.md#acceptance). Maintain task status, dependencies and acceptance records only in the plan.
 
-## 按任务阅读
+## Reading by task
 
-共同约束见架构[第 01–04 节](backend.md#01-目标权威来源与可见性)与[第 09–11 节](backend.md#09-工作发现范围证明与发布方式)。前者定义链身份、接入号、证据与版本，后者定义覆盖、并发发布和同哈希纠错。跨模块行为可沿[第 20 节的连续推演](backend.md#20-从冷启动到同块纠错的连续推演)检查。
+[Sections 01–04](backend.md#01-goals-sources-of-truth-and-visibility) define chain identity, attachment IDs, evidence and versions. [Sections 09–11](backend.md#09-work-discovery-range-proofs-and-publication) describe coverage, concurrent publication and same-hash corrections. Use the [walkthrough in section 20](backend.md#20-walkthrough-from-cold-start-to-correction-of-the-same-block) to check behavior across modules.
 
-| 工作项 | 设计入口                                                                                                                                                                                                           | 核对重点                                                                                                    |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| T01    | [冷启动与回填](backend.md#06-冷启动与历史回填) · [实时追块](backend.md#07-实时追块最终性与故障恢复) · [重组](backend.md#08-重组与离线追赶)                                                                         | 单一连续区间，回填和追块各自推进，先判定重叠区的分叉，守住最终性                                            |
-| T02    | [块包与接入身份](backend.md#03-主链块包与执行位置的数据结构) · [块包准备](backend.md#05-节点取证预取与块包准备) · [写入接管](backend.md#10-发布事务与并发协议)                                                     | 区分不可变事实与本次接入，验证 A → B → A 和过期写入者                                                       |
-| T03    | [执行与余额](backend.md#12-交易地址账户抽象与离线余额) · [同哈希纠错](backend.md#11-同哈希纠错重建与旧版本)                                                                                                        | 缺口只影响依赖该范围的结论，迟到输入和已撤回版本分别处理                                                    |
-| T04    | [资产与 NFT](backend.md#13-资产nft-与-holder-发布) · [Holder 资格](product-scope.md#holder-资格与发布)                                                                                                             | 按链、代币和运行时代码哈希登记规则，可补充初始分配地址。未登记资产仍可浏览和精确点查                        |
-| T05    | [账户抽象](backend.md#12-交易地址账户抽象与离线余额) · [合约与验证](backend.md#14-合约身份代理验证与交互) · [ENS 与 DeFi](backend.md#15-ens-与-defi-的顺序状态) · [共识与图表](backend.md#16-共识链况与-18-项图表) | 同块不同执行位置、迟到证据、六类仓位、Blob 和 18 项指标的独立发布与失效                                     |
-| T06    | [原生查询](backend.md#17-原生查询分页和公开更新) · [工具接口](backend.md#工具接口) · [36 个 V2 动作](product-scope.md#36-个-v2-动作去向)                                                                           | 共享刷新和游标失效。核对 Foundry、Hardhat 四动作、原生代理任务和历史 GUID，区分 28 项原生计价与历史别名账单 |
-| T07    | [身份、通知、导出与支付](backend.md#18-身份通知导出用量与付款)                                                                                                                                                     | 索引重放与用户命令隔离，核对确认范围、支付结果未知时的恢复、历史义务和对账证据                              |
-| T08    | [部署与恢复](backend.md#19-物理布局部署和灾难恢复) · [验证与成本](backend.md#21-设计验证实施顺序与待测成本)                                                                                                        | 验证全历史追赶净速度、存储增长、换链成本、热读、恢复及两种部署的一致性                                      |
+| Task | Design references | What to check |
+| --- | --- | --- |
+| T01 | [Cold start and backfill](backend.md#06-cold-start-and-historical-backfill) · [Head tracking](backend.md#07-head-tracking-finality-and-recovery) · [Reorgs](backend.md#08-reorgs-and-catch-up-after-downtime) | Maintain one contiguous range. Advance backfill and head tracking independently, resolve forks in the overlap first and preserve finality. |
+| T02 | [Bundles and attachment identity](backend.md#03-canonical-chain-block-bundles-and-execution-positions) · [Bundle preparation](backend.md#05-node-evidence-prefetching-and-bundle-preparation) · [Writer takeover](backend.md#10-publication-transactions-and-concurrency) | Distinguish immutable facts from the current attachment. Test A → B → A and stale writers. |
+| T03 | [Execution and balances](backend.md#12-transactions-addresses-account-abstraction-and-offline-balances) · [Same-hash corrections](backend.md#11-same-hash-corrections-rebuilds-and-old-versions) | Limit gaps to conclusions that depend on the affected range. Treat late inputs and withdrawn versions separately. |
+| T04 | [Assets and NFTs](backend.md#13-assets-nfts-and-holder-publication) · [Holder eligibility](product-scope.md#holder-eligibility-and-publication) | Register rules by chain, token and runtime code hash, optionally including initial allocation addresses. Preserve browsing and exact point lookups for unregistered assets. |
+| T05 | [Account abstraction](backend.md#12-transactions-addresses-account-abstraction-and-offline-balances) · [Contracts and verification](backend.md#14-contract-identity-proxies-verification-and-interaction) · [ENS and DeFi](backend.md#15-ordered-state-for-ens-and-defi) · [Consensus and charts](backend.md#16-consensus-chain-status-and-18-charts) | Check distinct execution positions in one block, late evidence, and independent publication and invalidation for six position types, blobs and 18 metrics. |
+| T06 | [Native queries](backend.md#17-native-queries-pagination-and-public-updates) · [Tool interfaces](backend.md#tool-interfaces) · [36 V2 actions](product-scope.md#disposition-of-36-v2-actions) | Check shared refresh and cursor invalidation, the four Foundry and Hardhat actions, native proxy jobs and historical GUIDs. Distinguish pricing for 28 native operations from billing under historical aliases. |
+| T07 | [Identity, notifications, exports and payments](backend.md#18-identity-notifications-exports-usage-and-payments) | Isolate index replay from user commands. Check confirmation scope, recovery from unknown payment outcomes, outstanding obligations and reconciliation evidence. |
+| T08 | [Deployment and recovery](backend.md#19-physical-layout-deployment-and-disaster-recovery) · [Validation and costs](backend.md#21-design-validation-implementation-order-and-costs-to-measure) | Verify net catch-up speed for full history, storage growth, branch replacement costs, hot reads, recovery and parity between deployment modes. |
 
-## T05 的验证边界
+## T05 verification scope
 
-先读 [T05 验收记录](../../plans/P81-backend.md#p81-t05)末尾的覆盖限制，再按涉及的业务核对实现。以下场景用于定位尚需证明的行为，进度以该记录为准。
+Read the coverage limitations at the end of the [T05 acceptance record](../../plans/P81-backend.md#p81-t05) first, then inspect the relevant domains. Use these scenarios to identify behavior still requiring evidence. The record tracks actual progress.
 
-- **地址验证**　对照[验证结果匹配](../verification.md#submission-matching-and-derived-verification)。同址重新部署且运行时代码相同，按地址读取时仍要区分两次部署的验证身份。
-- **DeFi 发布**　对照[目标粒度](backend.md#defi-的发布粒度)和[现有仓位实现](../overview.md#defi-positions)。检查单个地址的证据缺口能否局限在对应分区，同时保证总览、明细与翻页使用同一版本。
-- **代理与 ABI**　对照[执行身份](../contract-intelligence.md#abi-attribution-and-execution-identity)。分别检查原样转发、改写 calldata、Trace 历史缺口，证据不足时保留原始输入与歧义。
+- **Address verification** — See [verification matching](../verification.md#submission-matching-and-derived-verification). When a contract is redeployed at the same address with identical runtime code, address reads must still distinguish the two verification identities.
+- **DeFi publication** — See [target granularity](backend.md#defi-publication-granularity) and the [current position implementation](../overview.md#defi-positions). Check that a gap in evidence for one address affects only its partition and that the overview, details and pagination use the same version.
+- **Proxies and ABIs** — See [execution identity](../contract-intelligence.md#abi-attribution-and-execution-identity). Check unchanged forwarding, rewritten calldata and gaps in trace history separately. Preserve raw input and flag ambiguity when evidence is insufficient.

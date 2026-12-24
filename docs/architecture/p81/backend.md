@@ -1,1232 +1,1232 @@
-# Etherview 后端架构设计
+# Etherview backend architecture
 
-历史回填和实时追块共用一套块包。主链维护一个连续的可浏览区间。各业务独立证明自己能回答什么，以及这份答案在换链或纠错后是否仍然有效。
+Historical backfill and live head tracking use the same block bundles. The canonical chain exposes one contiguous range for browsing. Each domain independently establishes which questions it can answer and whether those answers remain valid after a reorg or correction.
 
-这是 P81 确认的空库目标设计，已合并架构复审结论和首版 Holder 资格规则。
-[产品边界](product-scope.md)说明用户承诺和切换条件，[架构分册](../overview.md#domain-designs)描述现有行为。
-接续实施请从[交接指南](handoff.md)和 [P81 计划](../../plans/P81-backend.md)核对进度。
+This is the agreed P81 target design for a fresh database. It incorporates the architecture review findings and the first set of holder eligibility rules.
+[Product scope](product-scope.md) describes user commitments and cutover requirements. The [architecture guides](../overview.md#domain-designs) describe current behavior.
+To resume implementation, check progress in the [handoff guide](handoff.md) and [P81 plan](../../plans/P81-backend.md).
 
-- **共同约束**　[01 目标、权威来源与可见性](#01-目标权威来源与可见性) · [02 模块职责、接口与依赖方向](#02-模块职责接口与依赖方向) · [03 主链、块包与执行位置的数据结构](#03-主链块包与执行位置的数据结构) · [04 证据、覆盖、业务结果与命令的数据结构](#04-证据覆盖业务结果与命令的数据结构)
-- **链同步**　[05 节点取证、预取与块包准备](#05-节点取证预取与块包准备) · [06 冷启动与历史回填](#06-冷启动与历史回填) · [07 实时追块、最终性与故障恢复](#07-实时追块最终性与故障恢复) · [08 重组与离线追赶](#08-重组与离线追赶)
-- **计算与发布**　[09 工作发现、范围证明与发布方式](#09-工作发现范围证明与发布方式) · [10 发布事务与并发协议](#10-发布事务与并发协议) · [11 同哈希纠错、重建与旧版本](#11-同哈希纠错重建与旧版本)
-- **业务模块**　[12 交易、地址、账户抽象与离线余额](#12-交易地址账户抽象与离线余额) · [13 资产、NFT 与 Holder 发布](#13-资产nft-与-holder-发布) · [14 合约身份、代理、验证与交互](#14-合约身份代理验证与交互) · [15 ENS 与 DeFi 的顺序状态](#15-ens-与-defi-的顺序状态) · [16 共识、链况与 18 项图表](#16-共识链况与-18-项图表)
-- **接口与运行**　[17 原生查询、分页和公开更新](#17-原生查询分页和公开更新) · [18 身份、通知、导出、用量与付款](#18-身份通知导出用量与付款) · [19 物理布局、部署和灾难恢复](#19-物理布局部署和灾难恢复)
-- **推演与验收**　[20 从冷启动到同块纠错的连续推演](#20-从冷启动到同块纠错的连续推演) · [21 设计验证、实施顺序与待测成本](#21-设计验证实施顺序与待测成本) · [22 138 项产品与架构对照](#22-138-项产品与架构对照)
+- **Shared constraints** [01 Goals, sources of truth and visibility](#01-goals-sources-of-truth-and-visibility) · [02 Module responsibilities, interfaces and dependencies](#02-module-responsibilities-interfaces-and-dependencies) · [03 Canonical chain, block bundles and execution positions](#03-canonical-chain-block-bundles-and-execution-positions) · [04 Evidence, coverage, domain results and commands](#04-evidence-coverage-domain-results-and-commands)
+- **Chain sync** [05 Node evidence, prefetching and bundle preparation](#05-node-evidence-prefetching-and-bundle-preparation) · [06 Cold start and historical backfill](#06-cold-start-and-historical-backfill) · [07 Head tracking, finality and recovery](#07-head-tracking-finality-and-recovery) · [08 Reorgs and catch-up after downtime](#08-reorgs-and-catch-up-after-downtime)
+- **Computation and publication** [09 Work discovery, range proofs and publication](#09-work-discovery-range-proofs-and-publication) · [10 Publication transactions and concurrency](#10-publication-transactions-and-concurrency) · [11 Same-hash corrections, rebuilds and old versions](#11-same-hash-corrections-rebuilds-and-old-versions)
+- **Domain modules** [12 Transactions, addresses, account abstraction and offline balances](#12-transactions-addresses-account-abstraction-and-offline-balances) · [13 Assets, NFTs and holder publication](#13-assets-nfts-and-holder-publication) · [14 Contract identity, proxies, verification and interaction](#14-contract-identity-proxies-verification-and-interaction) · [15 Ordered state for ENS and DeFi](#15-ordered-state-for-ens-and-defi) · [16 Consensus, chain status and 18 charts](#16-consensus-chain-status-and-18-charts)
+- **Interfaces and operations** [17 Native queries, pagination and public updates](#17-native-queries-pagination-and-public-updates) · [18 Identity, notifications, exports, usage and payments](#18-identity-notifications-exports-usage-and-payments) · [19 Physical layout, deployment and disaster recovery](#19-physical-layout-deployment-and-disaster-recovery)
+- **Walkthrough and acceptance** [20 Walkthrough from cold start to correction of the same block](#20-walkthrough-from-cold-start-to-correction-of-the-same-block) · [21 Design validation, implementation order and costs to measure](#21-design-validation-implementation-order-and-costs-to-measure) · [22 Architecture mapping for all 138 product decisions](#22-architecture-mapping-for-all-138-product-decisions)
 
-## 01 目标、权威来源与可见性
+## 01 Goals, sources of truth and visibility
 
-> Etherview 面向一条执行链提供浏览、历史查证、开发工具和账户业务。浏览进度由主链决定，每一项业务结论再独立核对自己的依据。
+> Etherview supports browsing, historical verification, developer tools and account services for one execution chain. The canonical chain determines how much users can browse. Each domain independently checks the evidence for its conclusions.
 
-**架构决定。** 使用一个模块化后端，由 PostgreSQL 主库统一保存选链决定和已发布结果。每条被浏览的链有一个可接管的选链写入者。区块下载、准备、证据采集和业务计算并行执行。改变所选位置、可见边界和已核实最终性的操作经过同一个写入者。Blob 正文使用持久对象归档和数据库清单。支付执行服务独立持有支付网络及签名权限。
+**Architecture.** A modular backend stores chain selection decisions and published results in the PostgreSQL primary. Each indexed chain has one chain selection writer with support for takeover. Block downloads, preparation, evidence collection and domain computations run in parallel. All changes to selected positions, visible boundaries and verified finality go through that writer. Durable object storage holds blob bodies, with manifests in the database. A separate payment service holds payment network access and signing privileges.
 
-**产品基线。** 以第二版的 138 个编号为范围，从空库设计。保留完整历史内部交易、离线原生余额、资产集合、名称历史、六类 DeFi、验证、订阅、导出和计费。开发者接口采用原生能力与约定的 Foundry、Hardhat 验证适配。第 22 节按产品编号列出输入要求和发布条件。
+**Product baseline.** The fresh database design covers all 138 IDs in the second edition. It retains full internal transaction history, offline native balances, asset sets, name history, six DeFi categories, verification, subscriptions, exports and billing. Developer interfaces use native capabilities and the agreed Foundry and Hardhat verification adapters. Section 22 lists the input and publication requirements for each product ID.
 
-### 一张图读懂权威关系
-
-```text
-可信执行与共识来源
-  ├─ 选链观察 ──────────────┐
-  ├─ 块体与收据 → 已核实的块包 ──┴→ 主链提交 → 当前连续区间、孤块历史
-  └─ 指定哈希的状态、执行与共识材料 ──────────────┐      │
-                                            ▼      ▼
-                                   按身份选取有效事实
-                                      ├─ 位置索引与区间证明
-                                      ├─ 单个对象的观测及历史
-                                      └─ 跨行一致的业务版本
-                                                │
-浏览器、工具 ───────────→ 查询接口 ←──────────────┘
-用户明确操作 ──────────→ 验证、关注、导出、用量、付款
-                            └─ 按各自授权及确认条件产生外部效果
-```
-
-图中箭头表示数据或命令流。同步模块不要求后续业务返回成功。可复用的材料一经核实即可保存，转为当前结果还需核验所属分支与业务依据。下文以 Core 表示必需的基础块包和已选位置，以 Trace 表示能还原调用及回退关系的执行材料。
-
-### 四个典型问题
-
-| 查询               | 最早可答的时刻                                | 必须保留的判断                     |
-| ------------------ | --------------------------------------------- | ---------------------------------- |
-| 交易已入块吗       | 块包已完整接入                                | 当前包含位置和收据。另列最终性     |
-| 地址首次由谁入金   | 目标账户合格，创世到目标的 Core 与 Trace 完整 | 最早合格位置与整个排除范围         |
-| 某代币有多少持有人 | 一份合格的确认后名册已发布                    | 同版成员、人数、供应量、规则与目标 |
-| 为什么收到这条推送 | 订阅生效后的事件已确认且资料齐全              | 订阅范围、来源事件和去重记录       |
-
-### 五条不变量
-
-1. 任意已提交视图内，每个公开高度恰有一个选中块，父子关系连续。已撤回的分支保留原始身份。
-2. 已核实的最终性不能因节点切换、重启或普通重组倒退。未知最终性不能推断为任意深度的确认。
-3. 旧接入号、过期租约和已失效的来源不能发布当前结果。重用已有字节时重新取得有效资格。
-4. 缺少资料与经过核实的零值、空集、未发生分开表达。一个数值只对它声明的区间、条件和版本负责。
-5. 任何历史回放、重组和修复都不创造新的用户意图。付款、通知与外部源码发布拥有各自的操作记录。
-
-### 选择一份持久状态之前先回答四个问题
-
-| 判断                         | 谁负责               | 如果条件不满足                     |
-| ---------------------------- | -------------------- | ---------------------------------- |
-| 材料足以开始计算吗           | 采集与具体业务       | 先存能核实的部分，跟踪有期限的缺口 |
-| 可以作为当前分支的答案吗     | 业务发布者与读取者   | 保留原始身份，不能用作当前结果     |
-| 可以声称“全部、没有、首次”吗 | 定义该断言的业务     | 只给已经证实的局部事实，说明缺什么 |
-| 可以对外产生副作用吗         | 持有相应权限的执行者 | 等待生效范围、授权、确认和去重条件 |
-
-如果删除一个阶段仍能有界地得到同样的回答，而且不会丢失证据、恢复能力或操作身份，就不独立维护它。因此没有统一的全业务完成高度、每块派发所有工作、准备区第二份跨块状态、每页专用推送流或一套负责回滚全部业务的通用引擎。
-
-## 02 模块职责、接口与依赖方向
-
-> 按谁能写入、谁可以推翻某项结果划分所有权。部署形态变化不改变写入规则。
-
-以下名称表达逻辑接口，供实现时确定边界。无需为每行创建独立进程或通用框架。
-
-| 模块           | 接口与输入                                               | 唯一写入责任                                           | 调用限制                                                               |
-| -------------- | -------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| 网络与规则     | Network、RulesAt(height,time)                            | 网络实例、分叉规则、协议部署与受审核配置版本           | 不依据链名猜测激活规则                                                 |
-| 节点采集       | ObserveHeads、Acquire(blockHash, needs)                  | 来源能力、固定端点的证据、可恢复采集需求               | 统一访问浏览链执行与 Beacon 节点，不决定选链                           |
-| 块包准备       | PrepareBlock、PrepareRange                               | 块体、交易、收据、日志、基础反查位置和已核验的片段凭据 | 不更新公开范围，不执行跨块业务状态                                     |
-| 主链           | Bootstrap、Prepend、Append、ReplaceTail、AdvanceFinality | 当前选择、接入历史、边界、写入租约与主链变化           | 只接收完整块包。换链时按统一规则截断有限的当前范围证明，不调用业务计算 |
-| 证据与归档     | ReadEvidence、CommitManifest                             | 内容引用、观测冲突及外部对象的核验清单                 | 原始材料和当前使用资格分离                                             |
-| 执行与地址索引 | IndexExecution、PublishChanges                           | 调用帧、内部转账、创建、余额变化、授权与执行位置       | 原始帧不能等待源码与 ABI                                               |
-| 合约与路由     | IdentifyDeployment、ResolveRoute                         | 部署身份、升级时序及特定位置的代码路由                 | 身份提取不等源码验证，钱包权限单独核实                                 |
-| 资产与协议     | IndexEvents、ResolveAt、FoldRange、PublishSet            | 各自的事件、实际归属、必要检查点或集合结果             | 消费已核实的输入，无权改变主链                                         |
-| 共识与统计     | BindBeacon、ReadWindow、CloseBucket                      | 共识关联、逐块指标、各指标闭合时间桶                   | 各指标仅引用需要的事实，统计不影响接入                                 |
-| 合约验证       | ResolveTarget、Submit、ReadResult                        | 任务、编译材料、验证声明和部署绑定                     | 工具适配与原生入口共用目标判断。外部上传另需授权                       |
-| 查询与公开更新 | OpenView、ReadAt、Page                                   | 查询结果和可丢弃缓存，合并公开刷新提示                 | 历史读不建任务。当前点查需要节点时交给采集模块                         |
-| 账户与操作     | Authorize、Watch、Export、Reserve、Settle                | 账户、订阅、意图、用量预留、账本、对账                 | 浏览链切换不驱动资金结算                                               |
-| 独立支付执行   | VerifyPayment、SettlePayment、Reconcile                  | 支付网络执行、授权防重放、结算日志                     | 与浏览链采集和应用账本分权                                             |
-| 运维与修复     | Inspect、Quarantine、Rebuild、Activate                   | 审计、范围限制和受控修复请求                           | 具体业务仍通过自己的发布入口恢复资格                                   |
-
-### 依赖关系
-
-| 生产者                         | 消费者                                     | 明确切断的反向依赖                             |
-| ------------------------------ | ------------------------------------------ | ---------------------------------------------- |
-| 当前块包和位置                 | 区块、地址、原始日志、事件候选、实时指标   | 不等共识详情、Trace、Token、Holder、名称或图表 |
-| 执行帧和精确状态               | 内部交易、创建、代理、错误、验证、历史解释 | 先有原始帧，解释无需成为取帧的条件             |
-| 资产事件与合格状态             | 持仓、历史统计、通知、按协议发现、Holder   | 事件发布不等名册核算，点查不等候选全集         |
-| 已确认边界和相应业务的有效覆盖 | 合格的历史图表、通知、导出、Holder         | 推进最终性不负责替任何模块宣布完成             |
-| 用户命令与可核实结果           | 任务、下载、外发、扣费                     | 外部服务不参与主链事务，重放不生成用户命令     |
-
-### 谁决定执行顺序
-
-数据库提交顺序用于发现变化，链上位置顺序用于还原状态，用户生效范围与外部结算身份用于控制副作用。刚提交的 799 号历史块可能晚于 1,001 号新块。不能把 799 的升级应用在 1,001 之后，也不能当作刚发生的用户活动。
-
-### 进程之间怎样衔接
-
-跨进程时，生产者提交事实及必要的有效性记录。消费者读取已提交状态，按适用范围补缺。可以把变化范围作为提示发送，漏发时仍能从数据本身找回未完成部分。订阅发送、支付和远端源码发布通过各自持久意图领取。它们不能从可丢的变化提示恢复。
-
-同进程时，纯校验与转换可直接调用，数据库写权和提交方式保持相同。模块共享网络、身份、位置、证据、区间操作和工作所有权，不共享一套要求每项业务都实现的生命周期接口。
-
-## 03 主链、块包与执行位置的数据结构
-
-> 先确定同一条事实的身份，再描述它在何时可作为当前主链上的事实使用。
-
-### 记号与基本类型
-
-- `net` 标识网络实例，绑定 chain ID 与 Genesis 哈希。恢复或换库使用新的数据集标识 `dataset`，避免旧游标、租约跨实例复活。以下主链内的键均隐含 net 与 dataset。用户和付款的幂等身份不因恢复数据集而改变。
-- `BlockRef = (height, hash)`。高度按非负整数比较，哈希和地址保留固定长度的原始字节。逻辑上按区块哈希保存分支事实，物理分区可附带高度。金额、费用与 Token ID 用有明确范围的精确整数，公开超出安全数值范围的整数用十进制字符串。
-- `Anchor = (height, hash, attachment)`。attachment 是该高度本次被接入的唯一号，可由本次选链提交号和高度共同确定。普通新头不会重写已有位置。A → B → A 后，第二次 A 的 attachment 必须变化。
-- 文中的高度范围均为闭区间。数据库可用半开区间实现，转换时校验边界。时间桶统一为 UTC 半开区间。提交时间只供审计，不参与决定链上先后。
-
-### 当前视图
-
-| 字段       | 含义                                         | 可否直接当作业务进度               |
-| ---------- | -------------------------------------------- | ---------------------------------- |
-| N          | 来源最近观察到的头，带来源及时点             | 仅用于同步与诊断                   |
-| L、H       | 当前公开连续区间的两个锚点，空库均为空       | 只证明基础块包完整                 |
-| F          | 本地已连接并核实的最终确认锚点，可以为空     | 是确认条件的上界，不能代替业务覆盖 |
-| Safe       | 已核实的安全标记，可随来源和分支重新核对     | 不代替 F                           |
-| 已知信任锚 | 已经接受的外部信任约束，允许位于本地窗口之外 | 控制候选分支能否接受，不能越级发布 |
+### Authority and data flow
 
 ```text
-未接通的准备区       L ├── 已核实最终性范围 ──┤ F ├─ 可变后缀 ─┤ H       N
-     可有缺口                ←  历史扩展             追头 →
+Trusted execution and consensus sources
+  ├─ Chain selection observations ───────────────────┐
+  ├─ Bodies and receipts → Verified bundles → Canonical commit → Contiguous range and orphan history
+  └─ State, execution and consensus evidence at a specific hash              │
+                      └───────────────────────────────┬──────────────────────┘
+                                     Select valid facts by identity
+                                       ├─ Position indices and range proofs
+                                       ├─ Per-object observations and history
+                                       └─ Domain versions consistent across rows
+                                                     │
+Browsers and tools ────────────→ Query API ←──────────┘
+Explicit user actions ─────────→ Verification, watchlists, exports, usage and payments
+                                   └─ External effects subject to authorization and confirmation
 ```
 
-F 有值时 L ≤ F ≤ H。F 为空时整个本地窗口没有可用于严格结算的确认界线。N 与 H 可以同高异哈希，也可能因故障暂时低于 H。已准备但从未接入的块不对外冒充主链块或孤块。
-
-### 主链与准备记录
-
-| 逻辑记录          | 键及主要字段                                                                          | 约束和写入者                                                               |
-| ----------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Network           | net → chain_id、genesis_hash、rule_set、trusted_sources                               | 网络与规则模块绑定。规则修订与网络身份分开                                 |
-| ChainState        | net → dataset、L、H、Safe、F、view_seq、mode                                          | 主链写入者。view_seq 只随主链可见变化递增。mode 区分启动、服务、复核、停止 |
-| WriterLease       | net → owner、term、expires_at                                                         | 只有当前未过期代次能写主链。接管要改变 term                                |
-| HeadObservation   | source、observed_at → head、safe、finalized、来源核对状态                             | 采集模块。与 ChainState 分开，观察不等于接受                               |
-| BlockBundle       | hash、bundle_rev → height、parent_hash、header、tx_count、receipt_count、根及核验状态 | 先写不可变内容。全部必需项通过才封存。错误分支也保留身份                   |
-| PreparedRange     | range_id → lo、hi、first_parent、last_hash、有序块包引用、规则版、完成凭据            | 仅限批量准备。数量、边界、内部父链与块包版本可复查，状态不授予可见性       |
-| CanonicalSlot     | height → hash、attachment、bundle_rev                                                 | 同一网络同一高度最多一条当前记录。接入和撤回由主链事务负责                 |
-| AttachmentHistory | height、attachment → hash、attached_seq、detached_seq                                 | 记录曾被接入的各次生命期。当前记录没有退出序号                             |
-| ChainChange       | view_seq → kind、旧新边界、共同祖先、变更范围                                         | 同主链事务写。只用于定位变化、审计和唤醒，不作为每个业务的执行清单         |
+Arrows show data or command flow. Synchronization can succeed independently of downstream processing. Verified evidence can be stored for reuse immediately. Publishing it as current requires checking the branch and domain prerequisites. Core denotes the required base block bundle and selected positions. Trace denotes execution evidence sufficient to reconstruct calls and reverts.
 
-### 块内与跨块检索
+### Four common questions
 
-| 事实                 | 逻辑身份                                                                                  | 重要反查                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 交易及收据           | block_hash、tx_index，另存 tx_hash、执行状态、类型与费用                                  | tx_hash → 全部已知包含位置，结合 CanonicalSlot 决定当前结果              |
-| 日志与批量资产子项   | block_hash、tx_index、log_index、item_index                                               | emit_address、topics、资产、参与人和高度顺序。协议日志采用其原始位置种类 |
-| 提款与执行请求       | block_hash、kind、ordinal，另存协议序号                                                   | 受益地址或请求标识。包含、处理结果分别表达                               |
-| 调用帧与创建         | block_hash、tx_index、call_path，另记执行序号、父帧、代码地址、上下文地址、回退、创建输入 | 参与地址、被创建地址、实际执行顺序。不能只按交易哈希去重                 |
-| 授权与 UserOperation | block_hash、tx_index、授权或操作序号，附入口版本及相关日志                                | authority、sender、paymaster、操作哈希，保留重复包含                     |
-| 地址位置             | address、height、block_hash、tx_index、子位置、角色                                       | 先取一页精确位置再加载正文。自转避免重复归入两条交易                     |
+| Query | Earliest answer | Required checks |
+| --- | --- | --- |
+| Has the transaction been included? | Once the complete bundle is attached | Current inclusion position and receipt. Show finality separately. |
+| Who first funded this address? | The account qualifies and both Core and Trace cover genesis through the target | Earliest qualifying position and the full range checked for earlier funding |
+| How many holders does a token have? | A qualifying holder list has been published for a finalized block | Members, count, supply, rules and target from one version |
+| Why did I receive this notification? | A confirmed event after subscription activation has complete supporting data | Subscription scope, source event, and deduplication records |
 
-不可变事实可以在准备区建立索引。面向用户的读取必须经选中位置或有效业务引用筛选。只有指定孤块的查询允许沿接入历史读取旧分支。
+### Five invariants
 
-## 04 证据、覆盖、业务结果与命令的数据结构
+1. In every committed view, each public height has exactly one selected block and parent links are contiguous. Withdrawn branches retain their original identities.
+2. Switching nodes, restarting or processing an ordinary reorg cannot roll back verified finality. No confirmation depth can establish finality when it is unknown.
+3. Stale attachment IDs, expired leases and invalidated sources cannot publish current results. Revalidate eligibility before reusing stored bytes.
+4. Distinguish missing evidence from a verified zero, an empty set or proof that an event never occurred. Each value applies only to its stated range, conditions and version.
+5. Historical replay, reorgs and repairs never create user intent. Payments, notifications and external source publication each retain their own operation records.
 
-> 按需要持久化。单个点查不要求拥有区间、检查点、完整发布任务和一套专用消息流。
+### Four questions before persisting state
 
-### 证据及范围
+| Decision | Owner | If requirements are unmet |
+| --- | --- | --- |
+| Is there enough evidence to start computing? | Collection and the relevant domain | Store verified components first and track gaps with deadlines |
+| Can this answer a query on the current branch? | Domain publishers and readers | Preserve the original identity and exclude it from current results |
+| Can we claim all, none or first? | The domain defining the assertion | Report verified partial facts and identify missing evidence |
+| Can this trigger an external side effect? | An executor with the required permissions | Wait until scope, authorization, confirmation and deduplication requirements are met |
 
-| 记录         | 键及主要字段                                                                               | 用途与约束                                                                                 |
-| ------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| Evidence     | block_hash、kind、subject、完整调用上下文、obs_id → 来源、内容或引用、结果种类、规则、时点 | 同一精确观测可复用。保留零、未知、裁剪、不支持与冲突的区别。不同来源的矛盾结果不能互相覆盖 |
-| BlobManifest | block_hash、blob_index → versioned_hash、commitment、object_key、字节数、内容校验、状态    | 数据库决定正文可读取资格。归档正文必须先耐久、验读和核验                                   |
-| IndexResult  | family、height、attachment、rule_rev、output_rev → 材料引用、实际输出、完整性信息          | 需要独立发布的块级索引使用。可以批量写，有效零行也可形成证明                               |
-| Coverage     | family、scope、rule_rev、lo → hi                                                           | 同一作用域内有序、不重叠、可合并。只记录可证明完整的范围。明细与覆盖同事务生效             |
-| Checkpoint   | model、scope、rule_rev、position → anchor、state_ref、来源资格                             | 仅用于真正需要前序状态的关系。精确到块内时包含交易与执行位置                               |
-| SourceGuard  | source、scope → revision、受限范围、有效状态                                               | 保护能否依赖当前输入。用于破坏既有结论的修正和关键空集判断，普通无关追加不反复递增全局版本 |
+If removing a stage still yields bounded answers and does not lose evidence, recovery capability, or operational identity, it is not maintained independently. Therefore, there is no unified, end-to-end domain completion height, per-block work distribution, second copy of cross-block state preparation, per-page dedicated push streams, or a general-purpose engine responsible for rolling back all domain operations.
 
-范围记录按输入类别分别建立。每个业务先说明“这一个范围到底证明什么”。例如 Trace 证明所需调用帧完整，BalanceChange 证明足以沿用块末余额，资产事件覆盖只证明指定规则范围内已识别事件。不能用其中任意一种推断另外两种。作用域采用有界类别、入口配置或协议，避免为每个地址或代币生成全链覆盖记录。
+## 02 Module responsibilities, interfaces and dependencies
 
-### 集合与业务版本
+> Ownership depends on who can write a result and who can invalidate it. Write rules apply across deployment modes.
 
-| 记录                 | 键及主要字段                                                                                  | 约束                                                                                             |
-| -------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Release              | product、scope、release_id → target_anchor、输入依据、rule_rev、config_rev、summary、完成状态 | 只在必须共同生效的结果中使用。输入依据记录真正采用的来源、适用范围与版本。已完成主体不可原地变造 |
-| ReleaseMember        | release_id、sort_key、object_id → detail 或已核验段引用                                       | 同一输出内排序键唯一稳定，成员页与汇总指向同一版                                                 |
-| ActiveRelease        | product、scope → release_id                                                                   | 每个作用域至多一个当前选择。失效不能读取。正常发布按目标和预期前版比较，显式撤回才可回退         |
-| ReleaseQualification | release_id、来源作用域 → 已认证依据、有效或撤回                                               | 逻辑上与版本内容分离，允许重验引用而不改写原结果。失效旧版不能因新材料到达自动复活               |
+The following names express logical interfaces, for defining boundaries during implementation. No separate process or generic framework should be created per line.
 
-小对象可以一张表一行完成读写。上表的逻辑字段可合并进业务表。摘要只引用必需的来源资格，不能拉起任意层级的递归依赖查询。
+| Module | Interface and inputs | Exclusive write responsibility | Call restrictions |
+| --- | --- | --- | --- |
+| Network and rules | Network, RulesAt(height,time) | network instance, fork rules, protocol deployment, and audited configuration version | Do not infer activation rules based on chain name |
+| Node data collection | ObserveHeads, Acquire(blockHash, needs) | Source capability, evidence from fixed endpoints, and recoverable data collection requirements | Unified access to browse chain execution and Beacon nodes, without determining chain selection |
+| Bundle preparation | PrepareBlock, PrepareRange | bodies, transactions, receipts, logs, base point lookups, and verified fragment proofs | Do not update public coverage, do not execute cross-block business state. |
+| Canonical chain | Bootstrap, Prepend, Append, ReplaceTail, AdvanceFinality | Current chain selection, attachment history, boundaries, write lease, and canonical chain changes | Only accept complete block bundles. During branch switching, truncate limited current-range proofs according to uniform rules without invoking domain computations. |
+| Evidence and archival | ReadEvidence, CommitManifest | Content citation, observation conflicts, and external object verification checklist | Separate raw materials from current usage eligibility |
+| Execution and address indices | IndexExecution, PublishChanges | Call frame, internal transfers, creation, balance changes, authorization and execution position | Original frames cannot wait for source code and ABI |
+| Contracts and routing | IdentifyDeployment, ResolveRoute | Deploy identity, upgrade sequencing, and code routing at specific positions | Identity extraction without equal source code verification, wallet permissions independently verified |
+| Assets and protocols | IndexEvents, ResolveAt, FoldRange, PublishSet | their events, actual ownership, required checkpoints, or set of results | Consume verified inputs without authority to alter the canonical chain |
+| Consensus and statistics | BindBeacon, ReadWindow, CloseBucket | Consensus linkage, block-by-block metrics, time bucket closure for each metric | Each metric references only the required facts. Statistics do not affect attachment. |
+| Contract verification | ResolveTarget, Submit, ReadResult | tasks, compilation materials, verification assertions, and deployment binding | Tool adaptation and native entry share the same target judgment criterion. External uploads require authorization. |
+| Queries and public updates | OpenView, ReadAt, Page | Merge query results with disposable cache and emit a public refresh hint | No historical read build task. Current point lookup requires node handoff to the collection module. |
+| Accounts and operations | Authorize, Watch, Export, Reserve, Settle | accounts, subscriptions, intents, usage reservations, ledger, reconciliation | Chain browsing switches do not trigger fund settlements. |
+| Independent payment execution | VerifyPayment, SettlePayment, Reconcile | Payment network execution, authorization replay protection, settlement logging | Separate privileges from chain data collection and the application ledger |
+| Operations and repair | Inspect, Quarantine, Rebuild, Activate | Audits, scope limitations, and controlled repair requests | Business domains still restore eligibility via their own release entry points. |
 
-### 业务记录如何落在这几种结构上
+### Dependency graph
 
-以下为逻辑字段。索引键省略网络、数据集以及相应的块或发布身份。只有用来发布当前结论的结果需要增加相应资格，原始证据不附带长期有效的主链标记。
+| Producer | Consumer | Clearing reverse dependencies |
+| --- | --- | --- |
+| Current bundles and positions | blocks, addresses, raw logs, event candidates, real-time metrics | Without consensus details, Trace, Token, Holder, name, or charts |
+| Execution frame and precise state | internal transactions, creation, proxy, errors, verification, historical interpretation | There is an original frame first. Explanation does not require becoming a frame-fetching condition. |
+| Asset events and eligibility status | Holding, historical statistics, notifications, protocol-level discovery, Holder | Publishing events does not establish a reconciled holder list. A point lookup does not establish candidate completeness. |
+| Confirmed boundary and corresponding domain coverage validation | Eligible historical charts, notifications, exports, Holder | The finality progress module is not responsible for declaring completion for any module. |
+| User commands and verifiable results | tasks, downloads, outbound deliveries, fee deductions | External services do not participate in canonical chain operations and replay does not generate user commands. |
 
-| 领域记录                          | 主体和定位                                             | 主要内容与读取方式                                                         |
-| --------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------- |
-| AccountObservation、BalanceChange | 地址、块、证据来源，按地址和高度倒序                   | 余额、nonce、代码身份与块末余额变化。余额查询取最近有效值，再检查间隔      |
-| ExecutionDelta、ValueTransfer     | 交易位置、执行顺序、地址及字段或调用路径               | 交易内变更前后值、转出转入、实际金额、是否回退。按收款地址反查首次合格位置 |
-| PoolObservation                   | 来源、样本时点、发送者、nonce、交易哈希                | 待处理或排队、可比较的前一观察与过期时点                                   |
-| Deployment、RouteChange           | 地址、创建位置或创世身份、变更位置与路由键             | 运行时身份、创建证据、实现或 facet、有效区段。新部署不沿用旧地址资格       |
-| BuildArtifact、VerifiedBinding    | 编译器身份、标准输入与构建设置。另以部署和匹配版本绑定 | 产物、源映射、代码差异、证明级别与材料授权。二者可以有不同的生命周期       |
-| AssetEvent、AssetCandidate        | 日志与子项位置。候选以资产、账户、可选 token ID 定位   | 标准、原始数量、方向、角色与分类依据。候选有来源和范围，不能代替实际余额   |
-| NftDocument                       | 资产、ID、指针身份与刷新信号                           | 来源块、文档版本、媒体引用、有效期、下一次允许重试时间                     |
-| NameChange、NameRecord            | 体系、节点、路径、位置或观察块                         | 注册、所有权、解析与时效分别记录。历史按实际顺序折叠                       |
-| PositionMember                    | 组合发布号、协议、池或管理器、账户、头寸标识           | 原始份额、底层资产、费用、债务和状态。与可筛选汇总一次生效                 |
-| MetricBucket                      | 指标、规则、粒度、UTC 起点、版本                       | 输入范围、闭合证明、可合并的原始量、分母与结果资格                         |
+### Execution order
 
-### 只为需要恢复的工作保留状态
+Database submission order is used to detect changes, on-chain position order is used to restore state, and user effect scope alongside external settlement identity is used to control side effects. The historically submitted block 799 may lag behind the newly submitted block 1,001. The upgrade from block 799 cannot be applied to blocks after 1,001, and must not be treated as a recently occurred user activity.
 
-| 记录              | 键及主要字段                                                                                 | 失败与恢复                                                                       |
-| ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Work              | kind、scope、target、input_rev → owner、lease_epoch、expires_at、attempt、retry_at、progress | 用于跨进程重试、耗时批次和需要去重的采集。过期后重新领取，旧代次失权             |
-| VerificationJob   | job_id → principal、mode、target、input_ref、compiler、状态、结果与外部凭据引用              | 按发起人授权。只保留允许持久化的凭据，输入按策略清理。编译产物与地址验证分别保存 |
-| Watch 与 Delivery | watch_id、effective_version → 条件与生效范围。订阅版本、事件位置、类型 → 发送意图和结果      | 生效与暂停边界明确，意图唯一。扫描位置和意图同事务推进                           |
-| Export            | export_id → owner、范围、过滤、引用版本、截止点、进度、期限                                  | 分段读取，版本失效中止，下载时再验权限                                           |
-| Usage 与 Ledger   | account、operation、request_id → price_rev、预留、结算状态和流水号                           | 请求幂等。流水追加，调账使用新记录。浏览链重建不改变账务                         |
-| TopUp 与 Payment  | intent_id → 支付网络、账户、资产、收款人、金额、到期和状态。network、settlement_id 唯一      | 已受理但结果未知保留未决，完成核对后最多入账一次                                 |
+### Communication between processes
 
-### 选用状态的判断顺序
+Across processes, producers submit facts along with necessary validity records. Consumers read the committed state and supplement gaps as needed within applicable scopes. The change scope can be sent as a hint, and missing parts can still be recovered from the data itself. Subscriptions for sending, payment, and remote code releases are claimed via their respective persistent intents. They cannot recover from lost, transient hints.
 
-能由不可变事实和主链选择直接读，就只维护位置。查询需要证明一段内没有遗漏，才添加覆盖。后序依赖先前状态，才加检查点。多行必须共同展示，才构建完整版本。只有长工作需要恢复或互斥，才引入租约。跨系统操作独立保存幂等记录。这里没有所有业务都要经历的统一阶段序列。
+During in-process execution, pure verification and conversion can be directly invoked, with identical database write privileges and submission mechanisms. Modules share network, identity, position, evidence, interval operations, and work ownership, but do not share a unified lifecycle interface required to be implemented for every domain.
 
-## 05 节点取证、预取与块包准备
+## 03 Canonical chain, block bundles and execution positions
 
-> 资料什么时候会消失，决定采集优先级。用户什么时候需要答案，决定计算优先级。二者独立调度。
+> Identify each fact first, then specify when it qualifies as a current canonical fact.
 
-### 采集与计算分开排期
+### Notation and basic types
 
-| 输入                             | 取得时机                                                   | 一次验证后提供给谁                             |
-| -------------------------------- | ---------------------------------------------------------- | ---------------------------------------------- |
-| 头、块体、收据、提款             | 追头和历史接入必需                                         | 基础区块、交易、日志、地址索引、费用、候选事件 |
-| Beacon 区块、执行请求、Blob 正文 | 先发现来源。对有保存承诺的易失正文提前抓取，独立核验后发布 | 共识关联、五类请求、归档预览与程序下载         |
-| BAL、Trace、状态差异             | 近期按可用窗口尽早取得，历史由有对应能力的来源补齐         | 调用位置、创建、内部交易、账户变化、代理和验证 |
-| 余额、代码、存储、合约调用       | 查询或业务批次明确需要时，对同一个目标哈希批量取得         | 当前账户、NFT、代理、ENS、仓位和 Holder 等     |
-| 池内待处理交易                   | 按单节点持续观察，有界保留                                 | 待处理、排队与相邻快照替换线索                 |
+- `net` identifies a network instance by chain ID and genesis hash. Recovery or database replacement assigns a new `dataset` so old cursors and leases cannot revive across instances. All canonical keys below implicitly include net and dataset. User and payment idempotency keys survive dataset recovery.
+- `BlockRef = (height, hash)`. Height is compared as a non-negative integer. The hash and address retain fixed-length raw bytes. Branch facts are logically stored by block hash, and physical partitioning may include height. Amounts, fees, and Token ID use precise integers within defined ranges. Publicly exposed integers exceeding safe value bounds are represented as decimal strings.
+- `Anchor = (height, hash, attachment)`. Each attachment at a height has a unique ID, which can be derived from the chain selection commit sequence and height. Normal head advancement leaves existing positions intact. After A → B → A, the second A must have a fresh attachment ID.
+- All height ranges are closed intervals. The database can implement them as half-open intervals, with boundary validation during conversion. Time buckets are uniformly represented as UTC half-open intervals. Submission timestamps are for audit purposes only and do not determine on-chain sequence.
 
-### 节点读取只有一个入口
+### Current view
 
-同一组状态读取绑定同一端点、同一网络和一个完全确定的块哈希。请求身份包含调用上下文、参数、区块、方法及影响结果的规则。仅合并语义相同的请求。历史读取能力按端点、方法和覆盖年代判断。支持时主链状态使用带 `requireCanonical` 的哈希选择，参见 [EIP-1898](https://eips.ethereum.org/EIPS/eip-1898)。要求同一端点上的精确哈希与主链资格。若方法不支持核心条件，换合格来源并重做整组，仍不可用就明确报告。不可改用高度或 latest。
-
-交互状态用受限的即时请求，批量取证用可恢复的持久请求。两者经过同样的身份和预算检查，不能让用户等待历史队列排空。对同一精确事实得到冲突值时保留各自来源并隔离，不能靠重试覆盖。精确哈希解决目标身份，不把普通 RPC 返回值提升成共识证明。
-
-### 资料缺失要有不同处理
-
-短暂失败可重试。方法不支持或历史已裁剪则切换来源或记为缺口。承诺不匹配、内容冲突、错误网络立即隔离。已过可获取期限且没有其他归档时，公开缺口，不无限重试。独立来源补到后按原身份复核。
-
-Blob 链上引用和正文状态独立。按网络激活规则与来源能力处理不同形态的可用性材料，取得完整正文且能核验其与块和承诺的关系后才标记可下载。先保存耐久对象并验读，再提交数据库清单和可用状态。失败留下未被引用的对象可回收。登录用户可预览与下载，程序读取需核对密钥权限。按哈希和块内序号读取时复核关联，孤块材料保留原身份。协议背景见 [EIP-4844](https://eips.ethereum.org/EIPS/eip-4844) 和 [EIP-7594](https://eips.ethereum.org/EIPS/eip-7594)。
-
-### 不让资源策略改变产品承诺
-
-节点来源会裁剪的材料即便计算暂时跟不上，也先保存在可恢复的存储里。对于承诺完整历史查询的范围，Trace 缓存清空后仍应有足够的持久调用事实、执行位置和必要原文。可重建的展示缓存不承担这些责任。没有相应来源或容量的部署必须明确公布实际覆盖，不能声称已经完整同步。
-
-### 取得一个可接入块包的完整流程
-
-1. 发现头或从左边界取得所需父哈希。产生带网络身份、预期哈希、适用规则和优先级的请求。并行获得必需项和有截止风险的可选项。可选项失败不拖住基础接入。
-2. 按网络激活规则核对头身份、块体交易顺序、收据及其归属、相应承诺、提款与协议日志。验证原始数量和字段边界。错误链、根冲突和缺收据不可接入。相同哈希下不同有效载荷保留冲突证据。
-3. 规范化基础位置。生成交易及收据对应、地址反查、日志主题位置、提款位置、授权原文、Blob 引用、适用的费用标量。与协议原始事实区分可能存在歧义的 Token 候选。
-4. 批量写入不可变内容和必需索引。短事务核对预期集合完整后，标记 BlockBundle 就绪。进程中断时，无完成标识的记录只能用于续做或清理。
-5. 一段的所有块包就绪后，核实高度连续、无重复、内部父子相连、两端身份准确且逐块遵守相应激活规则。封存 PreparedRange。小范围追加可直接引用一个完整块包。
-6. 主链写入者仅在提交时检查候选与当前边界的连接。分支已改变的块包可以保留作材料，不得自动公开。写入成功后业务按缺口发现可用事实。
-
-### 请求的拥有者
-
-用户当前状态读取走有界即时通道。历史和大批计算由后台声明明确缺少的材料。需要持久重试时先记录需求并释放工作所有权，收到材料或按期复查后继续。不得持着数据库事务或长期占用计算配额等待远端。同一逻辑状态组合若中途换端点，须整体重取。查询失败不自动生成无界索引工作。
-
-## 06 冷启动与历史回填
-
-> 近期视图先开放。历史向左接入，状态依赖按各自可信起点向前计算，只有一份正式业务状态。
-
-### 启动顺序
-
-1. **绑定信任。** 核验 net、Genesis、分叉规则、执行和共识来源身份、历史能力与配置版本。取得主链写入租约与新代次。系统依赖部署指定的权威选链来源并验证取得材料的一致性，不独立运行共识。备用来源不能因报告高度更高而自动成为权威。
-2. **空库建立第一段。** 固定一个候选头和可信起点，沿父链验证一段近期路径。优先覆盖可核验的最终确认位置。若信任要求从给定锚点证明祖先，必须先接通轻量头链。只有权威来源可独立证明近期选链时，才允许先开放近期完整块包并让 F 保持空。
-3. **原子启动。** 确定首次公开的有界窗口，按第 05 节准备，锁定写权，确认仍为空库，接入窗口并在同一提交建立 L、H、位置、历史及变更记录。Safe、F 各自满足本地身份条件才设置。此前探针可以报告进程存活，数据尚未就绪。
-4. **并行工作。** 新头探测、向左回填、易失材料采集和已满足输入的业务立即并行。若成本过高，缩小初始窗口或分段追加，不能牺牲连续性。
-5. **已有数据库重启。** 从已提交 L、H、F 和已接受锚点恢复，先核对 H 的精确身份。长期离线按第 07–08 节续接，不能在原区间上方另开一座公开孤岛。
-
-### 向左接入的算法
-
-1. 从 L 的父哈希向更早处建立轻量头链，得到可信的分段端点。可按高度并行预取候选头，但只能通过连续的父哈希连接到已选锚点后采用。不能把很多高度的“当时主链”拼在一起。
-2. 以有界区段并行下载块和收据，校验、规范化、批量写入不可变数据和位置索引。在一笔短事务里给完整片段写完成凭据，包含首尾身份、首块父哈希、块数和输入版本。未完成片段可续做或回收。
-3. 只接入紧邻 L 的完整片段。写入者再查租约、当前 L 和两侧哈希，接入映射、移动 L、提交变化记录。大区段按有界小段接入。并发下载时 H 前进不必让历史重做。
-4. 区段中间坏一块时，拆分并先接入靠近 L 的完整部分。更早数据保持不可见。展示阻塞高度与原因，限制超前准备的字节数，优先补洞。不能越过缺口宣布全历史完成。
-
-例如已公开 600–640，400–499 已准备，500–599 缺 545。可以先接入 546–599。修好 545 后再依次接入 500–545、400–499。整个过程新块 641 正常追加。
-
-### 防止历史与实时互相取消
-
-- 回填 [a,L−1] 只比较预期 L 的接入身份、当前 L 的父哈希、片段右端及内部凭据。锁内读取最新视图，新增左侧位置并只更新 L 和必要变更信息。若 H 已前进，保留新的 H。另一批回填改变了 L 时，只重验仍可连接的那段。
-- 右侧追加只比较当前 H 与新片段首块父哈希。L 的移动不能触发重新下载。若选中分支有变化，按实际关系截取仍有效的前缀，其余材料保留待定。
-- 锁内写入统一串行，准备不串行。每批按字节、记录数和事务时长控制。实时可以在两批回填之间先提交，历史有最低处理预算，不能永久饥饿。
-
-### 什么时候开始算历史业务
-
-| 类型       | 回填未接通时                                             | 接通以后                                                 |
-| ---------- | -------------------------------------------------------- | -------------------------------------------------------- |
-| 块独立内容 | 可先取得并解析日志、帧、变化、候选与逐块统计。以哈希留存 | 复核输入与当前身份，使用原有结果或在必要时补算           |
-| 反查与区间 | 建立未公开的位置索引，不能据此给出未发生结论             | 合格引用与范围证明共同生效。补早期位置不必逐地址重放     |
-| 顺序状态   | 保存有序输入，保留经过认证的可复用检查点                 | 从创世、协议部署或可信检查点向前折叠。登记可证明的截止点 |
-| 完整集合   | 可以预备局部证据，不能把片段当作完整名单                 | 达到所需完整性、目标和规则后生成一次发布                 |
-
-准备区默认不运行第二套跨块业务状态。协议部署块已经接通且足以建立起点时，无需等到创世。若一个协议首次完整结果的等待时间不可接受，先测量实际吞吐，再为该协议引入能验证历史和规则的专用检查点。单份当前余额不能证明历史。
-
-## 07 实时追块、最终性与故障恢复
-
-> 每次通知都重新判断选中路径。头没增高也可能需要换链或推进最终性。
-
-### 以持久 H 为准的工作循环
-
-| 观察结果                     | 执行动作                                   | 不允许的捷径                   |
-| ---------------------------- | ------------------------------------------ | ------------------------------ |
-| N 与 H 的高度和哈希都相同    | 核对 Safe、F 和来源时效，处理缺口          | 头未变化就忽略最终性           |
-| N 是 H 的直接子块            | 预备、核验、短事务追加                     | 仅凭高度相邻接入               |
-| N 更高且包含 H               | 固定端点，补齐缺失路径，分批追加           | 跳过缺块直接公布新头           |
-| 同高异哈希，或新路径不含 H   | 按第 08 节查找共同祖先                     | 依赖高度递增的游标             |
-| 权威来源确认更短主链         | 安全核验后允许缩短                         | 把单个落后备用节点当作回滚指令 |
-| 来源矛盾、锚点冲突或无法确认 | 保持最后有效视图，限制当前性操作及相关外发 | 在不确定分支上继续确认         |
-
-### 一次追加
-
-1. 节点通知或定时核对触发观察。固定候选端点 b，事务外核实从 H 到 b 的连续路径。只要 b 仍在选中路径上，远端已前进不妨碍提交到 b。来源在校验后改变时由下一轮选链处理。
-2. 并发准备块包，有界分批。先保证完整接入最靠近 H 的一段。缺失中间块时，后续可先准备但不可先公开。
-3. 在短事务里验证写入者代次、有效期、原 H 的接入号、首父哈希、片段完整性与信任约束。插入新位置与接入历史，修改 H，在同一事务记录变更。严禁节点请求和业务遍历。
-4. 提交后原始事实即可读取。后台读取当前范围，按有无工作分别生成或补齐输出。通知丢失时周期核对仍能定位缺口，不靠接收每条事件恢复。
-5. 若提交响应丢失，先根据新 H 和接入记录确认实际结果，不能盲目重新分配接入号。接管者从同一权威记录继续。
-
-### 独立推进 Safe 和 F
-
-检查外部标记与已选路径的哈希、祖先关系、现有可信锚点及来源状态。标记高于本地 H 时只保留待核对的约束。标记落在 L 以前且尚未接通时不能直接成为本地 F。已核实 F 只能在同一祖先路径上单调前进。Safe 不得用来推断 F。分叉和新标记同时出现时按同一候选路径一起判断，不能先确认旧分支再换链。
-
-F 一旦推进，已完成的业务可重新评估确认条件。例如检查是否有闭合时间桶和待发活动，或选择下个 Holder 目标。不复制区块、不补发所有历史消息、不要求不同资产立刻更新。无可信 F 的网络仍允许标明分支和时点的浏览，严格依赖 F 的输出暂停。
-
-**当前性。** 同一次头部观察固定高度、哈希、父哈希与时间。在截短批次前核实原始头与同高、相邻标记的关系，以及相邻 Safe 与 F 的父子关系。先在候选的保留前缀、共同祖先和替换后缀上核对本轮可验证的标记，包括 L 之前将要接入的共同块。追加时先取得批内最远标记之前的连续头链，核对标记及父子关系，再允许复用准备结果或发布任何前缀。与已选路径矛盾的 F 会停止发布。历史读取仍可用。首页返回 L、H、已核实 F 和观察时间。就绪、关注通知和合约写入要求当前写入者代次有效、最新观察不超过一分钟且观察与 H 的哈希一致。缓存中的成功状态不能延长这个期限。安全停止独立写入 PostgreSQL 的 chain_writers。即使运行状态写入失败、任期到期或副本重启，其他进程也不能重新获得任期。核对原因、链、创世和可信锚点后，按[离线恢复步骤](../../operations/recovery.md#resume-halted-sync)指定数据集和停止任期，记录原因并解除停止。最终发布先取得写入者行锁，再按数据库时钟核对期限，等待期间过期则整个事务回滚。缺失观测时不能推断已覆盖全部历史，包括按哈希查询的 UserOperation。
-
-### 持续追赶的预算
-
-| 资源           | 优先保障                                              | 过载时的动作                                                                           |
-| -------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 节点并发与带宽 | 近期块与最终性核对，以及有留存期限的 Blob、BAL 等材料 | 截止时间提前的采集单独保留份额。缩小预取，禁止大块 Trace 占满请求池                    |
-| 写库与磁盘     | 主链短事务、撤回和用户账务                            | 缩小批次与建立索引的并发。暂停可重建的预计算，限制准备区总字节                         |
-| 历史与重型计算 | 历史最低进度、堵住连续范围的缺块、用户发起的待办      | 给历史保留最低份额，按成本与等待时长轮转，超大 Token 跨批继续                          |
-| 交互请求       | 已发布结果、同哈希的有限状态读取                      | 合并重复请求，按对象数、返回字节和时间限额。超时显示上次仍有效的版本与截止时间或不可用 |
-
-容量按数据类别计算。若块到达速率为 λ，某类任务每块平均新增工作量为 w，持续处理能力为 C，则历史能消化的净速率约为 C − λw。净速率非正时不承诺追平时间。对大块、一个超大资产和短暂断网分别测峰值，不能只看平均每秒块数。
-
-## 08 重组与离线追赶
-
-> 先修正已经公开的错误位置，再追赶从未接入的新高度。先后两个阶段共享候选路径证据。
-
-### 确定替换范围
-
-旧头高度记为 h，可信新头高度记为 n，最近共同祖先记为 P。对齐点 C = min(h,n)。沿新分支父哈希和当前映射查找 P。核实保留的 F 与所有可信锚点。若权威来源尚不确定，标明视图复核中，不依据单个节点短暂落后回滚。
-
-| 情形             | 撤下的旧位置 | 本次接入        | 后续处理                 |
-| ---------------- | ------------ | --------------- | ------------------------ |
-| 同高异哈希       | (P,h]        | (P,h] 新分支    | 核对安全标记与新分支任务 |
-| 新头更短         | (P,h]        | (P,n]，可能为空 | 旧头可下降，保留孤块事实 |
-| 新头更长且有分叉 | (P,h]        | (P,h] 新分支    | 按正常追加处理 (h,n]     |
-| 仅落后，无分叉   | 无           | 无需换链        | 从 h+1 追加              |
-
-**例子。** 本地 h=1,000，可信 n=50,000，P=997。先证明新 1,000 确实在权威路径上，可能需要轻量头链或已授权的精确选链证据。只准备 998–1,000 的替换块包并原子切换，再分批追加剩余 49,000 块。无需为先纠正三块等待远端全部收据和业务计算。目标 1,000 仍是落后视图，当前性操作不得误用。
-
-当前实现将两条待准备路径的原始数据合计限制为 128 MiB、估算工作量限制为 100,000 行。只对实际替换块和窗口外的旧链证明计量，共同块最多计一次。每批至多 64 块、16 MiB、16,384 行，仅复制当前准备批次。另按两份原始数据加每行 2 KiB 估算工作集，上限 384 MiB。锁定主链映射后核对两侧既有派生记录、ERC-4337 覆盖和受影响的 Holder 版本，超过 100,000 条拒绝整次切换。单块超出批次预算或累计超限会停止自动同步，报告 `reorg_too_deep`。已封存块包不可直接浏览，全部准备完成后只切换一次映射。最终切换有独立的一分钟超时，涵盖锁等待、撤回与发布。预算衡量输入和主要记录，进程内存还包含解码、索引和驱动开销。
-
-### 换链事务
+| Field | Meaning | Can it establish domain progress? |
+| --- | --- | --- |
+| N | Latest head observed by the source, with source identity and observation time | Only for synchronization and diagnostics |
+| L, H | Anchors at either end of the public contiguous range. Both are null in a fresh database. | Establish only base bundle completeness |
+| F | Locally connected and verified finality anchor, possibly null | Bounds confirmations but cannot establish domain coverage |
+| Safe | Verified safe marker, subject to rechecks against the source and branch | Cannot substitute for F |
+| Known trust anchor | Accepted external trust constraint, possibly outside the local window | Governs candidate branch acceptance without bypassing publication requirements |
 
 ```text
-事务外   核实可信路径、P、C、最终性约束，准备替换片段
-事务内   保护写入代次及链视图，复查原 H、P、候选端点和 F
-         按高度锁定待替换的当前位置，记录旧接入结束
-         截断相交的当前区间证明，撤下旧位置
-         接入 (P,C]，逐高度分配新的接入身份
-         修正 H、Safe、可核实的 F 和运行状态
-         提交一次分叉变更及新旧边界
-事务后   公共视图刷新，缺口调度与必要的业务重算
+Disconnected staging area     L ├─ Verified finality ─┤ F ├─ Mutable suffix ─┤ H       N
+     Gaps allowed                   ← Backfill                 Head tracking →
 ```
 
-不逐个访问 Token、地址、合约或账户。对于按类型合并的完整区间，删除完全在 P 以后的区间，跨 P 的只保留至 P。保留前缀应能单独证明完整。跨块不可拆分的集合或检查点依靠目标锚和来源资格整体判断，不能将其简单裁切成另一份结果。
+When F is present, L ≤ F ≤ H. Without F, the local window has no confirmation boundary for strict settlement. N and H may differ in hash at the same height. A fault can temporarily put N below H. Never present prepared blocks that have never been attached as canonical or orphaned.
+
+### Canonical chain and preparation records
+
+| Logical record | Key and main fields | Constraints and writer |
+| --- | --- | --- |
+| Network | net → chain_id, genesis_hash, rule_set, trusted_sources | Binds the network and rules module. Separates rule revisions from network identity. |
+| ChainState | net → dataset, L, H, Safe, F, view_seq, mode | The canonical writer increments view_seq only for visible canonical changes. The mode distinguishes startup, service, review and halt. |
+| WriterLease | net → owner, term, expires_at | Only the current unexpired generation may write the canonical chain. Takeover must change the term. |
+| HeadObservation | source, observed_at → head, safe, finalized, source verification status | Collection module. Separated from ChainState. Observation does not imply acceptance |
+| BlockBundle | hash, bundle_rev → height, parent_hash, header, tx_count, receipt_count, root and verified state | All immutable content must be preserved. All required components must be validated before sealing. Error branches retain identity. |
+| PreparedRange | range_id → lo, hi, first_parent, last_hash, ordered block bundle references, rule version, completion evidence | Batch preparation only. The count, boundaries, internal parent links and bundle versions can be rechecked. Preparation does not confer visibility. |
+| CanonicalSlot | height → hash, attachment, bundle_rev | At most one current record per network and height. Attachments and revocations are managed by canonical chain transactions. |
+| AttachmentHistory | height, attachment → hash, attached_seq, detached_seq | Log the lifecycle of each attachment. The current record does not have an exit sequence ID. |
+| ChainChange | view_seq → kind, old-new boundary, common ancestor, scope of change | Written in the canonical transaction to locate changes, support audits and wake workers. Domains do not use it as a task list. |
 
-若 P 早于本地 L，先在预算内向更早高度追溯补证。若 P 已找到但位于窗口外，证明两条父链至 P 的连接，在事务外准备共同点和新路径。一次受保护的切换中撤下当前整个旧窗口，接入 [P,C] 并把 L 设为 P。只为实际公开过的旧位置登记退出。此特殊路径须复查原 L 和 H，不能单凭旧 H 提交。只有满足自动处理深度和事务预算时才继续。无法找到共同祖先、超过安全深度、触及并否定 F 或出现来源冲突时停止自动切换。保留最后一致视图，阻止依赖争议链的外发和当前交互，进入经过审计的恢复流程。不能将一次过深的换链拆成多次公开拼接。
+### Lookups within and across blocks
 
-### 各类结果如何退出当前视图
+| Fact | Logical identity | Important reverse lookups |
+| --- | --- | --- |
+| Transactions and receipts | block_hash, tx_index. Also store tx_hash, execution status, type, and fee | tx_hash → all known inclusion positions combined with CanonicalSlot determine the current result |
+| Logging and batch asset sub-items | block_hash, tx_index, log_index, item_index | emit_address, topics, assets, participants, and height ordering. Protocol logs use their original position types |
+| Withdrawals and execution requests | block_hash, kind, ordinal, alternate protocol sequence number | Beneficiary address or request identifier. Includes, processing result respectively expressed. |
+| Call frames and creations | block_hash, tx_index, call_path, execution_index, parent_frame, code_address, context_address, revert, creation_input | Participating address, created address, actual execution order. Cannot deduplicate solely based on transaction hash. |
+| Authorization and UserOperation | block_hash, tx_index, authorization or operation sequence number, along with attachment version and related logs | authority, sender, paymaster, operation hash, retain duplicate inclusion |
+| Address positions | address, height, block_hash, tx_index, sub_position, role | Fetch a page at an exact position first, then load the main content. Self-rotate to prevent duplicate inclusion of the same transaction. |
 
-| 结果                         | 同一提交后立即成立                               | 后续动作                                       |
-| ---------------------------- | ------------------------------------------------ | ---------------------------------------------- |
-| 块、交易、收据、原始事件     | 通过当前映射读到新包含关系。按旧哈希可查孤块     | 保留各次包含，不能按交易哈希覆盖旧身份         |
-| Trace、状态差异、余额变化    | 旧接入引用及相应完整性证明不再成立               | 逐块并行补齐。可复用精确材料，重新登记当前资格 |
-| 名称、委托、代理、验证、DeFi | 目标或所依赖的绑定脱链后不能作为当前结果         | 选用仍有效的版本并标时，当前操作重新取证       |
-| 确认后 Holder、闭合历史图表  | 普通重组不触及已确认目标                         | 不因新头换链重建。来源修复另行处理             |
-| 订阅、导出与付款             | 未满足外发条件的候选不得发送，付款由支付网络核对 | 已发意图不因回放重建，账务不随浏览链直接回滚   |
+Immutable facts can establish indexes in the preparation zone. User-facing reads must be filtered by selected positions or valid domain references. Only queries specifying orphan blocks permit reading from historical attachment records of previous branches.
 
-A 第一次接入为 31，B 替换后 A 再次接入为 34。A 的原始内容可以复用，旧 31 的派生引用、工作授权和游标不自动恢复。读取生效结果时必须核对锚点，不能仅通过后台异步清理来保证正确性。
+## 04 Evidence, coverage, domain results and commands
 
-## 09 工作发现、范围证明与发布方式
+> Persist only what is needed. A point lookup alone requires no range, checkpoint, full publication job or dedicated message stream.
 
-> 从已持久化的可用输入发现工作。消息用来缩短等待，不能成为判断完成的依据。
+### Evidence and ranges
 
-### 如何决定下一批做什么
+| Record | Key and main fields | Purpose and constraints |
+| --- | --- | --- |
+| Evidence | block_hash, kind, subject, full call context, obs_id → source, content or reference, result type, rules, timestamp | The same precise observation can be reused. Distinguish zero, unknown, truncated, unsupported, and conflicting cases. Contradictory results from different sources cannot override one another. |
+| BlobManifest | block_hash, blob_index → versioned_hash, commitment, object_key, byte count, content integrity, state | The database determines eligibility for read access to the body. Archived bodies must first be durable, read-verified, and validated. |
+| IndexResult | family, height, attachment, rule_rev, output_rev → material citation, actual output, integrity information | Supports independent block-level indexing with publication. Enables batch writes. Even zero-row writes can generate proofs. |
+| Coverage | family, scope, rule_rev, lo → hi | Ordered, non-overlapping, and mergeable within the same scope. Records only provably complete ranges. Details and coverage take effect within the same transaction. |
+| Checkpoint | model, scope, rule_rev, position → anchor, state_ref, source eligibility | Used exclusively for relationships requiring prior state, with transaction and execution position precision at the block level. |
+| SourceGuard | source, scope → revision, restricted scope, valid state | Can protection rely on current input? Used for corrections that undermine existing conclusions and critical empty set judgments. Ordinary, irrelevant additions do not repeatedly increment global version. |
 
-- **块独立任务。** 在本模块适用的已选窗口内，将前置输入和适用区间求交，减去已经完成的范围、进行中的有效租约以及明确不可处理的原因。优先处理影响连续性的缺口与近期有期限输入。按边界、待办和变更区间推进，定期校对，不在每轮重扫历史。
-- **顺序任务。** 从最后有效检查点的后一个真实位置开始，遇到第一个必要输入缺口停止。只对语义相互独立的对象并行。新材料到达重新评估受影响范围。晚提交的历史块不能接在新头之后计算。
-- **集合任务。** 按资产、地址组合或指标计算当前可达的固定目标。新请求合并到期望目标，正在核算的目标不随每个新头取消。先完成仍合格的一版，再继续追赶。
-- **外部命令。** 以明确授权的操作记录驱动。失败后核对是否已执行，按操作能力决定重试或人工处理。不能从索引缺口自动推导用户意图。
+Scope records are established by input category. Each domain first clarifies "what exactly does this scope prove." For example, Trace proves the integrity of required call frames, BalanceChange proves sufficient continuity of block-end balances, and asset event coverage proves only the events identified within a specified rule set. No one category can infer the others. Scope is defined using bounded categories, entry configurations, or protocols, avoiding full-chain coverage records for every address or token.
 
-短而可同事务完成的本地操作直接提交。只有需要接管的长任务使用 Work。等待依赖时释放昂贵资源与可转移的租约。重启后从覆盖、检查点、版本及真实命令恢复。调度状态不作为公开答案。验证、富化、持有人核算与名称同步在事务中核对任务身份，保留原截止时间。完成业务写入和延迟检查后，用数据库时钟作最后复核。超时就回滚结果和任务变更，包括失败和重试状态。
+### Sets and domain versions
 
-Core 以已连接的范围记录覆盖。未完成的块级阶段从实际工作和前置输入发现，首次排队无需为每个阶段预写空的发布记录。ENS 按目标位置和自身游标提交。Holder 在取得链锁前选择到期资产，短事务只复核所选规则和目标。同一事务合并每条链和阶段的范围变更，按顺序领取待办。无关 ABI 排队不刷新发布目录。涉及代理目录与历史版本的事务按同一把发布锁串行，历史游标比较提交时递增的版本。
+| Record | Key and main fields | Constraints |
+| --- | --- | --- |
+| Release | product, scope, release_id → target_anchor, input basis, rule_rev, config_rev, summary, completion status | Use only in cases where joint effectiveness is required. Input based on the actual source, scope, and version of adoption. The main body, once completed, cannot be altered in place. |
+| ReleaseMember | release_id, sort_key, object_id → detail or verified segment reference | Within the same output, the sort key is uniquely and stably ordered. Member pages and summaries point to the same version. |
+| ActiveRelease | product, scope → release_id | At most one current selection per scope. Failure prevents read access. Normal releases compare against target and expected prior version. Explicit rollback is required to revert. |
+| ReleaseQualification | release_id, source scope → authenticated basis, valid or revoked | Logically decoupled from version content, enabling revalidation of references without altering original results. Old versions cannot be automatically revived upon arrival of new material. |
 
-### 四条数据路径
+Small objects can be read and written in a single table row. Logical fields from the upper table can be merged into the business table. The summary only references necessary source eligibility and does not trigger recursive dependency queries at any level.
 
-| 路径 | 输入到公开结果                               | 对外读取条件                           |
-| ---- | -------------------------------------------- | -------------------------------------- |
-| 位置 | 块包内提前建立基础位置，接入后可见           | 当前选中位置，或用户明确查询的历史身份 |
-| 区间 | 确定一块或一段的全部输入，写入结果并登记覆盖 | 精确结果有效，且所需完整区间存在       |
-| 观测 | 固定目标调用，记录结果、冲突与有效期         | 目标、来源、规则、时效和资格仍有效     |
-| 集合 | 在独立候选版建立成员与摘要，核对后原子切换   | 选择的版本与全部必要依据有效，整页同版 |
+### Mapping domain records to these structures
 
-共同原则是先核实输入、再允许读取。表中四条路径无需四套通用发布框架。普通详情可以直接读取事实并在请求内解释。已在块包内完成的索引不再创建一份重复的下游完成记录。
+The following are logical fields. Network, dataset, and corresponding block or release identities are omitted from index keys. Only results used to publish current conclusions require added eligibility. Original evidence does not carry long-term valid canonical chain markings.
 
-### 范围证明的最小操作
+| Domain record | Subject and locator | Main content and access methods |
+| --- | --- | --- |
+| AccountObservation, BalanceChange | Addresses, blocks, and evidence sources, ordered by address and height in reverse order | Balance, nonce, code identity, and block-end balance changes. Balance queries return the most recent valid value, then verify the interval. |
+| ExecutionDelta, ValueTransfer | Transaction position, execution order, address, and fields or call path | Before and after values within the transaction, incoming and outgoing transfers, actual amounts and revert status. Look up the first qualifying position by recipient. |
+| PoolObservation | source, sample timestamp, sender, nonce, transaction hash | Pending or queued, comparable previous observation and expiry timestamp |
+| Deployment, RouteChange | addresses, creation positions or genesis identity, changed positions and routing keys | Runtime identity, create evidence, implement or facet, valid segment. New deployments do not inherit old address eligibility. |
+| BuildArtifact, VerifiedBinding | Compiler identity, standard input, and build settings. Additionally, deployment and version binding. | Outputs, source mappings, code diffs, proof levels, and material authorizations. The two may have different lifecycles. |
+| AssetEvent, AssetCandidate | Logging and subitem positions. Candidate located by asset, account, and optional token ID | Standard, original quantity, direction, role, and classification criteria. Candidates have sources and scopes and do not replace actual balances. |
+| NftDocument | Assets, IDs, pointer identities, and refresh signals | source block, document version, media citation, validity period, next retry allowed time |
+| NameChange, NameRecord | architecture, nodes, paths, positions, or observed blocks | Register, ownership, resolution, and validity are individually logged. History is folded in actual sequence order. |
+| PositionMember | Composite release ID, protocol, pool or manager, account, position identifier | Original shares, underlying assets, fees, debt, and state. Filterable summary, effective once. |
+| MetricBucket | metrics, rules, granularity, UTC origin, version | Input range, closed proof, mergeable original amounts, denominator and result eligibility |
 
-| 事件                   | 操作                                                  | 不变量                                     |
-| ---------------------- | ----------------------------------------------------- | ------------------------------------------ |
-| 收到一块有效的完整结果 | 核实该次接入和所选规则，将结果引用与相邻合格区间合并  | 结果为零行也能证明空。超时和缺资料不能登记 |
-| 新材料只覆盖一部分     | 保存独立的已核实事实，明确仍有缺口                    | 单项正面证据不能证明完整集合               |
-| 分叉从 P 之后开始      | 统一删除或裁切旧后缀的覆盖                            | 不用旧分支的完成状态证明新分支             |
-| 同块纠错               | 隔离受损范围，使用新来源重建后重新登记                | 新覆盖不自动恢复旧的下游发布               |
-| 查询闭区间 [a,b]       | 按指定来源和规则找到包含 a 的已合并段，检查是否到达 b | 不逐块遍历，不用最高已完成高度代替区间     |
+### Persisting only work that needs recovery
 
-若物理分段存储，区间边界可以用局部连续摘要加速。逻辑等价性必须保持。区间合并不能越过不兼容的来源和规则。无业务数据的块只有在判定完整后才可跨段合并。
+| Record | Key and main fields | Failure and recovery |
+| --- | --- | --- |
+| Work | kind, scope, target, input_rev → owner, lease_epoch, expires_at, attempt, retry_at, progress | Used for cross-process retries, time-consuming batch operations, and deduplication during data collection. Upon expiration, reacquire. Previous generations lose validity. |
+| VerificationJob | job_id → principal, mode, target, input_ref, compiler, status, result and external credential reference | Authorized by the initiator. Retain only credentials eligible for persistence, with input cleaned according to policy. Compiled artifacts and address validation are stored separately. |
+| Watch and Delivery | watch_id, effective_version → conditional and scope of effectiveness. Subscribe to version, event position, type → send intent and result | Effectiveness and pause boundaries are clearly defined, with a singular intent. Scan position and intent align with transaction progression. |
+| Export | export_id → owner, scope, filtering, referenced_version, deadline, progress, expiry | Read in segments, halt on version expiration, revalidate permissions during download |
+| Usage and Ledger | account, operation, request_id → price_rev, reservations, settlement_status and transaction_id | Idempotent request. Append transaction flow. Use new records for reconciliation. Chain rebuild does not alter accounting. |
+| TopUp and Payment | intent_id → payment network, account, asset, recipient, amount, expiry, and status. Network, settlement_id is unique | Pending acceptance with unknown outcome retained as unresolved. Verified and credited at most once. |
 
-**反例。** Trace 完成 0–100 和 102–110，缺 101。104 的调用树和 102–105 的列表可以返回完整结果。截止 110 的严格首次入金不能确认。当前余额、费用和已核验 BAL 也不会被这一个 Trace 缺口无条件阻断。
+### Choosing a state model
 
-### 用同一块区分四种判断
+Can be read directly from immutable facts and canonical chain selection by maintaining only position. Query requires proof of no omissions within a segment before adding coverage. Post-order dependencies on prior state trigger checkpointing. Multiple rows must collectively manifest to form a complete version. Lease contracts are introduced only when long work requires recovery or mutual exclusion. Cross-system operations independently preserve idempotent records. There is no unified sequence of phases experienced by all domains.
 
-假设 H=1,001，F=990，Trace 在 980 有缺口，资产事件完整到 985。原始交易可以显示到 1,001。若单独核实了 1,001 的执行，仍可展示其调用树。严格首次入金不能跨过 980。合格的名册最多以 985 为目标，还需完成该资产自己的核算。若随后 F 前进至 995，其余材料不变，名册可选上界仍为 985。
+## 05 Node evidence, prefetching and bundle preparation
 
-选择固定目标时，对每一份所需输入逐项判断起点、终点和完整性。只有各输入都从同一所需起点连续时，才能用连续末端的最小值简化。不能把所有已观测高度取最小值当作全站进度。
+> Prioritize collection by how soon evidence will disappear and computation by when users need an answer. Schedule them independently.
 
-### 从输入变化找到负责的业务
+### Scheduling collection and computation separately
 
-| 输入发生变化             | 谁读取、做什么                                         | 最小发布单位                           | 换链或纠错后从哪里继续                                       |
-| ------------------------ | ------------------------------------------------------ | -------------------------------------- | ------------------------------------------------------------ |
-| 块包接入                 | 按位置直接读交易、原始日志、提款、地址关系和 Blob 引用 | 主链的一次相邻接入                     | 重新选择位置。先前已公开的孤块仍可按身份查询                 |
-| Trace 核实               | 提取执行位置、有效价值流、创建与执行代码               | 一笔可证实的调用树，完整块另登记覆盖   | 旧引用脱离当前视图，补受损位置，重新判断相关历史断言         |
-| BAL 或差异到达           | 计算逐块余额变化，核实委托或状态变化的实际依据         | 变化事实及其对应范围                   | 仅重验采用受损输入的部分，保留独立精确观测                   |
-| 日志和合约身份可用       | 提取事件、账户抽象操作、候选资产，必要时核实分类       | 原始位置与分类结果分别可读             | 修正分类后复核依赖它的目录、名册、统计、通知资格             |
-| 代码或构建结果到达       | 核对部署、运行时及路由，补充解释和历史目录             | 部署声明、当时解释与当前交互资格分开   | 复用构建内容，重新核对受损的部署和执行位置                   |
-| 路由、注册或协议状态变化 | 维护确有先后顺序的关系，其他字段按块独立读取           | 对象检查点、已证实的事件前缀或字段观测 | 从最早受影响位置之前的可信状态继续                           |
-| 基础资料或配置齐备       | 核实按地址发现的仓位及共享池状态                       | 同一地址组合、目标与配置下的版本       | 若目标脱链，立即停用。选择有效前版或以新目标计算             |
-| 最终性或确认内的输入推进 | 更新有需要的名册、闭合指标桶、推进合格活动扫描         | 单资产、单指标桶、单类别生效范围       | 普通分叉不触及已确认目标。同块纠错时依照受影响的来源重新判断 |
-| 到期、主动刷新或用户操作 | 处理名称有效期、NFT 信号、验证或导出                   | 单对象观测或各自的操作记录             | 重新核实当前权限、来源和外部操作结果，不重复创造命令         |
+| Input | When to collect | Consumers after verification |
+| --- | --- | --- |
+| head, block body, receipt, withdrawal | Head tracking and historical attachment IDs are required. | Base blocks, transactions, logs, address indices, fees, candidate events |
+| Beacon blocks, execution requests, Blob payloads | First identify the source of truth. Proactively retrieve transient content with preservation commitments, independently verify, then publish. | Consensus association, five types of requests, archive preview and program download |
+| BAL, Trace, State Diff | Acquire as early as possible within available windows. Supplement historical data with corresponding-capability sources where applicable. | Call position, creation, internal transactions, account changes, proxy and verification |
+| balance, code, storage, contract call | Retrieve in bulk for the same target hash when a query or domain batch explicitly requires it. | current account, NFT, proxy, ENS, position, and holder |
+| Pending transactions in the pool | Continuous observation per node with bounded retention | Pending, queued, and adjacent snapshot replacement cues |
 
-生产者提交后可以唤醒多个消费者，不需要逐一确认接收。每个消费者也能通过自身未完成的范围、到期时间、最新目标与已有版本差异或持久命令独立恢复。
+### A single entry point for node reads
 
-## 10 发布事务与并发协议
+A group of state reads is bound to the same endpoint, network, and a fully deterministic block hash. The request identity includes call context, parameters, block, method, and the rules governing the resulting outcome. Only semantically identical requests are merged. Historical read capabilities are evaluated by endpoint, method, and coverage epoch. For canonical chain state, a hash with `requireCanonical` is used, as specified in [EIP-1898](https://eips.ethereum.org/EIPS/eip-1898). A precise hash at the same endpoint must satisfy canonical chain eligibility. If the method does not support core conditions, a different authoritative source is used and the entire group is reprocessed. If still unavailable, a clear report is issued. Height or latest are not permitted.
 
-> 普通发布保护固定目标位置和真正使用的证据。全链视图行只由选链写入者修改。
+Interaction state uses constrained immediate requests. Batch evidence collection uses recoverable persistent requests. Both undergo identical identity and budget validation and do not allow users to wait for historical queues to empty. When conflicting values are derived from the same exact fact, retain both sources and isolate them, without allowing retries to override. Precise hashes resolve target identities, without elevating ordinary RPC return values to consensus proofs.
 
-### 最小保护范围
+### Handling different kinds of missing data
 
-| 操作               | 需要保护                                                             | 不应获取                       |
-| ------------------ | -------------------------------------------------------------------- | ------------------------------ |
-| 写入不可变原始材料 | 内容唯一性与冲突证据                                                 | 当前主链写权                   |
-| 左接、追加、最终性 | 选链租约、链视图、实际变更的边界与位置                               | 所有业务结果锁                 |
-| 切换后缀           | 选链权、旧后缀位置、相交的少量范围证明                               | 每个地址、代币和发布对象的锁   |
-| 单块或区间结果     | 该块或所选连续范围末端的接入身份、必要输入资格、对应范围及工作所有权 | 全链视图共享锁、无关业务进度   |
-| 集合切版           | 目标锚、实际来源、候选完整性、当前指针与任务所有权                   | 无关资产或全站计数器           |
-| 同块修复           | 受损的来源资格、受影响的覆盖及明确的发布范围                         | 未受影响的主链位置与所有发布者 |
-| 当前敏感操作与外发 | 相应授权、停止条件、操作身份及必要时的当前性条件                     | 远程调用期间的数据库锁         |
+Transient failures are retriable. If the method is unsupported or historical data has been pruned, switch sources or mark as a gap. Mismatches in commitments, content conflicts, or incorrect network result in immediate isolation. When data is past its retrieval window and no other archives are available, publish the gap and do not retry indefinitely. After data is supplemented from an independent source, verify it under its original identity.
 
-### 固定区间只需检查末端的前提
+Blob chain references and body state are decoupled. Availability materials of different forms are processed according to network activation rules and source capabilities. Full body data is marked downloadable only after verification of its relationship with blocks and commitments. Durability objects are first saved and verified, then database manifests and availability status are submitted. Failed or unreferenced objects are retained for recovery. Logged-in users can preview and download. Program reads require key-based permission validation. Hash and block-order lookups are cross-validated. Orphan materials retain their original identity. Protocol context see [EIP-4844](https://eips.ethereum.org/EIPS/eip-4844) and [EIP-7594](https://eips.ethereum.org/EIPS/eip-7594).
 
-设首次读到的 [a,T] 已完整连通。正常选链只允许向左扩展、向右追加或替换连续后缀。任一原先在 [a,T] 的高度被替换，T 必然也被移除或重新接入。每次接入都使用未曾使用的新号。因此 T 仍为同一 Anchor，足以说明这个区间的**分支选择**未改变。
+### Preserving product guarantees under resource constraints
 
-不能把推论用于证明资料齐全、材料未被更正、规则不变、权限仍有效或此刻仍是最新头。若依赖动态 H、动态起点、多个彼此独立的网络、尚未接通的准备区或外部时效，分别核对。若未来允许裁剪公开范围、原地替换中间映射或更换数据集，必须扩大判断条件。
+Node sources will store materials that are trimmed, even if computation temporarily lags, in recoverable storage. For ranges committing to complete historical queries, after trace cache clearance, persistent call facts, execution positions, and necessary original transaction data must remain sufficiently available. Reconstructible display caches are not responsible for these requirements. Deployments lacking appropriate sources or capacity must explicitly disclose actual coverage and cannot claim complete synchronization.
 
-### 一次发布的事务顺序
+### Preparing a bundle for attachment
 
-1. **读计划。** 在短一致视图固定网络实例、目标 Anchor、必要范围、实际输入及修订、规则、前一有效版和工作代次。需要确认时记录目标不高于已核实 F。结束数据库事务。
-2. **做工作。** 远程取证和计算不占数据库快照。大结果按不可变候选号写入。读者只能经生效引用或当前有效的直接事实路径读取，不能直接查询未完成的候选。
-3. **锁定与复核。** 使用短写事务。普通发布直接保护目标 CanonicalSlot，例如共享行锁，且比较哈希与 attachment。再依次保护来源资格、目标覆盖或对象、必要的工作代次。锁后重新判断依赖，检查候选完整、预期前版仍相同、没有已发布的更新目标、工作仍有资格。
-4. **生效。** 单块结果与覆盖同事务提交。集合切换一条作用域指针，记录本次版本。进度与实际结果一起提交。失败则不改变可读状态。变化提示按域发出，无需每次更新全站序列。
-5. **读取时复核。** 发布时已经合格的记录仍可能因后来换链、修正或到期失效。读者始终选择当前可用依据。已经送出的响应只能通过版本及失效提示使客户端更新。
+1. Discover the head or retrieve the required parent hash from the left boundary. Generate a request containing network identity, expected hash, applicable counting rules, and priority. Concurrently obtain required items and optional items with deadline risks. Failure of optional components does not impede the base attachment.
+2. Verify head identity, block transaction ordering, receipts and their ownership, associated commitments, withdrawals, and protocol logs according to network activation rules. Validate original quantities and field boundaries. Chains with errors, root conflicts, or missing receipts are not attachable. Conflicting evidence is retained for different payloads under the same hash.
+3. Standardize base position. Generate transaction and receipt mappings, address reverse lookups, log topic positions, withdrawal positions, authorization originals, Blob references, and applicable fee scalars. Distinguish from protocol-originated facts any token candidates that may introduce ambiguity.
+4. Batch write immutable content and required indexes. After short transaction validation confirms expected set completeness, mark the BlockBundle as ready. When a process is interrupted, records without completion flags can only be used for resumption or cleanup.
+5. Once all block bundles in a range are ready, verify continuous height, no duplicates, correct internal parent-child relationships, accurate endpoint identities, and adherence to respective activation rules for each block. Store as PreparedRange. Small-range appends can directly reference a complete block bundle.
+6. Canonical chain writers only verify connections between candidates and the current boundary at submission time. Block bundles from branches that have changed may be retained for material, and are not automatically made public. After successful write, the domain detects available facts based on gaps.
 
-**跨批次核算。** 单次查询不能长期持有数据库快照。每批从同一份已固定的输入版本读取，在批次记录中保存目标、输入版本、排序范围和完成状态。全部批次必须无缺口、无重复地覆盖候选范围。无法固定输入时，需先冻结候选清单，或在切换前核对期间没有影响该范围的变化。仅比较最后一次查询的时间不构成证明。
+### Request ownership
 
-**工作移交。** 领取和续期以数据库时钟和工作记录为准。最后一步在同一事务内按拥有者、代次和到期条件更新受保护的记录。若未命中则本次发布整体回滚。接管者增加代次。旧进程的候选可以复核后复用，旧进程没有切换权。选链写权与业务工作权分开核验。
+User current state retrieval proceeds via bounded immediate channel. Historical and bulk computations are handled by background processes, explicitly lacking missing materials. Upon requiring persistent retries, first record the need and release work ownership. Proceed only after receiving materials or periodic revalidation. Do not hold database transactions or long-term compute quotas awaiting remote responses. If a logical state combination switches endpoints mid-process, the entire state must be reacquired. Query failures do not automatically trigger unbounded index work.
 
-验证任务、代理验证和回填在释放或改写租约前保存原截止时间。所有可能等待的写入和延迟约束执行完后，用数据库时钟复核各自资格。写入者租约有效不能延长任务租约。
+## 06 Cold start and historical backfill
 
-### 交错操作怎样收敛
+> Open the recent view first. Attach historical blocks to the left and compute dependent state forward from each trusted starting point. Maintain a single authoritative domain state.
 
-- 发布目标 900 时，可以追加 1,001，也可以换掉 998–1,000。发布目标 999 与替换 999 必须互斥。若旧发布先提交，换链同时令旧引用和覆盖失效。若换链先提交，迟到者不能写入新接入的资格。
-- 锁定次序固定。只有选链写入者先取得选链租约和链视图，随后按高度保护变更位置。普通写入者从自身的必要位置开始，不再反向请求链视图。之后共同遵守来源资格、覆盖或输出对象、工作记录的顺序，同类键稳定排序。发布不得先持区间锁再回头等待位置。截断与相邻区间合并使用相同范围保护，等待后重读，防止合并重新跨过分叉点。
-- 已有行锁不能保护“没有其他行”这样的条件。用预先存在的对应作用域记录、限制性唯一约束或可重试的串行化判断保护相关空集与并发插入。快照失配或序列化失败必须重新选取输入。若租约已移交，旧进程不能恢复资格。
-- F 的正常前进不破坏已达到确认条件的固定目标。停止、权限撤销或账务操作有单独的资格检查。不得为了这些少数操作把所有发布者绑到同一全链锁。
+### Startup sequence
 
-数据库语义参考 [PostgreSQL 显式锁](https://www.postgresql.org/docs/19/explicit-locking.html)与[事务隔离](https://www.postgresql.org/docs/19/transaction-iso.html)。具体 SQL 仍需按实际锁序进行并发验收。
+1. **Establish trust.** Verify net, genesis, fork rules, execution and consensus source identities, historical capabilities, and configuration versions. Acquire canonical chain write lease and new generation. The system depends on a deployed authoritative chain selection source and validates consistency of obtained materials. It does not operate consensus independently. Alternate sources cannot automatically become authoritative merely because they report a higher height.
+2. **Initialize empty database with first segment.** Fix a candidate head and a trusted anchor, then validate a recent path along the parent chain. Prioritize coverage of verifiable, finalized positions. If trust requirements demand proof of ancestry from a given anchor, a lightweight head chain must first be attached. Only when an authoritative source can independently prove a recent chain selection is the recent complete block bundle permitted to be opened, and F remains empty.
+3. **Atomic startup.** Determine the first public bounded window as specified in Section 05, acquire write authority, confirm the database remains empty, attach the window and establish L, H, position, historical records, and change logs in the same submission. Safe and F set only if each individually satisfies local identity criteria. Prior probes may report process liveness, but data is not yet ready.
+4. **Parallel work.** New head detection, leftward backfill, ephemeral material evidence collection, and immediate parallel processing of business inputs that are satisfied — if cost is prohibitive, reduce the initial window or segmentally append, without compromising continuity.
+5. **Database restart completed.** From the submitted L, H, F, and accepted anchors, first verify the exact identity of H. For long-term offline operation, continue as specified in sections 07–08, and no new publicly accessible orphan islands may be established above the original interval.
 
-## 11 同哈希纠错、重建与旧版本
+### Extending the chain to the left
 
-> 换链改变选中的块。纠错改变某份材料或解释是否可信。两者使用不同的失效条件。
+1. Build a lightweight head chain from the parent hash of L backward to an earlier point, establishing a verifiable segmented endpoint. Candidates for head can be pre-fetched in parallel by height, but can only be adopted after forming a continuous chain of parent hashes connected to an already selected anchor point. Multiple heights of "then-main-chain" cannot be stitched together.
+2. Download blocks and receipts in parallel within bounded segments, validate, normalize, and batch-write to immutable data and position indexes. Record completion evidence for complete segments in a single lightweight transaction, including endpoint identities, parent hash of the first block, block count, and input version. Incomplete segments can be resumed or reclaimed.
+3. Attach only the complete slice adjacent to L. Writers then verify the lease, current L, and hash of adjacent segments, update the attachment mapping, advance L, and submit change records. Large segments are ingested in bounded small slices. During concurrent downloads, H advances without requiring reprocessing of historical data.
+4. When a block fails in the middle of a segment, split and attach the complete portion closer to L first. Earlier data remains invisible. Display the blocked height and reason, limit the number of bytes prepped ahead, prioritize hole recovery. Do not declare full history complete by crossing the gap.
 
-### 先判断变化的性质
+Suppose blocks 600–640 are public and 400–499 are prepared, but range 500–599 lacks block 545. Attach 546–599 first. After repairing 545, attach 500–545 and then 400–499. Block 641 can be appended normally throughout.
 
-| 变化                       | 对当前结果的动作                     | 后续处理                                             |
-| -------------------------- | ------------------------------------ | ---------------------------------------------------- |
-| 填补此前未知的输入         | 直接补齐，保留其他正确结论           | 扩展覆盖或增强解释。若改变旧的完整结论，则升级为纠错 |
-| 发现已发表的输入或规则有误 | 立即隔离相关资格，不能等待新结果算完 | 有效前版可回退，否则不可用                           |
-| 新规则增加能力，旧版仍正确 | 旧版继续服务                         | 仅必要的产品构建新版，经核对后切换                   |
-| 根、网络或最终性发生冲突   | 隔离并停止相关选链或不可逆动作       | 核实信任来源，不以业务重算掩盖矛盾                   |
+### Keeping backfill and live sync independent
 
-### 一次受控修复
+- Backfill [a, L−1] compares only the expected attachment identity at L, the current L's parent hash, the right end of the fragment, and internal evidence. Reads the latest view within the lock, adds a left position, and updates only L and necessary change information. If H has advanced, retain the new H. When a different batch of backfill modifies L, validate only the segment that remains connectable.
+- On the right side, only compare the current H with the parent hash of the first block in the new fragment. Movement of L does not trigger a re-download. If the selected branch changes, truncate and retain only the valid prefix according to the actual relationship. All other materials remain pending.
+- Writes inside are serialized. Preparations are not. Each batch is controlled by byte count, record count, and transaction duration. Real-time submissions can occur between two backfill batches. Historical processing has a minimum budget and cannot suffer permanent starvation.
 
-1. 固定业务、证据、对象范围、位置、原因与预期前版。优先按真正受影响的条目定位。无法证明范围时，保守关闭相应来源类别。
-2. 同一短事务中增加来源修订，登记受损范围，撤回失效的覆盖。发布和读取都必须检查这个实际来源或对应的有效性资格。大量已发布结果可先通过一个共同来源限制立即停用，随后逐项处理。不能只发异步撤回事件。
-3. 确认可继续使用的前缀或前版，明确认证后才能回退。直接事实按修复后的输入重新核实。顺序模型从最早受影响位置之前的可信检查点继续。局部统计只重建相关桶。
-4. 候选完成后比对身份、范围、数量、金额及边界样本，按发布协议重验目标、规则与所有权。恢复源覆盖只说明源已修好，旧的下游版本仍需重新计算或明确重新认证。
-5. 清理未引用候选和过期游标。保留审计、旧证据和不可撤销的外部操作记录。同一范围有并发修复时先合并或串行处理，不维护通用的跨代继承图。
+### When to start historical computations
 
-**具体交错。** 任务在 900 取得资产来源修订 10。计算中更正 850 号块的分类，来源改为 11。900 的接入号仍相同，旧任务仍必须失败。之后再修正 920，不能因 900 早于 920 而恢复依据 10 计算的错误版本。未获重验的旧版本继续关闭。
+| Type | Before backfill connects | After attachment |
+| --- | --- | --- |
+| Block-local data | May first obtain and parse logs, frames, changes, candidates, and block-by-block statistics. Hash retention. | Verify input against current identity, use existing results or recalculate as needed. |
+| Reverse lookups and ranges | Build an unpublicized position index, and no conclusions about non-occurrence can be drawn therefrom. | Eligible references and range proofs are jointly valid. Early position supplementation does not require re-playing each address. |
+| Ordered state | Store ordered input, retain authenticated reusable checkpoints | Fold forward from genesis, protocol deployment, or trusted checkpoint. Register provable cutpoints. |
+| Complete sets | Local evidence may be prepped, but fragments must not be treated as complete lists. | Generates a release after achieving required integrity, objectives, and rules. |
 
-同哈希修正同步撤销受影响的 UserOperation 事实和区间覆盖，并重新排入相应代次。内部缺口恢复前，详情、搜索与列表都不能从区间末端推断完整性。ENS 历史回退也改变游标版次，较晚事件的最大编号即使未变，旧游标仍失效。
+The preparation zone defaults to not running the second-tier cross-block domain operations. Once the protocol deployment block is attached and sufficient to establish a starting point, no wait for genesis is required. If the initial waiting time for a complete protocol result is unacceptable, first measure actual throughput, then introduce a dedicated checkpoint capable of verifying historical state and rules. A single current balance does not constitute proof of history.
 
-### 什么信息足以拒绝错误的旧结果
+## 07 Head tracking, finality and recovery
 
-修正时按来源和可控范围保护一条资格记录。最低实现可先让该作用域的旧修订全部暂停，再对未受影响的范围重新认证。需要缩小暂停面时保存仍然相关的受损区间与其修订号。结果依据若早于任一与它相交的更正，且未重新认证，则不得使用。修复完成后保留必要的拒绝依据，直到所有可能引用它的任务、版本和游标退出。
+> Reevaluate the selected path on every notification. Even at the same height, the chain may need a branch switch or finality update.
 
-仅修复某个块包的解析或索引时，网络、块哈希与接入身份保持不变，更新相应材料版和来源资格，不能把它伪装为重组。接入号只证明分支。若错误涉及必需的块身份或承诺，停用受影响的基础视图，核实来源后再恢复。公开区间内不能挖掉一个高度后继续自称完整。
+### Work loop based on durable H
 
-### 依据不同，修复范围不同
+| Observation | Action | Prohibited shortcut |
+| --- | --- | --- |
+| N and H have the same height and hash. | Verify Safe, F, and source timeliness. Address gaps | Ignore finality if the head has not changed |
+| N is a direct child block of H | Preparation, verification, and short-transaction appendage | Based solely on height-adjacent attachments |
+| N is higher and contains H | Fixed endpoint, supplement missing paths, batch-wise appendage | Skip missing blocks and directly announce a new head |
+| Same height, different hash, or new path not containing H | Lookup common ancestor according to Section 08. | dependent on a height-increasing cursor |
+| Authority source confirms shorter canonical chain | After security verification, shortening is permitted. | Treat a single lagging backup node as a rollback instruction |
+| source contradictions, anchor conflicts, or unverifiable | Maintain the last valid view, restrict current operations and related outbound deliveries | Continue verification on an uncertain branch |
 
-| 错误来源       | 需要重新判断                                       | 通常保留                             |
-| -------------- | -------------------------------------------------- | ------------------------------------ |
-| Trace 帧       | 同块调用、创建、首次入金证明、依赖该帧的部署绑定   | 原始收据、独立余额证据、无关费用     |
-| 状态差异       | 依赖该差异的地址变化与执行身份                     | 独立且核实通过的 BAL、同哈希精确观测 |
-| 历史代理或 ABI | 实际受影响的地址、位置、路由、解释、目录与交互资格 | 原始字节、其他部署验证结果           |
-| Token 分类     | 相关资产候选、持仓、名单、统计和实际依赖的协议结果 | 原始日志、未采用该输入的观测和图表   |
+### Appending a segment
 
-只声明少量真实的硬依赖。需要排除“此前没有遗漏”的结论必须包含对整个相应范围的资格检查，不能只记录命中行。独立来源发生冲突时保存冲突并隔离，不能无条件用较晚观测覆盖。
+1. Node notifications or periodic checks trigger observation. Pin candidate endpoint b and verify the continuous path from H to b outside the transaction. While b remains on the selected path, the remote head can advance without blocking the commit through b. Handle source changes after verification in the next chain selection round.
+2. Prepare block bundles concurrently with bounded batching. First ensure complete attachment of the segment closest to H. When intermediate blocks are missing, prepare subsequent ones but do not disclose them prematurely.
+3. Verify write-ahead generation, validity period, attachment ID of original H, parent hash, fragment integrity, and trust constraints within a short transaction. Insert new position and attachment history, modify H, and record the changes in the same transaction. Prohibit node requests and domain traversal.
+4. After submission, the original facts become readable. The backend reads the current scope and generates or supplements output based on whether work is pending. When notifications are lost, periodic reconciliation still identifies gaps without relying on receiving each event individually.
+5. If the submitted response is lost, first verify the actual outcome using the new H and the attachment record before blindly reassigning an attachment ID. The takeover agent continues from the same source of truth.
 
-## 12 交易、地址、账户抽象与离线余额
+### Advancing Safe and F independently
 
-> 基础位置、执行事实、解释和强历史结论分别生效。把耗时的执行取证与请求时的展示分开。
+Verify external marks against the hash, ancestry, existing trusted anchors, and source state of the selected path. Retain only pending constraints when marks exceed local H. Marks prior to L and not yet attached cannot directly become local F. Verified F may only monotonically progress along the same ancestral path. Safe must not be used to infer F. When forks and new marks appear simultaneously, evaluate them jointly along the same candidate path. Do not first confirm an old branch before switching.
 
-### 基础交易和地址页
+Once advanced, previously completed transactions can be re-evaluated for confirmation conditions. For example, checks may include the presence of closed time buckets and pending activities, or selection of the next Holder target. Block replication is not performed, full historical message resending is not required, and immediate updates across assets are not mandated. Networks without trusted F still permit browsing of branches and specific timepoints, strictly relying on F's output to pause operations.
 
-已选块包提供各交易的包含位置、部署或调用输入、回执、费用、访问列表、原始授权、日志与提款。地址概览在同一哈希上读取余额、nonce 与代码，核实类型及委托，关联有时效的主名。根据真实发送人、接收人和创建结果建立窄索引。普通列表先定位再取详情，失败交易保留原值与失败状态。资金到账只计算真实成功且未回退的转移。保留按方向、合约、地址和区间组合过滤。受益地址、提款接收人和共识提议者分别表达。
+**Freshness.** During a single head observation, fix the height, hash, parent hash, and timestamp. Before truncating a block bundle, verify the original head's relationship with the same-height and adjacent markers, as well as the parent-child relationships between adjacent Safe and F nodes. First, validate the current round's verifiable markers on candidate retained prefixes, common ancestors, and replaced suffixes, including the common block that will be attached prior to L. During append, first retrieve the continuous head chain prior to the furthest marker in the bundle, validate the markers and parent-child relationships, then allow reuse of prepared or released prefixes. Any F node contradicting the selected path will halt publication. Historical reads remain available. The homepage returns L, H, verified F nodes, and observation timestamp. Readiness, watchlist notifications, and contract writes require the current writer's generation to be valid, the latest observation no more than one minute old, and the observation hash to match H's hash. Successful cached states cannot extend this period. Safely halt independent writes to PostgreSQL's chain_writers. Even if write operations fail, the term expires, or replicas restart, no other process may reclaim the term. After verifying the reason, chain, genesis, and trusted anchor, follow the [offline recovery steps](../../operations/recovery.md#resume-halted-sync) to specify the dataset and terminate the term, record the reason, and release the stop. Final publication first acquires a writer row lock, then checks the deadline against the database clock. If the period expires, the entire transaction is rolled back. In the absence of observations, it cannot be inferred that all history is covered, including UserOperation lookups by hash.
 
-待处理池有自己的观察时钟。按同一来源、相邻有效快照、相同发送者及 nonce 识别替换关系，在有界窗口保留旧哈希线索。来源改变或观察中断不能推断交易已取消。查询先核实当前主链包含关系，再结合池状态和孤块历史。历史补块不重建交易池。
+### Budget for sustained catch-up
 
-按高度请求未接通的历史时返回范围不可用。全链未命中只有在连续覆盖从创世到最近已知网络高度时才能证明不存在。主链未命中或历史不完整时，交易详情仍可返回独立观测到的待处理与替换记录。池也未命中时保留原有缺口。无链 ID 的早期签名按原格式恢复发送人。早期收据有状态根时忽略节点合成的 status，成功执行还需要已发布的 Trace。首次部署的正面证据只要求覆盖到该次成功创建，证明没有创建要覆盖到所查位置。创世部署必须有创世代码。批量创建来源分别给出交易和执行帧覆盖 `history_complete` 与创世分配证明 `genesis_complete`。已证实的预部署标为 `genesis`，省略交易和创建人。创世证明缺失时，交易历史的未命中不能排除创世部署。全局交易索引保留交易身份，原始内容从具体收录位置读取，完整块包保留重放证据。
+| Resource | Priority | Overload response |
+| --- | --- | --- |
+| Node concurrency and bandwidth | Recent block and finality verification, along with time-limited Blob, BAL, and other materials retention | Retain a separate share for early-terminated data collection. Reduce prefetching and prohibit large Trace blocks from filling the request pool. |
+| Primary database and disk | Canonical chain short transactions, withdrawals, and user balances | Concurrent batch reduction and index building. Pause precomputed rebuilds, limit total bytes in preparation zone. |
+| Historical and expensive computations | Historical minimum progress, gaps in consecutive range of missing blocks, user-initiated pending tasks | Retain the minimum historical share by cost and wait time rotation. Large tokens carry over across batches. |
+| Interactive requests | Published results, limited-state reads by hash | Merge duplicate requests by object count, returned bytes, and time limit. On timeout, display the last valid version with expiration time or mark as unavailable. |
 
-### 一次执行材料，多种业务用途
+Capacity is calculated by data category. If block arrival rate is λ, and each block contributes an average workload w of work per task class with sustained processing capacity C, then the net throughput of historical work digestion is approximately C − λw. No time-to-catch-up is guaranteed when the net rate is non-positive. Peak loads for large blocks, a single ultra-large asset, and brief network outages should be measured separately. Average blocks per second alone is insufficient.
 
-按块保存调用父子关系、执行顺序、实际代码及上下文地址、转账、创建输入、成功与回退。内部交易、工厂来源、代理、失败详情、历史解码和验证复用这些事实。调用树按交易展开，按地址检索使用已建立的参与位置。区分本帧成功与祖先最终回退，不能把被撤销的价值流记作入金。
+## 08 Reorgs and catch-up after downtime
 
-交易状态差异单独采集和核实完整性。它可补足执行身份、代码、存储和余额变化，不能假设任一 Trace 方法都能提供完整差异。单笔状态变化按交易发生时解释，最终块状态不直接替代中间值。授权列表保留原始顺序，生效、被跳过和清除依赖实际执行证据。参见 [Geth 跟踪器](https://geth.ethereum.org/docs/developers/evm-tracing/built-in-tracers) 与 [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702)。
+> Correct already visible positions before catching up to heights never attached. Both stages reuse evidence for the candidate path.
 
-对创建者的查询，已定位一条成功创建就能返回该事实。声称唯一一次、首次、完全没有时，还要检查适用的创世、顶层交易和内部创建范围。不能从没有找到普通创建交易推断这是创世合约。
+### Determining the replacement range
 
-### 首次入金无需再建一套全局状态机
+Let h be the old head height, n the trusted new head height and P the most recent common ancestor. The alignment point is C = min(h,n). Find P using parent hashes on the new branch and the current mapping. Verify retained F and all trusted anchors. While the authoritative source remains uncertain, mark the view as under review. Never roll back solely because one node temporarily lags.
 
-在外部转账和内部调用事实中建立合格转入位置索引。按收款地址和执行顺序找两者的最小值。同一块内保留真实顺序。排除自转、零值、失败和被回退的调用，以及创世、提款、受益人奖励等协议收入。把候选和证明分开存取。
+| Scenario | Old positions removed | New attachments | Follow-up |
+| --- | --- | --- | --- |
+| Same height, different hash | (P,h] | (P,h] new branch | Check the safe marker and work for the new branch |
+| Shorter new head | (P,h] | (P, n], may be empty | Old head can descend, retaining orphan facts |
+| New head is longer and has a fork | (P,h] | (P,h] new branch | Handle normal head appending (h,n] |
+| Behind with no fork | None | No branch switch required | Append from h+1 |
 
-请求选择 H，检查该地址在 H 的账户类型及从创世到 H 的 Core、Trace 覆盖。成立后才称为合格 EOA 的首次入金或明确没有。若 Trace 落后一块，仍能展示已有转入事实，不能给出严格的首次结论。若需要展示截至较旧位置的结论，必须单独标出目标并在该目标重新核实身份。
+**Example.** Local h=1,000, trusted n=50,000, P=997. First prove that the new 1,000 is indeed on the canonical path, which may require a lightweight head chain or an authorized precise chain selection evidence. Prepare only the replacement block bundle for 998–1,000 and perform an atomic switch, then gradually append the remaining 49,000 blocks. No need to wait for full remote receipts and domain computations to correct the first three blocks. Target 1,000 remains in the lagging view. Current operations must not be misused.
 
-### 离线余额按块算变化，读取时证明沿用
+The current implementation limits the aggregate raw data for two pending preparation paths to 128 MiB and estimates workload to 100,000 rows. Only actual replacement blocks and old-chain proofs outside the window are counted, with shared blocks credited at most once. Each batch may contain up to 64 blocks, 16 MiB, and 16,384 rows, copying only the current preparation batch. Workset is estimated at two copies of raw data plus 2 KiB per row, capped at 384 MiB. After locking the canonical chain mapping, existing derived records, ERC-4337 coverage, and affected Holder versions are verified. Any excess over 100,000 entries triggers rejection of the entire branch switch. Individual block overages beyond batch budget or cumulative limits halt automatic sync and report `reorg_too_deep`. Archived block bundles cannot be directly browsed and are only switched once after full preparation completes. The final switch includes a one-minute timeout covering lock waits, withdrawals, and release. Budget metrics include input and primary records, with process memory also accounting for decoding, indexing, and driver overhead.
 
-1. Genesis 分配单独核验网络与状态根。完整且可信时，未在分配中的地址才可以从零开始。独立精确余额可为单个地址提供新的起点。
-2. 每个块独立生成变化地址与块末余额。在适用的网络规则下优先核验完整的区块访问列表（BAL）。材料已裁剪或不可用时，允许使用完整状态差异，加上提款、历史奖励、特殊协议变更和必要的同哈希精确补证。承诺不匹配要隔离。BAL 的数据结构见 [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)。
-3. 账户只出现在交易前状态不能直接断为余额归零。区块内多次变化要确定最终值，保留必要的变化证据。无法覆盖未知系统变更就不能登记整块完成。区块计算不从父块的索引余额推导。
-4. 给定地址与目标 T，在同一数据库视图中查最近有效观测 B。若 B 等于 T，直接返回。否则只有变化索引完整覆盖 B 后到 T 的每个块时才沿用。没有独立观测则从可信创世出发。冲突的证据不能用于沿用。
-5. 历史查询仅访问持久数据，无节点调用、无写入、无自动建任务。当前账户的精确查询另走节点采集。若所有节点离线，完整范围内的历史查询仍然可用。
-
-**反例。** 101 号块缺失变化材料，102–104 完整。甲在 102 有精确余额 7，之后没有变化，可回答甲在 104 为 7。乙最后一次观测在 100，不能跨过 101 给出答案。缺口是区间的属性，能否作答还取决于地址的基线。
-
-### UserOperation 与委托账户
-
-1. 从适用高度的 EntryPoint 配置、交易及日志中收集操作束和参与人，按入口版本核对操作顺序、操作哈希、费用和状态。单笔结果可先使用。
-2. 对配置内的区间确认扫描完整，原子发布全局和按地址索引。入口关闭、未知或覆盖缺失时用明确原因表示。交易内已知的一项不能证明全网为空。
-3. EIP-7702 的授权意图、执行生效和当前委托是三份依据。以授权顺序和执行证据建立生效、重新委托和清除历史。当前地址交互前按同哈希目标代码复核。重新接入或修复时分别核对各自证据。
-
-### 日志和解释
-
-原始日志按地址、范围、Topic0–3 与布尔组合定位，也支持有预算的无地址检索。事件名称、签名和索引参数的定义目录依赖该位置有效的 ABI，保留同名与匿名歧义。以定义版本和相关位置增量维护计数。索引校验交易和日志的参数布局，保留 ABI 绑定、方法签名和依赖执行位置的 Diamond 路由证据。普通日志参数只在请求页内格式化。详情查询按实际执行身份解码 calldata、构造参数、调用帧和回退数据，保留歧义及原始字节。迟到 ABI 只重算受影响目录和解释，不要求重新取得区块。
-
-## 13 资产、NFT 与 Holder 发布
-
-> 独立维护转账事实、单地址精确观测和整份名册。三者分别回答发生过什么、现在持有多少、哪些人属于这一版集合。
-
-### 从日志到资产目录
-
-按原始日志位置提取 ERC-20、721、1155 的转账、授权、铸造、销毁和批量元素。协议日志保留原始类别。先识别候选形态，再在需要时核对合约代码、代理及分类依据。目录按合约身份和观测块选择名称、符号、精度、供应量及可信程度。原值始终保留。交易、地址、代币详情、图表和通知共用事件位置，不能互相等待。
-
-### 持仓与 NFT
-
-地址持仓页固定候选目录版本和目标块，按页合并同哈希调用。零余额、无法确认和不存在分别处理。候选核实后可能不足一页。若提供密集正余额分页，先建立同版完整核验集合，不能用候选数当持有数。ERC-721 单件查 ownerOf，ERC-1155 按所有人查 balanceOf，不能把后者显示为唯一所有者。
-
-NFT 文档以合约、ID、目标块和来源信号确定更新需求。初次发现、ERC-4906、URI 变更等可以合并，但同一 URI 的新信号仍能触发刷新。按来源版本保存文档和观测时间。外链及媒体访问先验证权限和已绑定的文档来源，外部调用在事务外受限执行，核对内容和最后仍有效的身份再返回。禁止任意 URL 转发。旧信号、换链与过期响应不能覆盖新版本。
-
-ERC-721 的 `ownerOf` 回退只能说明本次所有者查询未核实。清单保留未核实项目，不能据此缓存精确零值。
-
-### 三个容易混用的产品
-
-| 查询                       | 依据                                           | 无须等待                 |
-| -------------------------- | ---------------------------------------------- | ------------------------ |
-| 地址 A 在 T 持有多少代币 X | 在 T 哈希上的精确 balanceOf                    | 全网候选及 Holder 版本   |
-| A 有哪些资产               | 固定候选目录，对选中页逐项核验余额             | 全资产均已有 Holder 版本 |
-| X 有多少持有人，分别是谁   | 通过资格判定且已核算的一整版成员、计数和供应量 | 更新的目标仍在计算       |
-
-**不能从转账事件直接证明所有持有人。** 标准提供的是交易事件和单地址点查，并未给出通用的全体持有人枚举接口。铸币时的事件也不能作为所有实现的绝对保证，见 [ERC-20](https://eips.ethereum.org/EIPS/eip-20)。例如两个未发事件的存量账户间发生余额重分配，总供应量不变，只校对总和仍可能发布错误成员。
-
-### 资格、目标与计算
-
-**首版资格。** 按链、代币地址与运行时代码哈希登记已审查的发现规则，可附初始分配地址。审查要确认这些地址与从创世到目标块的规范 Transfer 日志中所有非零收发地址足以枚举全部潜在持有人。首版限定为通过审查的直接部署 ERC-20，每批核实全部候选。未登记资产保留浏览和单地址精确查询。详见[当前 Holder 发布规则](../tokens.md#confirmed-holder-releases)。
-
-以下流程描述一般约束。增量核算和特殊记账模型需要额外的完整性证明。
-
-1. 发现阶段复用从创世起的转账位置、合约身份和已有候选，包括历史余额归零的地址。对于初始分配、无事件变化、代理升级或特殊记账，必须具备受支持的完整发现规则与额外来源。无法证明的资产仍能浏览、点查和展示交易，不发布精确人数。
-2. 以资产为单位选择不超过 F、所需输入已连续齐备的目标 T。绑定代码及代理演进、候选覆盖、规则和修复版本。后台按变更、上次核算时间和资源预算安排。普通块不用给所有代币发送任务。
-3. 首次核算在同一目标哈希上分批核实全部候选和供应量。后续只有经过审核、可以证明完整变化集合的资产才做增量。其余满足完整发现条件的资产在所选批次全量核实。特殊模型缺乏可信枚举即不可用。升级、缺口、审计异常触发重新判定。
-4. 默认直接保存按地址排序的版本成员与摘要，只有确实超过批次预算的大资产按地址前缀分段，同一版本只引用已完成的段，只有可证明未变的段才复用。全量核实仍需完整读取，分段只解决中断续做和重复存储。
-5. 同一版本计算正余额人数、非负余额总和、供应量和块身份。遵守资产的对账规则，标准可加模型要求余额和等于供应量。对账是额外校验，不能代替完整发现。任何一页失败都不能先发布一个总数。
-
-当前按地址分批写入已审查初始分配和上次候选，包括上次为零的成员，每批最多 512 个，再扫描后续日志。新目标每批最多核实 200 个余额，仍逐一精确核算。获取中断后，只有同规则、同目标、同接入与修订且可沿用原端点和供应量时才复用已核实余额。端点切换时废弃原工作，在新端点重新核算全部候选。同端点供应量变化时隔离该次工作，五分钟后可沿用发现结果，重新核实全部余额。修订改变时从头发现。未发布且已撤回、失败后被替代或规则已停用的工作保留七天，之后每批最多回收 512 条成员。有回收进展时下次清理至少间隔 250 毫秒，空闲时每分钟检查。仍有任务正在复制的来源和曾发布过的版本继续保留。
-
-### 查询与撤回
+### Branch replacement transaction
 
 ```text
-生效版本     (网络, 代币) → 发布号
-版本摘要     发布号 → 目标块及接入号、规则、来源版本、人数、供应量、余额和
-普通成员     发布号 + 地址 → 精确余额及来源
-大资产目录   发布号 + 地址范围 → 有序的成员段
-成员段       段号 + 地址 → 原始余额、实际观察依据
+Before   Verify the trusted path, P, C and finality constraints. Prepare the replacement.
+Inside   Protect the writer generation and chain view. Recheck old H, P, candidate endpoints and F.
+         Lock current positions by height and record the end of each old attachment.
+         Truncate intersecting current range proofs and remove old positions.
+         Attach (P,C] with a fresh attachment ID at each height.
+         Update H, Safe, verifiable F and operational status.
+         Commit one branch change with both the old and new boundaries.
+After    Refresh the public view, schedule gaps and recompute affected domain results.
 ```
 
-发布时复核目标仍合格、没有较新版抢先发布且工作租约有效，再原子切换一个引用。人数只需定位版本并检查固定数量的有效性记录。翻页按已经选定的发布号和最后地址继续。若要把人数和名单一起核对，两次请求都可携带同一发布号。
+Do not individually access Tokens, addresses, contracts, or accounts. For fully merged intervals by type, remove intervals entirely occurring after P, and retain only up to P for cross-P intervals. Prefixes retained must be capable of independently proving completeness. Collections or checkpoints that span blocks and are indivisible must be evaluated as a whole based on the target anchor and source eligibility. They must not be arbitrarily partitioned into separate results.
 
-目标 120 尚在核算时继续读有效的 100。若 120 依据错误，明确撤回，回退到仍合格的 100。若 100 也受影响则显示不可用。正常发布不能倒退，撤回是显式的独立操作。旧游标的版本若仍有效可以继续，失效则要求重新开始。
+If P is earlier than local L, first perform backfilling to P within budget at an earlier height. If P is found but outside the window, prove connections from both parent chains to P, and prepare a common point and new path outside of transactions. During a protected switch, remove the entire old window, attach [P,C], and set L to P. Only record exits for actual publicly disclosed old positions. This special path must reverify the original L and H and cannot rely solely on the old H. Proceed only if both automatic processing depth and transaction budget are satisfied. Stop automatic switching if no common ancestor is found, exceeds security depth, reaches and invalidates F, or encounters source conflicts. Retain the last consistent view, prevent outbound delivery and current interactions dependent on contested chains, and enter an audited recovery procedure. Do not split a deep branch switch into multiple publicly concatenated segments.
 
-**性能约束。** 固定代币和同一读请求，扩大链历史时，人数查询不能读取所有块、作业和成员。首屏与下一页只访问所选版本、排序键及必要的成员段。代价是后台核算、版本保留和失效维护。需要单独测量核算吞吐，不能把它算作查询节约掉的全部成本。
+### Removing results from the current view
 
-**示例。** 某资产的已核算目标是 100，成员按地址前缀分为四段。下一目标 120 只有第 2 段和第 4 段出现已证明的余额变化。只有当其余两段确实具备可沿用证明时，新目录才复用它们，并与核实后的新段合计。若规则只证明了候选名单完整，却不能证明哪些余额变化，就要重新精确读取全体候选。两种情况的对外人数接口完全相同。
+| Result | Immediately after the same commit | Next steps |
+| --- | --- | --- |
+| Blocks, transactions, receipts and raw events | The current mapping shows the new inclusion. The old hash still resolves to the orphan. | Preserve every inclusion. Never overwrite an earlier identity by transaction hash. |
+| Traces, state diffs and balance changes | Old attachment references and their completeness proofs become invalid. | Backfill blocks in parallel. Reuse exact evidence and reestablish eligibility for the current attachment. |
+| Names, delegations, proxies, verification and DeFi | A result loses current status if its target or a required binding leaves the canonical chain. | Select a still-valid version and show its timestamp. Collect fresh evidence for current operations. |
+| Finalized holder sets and closed historical charts | Ordinary reorgs leave finalized targets intact. | A head reorg requires no rebuild for these results. Handle source repairs separately. |
+| Subscriptions, exports and payments | Withhold candidates until delivery conditions are met. Reconcile payments against the payment network. | Replay never recreates dispatched intents. A reorg of the indexed chain does not directly roll back the ledger. |
 
-**工作边界。** Holder 仅对合格资产调度。全局每块强制工作记录取消，发现与资格证据仍要满足完整性要求。若同一目标无法取得所需历史状态，任务显示材料不足，继续服务仍合格的旧版。不能退回最新状态给旧目标补值。
+A first attaches with ID 31. B replaces A, then A reattaches with ID 34. A’s original content can be reused. Derived references, work authorization and cursors from attachment 31 do not automatically regain validity. Check anchors when reading active results. Asynchronous cleanup alone cannot guarantee correctness.
 
-## 14 合约身份、代理、验证与交互
+## 09 Work discovery, range proofs and publication
 
-> 执行材料可以先于源码存在，源码内容可以跨部署复用。签名交互和已验证地址始终绑定精确目标。
+> Discover work from available durable inputs. Messages reduce latency. Only durable evidence establishes completion.
 
-### 执行时的合约身份
+### Choosing the next batch
 
-当前实现、交易实际执行的代码、当时可证明的 ABI 和允许用户交互的目标分别求值。假如一笔交易先调用旧实现、在中间升级、随后再次调用，块末槽值只能回答最后一刻。按调用帧、日志和代码时序解释两段执行，无法唯一确认的选择器保留原始输入与歧义。
+- **Block-local jobs.** Within the applicable selected window, intersect the pre-inputs and valid intervals, then subtract completed ranges, active valid leases, and explicitly unprocessable reasons. Prioritize gaps affecting continuity and recent time-bound inputs. Advance by boundaries, pending items, and changed intervals, with periodic reconciliation—no full historical rescan per round.
+- **Ordered jobs.** Starting from the position immediately after the last effective checkpoint, halt at the first necessary input gap encountered. Process only semantically independent objects in parallel. Upon arrival of new material, reevaluate the affected scope. Historical blocks submitted late cannot be appended after the new head for computation.
+- **Set jobs.** Calculate current reachable fixed targets by asset, address combination, or metric. New requests are merged into the expected target, and ongoing targets are not canceled upon each new head. Complete the first valid version that remains eligible, then proceed to catch up.
+- **External commands.** Operates on explicitly authorized operation records. After failure, verifies if the operation was executed, and decides on retry or manual intervention based on operational capability. Cannot automatically infer user intent from index gaps.
 
-当前代理查询按哈希核对代码、存储、Beacon 或 Loupe。历史路由从变化位置和已核验状态建立，不排除静默变化。克隆不可变参数以原始字节为准，Safe 的外壳和 singleton 单独确认。管理动作与普通写操作在钱包确认前重新验证实际目标和链。历史解释权不能直接变成交易权限。
+Local operations that can complete quickly are submitted directly. Long-running tasks that require takeover use Work. Expensive resources and transferable leases are released when waiting for dependencies. On restart, recovery occurs from coverage, checkpoints, versions, and real commands. Scheduling state is not made public. Verification, enrichment, holder accounting, and name synchronization validate task identity within transactions, preserving original deadlines. After business writes and delayed checks, final validation occurs using the database clock. On timeout, results and task changes—including failures and retries—are rolled back.
 
-源码验证先固定部署身份、创建来源和目标运行时，编译在受限环境执行，匹配后重查身份与任务租约。与地址无关的编译材料可以复用。代理绑定、工厂派生和地址已验证分别发布。合约换代后仍能查旧部署的验证记录，只有对应的当前绑定可以用于当前操作。
+Core records coverage within the scope of connected ranges. Unfinished block-level stages are discovered from actual work and prior input, with initial queuing not requiring pre-written release records for each stage. ENS submits based on target position and its own cursor. Holder selects expiring assets prior to chain lock, with short transactions only verifying the selected rules and target. Each transaction consolidates range changes across chains and stages, and sequentially claims pending tasks. ABI queues unrelated to the proxy directory do not refresh the release catalog. Transactions involving proxy and historical version directories are serialized under the same release lock, with historical cursors compared and incremented based on the version at submission time.
 
-### 代理与升级时间线
+### Four data paths
 
-| 问题               | 读取和计算                                                                                            | 发布资格                                                                   |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| 当前指向哪里       | 同一哈希核对代理代码、槽位、管理员、Beacon 或 Loupe。按需识别克隆、Transparent、UUPS、Safe 和 Diamond | 给出目标、证明与时点。Safe singleton 与外壳、CWIA 原始参数与按定义解码分开 |
-| 历史调用执行了什么 | 合并成功调用帧、初始化、升级、槽变化、DiamondCut 与选择器路径                                         | 以实际执行位置发布，保留未知区间。当前状态或没有升级日志都不能单独证明过去 |
-| 能否调用或管理     | 当前链、钱包、操作者权限、ABI 来源、目标身份和选择器冲突                                              | 发送前重新核对。代理和授权账户仍是实际调用目标，发生变化则停止             |
+| Path | From input to public result | Public read requirements |
+| --- | --- | --- |
+| Position | Establish base positions early within block bundles. Become visible after attachment. | Current selected position, or user-specified historical identity |
+| Range | Determine all inputs of a block or a range, write the result, and record coverage. | Precise results are valid, and the required complete interval exists. |
+| Observation | Fixed-target calls, record results, conflicts, and validity period | Objectives, sources, rules, validity period, and eligibility remain valid |
+| Set | Establish members and digests in the independent candidate version, then perform atomic switch after verification. | The selected version and all necessary evidence are valid. The entire page is version-consistent. |
 
-### 钱包交互
+The common principle is to first verify inputs before permitting reads. The four paths in the table do not require four separate generic release frameworks. Standard details can directly read facts and explain them within the request. Indexes already completed within a block bundle do not generate duplicate downstream completion records.
 
-前端只通过允许的钱包接口完成连接、选择或添加网络、预览与用户签名。查询、来源判断、合约身份和权限提示走同一套原生 API。将输入与类型、精度、目标地址、选择器和预计动作一起显示。实现合约提供 ABI 时，操作地址仍可能是代理或授权账户。管理动作单独确认。提交前身份变化就停止并重新预览。签名留在用户钱包，浏览后端不持有用户私钥。
+### Minimal operations on range proofs
 
-写入要求当前 Core、代理投影、运行时代码与交互标识一致。从路由证据到 H 的必要阶段须连续有效。中间撤回立即更新历史版本，旧游标和旧交互标识失效。提交前重新读取直接合约、代理、委托或 Diamond 的实际目标。管理操作仅接受支持的精确签名，核对实际代理参数。透明代理和 Beacon 核对管理合约的 `owner()`，UUPS 用实际操作者、目标、金额和调用数据模拟升级。普通合约每次读取前重新取得当前目标，核实代码与产物后固定块哈希。写入后的读取还核实已提交交易在主链上的位置。通用 ABI 入口调用管理合约也要核实实际管理权限与操作参数，无法验证所需代理上下文时拒绝。管理动作单独显示上述信息供确认，确认后再次检查钱包和目标，若选中块已变化，在新块重新检查权限。
+| Event | Operation | Invariant |
+| --- | --- | --- |
+| Received a valid complete result block | Verify this attachment and the selected rules, then merge the resulting reference with adjacent eligible intervals. | A zero result still proves emptiness. Timeout and missing data cannot be registered. |
+| New material only covers a portion. | Store independently verified facts, clearly indicating remaining gaps. | A single positive evidence cannot prove the completeness of a full set. |
+| A fork begins after block P. | Unified deletion or trimming of old suffixes by coverage | Proof of finality on the new branch without relying on the old branch |
+| Same-block correction | Isolate the affected scope and re-register after reconstructing with a new source of truth. | New coverage does not automatically restore previous downstream releases. |
+| Query the closed interval [a, b] | Find the merged segment containing a for the specified source and rules. Check whether it reaches b. | No block-by-block traversal, no replacement of interval with the highest completed height. |
 
-### 一次按地址验证
+If physically segmented storage is used, interval boundaries can be accelerated using local continuous summaries while maintaining logical equivalence. Interval merging must not cross incompatible sources and rules. Blocks without business data may only be merged across segments after full integrity is verified.
 
-1. **受理。** 浏览器校验会话、同源、CSRF、必要的人机验证及限额。程序化调用核实密钥作用域。解析网络与地址，限制文件路径、数量、字节、编译选项和输入格式。按用户与稳定请求身份去重，持久化任务。
-2. **取证。** 验证模块直接解析目标部署，读取已核实创世、顶层创建或成功的 CREATE/CREATE2 帧、创建输入和精确运行时。用户给的交易只是定位线索。精确命中已选交易且启用 Trace 时可按目标块补取缺失的创建帧。采集失败时，每个接入号和块包修订最多允许一次由验证线索触发的重试。来源或运行时代码未发布时报告不可用，重新解析后再接受验证。创建帧提取不依赖已经解码的 ABI。
-3. **匹配。** 使用已核验的编译器目录与受限环境处理 Solidity、Yul、Vyper、Geas。保存构建设置、来源、构造输入、运行时、匹配级别、可复核差异和源映射。批量复用单件逻辑，逐项结果独立。仅给出字节码的比对没有本地址发布权。
-4. **发布。** 在事务外取得精确代码。事务中复核工作代次、目标接入身份、代码证据和部署版本。匹配记录与当前地址绑定分别处理。代码变化时保留历史结果，旧任务不可冒认新部署。方法定位和源码浏览复用已核实产物。
-5. **独立扩展。** 可选外部字节码发现按代码去重。工厂派生消费既有编译单元和成功创建证据，唯一可核验的匹配才发布。代理验证是单独原生任务，核对代理、预期实现、两者的准确源码发布及当前绑定。更换实现后历史成功不能自动续用。
-6. **远端交互。** 从 Sourcify 导入只获得编译输入。对外发布源码需另有用户授权和可查询的远端操作记录。保留上游允许的无密钥方式，不托管用户的第三方 Etherscan 密钥。工厂派生、补历史和重新验证都不继承外发同意。
+**Counterexample.** Trace completes 0–100 and 102–110, missing 101. The call tree for 104 and the list for 102–105 can return a complete result. The strict first funding event at 110 cannot be confirmed. Current balance, fees, and verified BAL are not unconditionally blocked by this single Trace gap.
 
-浏览器与归属同一用户的密钥共享该用户的任务。无归属密钥按自身计费和授权。工厂派生引用不可变编译单元、文件和合约名。读取文档时才还原源码和 ABI。Sourcify 外发先提交意图，受理后保存服务身份与远端编号。恢复时沿用编号查询，不能确认是否受理时保留未知结果。同一主体按实际路径和规范化请求体识别操作，地址大小写和元数据文件名不产生新身份。最后一次领取后中断，有编号时允许一次只读恢复。没有编号的外发意图保持未知。晚到编号仍绑定原任务，清理正文后也能使用剩余的一次只读恢复。关闭能力或更换服务地址时保留原身份、状态与恢复次数。
+### Four decisions for the same block
 
-### 工具接口
+Assume H=1,001, F=990, with a gap at 980 in the trace, and asset event coverage extending to 985. Original transactions can be displayed up to 1,001. If the execution at 1,001 is individually verified, its call tree can still be shown. Strict first funding event cannot cross beyond 980. The eligible roster may target at most 985, provided the asset's own reconciliation is completed. If F subsequently advances to 995, with all other materials unchanged, the upper bound of the roster remains at 985.
 
-原生验证、网页和工具共用验证模块的目标选择、编译、发布和历史结果。对约定的 Forge 与 Hardhat 3 源码验证流程保留四个动作。Forge 用 getabi、Hardhat 用 getsourcecode 预查，统一 POST verifysourcecode 提交，checkverifystatus 接受 GET 与 POST。保留 chainid、表单、GUID、排队、失败与重复提交语义。预查必须避免把同代码借阅或代理引用误报为本地址已验证。其余查询和代理任务使用原生能力。权限及预查价格明确列出。原生代理任务、历史 GUID 和计费约束见[开发者接口的切换条件](product-scope.md#开发者接口的切换条件)。
+When selecting a fixed target, evaluate each required input individually for start, end, and completeness. Only when all inputs originate from the same required start and progress continuously can the minimum value of the continuous endpoints be used for simplification. Taking the minimum of all observed heights cannot be used as a measure of overall progress.
 
-## 15 ENS 与 DeFi 的顺序状态
+### Routing input changes to the responsible domain
 
-> 只给确有前序依赖的模型保留检查点。需要一起计算的明细与合计才共享一份发布版本。
+| Input change | Reader and action | Minimum publication unit | Where to resume after a branch switch or correction |
+| --- | --- | --- | --- |
+| Bundle attachment | Read transactions, raw logs, withdrawals, address relationships, and Blob references directly by position | A consecutive attachment on the canonical chain | Re-select position. Previously published orphan blocks can still be queried by identity. |
+| Trace verification | Extract execution position, effective value stream, creation and execution code | A verifiable call tree. The complete block is separately logged with coverage | Old references detach from current view, patch damaged positions, and reevaluate relevant historical assertions. |
+| BAL or discrepancy arrives | Calculate per-block balance changes and verify the actual basis of delegated or state transitions. | Changes to facts and their corresponding scopes | Verify only the portion of inputs affected by damage, retaining independent and precise observations. |
+| Logs and contract identities are available | Extract events, account abstraction operations, and candidate assets. Verify classification as needed. | Original position and classification results are both readable. | Correction classification followed by verification of directory, roster, statistics, notification eligibility dependencies |
+| Code or build output arrives | Verify deployment, runtime, and routing. Supplement explanations and historical directory entries. | Deployment declarations, on-the-spot explanations, and current interaction eligibility are separated. | Reuse built content to revalidate damaged deployments and execution positions |
+| Route, register, or protocol state changes | Maintains a strict temporal order for certain fields. All other fields are read independently per block. | Object checkpoints, verified event prefixes, or field observations | Continue from a verifiable state prior to the earliest affected position |
+| Required data or configuration becomes available | Verify position and shared pool states discovered by address. | version under the same address combination, target, and configuration | If the target goes off-chain, disable immediately. Select a valid prior version or compute with the new target. |
+| Input progression within finality or confirmation | Update relevant registries, close metric buckets, and advance eligible activity scans as needed. | Single asset, single metric bucket, single category scope of effect | Ordinary forks do not impact confirmed targets. During same-block corrections, eligibility is re-evaluated based on affected sources. |
+| expiry, active refresh, or user action | Handle name expiration periods, NFT signals, verification or export | Single-object observation or individual operation logs | Re-verify current permissions, sources, and external operation outcomes without reissuing commands |
 
-### 有顺序依赖的统一约束
+After a producer submits, it can awaken multiple consumers without requiring individual confirmation of receipt. Each consumer can independently recover its state using its own pending range, expiration time, latest target, differences from the current version, or persistent commands.
 
-每个模型声明可信起点、排序位置、作用域和前置材料。已完成的连续前缀可以保存检查点。恢复时验证起点和检查点身份，按实际顺序读取其后的变化。基础历史不足时保留直接事实与可独立核验的当前观测。终局以前的有效结果可按产品需要提前发布，必须绑定目标接入号。
+## 10 Publication transactions and concurrency
 
-数据量确有需要时，选一个不晚于 F 的可信检查点，另存近期变化，以限制重算范围。轻量模型可以从有界事实直接得到，无需普遍部署两套状态。发生重组后，从仍有效的检查点重放实际受损的后缀。来源被更正时，依据最早影响位置重新选择起点。
+> Normal publication protects fixed target positions and the evidence actually used. Only the chain selection writer modifies the chain-wide view row.
 
-### 名称的三种时间
+### Minimum protection scope
 
-目录事实依赖名称发现，注册档案依赖管理权与到期，解析结果依赖目标块、正反向一致性和外部记录有效期。用户查名称可以先看到档案，再看到可核验解析。名称被发现但没有解析、解析已过期、没有登记是不同状态。
+| Operation | Protect | Do not acquire |
+| --- | --- | --- |
+| Write immutable raw material | Uniqueness of content and conflict evidence | Current canonical write authority |
+| Left attach, append, and finality | Chain selection lease, chain view, boundaries and positions of actual changes | Locks on all domain results |
+| Suffix replacement | Chain selection authority, previous suffix position, intersecting limited range proofs | Lock for each address, token, and release object |
+| Block or range result | Attachment ID of the block or the end of the selected contiguous range, eligibility of necessary input, corresponding range, and work ownership | Shared read-lock for full-chain view, no domain-specific progress updates |
+| Set version switch | target anchor, actual source, candidate integrity, current pointer and task ownership | Irrelevant assets or site-wide counter |
+| Same-block repair | compromised source of truth eligibility, impacted coverage, and explicit release scope | Canonical chain positions unaffected by all release sources |
+| Current sensitive operations and outbound deliveries | Authorized response, termination conditions, operating identity, and currentness conditions as needed | Database lock during remote calls |
 
-跨代注册关系用当时的注册表及路径折叠，保留同一交易内初始化和迁移顺序。冷门名称不必永久续查。后台优先处理活跃及明确需要的名称。缓存能否继续展示还取决于区块身份、绑定失效信号和本地到期时间。若无法判明最近区间内绑定是否改变，只能给带时点的观测，不能用作当前可信地址。
+### When checking the end of a fixed range suffices
 
-| 记录          | 如何产生                                                           | 何时可读、何时撤回                                               |
-| ------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| NameDirectory | 针对协议配置校验部署和注册体系，从日志或受控导入发现名称           | 解析过期不删除目录，发现依据脱链则重新判断成员资格               |
-| NameHistory   | 按交易内顺序折叠初始化、注册、迁移、封装、父子路径、权限与记录变更 | 展示已覆盖范围和当时归属。历史断点之后不能假定前态               |
-| Registration  | 核对注册人、管理权、保留、宽限与到期时间                           | 与解析地址分开更新，字段过期按自身规则处理                       |
-| Resolution    | 固定端点和哈希，按需要处理受限网关与回调。主名检查正反向一致性     | 标出来源、观察位置与过期时间。未知不当成未注册，失败不延长旧结果 |
+Given that the initial [a,T] is fully connected, normal chain selection allows only left expansion, right appending, or replacement of a contiguous suffix. If any height previously in [a,T] is replaced, T must either be removed or reattached. Each attachment uses a newly unused attachment ID. Thus, T remains the same Anchor, demonstrating that the **branch selection** within this interval has not changed.
 
-API 批量读取已发布的有限页面结果。后台按已发现、使用频率、到期和变化信号调度。过期或明确失效先撤下再刷新。不会让页面等待全部父子历史或任意链外网关。
+Cannot use inference to prove completeness of materials, absence of corrections, unchanged rules, valid permissions, or that the current head remains the latest. Each case must be independently verified under dynamic H, dynamic starting points, multiple independent networks, unconnected preparation zones, or external timeframes. If future support includes trimming public scope, in-place replacement of intermediate mappings, or dataset swapping, judgment conditions must be expanded accordingly.
 
-ENS 续期重新读取解析器及其 Core 日志依赖。收集进度没有覆盖所需范围时先撤销当前投影，重扫到目标后才能恢复。提交收集结果前复核进度，再按顺序尝试锁定所需主链位置。遇到换链占用时放弃本轮并重试。已知地址按非零键分页，原始解析器地址随查询结果返回。
+### Transaction sequence for publication
 
-### DeFi 的发布粒度
+1. **Read the plan.** With a short-consensus view fixed network instance, target Anchor, required scope, actual input, revision, rules, previous valid version, and working generation. Record when confirmation is needed, ensuring the target does not exceed the verified F. End database transaction.
+2. **Perform the work.** Remote evidence collection and computation do not consume database snapshots. Large results are written to immutable candidate IDs. Readers can only access data via effective references or current direct fact paths and cannot directly query incomplete candidates.
+3. **Lock and recheck.** Use short-write transactions. For regular releases, directly protect the target CanonicalSlot, e.g., via shared row locks, and compare hashes with attachment. Then sequentially protect source eligibility, target coverage or object, and required work generation. After locking, re-evaluate dependencies, verify candidate completeness, expected prior version remains unchanged, no previously released update to target, and work retains eligibility.
+4. **Publish.** Single-block results are committed together with coverage within the same transaction. A scope pointer is updated during a set switch, recording the current version. Progress and actual results are committed together. On failure, the readable state remains unchanged. Change hints are issued per domain, without requiring full-site sequence updates on each change.
+5. **Recheck on read.** Records deemed eligible at release time may still become invalid due to subsequent branch switches, corrections, or expiration. Readers always select the current available basis. Responses already sent can only be updated by version upgrades or expiration hints to clients.
 
-选定经审核的协议配置、发现范围和同一块哈希。先按位置发现候选，再按池、储备或管理器批量读取共享状态，最后按头寸计算。按固定地址分区准备数据，同一批次一次开放需共同展示的结果。协议之间不要求同时完成计算，但参与总览的明细、摘要、筛选与游标必须使用同一批次。
+**Reconciliation across batches.** A single query cannot maintain a long-term database snapshot. Each batch reads from a fixed input version, recording in batch logs the target, input version, sort range, and completion status. All batches must collectively and gaplessly, non-redundantly cover the candidate range. When input fixation is not possible, the candidate list must be frozen, or a change affecting the range must be verified absent during the switch period. Comparing only the timestamp of the last query does not constitute proof.
 
-保留六类适配器。身份不符或模型未知要标记不支持，发现不全不能返回空仓。允许展示明确标注的部分结果，但不能混用各协议各自最近一次成功的金额算出完整总数。旧版本在配置仍受信且锚点有效时可以显示截止位置。该业务允许近期版本，不能暗中改为只等 F。
+**Work handoff.** Distributions and renewals are governed by database clock and work record timestamps. The final step updates protected records within the same transaction based on owner, generation, and expiration conditions. If no match is found, the entire release is rolled back. The successor increments the generation. Candidate old processes may be revalidated and reused. However, old processes lack switching authority. Chain selection write access and domain work authority are independently verified.
 
-| 协议       | 核实及计算的输入                               | 结果如何解释                                |
-| ---------- | ---------------------------------------------- | ------------------------------------------- |
-| Uniswap V2 | 池身份、LP 份额、储备和总量                    | 份额与对应底层数量，和实际赎回结果区分      |
-| Uniswap V3 | 头寸与持有关系、池与价格区间、流动性和费用     | 本金、范围和费用分别展示，不能只用 NFT 数量 |
-| Uniswap V4 | 管理器、池、状态读取和受审核的 hooks 语义      | 按池与头寸身份定位，未知模型标明不支持      |
-| Aave V3    | 储备、凭证及其代理身份、指数、供应、借款和抵押 | 债务单列，凭证与底层不重复入账              |
-| Curve      | 已核实池实现、LP 及嵌套展开关系                | 有界展开并检测重复关系，不支持的池不推算    |
-| Lido       | stETH、wstETH、请求与领取状态                  | 质押、包装、排队、可领取和已到账分开        |
+Verification tasks, proxy verification, and backfill preserve the original deadline prior to release or rewrite of leases. After all pending writes and delayed constraints are completed, each entry's eligibility is rechecked against the database clock. A writer's lease validity does not extend a task's lease.
 
-**一次发布的范围。** 以地址组合、目标块、协议清单修订为核对单位。先确认发现范围，合并共享池或储备读取，计算持仓并处理重复凭证，生成分类前的匹配摘要、筛选结果和分页明细。对外只读已生效版本。发布前复核配置、目标和实际输入。地址甲有缺口不迫使地址乙等待。查询不直接在节点上生成仓位，不因页面访问临时构建全套索引。
+### Convergence under interleaved operations
 
-Lido 提款凭证转手与已领取分开显示。只有同一队列、请求和所有者的唯一规范 `WithdrawalClaimed` 事件才能给出实际收款人、金额与交易位置。证据缺失或存在歧义时不推断收款人。相同来源下已确认领取的请求可复用终态，每次发布仍核实唯一的领取日志。转手后可能重新取得凭证，继续检查所有权。
+- At release target 900, either append 1,001 or replace 998–1,000 may occur. Release target 999 and branch switch of 999 must be mutually exclusive. If the old release is submitted first, the branch switch simultaneously invalidates the old reference and coverage. If the branch switch is submitted first, the latecomer cannot be written into the new attachment's eligibility.
+- Locking order is fixed. Only chain selection writers first acquire the chain selection lease and chain view, then proceed to protect change positions by height. Regular writers begin from their own required position and no longer request chain views in reverse. Thereafter, all parties adhere to the order of source eligibility, coverage, or output object, and work record, with stable sorting for identical keys. Releases must not first hold interval locks before returning to wait for position. Truncation and adjacent interval merging use identical range protection, wait, then re-read to prevent re-merging across fork points.
+- Existing row locks cannot protect conditions such as "no other rows exist." Related empty sets and concurrent insertions must be protected via pre-existing scope records, restrictive unique constraints, or retriable serializable checks. Snapshot mismatches or serialization failures require reselection of inputs. If the lease has been transferred, the old process cannot regain eligibility.
+- F's normal progression does not compromise fixed targets that have met confirmation criteria. Stops, permission revocations, or accounting operations undergo separate eligibility checks. No single full-chain lock shall be imposed on all publishers for these rare operations.
 
-## 16 共识、链况与 18 项图表
+Database semantics reference [PostgreSQL explicit locks](https://www.postgresql.org/docs/19/explicit-locking.html) and [transaction isolation](https://www.postgresql.org/docs/19/transaction-iso.html). Specific SQL shall still be subject to concurrent validation based on actual lock ordering.
 
-> 区块包含事实、独立的共识证据、实时窗口和历史时间桶分别有自己的截止条件。
+## 11 Same-hash corrections, rebuilds and old versions
 
-### 共识与执行请求
+> A branch switch changes the selected block. A correction changes the reliability of evidence or its interpretation. Each has distinct invalidation conditions.
 
-通过经配置的 Beacon 来源核实网络、根与执行块关联，保存 slot、epoch、提议者、graffiti、操作摘要与来源。概览独立观察 finalized、justified、同步和 optimistic 等状态并记录时效。索引缺失时保留基础执行详情。共识详情迟到不应更改已经核实的原始交易。
+### Classifying changes
 
-按激活规则验证存款、提款或退出、合并、Builder 存款与退出五类请求的来源、顺序和完整性。列表按块和原始序号定位。被包含不自动代表已完成执行。执行层提款及受益地址另有直接查询。按网络适用规则保留 Amsterdam 的 slot、BAL 承诺、Gas 规则和 EIP-7708 协议日志。外部材料的完整性与可获取性由取证模块负责。
+| Change | Actions on current result | Follow-up |
+| --- | --- | --- |
+| Backfill previously unknown inputs | Directly complete, retain other correct conclusions | Expand coverage or enhance explanation. If modifying the previous complete conclusion, upgrade to correction. |
+| Detected errors in published inputs or rules | Immediately isolate related eligibility without waiting for new result computation to complete | Valid previous version can be rolled back. Otherwise, it is unusable. |
+| New rules add capabilities. Legacy version remains correct | Keep serving the old version | Build only essential product features, switch after verification |
+| conflict in root, network, or finality | Isolate and halt any associated chain selection or irreversible operations | Verify the source of truth. Do not mask contradictions with domain-specific recalculation. |
 
-共识状态与执行块详情共享读快照。关闭正文归档时，块内的 Blob 引用仍可查询。网络配置 `chain.amsterdam_time` 固定激活秒数，从该秒开始同时要求 slot 和 BAL 承诺。所有角色必须匹配注册时的配置。
+### Controlled repair
 
-### 近期与历史
+1. Fixed for domain, evidence, object scope, position, reason, and expected prior version. Prioritize locating affected entries directly. When scope cannot be proven, conservatively disable the corresponding source category.
+2. Add a source revision to each short transaction, record the affected scope, and revoke invalid coverage. Both publication and read operations must verify the actual source or its corresponding validity eligibility. A large volume of published results can be immediately disabled via a shared source limit, followed by individual processing. Asynchronous revocation events alone are insufficient.
+3. Confirm a usable prefix or prior version only after explicit verification before rollback. Validate direct facts using the repaired input. Proceed in sequence model from a trusted checkpoint prior to the earliest affected position. Local statistics reconstruct only relevant buckets.
+4. After candidate validation, cross-check identity, scope, count, amount, and boundary samples, and re-verify targets, rules, and ownership according to the release protocol. Restoring source coverage only confirms the source is functional. Previous downstream versions still require recomputation or explicit reauthentication.
+5. Clean unreferenced candidates and expired cursors. Retain audit logs, old evidence, and irrevocable external operation records. When concurrent repairs occur within the same scope, merge or process sequentially. Do not maintain a general inter-generational inheritance graph.
 
-单块统计随块事实得到。实时 TPS 使用对应窗口总交易量和实际时间跨度。历史时间桶按 UTC 半开区间组织，确认边界已越过桶末且相应材料完整后才发布。桶结束的判断需要后继时间边界或等效的完整性证据，不能靠服务器时间。零区块的桶也需要两端证明。
+**Example interleaving.** A job at block 900 reads asset source revision 10. While it runs, a classification correction at block 850 advances the source revision to 11. The old job must fail even though the attachment ID at 900 is unchanged. A later correction at 920 must never restore the incorrect result computed from revision 10 simply because 900 precedes 920. Old versions remain unavailable until revalidated.
 
-| 指标及数量                                         | 主要依据                             | 发布口径                                                                   |
-| -------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------- |
-| 交易总数、失败交易数、平均 TPS、合约创建数 · 4     | 交易、成功或失败收据和窗口时间       | 创建数只统计成功的顶层创建且收据带新合约地址，内部创建另列，不等全量 Trace |
-| 区块数、平均出块时间 · 2                           | 连续选中块与真实父块时间             | 首块需核对跨段父边界，无有效分母时明确不可算                               |
-| Gas 用量、Gas 利用率、平均基础费 · 3               | 区块字段和适用分叉规则               | 可合并的量与权重分开存储，排除不适用字段                                   |
-| 执行费用、平均交易费、优先费、销毁费用 · 4         | 逐笔有效价格、Gas 与分叉规则         | 以原始精度计算，区分执行和 Blob 费用                                       |
-| Blob Gas 用量、平均 Blob 基础费、Blob 销毁费用 · 3 | 对应区块的 Blob 计费字段             | 不以 Blob 正文已经归档为前提                                               |
-| ERC-20 转账、NFT 转账 · 2                          | 已确认且满足分类规则的事件和批量元素 | 发布具体规则版，明确批量元素、铸造及销毁是否计入。不能当成交易笔数         |
+Sync the revocation of affected UserOperation facts and interval coverage upon hash correction, and requeue them to the corresponding generation. Before internal gaps are recovered, details, searches, and lists cannot infer completeness from the end of the interval. ENS historical rollbacks also alter cursor versions. Even if the highest number of later events remains unchanged, old cursors become invalid.
 
-每个指标独立计算受影响的桶。存储键为指标、规则版、桶粒度与起始时间，保存起止块、输入依据、计数、可合并的分子和分母、发布时间。小时到月聚合不能直接平均各小桶平均数。迟到的 Token 输入只补相关两项或其受影响的上层时间桶。数据缺口、不可算与零分别表示。趋势、环比、明细和图表 CSV 读取同版桶。实时尾部和历史已经覆盖的部分不得重复累计。
+### Evidence needed to reject stale results
 
-历史序列与总览中有快照的指标分别公开所用的 `rule_version`。仅有状态根且缺少执行证据时保留统计缺口，不能把失败数和创建数填零。
+During correction, protect a record's eligibility by source and controlled scope. A minimal implementation may first suspend all prior revisions within the affected scope, then re-authenticate the unaffected portions. When narrowing the suspended area, preserve the still-relevant damaged intervals along with their revision IDs. The result shall not be used if it predates any intersecting correction and was not re-authenticated. After repair, retain necessary denial evidence until all potential referencing tasks, versions, and cursors have exited.
 
-## 17 原生查询、分页和公开更新
+When repairing only the parsing or indexing of a block bundle, the network, block hash, and attachment identity remain unchanged. Update the corresponding material version and source eligibility, and do not misrepresent it as a reorg. The attachment ID only certifies the branch. If the error involves essential block identity or commitments, disable the affected base view, verify the source before reinstating. Within the public range, no height after a certain point may be pruned and then claim completeness.
 
-> 页面允许各模块显示实际截止位置。一个断言、一份名单或一项合计使用一致的目标和版本。
+### Repair scope by dependency
 
-### 查询只选择已发布结果
+| Error source | Reassess | Usually retained |
+| --- | --- | --- |
+| Trace frames | Same-block call, creation, first funding event proof, deployment binding dependent on this frame | original receipt, independent balance evidence, unrelated fees |
+| State diffs | Address changes and execution identity dependent on this difference | Independent and verified BAL, exact hash-observed |
+| Historical proxy or ABI | Affected addresses, positions, routes, explanations, directories, and interaction eligibility | raw bytes, verification results from other deployments |
+| Token categorization | candidate assets, holdings, lists, statistics, and actual dependency protocol results | raw logs, observations and charts not incorporating this input |
 
-原生 REST 以 OpenAPI 描述，Web 使用生成的同源客户端，验证工具只在边界转换协议。公共查询先取得一个一致的数据库读视图。选定网络、主链范围和固定目标，再按业务查位置、区间、观测或集合。一个页面可组合不同截止点，只有参与同一算式、同一分页和同一断言的值必须共享目标与版次。例如资产详情可以同时展示链头供应量与较早的 Holder 人数，核对人数时只允许使用该 Holder 版的供应量。
+Declare only a minimal set of genuine hard dependencies. Any conclusion excluding prior omissions must include eligibility verification across the entire relevant scope, and must not merely record matched lines. When independent sources conflict, record the conflict and isolate it. Do not unconditionally override with the latest observation.
 
-| 响应语义   | 规则                                                                                                       |
-| ---------- | ---------------------------------------------------------------------------------------------------------- |
-| 主链视图   | 给出所选链、范围边界、头、已核验最终性与可比较的更新版本。公开精简进度，内部节点状态留给管理区             |
-| 业务结果   | 带目标高度和哈希，必要时给版本、范围、观察时间、完整性和缺口。区分完整、部分、等待、来源缺失、不支持与冲突 |
-| 真实空结果 | 只有能证明选定范围完整才返回确定的空集、零或不存在。缺证据不能转换成普通空页或明确的 404                   |
-| 对外契约   | 大整数使用十进制字符串，结构化错误提供稳定类别、可重试性和公开边界。屏蔽内部异常、凭证、地址端点与任务细节 |
+## 12 Transactions, addresses, account abstraction and offline balances
 
-**跨外部读取。** 当前精确查询先选择目标并关闭数据库快照，再走限额采集，最后开新短事务复核目标块和依赖。若 H 已前进但原目标仍在链上，允许返回明确标注的原目标观测。承诺此刻绑定或即将交互的请求必须重查，变化时有限重试或停止。
+> Publish base positions, execution facts, interpretations and definitive historical conclusions independently. Separate expensive execution evidence collection from presentation at request time.
 
-**分页。** 位置列表锁定网络、筛选、区间、上界接入号、相关范围修订和最后一个复合位置。新块与范围外补历史不改变后续页。覆盖范围内新补入的迟到数据，若不能保持旧版则要求刷新。集合游标固定发布号，仍有效的历史版本可翻完。丢失、过期、撤回一律拒绝拼页。高成本列表默认按游标取下一页，已有的精确总数继续来自同版摘要。
+### Basic transaction and address pages
 
-**并发细节。** 变更标记在提交时随受保护的当前记录推进。主链序号只由选链写入者提交，业务维护自己的版本。合并读取可以使用短事务更新的通知版本或一组相关版本。禁止把并发事务提前申请的最大序列号直接当成“此前全已提交”。读副本只能在可证明已达到所需发布位置时使用，最初直接读写库。一次请求不能拼接来自两个副本的不同视图。
+The selected block bundle supplies transaction positions, deployment or call inputs, receipts, fees, access lists, raw authorizations, logs and withdrawals. The address overview reads balance, nonce and code at one hash, verifies type and delegation, and links a primary name with a validity period. Narrow indices use actual senders, recipients and creation results. Lists locate entries before fetching details. Failed transactions retain the original value and failure status. Count incoming funds only for successful transfers that did not revert. Support combined direction, contract, address and range filters. Distinguish beneficiaries, withdrawal recipients and consensus proposers.
 
-当前浏览请求使用主库。副本健康、链身份正确或高度相同都不能证明已重放指定的发布、修正与撤回。可验证该发布位置之前，详情、来源和分页不分流至副本。
+The pending pool maintains its own observation clock. It identifies replacement relationships via the same source, adjacent valid snapshots, identical sender, and nonce, retaining old hash traces within a bounded window. A change in source or observation interruption does not imply transaction cancellation. Queries first verify the current canonical chain inclusion relationships, then combine with pool state and orphan block history. Historical backfill does not reconstruct the transaction pool.
 
-### 查询的逻辑结构
+On height-based requests for historical data, returns "range unavailable" if connectivity is lost. Full chain misses are only proven absent when continuous coverage from genesis to the latest known network height is established. For canonical chain misses or incomplete history, transaction details can still be returned for independently observed pending and replaced records. When pool misses, existing gaps are retained. Early signatures without chain ID are restored and sent in original format with sender information. Early receipts with state roots override node-synthesized status. Successful execution requires additionally published traces. Initial deployment evidence only needs coverage up to the point of successful creation, proving no creation occurred beyond that point. Genesis deployment must include genesis code. Batch creation sources provide separate coverage for transactions and execution frames under `history_complete` and genesis allocation proof under `genesis_complete`. Pre-deployed entries verified are marked as `genesis`, omitting transaction and creator details. Missing genesis proof does not preclude a genesis deployment from being present in transaction history. Global transaction index retains transaction identity, with original content read from specific inclusion position. Complete block bundles preserve replay evidence.
+
+### Reusing execution evidence across domains
+
+Store call relationships, execution order, actual code and context addresses, transfers, creation inputs, success and reverts by block. Internal transactions, factory provenance, proxies, failure details, historical decoding and verification reuse these facts. Expand call trees by transaction and use indexed participant positions for address queries. A successful frame can still be reverted by an ancestor. Exclude reverted value transfers from funding.
+
+Transaction state differences are individually collected and verified for completeness. They can supplement execution identity, code, storage, and balance changes, and no trace method is assumed to provide complete state differences. A single state change is interpreted at the time of transaction execution, and the final block state does not directly substitute intermediate values. The authorization list retains its original order, with activation, skipping, and clearance depending on actual execution evidence. See [Geth Tracer](https://geth.ethereum.org/docs/developers/evm-tracing/built-in-tracers) and [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702).
+
+A creator query can report a successful creation as soon as it is located. Claims that a creation was unique, first or absent also require coverage of the applicable genesis, top-level transaction and internal creation ranges. Failure to find an ordinary creation transaction cannot establish a genesis deployment.
+
+### First funding without a separate global state machine
+
+Index qualifying inbound transfers from external transfers and internal calls. For each recipient, select the earlier of the two first positions in execution order. Preserve actual order within a block. Exclude self-transfers, zero amounts, failed and reverted calls, and protocol credits such as genesis allocations, withdrawals and beneficiary rewards. Store and retrieve candidates separately from their proofs.
+
+Select H for the request. Check the account type at H and Core and Trace coverage from genesis through H. Only then report an eligible EOA’s first funding event or confirm its absence. Even a one-block Trace gap prevents a definitive answer, though known incoming transfers remain visible. For an earlier cutoff, label the target explicitly and recheck the account identity there.
+
+### Computing offline balance changes per block and proving reuse at read time
+
+1. Genesis allocates separate verification of the network and state roots. Only when complete and trustworthy, and addresses not included in the allocation may begin from zero. Independent, precise balances provide a new starting point for individual addresses.
+2. Identify changed addresses and their end-of-block balances independently for each block. Prefer verifying the complete block access list (BAL) when network rules allow. If that evidence is pruned or unavailable, use complete state diffs supplemented by withdrawals, historical rewards, special protocol changes and any required exact reads at the same hash. Quarantine commitment mismatches. See [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928) for the BAL structure.
+3. Account balances cannot be directly assumed to be zero based on transaction prior state. Final values within a block must be determined through multiple state changes, with necessary evidence of changes preserved. Completion of a block cannot be recorded if system changes are unknown and unaccounted for. Block computation does not derive account balances from parent block index balances.
+4. Given an address and target T, query the most recent valid observation B in the same database view. If B equals T, return directly. Otherwise, only propagate if the change index fully covers each block from B to T. If no independent observations exist, start from a trusted genesis. Conflicting evidence cannot be used for propagation.
+5. Historical queries access only persistent data, with no node calls, no writes, and no automatic task creation. Precise queries for the current account are handled via node data collection. Historical queries across the full range remain available even if all nodes are offline.
+
+**Counterexample.** Change evidence is missing at 101 and complete at 102–104. Address A has an exact observation at 102 of 7 and no later changes, so its balance at 104 is 7. Address B was last observed at 100. Its balance cannot be carried across 101. The gap belongs to the range, but the answer also depends on the address baseline.
+
+### UserOperations and delegated accounts
+
+1. Collect operation bundles and participants from EntryPoint configurations, transactions, and logs at the applicable height. Verify operation order, operation hashes, fees, and state according to entry point version. Individual results may be used initially.
+2. Perform full interval confirmation scanning within configuration, atomically publishing globally and by address index. When entry is closed, unknown, or coverage is missing, explicitly indicate the reason. The presence of a known item within a transaction does not prove the entire network is empty.
+3. EIP-7702's authorization intent, execution effectiveness, and current delegation serve as three foundational bases. Effective, re-delegation, and historical clearance are established based on authorization order and execution evidence. Prior to current address interaction, a hash-target code reconciliation is performed against the same target. During re-attachment or repair, respective evidence is independently verified.
+
+### Logs and interpretation
+
+Logs are indexed by address, range, and Topic0–3 with boolean combinations, and also support budgeted addressless queries. Event name, signature, and indexed parameter definitions depend on the validity of the ABI at the specified position, preserving ambiguities due to identical or anonymous names. Versioned and position-incremented counters are maintained for definition updates. Transaction and log parameter layouts are validated, retaining ABI bindings, method signatures, and Diamond routing evidence tied to execution position. Ordinary log parameters are formatted only within the request page. Detailed queries decode calldata, constructor parameters, call frames, and reversion data using the actual execution identity, preserving ambiguities and raw bytes. Late ABIs are re-computed only for affected directories and interpretations, without requiring re-fetching of blocks.
+
+## 13 Assets, NFTs and holder publication
+
+> Maintain transfer facts, exact per-address observations and the complete holder list independently. They describe what happened, how much an address holds and who belongs to a particular version of the set.
+
+### From logs to the asset catalog
+
+Extract ERC-20, ERC-721, and ERC-1155 transfer, approval, mint, burn, and batch events by raw log position. Retain original log category. First identify candidate event types, then verify against contract code, proxy patterns, and classification rules if needed. Directory names, symbols, decimals, supply, and trust level are organized by contract identity and observed block. Original values are preserved. Transaction, address, token details, charts, and notifications share event position and do not wait for one another.
+
+### Holdings and NFTs
+
+The address holdings page pins the candidate catalog version and target block and batches calls at the same hash per page. Distinguish zero balances, unknown balances and missing assets. Verification can leave a page partially filled. Dense pagination of positive balances requires a fully verified set at one version. Candidate counts cannot stand in for holdings counts. For ERC-721, query ownerOf for each token. For ERC-1155, query balanceOf by holder and avoid implying exclusive ownership.
+
+NFT documentation determines update requirements based on contract, ID, target block, and source signal. Initial discoveries, ERC-4906, and URI changes can be consolidated, but new signals for the same URI may still trigger a refresh. Documents are stored by source version and observation timestamp. External links and media access are first validated for permissions and bound document sources. External calls are executed outside of transactions and require content verification and confirmation of the most recently valid identity before returning. Arbitrary URL forwarding is prohibited. Old signals, branch switches, and expired responses cannot override new versions.
+
+The ERC-721 `ownerOf` fallback only indicates that the owner query was not verified in this instance. The list retains unverified entries and cannot use them to cache exact zero values.
+
+### Three distinct products
+
+| Query | Evidence | No need to wait for |
+| --- | --- | --- |
+| How many tokens X does address A hold at time T? | exact balanceOf on T hash | Network-wide candidate and Holder versions |
+| Which assets does A hold? | Fixed candidate directory. Verify balance item by item on selected page | All assets now have a Holder version. |
+| How many holders are there for X, and who are they? | A complete set of members, counts, and supply volumes that have passed eligibility verification and been accounted for. | The target update is still being computed |
+
+**Cannot directly prove ownership of all holders from a transfer event.** The standard provides transaction events and point lookups for individual addresses, but does not offer a general interface for enumerating all token holders. Events from minting actions cannot serve as absolute guarantees across all implementations, see [ERC-20](https://eips.ethereum.org/EIPS/eip-20). For example, a balance reallocation between two existing accounts with no issuance events may result in incorrect member listings, even if the total supply remains unchanged, as sum validation alone is insufficient.
+
+### Eligibility, targets and computation
+
+**Initial eligibility.** Register discovery rules by chain, token address, and runtime code hash with verified evidence, enabling initial allocation addresses. Verification must confirm that these addresses include all non-zero sender and receiver addresses in compliant Transfer logs from genesis to the target block, thereby fully enumerating all potential holders. The first version is limited to directly deployed ERC-20 tokens that have passed review. Each batch undergoes full candidate validation. Unregistered assets remain accessible for browsing and precise single-address lookups. See [Current Holder Release Rules](../tokens.md#confirmed-holder-releases).
+
+The following process description applies generally. Incremental accounting and special ledger models require additional integrity proofs.
+
+1. Reuses transfer positions, contract identities, and existing candidates from genesis onward, including zeroed historical balance addresses. For initial allocations, no event changes, proxy upgrades, or special bookkeeping, full supported discovery rules and additional sources are required. Unverifiable assets remain viewable, searchable, and transactionally demonstrable, but do not publish exact counts.
+2. Select no more than F assets and target T when inputs have been continuously available. Bind code and proxy evolution, candidate coverage, rules, and patch versions. Background scheduling is managed by change, last reconciliation timestamp, and resource budget. Ordinary blocks do not trigger tasks for all tokens.
+3. Initial validation performs batch verification of all candidates and supply at the same target hash. Subsequently, only assets that have undergone audit and can prove a complete, consistent change set are processed for incremental updates. All other assets meeting full discovery criteria are fully validated in the selected batch. Special models lacking trustworthy enumeration are unavailable. Upgrades, gaps, and audit anomalies trigger reevaluation.
+4. By default, directly preserves version members and digests sorted by address. Only large assets exceeding batch budget are segmented by address prefix, and each version references only completed segments, reusing only segments proven to remain unchanged. Full validation still requires complete read-through, while segmentation addresses only interruption resumption and redundant storage.
+5. Compute the positive-balance holder count, sum of nonnegative balances, supply and block identity for one version. Follow the asset’s reconciliation rules. The standard additive model requires the sum of balances to equal supply. Reconciliation supplements complete discovery. If any page fails, withhold the total.
+
+Currently, initial allocations and previous candidate balances are written in batches by address, including members with zero in the previous batch, with a maximum of 512 per batch, followed by scanning subsequent logs. New targets validate up to 200 balances per batch, with each balance precisely computed. After interruption, previously validated balances are reused only if the rules, target, attachment ID, and revision are identical, and the original endpoint and supply can be retained. When an endpoint switches, prior work is discarded and all candidates are revalidated at the new endpoint. If supply changes under the same endpoint, the work is isolated and results can be reused after five minutes, with full revalidation of all balances. On revision change, discovery starts from scratch. Work that is unpublished, revoked, failed and replaced, or whose rules are disabled is retained for seven days, after which up to 512 members are recycled per batch. When recycling progress occurs, the next cleanup is delayed at least 250 milliseconds. Otherwise, checks occur every minute during idle periods. Sources with ongoing replication tasks and previously released versions are retained.
+
+### Queries and withdrawal
 
 ```text
-View         network、dataset、L、H、F、chain_view_seq、状态时点
-Result       kind、target、coverage、completeness、observed_at、可选 release_id
-PositionPage 固定筛选、[from,to]、上界接入号、有关范围修订、最后复合位置
-SetPage      产品、作用域、筛选、release_id、最后排序键、到期
+Active version    (network, token) → release ID
+Release summary   release ID → target block and attachment ID, rules, source version, count, supply, sum of balances
+Regular member    release ID + address → exact balance and provenance
+Large asset index release ID + address range → ordered member segments
+Member segment    segment ID + address → raw balance and underlying observation evidence
 ```
 
-只传对该结果有意义且可公开的字段。游标由服务端验证或引用持久化的查询上下文，不能信任客户端传回的身份或范围。内部来源版本、租约和密钥不进入公开响应。一次已提交读快照被定义为请求的一致性时点，不能保证发到浏览器时链仍未变化。
+Before publication, recheck target eligibility, the absence of a newer published version and the work lease. Then switch one reference atomically. A count lookup locates the version and checks a fixed number of validity records. Continue pagination with the selected release ID and last address. To reconcile counts and members, send the same release ID with both requests.
 
-### 典型查询
+While target 120 is being computed, continue serving valid target 100. If the evidence for 120 proves incorrect, explicitly withdraw it and revert to 100 if eligible. If 100 is also affected, report unavailability. Ordinary publication cannot move backward. Withdrawal is a separate explicit operation. Continue an old cursor only while its version remains valid. Otherwise require a restart.
 
-- **首页。** 一个公共变更流服务所有页面。GET 首页可要求最小已见的主链版本。合并同版并发请求，分别检查等待者的下限。重连重读，换链优先撤回。版本未到时有限等待，超时返回明确可重试结果。不维护单独的首页快照推送通道，名称失效和换链提示都优先处理。
-- **搜索和定位。** 区块、交易、地址、合约、资产和 UserOperation 精确定位用反查索引。受限联想按可用名称、标签和目录版本检索，显示来源与歧义，避免维护每个链头的整套搜索分页。公共标签由运营维护，按网络与对象精确绑定。旧短链接为简单路由。
-- **开发者。** 支持有界批量余额与代码来源、按时间定位、按受益人查块、提款范围、交易与内部交易方向组合、全局日志布尔过滤、精确 Token 状态、Holder 和程序化 Blob 读取。先选择有界位置集合，再加载大字段。不同来源的块内统计分项报告完成度。未来高度估时用近期连续样本并标明不确定性。
-- **配置和可选能力。** 返回网络、分叉相关能力、单位、系统地址和图标身份。双语、主题、复制和分享由 Web 完成。外部 ETH 报价隔离为可选来源与独立时效，不影响同步。未接通的原生币总供应量、叔块列表不列为可用能力。
-- **错误与过期。** 区间未接通、材料待补、来源不支持、证据冲突、游标失效、配额不足、已确认不存在分别给稳定类型。状态查询提供用户能采取行动的边界，诊断细节留给运维。
+**Performance constraints.** For a fixed token and query, growing chain history must never force a holder count query to read every block, job or member. The first and subsequent pages access only the selected version, sort keys and required member segments. This requires background reconciliation, version retention and invalidation. Measure reconciliation throughput separately to account for the work moved off the query path.
 
-## 18 身份、通知、导出、用量与付款
+**Example.** An asset has been reconciled at block 100. Address prefixes partition its members into four segments. At the next target, block 120, only segments 2 and 4 have proven balance changes. The new directory can reuse the other two segments only with proof that they remain valid. Combine their totals with the newly verified segments. If the rules prove only candidate completeness and cannot identify changed balances, read exact balances for every candidate again. Both paths expose the same holder count interface.
 
-> 索引缺口可以重新发现。用户命令必须保留独立的身份、授权范围和执行结果，不能靠重放区块恢复。
+**Work boundaries.** Schedule holder work only for eligible assets. Removing mandatory global per-block jobs preserves the completeness requirements for discovery and eligibility evidence. If historical state is unavailable for the target, report insufficient evidence and continue serving any eligible prior version. Never substitute the latest state for missing historical values.
 
-### 身份与权限边界
+## 14 Contract identity, proxies, verification and interaction
 
-浏览可以匿名。钱包连接、SIWE 用户会话、程序密钥、管理员权限和支付授权分开。一次性登录挑战绑定站点、网络与有效期，验签成功后消耗挑战并创建可撤销会话。切换账户时明确提示。程序凭证按作用域授权，支持轮换、撤销与独立限额。管理员首建、角色变化、停用、会话撤销和调账保留操作者及时间。
+> Execution evidence can precede source availability. Deployments can share source content. Signed interactions and verified addresses always bind to the exact target.
 
-网页写操作核对会话、来源、CSRF、权限、按配置启用的人机校验和配额。程序化调用按密钥权限检查。后台执行前重新核对仍须有效的授权。受限的独立角色持有必要凭据，公开查询、用户任务记录及诊断日志均不返回凭据。
+### Contract identity at execution time
 
-### 关注和推送
+The current implementation, the actual execution code of a transaction, the provable ABI at the time, and the target for user interaction are all evaluated. If a transaction first calls the old implementation, upgrades in between, and then calls again, the block-end slot value can only respond to the final moment. Two execution phases—by call frame, logs, and code timing—are interpreted, yet selector resolution cannot uniquely confirm due to retained original inputs and ambiguity.
 
-1. 订阅记录账户、地址、方向、类型、私有标签、设备及生效版本。建议把受理时可靠已见的链头高度作为排除上界，从下一高度起算。同高度替换仍在排除范围内。若节点落后或头不可信，先保存待生效，明确起点后向用户显示。暂停、删除与重新启用明确切开生效范围。
-2. 每类活动按生效范围与 F 的交集，连续读取具有完整性证明的事件。可以按类别和地址批量匹配有效订阅，无需为每个用户复制整条链。新订阅、变更和扫描进度需互斥或按同一逻辑顺序登记，不能跳过刚生效的订阅。
-3. 按订阅版本、事件在链上的稳定位置和类型去重。插入意图与推进已处理位置同事务完成。永久去重身份不包含可因重建改变的发布号。合并推送以合并的业务事件为单位。无需发送的范围也可推进。
-4. 实际发送前复核版本、设备、停止条件、来源和权限，事务中领取发送权，再在事务外调用供应商。取消后不再领取，已经发出的请求无法撤销。通道支持幂等时按原身份重试，否则超时记录未知，按尽力送达处理。重建不得重置已发送记录。
+Current proxy queries verify code, storage, Beacon, or Loupe hashes. Historical routing is established from changed positions and verified states, without excluding silent changes. Clone immutable parameters to the original bytes. Safe's shell and singleton are individually confirmed. Management actions are re-validated against actual targets and chains prior to wallet confirmation. Historical interpretation rights cannot be directly converted into transaction authority.
 
-### 同一个缺口对五个用户操作的影响
+Source code verification first fixes deployment identity, creates source and target runtimes, compiles and executes within a restricted environment, then revalidates identity and task lease upon matching. Compile materials independent of addresses can be reused. Proxy binding, factory derivation, and address validation are released separately. After contract version upgrades, verification records of prior deployments remain accessible. Only the currently bound proxy can be used for current operations.
 
-用户在高度 100 之后开始关注。当前 F=106。普通交易完整到 106，Token 事件已完成 101–102 和 104–106，缺 103。使用全局最小进度会让普通提醒一起停在 102，只用 F 则可能丢掉 103 的代币提醒。
+### Proxy and upgrade timeline
 
-| 用户操作                           | 可以做到哪里                    | 需要保存什么                     |
-| ---------------------------------- | ------------------------------- | -------------------------------- |
-| 普通交易独立提醒                   | 可以推进至 106                  | 按关注生效范围和事件身份去重     |
-| 代币独立提醒                       | 连续推进至 102。补好 103 再继续 | 该类输入从生效起点向前的连续位置 |
-| 单独导出 104–106 的两类活动        | 两类在请求范围均完整，可以导出  | 两类版本、确认范围及权限         |
-| 合并导出 101–106                   | 等 103 补齐或明确告知缺口       | 用户指定的完整范围，不静默截断   |
-| 一封必须包含该笔交易全部活动的通知 | 只对这份合并结果等待必要输入    | 按合并意图去重，不拆成多次误发   |
+| Question | Reads and computation | Publication requirements |
+| --- | --- | --- |
+| Where does it point now? | Compare proxy code, slot, admin, Beacon, or Loupe against the same hash. On-demand identify clones, Transparent, UUPS, Safe, and Diamond. | Provide the target, proof, and timestamp. Separate the Safe singleton from the shell, CWIA base parameters, and definition-encoded parameters. |
+| Historical calls executed what? | Successful merge-call frame, initialization, upgrade, slot change, DiamondCut and selector path | Published at actual execution position, retain unknown ranges. The current state or absence of upgrade logs alone cannot prove past state. |
+| Is calling or administration allowed? | current chain, wallet, operator permissions, ABI source, target identity, and selector conflicts | Verify before sending. The proxy and authorized account remain the actual call targets. If they change, halt. |
 
-相同筛选与扫描位置可以共享一次匹配，每个设备的投递资格和进度仍独立记录。连续空块可一次推进至多 64 个高度，遇到缺口或活动即停。导出受理时固定请求范围、最终确认上界、版本、筛选和下载权限。已确认历史导出独立复核主链 F 和范围完整性，不依赖当前任期或最新头，安全停止期间暂停导出。按阶段串行分配修订号，分别比较区间内 Core 和 Token 最大修订号。短事务分段读，保留所需版本或固定可复核的位置集合，任务结束前复查资格。旧版撤回即中止。下载时再验权限、有效期和结果资格。图表 CSV 直接使用所选桶版本。
+### Wallet interaction
 
-### 用量、支付与外发
+The frontend connects, selects, or adds networks and previews transactions for user signing via allowed wallet interfaces. Querying, source verification, contract identity, and permission hints use the same native API. Inputs are displayed together with type, precision, target address, selector, and expected action. When a contract provides an ABI, the operation address may still be a proxy or authorized account. Action management requires separate confirmation. Identity changes prior to submission halt and trigger a re-preview. Signatures remain in the user's wallet. The backend does not hold user private keys.
 
-| 操作         | 本地提交                                                                                        | 外部调用与恢复                                                                                   |
-| ------------ | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| 付费查询     | 鉴权、限额和参数校验后，以账户、操作、请求号和请求内容登记价格版及额度预留                      | 合格成功结果只结算一次。失败释放，未知状态先核对。已扣费但回包丢失按原请求查账，同号不同内容拒绝 |
-| 充值         | 以意图号固定支付网络、资产、金额、收款方、账户和期限。校验 EIP-3009 或 Permit2 授权与受支持配置 | 广播后未知保留未决。使用原执行身份核对，禁止另起一笔。意图过期不抹去已受理的支付                 |
-| 确认入账     | 核实付款链结算及其与意图的一一对应，支付网络和结算身份唯一。入账与余额变化同事务                | 重复回执返回既有结果。人工修正追加独立流水。用户可查余额、账单、支付历史，管理员可筛选及核对汇总 |
-| 发布验证材料 | 用户明确授权目标站点、材料和操作，提交与编译分开                                                | 使用原操作查询结果。若上游无法确认是否生效，保留未知，禁止由历史重放再次外发                     |
+Write requirements specify that Core, proxy projection, runtime code, and interaction identifier must remain consistent. Each stage from routing evidence to H must be continuously valid. Immediate rollback updates historical versions, rendering old cursors and old interaction identifiers invalid. Prior to submission, re-read the actual target of direct contracts, proxies, delegates, or Diamonds. Operations are accepted only with supported exact signatures and validated against actual proxy parameters. For transparent proxies and Beacon, verify the `owner()` of the management contract. UUPS simulates upgrades using the actual operator, target, amount, and call data. For regular contracts, reacquire the current target prior to each read, verify code and artifact, then freeze the block hash. Post-write reads also validate the submitted transaction's position on the canonical chain. General ABI entry calls to the management contract must verify actual management privileges and operation parameters. If proxy context is unavailable for validation, the request is rejected. Management actions display the above information for confirmation. Upon confirmation, revalidate the wallet and target, and if the selected block has changed, recheck permissions on the new block.
 
-免费原生能力、付费开发者操作、工具预查与提交分别声明权限和价格。运营密钥按政策豁免信用消费，仍受作用域与限额约束。账本保留成交时的价格和结果，不用新价重算。
+### Verification by address
 
-独立 x402 执行服务保留八个入口。GET 提供 `/supported`、`/metrics`、`/healthz`、`/readyz`。POST 提供 `/verify`、`/settle`、`/result`、`/progress`。独立持有支付网络、签名能力、授权使用记录与结算日志。浏览链的 F 不替付款链确认。即便二者指向同一网络，浏览链重组也不能直接改账。
+1. **Admission.** Browser validates sessions, same-origin, CSRF, mandatory human verification, and rate limits. Programmatic call verifies key scope. Parses network and address, restricts file path, count, byte size, compilation options, and input format. Deduplicates by user and stable request identity. Persists tasks.
+2. **Evidence collection.** The verification module directly parses the target deployment, reads the verified genesis, top-level creation, or successful CREATE/CREATE2 frames, creation inputs, and precise runtime. The user-provided transaction serves only as a positional clue. When the selected transaction is precisely matched and tracing is enabled, missing creation frames can be retrieved from the target block. On failure during evidence collection, each attachment ID and block bundle revision is allowed at most one retry triggered by verification cues. If the source or runtime code has not been released, it is reported as unavailable and re-parsed before acceptance. Creation frame extraction does not depend on previously decoded ABI.
+3. **Matching.** Use a verified compiler directory and restricted environment to process Solidity, Yul, Vyper, and Geas. Store build settings, sources, construction inputs, runtime, matching levels, verifiable differences, and source mappings. Batch-reuse individual logic with independent per-item results. Provide only bytecode comparisons without entitlement to the address release.
+4. **Publication.** Obtain precise code outside of transactions. Within transactions, verify the generation, target attachment identity, code evidence, and deployment version. Match records to the current address binding and process them separately. Retain historical results upon code changes. Prior tasks must not be misattributed to new deployments. Reuse verified artifacts for method localization and source code browsing.
+5. **Independent extensions.** Optional external bytecode discovery via code deduplication. Factory-derived consumption leverages existing compiled units and successfully creates evidence. Only a uniquely verifiable match is published. Proxy validation is a standalone native task, verifying the proxy, expected implementation, accurate source code release, and current binding. Post-implementation change, historical success cannot be automatically carried forward.
+6. **Remote interaction.** Imports from Sourcify yield only compilation inputs. Public source code release requires separate user authorization and queryable remote operational records. Retains upstream-permitted keyless methods and does not host third-party Etherscan keys. Factory derivation, historical backfill, and revalidation do not inherit outbound consent.
 
-## 19 物理布局、部署和灾难恢复
+Browser shares tasks under the same user's key. Without a bound key, it incurs and authorizes costs independently. Factory-derived references point to immutable compiled units, file names, and contract names. Source code and ABI are restored only upon document reading. Sourcify outbound delivery first submits intent. After acceptance, it stores service identity and remote ID. During recovery, it retains the ID for lookup, and retains unknown results if acceptance cannot be confirmed. The same entity is identified by actual path and normalized request body. Address casing and metadata filename variations do not create new identities. Operations cease after the final retrieval, and with an ID, a single read-only recovery is permitted. Outbound intents without IDs remain unknown. Late-arriving IDs remain bound to the original task and can still be used for residual read-only recovery after body cleanup. Identity, state, and recovery count are preserved upon capability disablement or service address change.
 
-> 一套持久数据和提交语义支持合并运行与拆分部署。运行时可以隔离资源，恢复时只信任已提交记录。
+### Tool interfaces
 
-### 物理布局的起点
+Native verification, the web app and tools share target selection, compilation, publication and historical results. The agreed Forge and Hardhat 3 source verification workflows retain four actions. Forge uses getabi and Hardhat uses getsourcecode for preliminary checks. Both submit via POST verifysourcecode. checkverifystatus accepts GET and POST. Preserve chainid, form, GUID, queuing, failure and duplicate submission semantics. Preliminary checks must never report borrowed code or proxy references as verification of the address itself. Other queries and proxy jobs use native capabilities. Explicitly define permissions and preliminary lookup prices. See [developer interface cutover requirements](product-scope.md#developer-interface-cutover-requirements) for native proxy jobs, historical GUIDs and billing constraints.
 
-| 访问路径               | 首选布局                                                                     | 需要避免                                               |
-| ---------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------ |
-| 连续区间、区块内详情   | 大事实表按高度分段，块内按交易与子位置组织。主链映射按高度唯一定位           | 每个业务表各维护一套会被改写的主链标志                 |
-| 哈希直达               | 独立窄定位表，按块哈希或交易哈希定位到所有已知位置，再与主链视图相交         | 不知道高度就扫描所有历史分区，或用交易哈希覆盖多次包含 |
-| 地址、合约、主题与方向 | 按查询主体和复合位置排序的窄反查索引。先选一页位置，再取大字段               | 热门地址的深偏移分页、复制全部收据和日志正文           |
-| 历史余额               | 地址加倒序位置查最近证据，独立索引定位覆盖区间                               | 为每个地址逐块保存相同余额，或逐块向前求和             |
-| 集合与统计             | 对象加发布号定位摘要，成员按版本与排序键分页，统计按时间桶定位               | 请求时扫全历史校验进度或聚合全部成员                   |
-| 大正文                 | 核心材料与必要执行事实耐久保存。可选 Blob 正文由对象归档与数据库清单共同管理 | 缓存过期导致永久丧失已承诺的历史能力                   |
+## 15 Ordered state for ENS and DeFi
 
-基础表按高度分区不意味着所有反查也以高度为第一列。高频地址和全局哈希查询单独按实际访问键规划。原始大字段与高频列表分离。对极热门合约单独验证读取页数、磁盘放大、写入日志量和后台合并压力。分区宽度和是否进一步拆存储由实测决定。
+> Keep checkpoints only for models that depend on prior state. Details and totals share a release version only when they must be computed together.
 
-### 部署与故障隔离
+### Common rules for ordered dependencies
 
-建议先以一个代码库、一个逻辑数据库实现。常用执行组为查询与命令接入、节点采集与主链写入、索引及集合计算、编译与外部抓取、后台维护和通知。可以合并部署。编译和不可信外部输入仍在受限环境运行。支付执行独立。没有按每个业务拆一套进程的要求。
+Each model declares a trusted starting point, sorting position, scope, and prerequisite materials. Completed consecutive prefixes can be saved as checkpoints. Upon recovery, verify the identity of the starting point and checkpoints, then read subsequent changes in actual chronological order. When foundational history is insufficient, retain direct facts and independently verifiable current observations. Valid results prior to finalization may be pre-released as needed for product purposes, and must be tied to a specific attachment ID.
 
-- 同一时刻一个选链写入者，备用写入者通过数据库租约代次接管。所有选链提交必须在事务内再次核验代次和有效期。双进程都以为自己在工作时，过期者也不能提交。
-- 有接管需求的并行计算工作按区段、对象或批次领取有界租约。数据库操作不包住网络等待。普通发布按第 10 节从自身目标开始保护，不取得全局链视图锁。同类多对象按稳定键排序。
-- 各角色只拿所需的节点权限、编译环境、外发权限和密钥。聚合部署和拆分部署使用相同的提交协议和数据。缓存及通知故障退化为数据库轮询，不能影响正确性。
-- 就绪分为进程存活、写库可用、基础可浏览、各业务覆盖与外部依赖。历史尚未到创世不阻塞近期读取。上游不可靠时保留最后的已知视图与时点，当前交互和依赖不确定性的外发暂停。
+When data volume requires it, select a trustworthy checkpoint not later than F, and store recent changes to limit the scope of recalculation. Lightweight models can directly derive from bounded facts without requiring widespread deployment of dual state sets. After a reorg, replay the affected suffix from the still-valid checkpoint. When a source is corrected, reselect the starting point based on the earliest impacted position.
 
-### 生命周期和启动资格
+### Three time references for names
 
-- 同一运行组件支持 `serve --roles=all` 与拆分部署。清单、依赖、数据库、角色权限、就绪与退出语义一致。支付执行保持独立。Redis、NATS 与 Trace 展示缓存均可清空。断开通知系统后可从库中重新发现变化。
-- 启动先校验网络实例、数据库结构、角色配置和必需来源，再开放相应能力。没有可信 F 时，严格确认业务停在可核实的边界。无归档来源时明确缺口。已完成的历史仍可以脱机读取。
-- 退出先撤下就绪并停止接单，结束短事务，保存可续做进度，待已发外部请求落下可核对的操作身份，再交还租约。非正常退出依靠过期和新代次接管，不依赖优雅退出一定执行。
-- 对外只给出服务能力与时点。管理区按网络和业务展示当前职责、来源能力、有效边界、最新版本、阻塞原因、挂起操作与受审计的修复入口。
+Directory facts depend on name discovery, registration records on authority and expiration, and resolution results on target block, forward-backward consistency, and external record validity. Users can first view registration records, then view verifiable resolutions. A name may be discovered without resolution, resolution expired, or unregistered—each representing a distinct state.
 
-### 恢复顺序
+Cross-generation registration relationships are established using the registration table and path folding of the time period, preserving the initialization and migration order within the same transaction. Infrequently used names do not need permanent periodic lookup. The background system prioritizes processing active and explicitly required names. Cache display continues to depend on block identity, binding expiration signals, and local expiration times. If the recent interval's binding changes cannot be determined, only time-point observations can be provided and such data cannot be used as a currently trustworthy address.
 
-先恢复数据库与网络绑定，检查主链端点、接入历史、最终性和对象清单。再取得新租约、核对外部付款与发出记录、恢复未完成任务，最后重建可丢索引和缓存。用历史备份恢复后，不能用倒退的 F 覆盖已有可信锚，也不能让旧游标和旧租约在新实例中重新有效。恢复数据集分配新实例标识。旧写入者须先被隔离。既有付款、去重和消息身份跨恢复保留。缺少最新外部对账凭据时相应操作保持关闭。
+| Record | How it is produced | When readable, when recalled |
+| --- | --- | --- |
+| NameDirectory | For protocol configuration validation deployment and registration, discover names from logs or controlled imports. | Do not delete expired directories upon parsing. If off-chain, re-evaluate member eligibility. |
+| NameHistory | Fold initialization, registration, migration, encapsulation, parent-child paths, permission, and record changes in transaction order. | Display the covered scope and assigned ownership at a given point. After a historical checkpoint, prior states cannot be assumed. |
+| Registration | Verify registrant, management rights, retention, grace period, and expiration dates | Update address parsing separately. Handle field expiration according to its own rules |
+| Resolution | Fixed endpoints and hashes, handle restricted gateways and callbacks as needed. Validate canonical chain name consistency in both forward and backward directions. | Source, observation position, and expiration time specified. Unknown treated as unregistered. Failure does not extend previous results. |
 
-长期备份包括审计与账本、不可重取的观测、归档清单及正文、验证材料和发布依据。定期演练独立恢复与切换。清理旧版本前核对仍在使用的读者、任务、导出、审计和归档引用。
+API bulk retrieves results from published, limited-page outputs. Background processing is scheduled based on discovery, usage frequency, expiration, and change signals. Expired or explicitly invalidated entries are removed before refresh. Pages do not wait for complete parent history or any external gateway.
 
-### 运营必须看见的量
+ENS renewal triggers re-reading of the resolver and Core logs. If collection progress does not cover the required scope, cancel the current projection, rescan to the target, then resume. Before submitting collection results, verify progress, then attempt to lock required canonical chain positions in sequence. On encountering a branch switch, abandon the current attempt and retry. Known addresses are paginated by non-zero keys. The original resolver address is returned with query results.
 
-头部观察与接入的距离、最早公开高度、阻塞缺口年龄、各输入可采集剩余时间、分业务连续覆盖与最后有效版本、未处理工作量及净追赶速度、发布拒绝原因、重组深度与切换时长、查询扫描行数、写库压力、未决支付和发送结果。按业务类别和错误类别聚合，避免按地址或交易哈希创建指标序列。
+### DeFi publication granularity
 
-## 20 从冷启动到同块纠错的连续推演
+Select validated protocol configuration, discovery scope, and the same block hash. First discover candidates by position, then batch-read shared state by pool, reserve, or manager. Finally compute based on head position. Preprocess data by fixed-address partitioning, and present results from a single batch together. Protocols do not need to complete computations simultaneously, but details, summaries, filters, and cursors included in the overall view must use the same batch.
 
-> 跟踪同一条链、一份 Holder 名单和一个迟到的 Trace 任务。每一步都列出读者能看到的状态。
+Retain six adapter types. Mark as unsupported if identity mismatches or model is unknown. Incomplete findings must not return empty results. Allow display of explicitly labeled partial results, but do not combine amounts derived from each protocol's most recent successful transaction to compute a full total. Legacy versions may still display up to a cutoff position if configuration remains trusted and anchor points are valid. This domain permits recent versions and must not silently switch to waiting only for F.
 
-a 和 b 代表不同分支。区块 7 及以前相同。假设代币满足完整发现要求，总供应量为 100，除表内所述转账外，余额不再变化。第 1 步只知道近期事实，第 2 步才满足建立完整名册的条件。省略中间工作时长。
+| Protocol | Inputs for verification and computation | Interpreting results |
+| --- | --- | --- |
+| Uniswap V2 | Pool identity, LP share, reserves, and total supply | Distinguish between share amounts and corresponding underlying quantities, and the actual redemption outcome. |
+| Uniswap V3 | Position and holding relationships, pool and price ranges, liquidity and fees | Display principal, scope, and fees separately, not just NFT quantity |
+| Uniswap V4 | Manager, pool, state read, and audited hooks semantics | Locate by pool and position identity. Unknown model marked as not supported |
+| Aave V3 | reserves, credentials and their proxy identities, indices, supply, borrowing, and collateral | Debt listed separately. Evidence and underlying entries not duplicated in accounting |
+| Curve | Verified pool implementation, LP, and nested expansion relationships | Bound expansion and detection of duplicate relationships. Unsupported pools do not perform inference. |
+| Lido | stETH, wstETH, request and claim status | stake, bundle, queue, eligible for withdrawal, already credited, separated |
 
-| 时刻           | 公开主链 | F   | Trace 已覆盖 | Holder 版本         | 可观察结果                                                                              |
-| -------------- | -------- | --- | ------------ | ------------------- | --------------------------------------------------------------------------------------- |
-| 1 · 近期先开   | 6–9a     | 6   | 6–9a         | 尚无                | 0–3 已准备，4–5 还缺。不能回答创世至今的首次入金。                                      |
-| 2 · 历史接通   | 0–9a     | 6   | 0–9a         | 4 · 2 人            | 回填闭合，必要历史索引也已完成。X 有 40，Y 有 60。                                      |
-| 3 · 追加 10a   | 0–10a    | 6   | 0–9a         | 4 · 2 人            | X 向 Z 转 10。交易可见，Trace 尚未完成，名单保持原版。                                  |
-| 4 · 同高重组   | 0–10b    | 6   | 0–7          | 4 · 2 人            | 祖先为 7。8a–10a 退出主链，旧 10a 的 Trace 迟到会被拒。9b 改为 X 向 Y 转 40。           |
-| 5 · 确认推进   | 0–11b    | 9b  | 0–10b        | 4 · 2 人            | 新分支 9b 可进入确认后计算。满足条件的通知可以发送，严格首次入金仍缺 11b 的 Trace。     |
-| 6 · 新名单发布 | 0–11b    | 9b  | 0–11b        | 9b · 1 人           | 新目标核对完成，Y 为 100。一次切换名单、供应量与人数。Z 未出现在新分支。                |
-| 7 · 同块纠错   | 0–11b    | 9b  | 0–11b        | 重验后回退 4 · 2 人 | 发现从 8b 起的分类依据不可靠。主链保持，9b 名单与相关指标撤回。已发送消息不会自动重发。 |
+**Scope of a single release.** Check each address combination, target block and protocol catalog revision together. Confirm discovery coverage, batch shared pool or reserve reads, compute holdings and resolve duplicate claims. Produce the match summary before classification, filtered results and paginated details. Expose only active versions. Recheck configuration, target and actual inputs before publication. A gap for address A must not delay address B. Queries neither compute positions directly on the node nor build a full index on demand for a page visit.
 
-**检查三个时刻。** 第 3 步，新交易发布无需等待 Trace。第 4 步，头的高度没变，用户看到的交易已经改变。第 7 步，主链和最终性都没变，业务数据仍必须撤回。若用单个高度表示进度，这三件事至少会有一件处理错误。
+Lido withdrawal claim handoffs and withdrawals are displayed separately. Only the unique `WithdrawalClaimed` event—shared across the same queue, request, and owner—provides the actual recipient, amount, and transaction position. No recipient is inferred when evidence is missing or ambiguous. Requests with confirmed withdrawals from the same source reuse the final state, with each release revalidating the unique withdrawal log. After a handoff, the original claim may be reacquired and ownership rechecked.
 
-**用户拿着旧游标时。** 第 4 步继续读取只涉及 0–7 的正常位置页可以成功。覆盖 10a 的列表必须刷新。第 6 步若用户在切版前打开了目标为 4 的名单，切版后仍应能翻完该版。第 7 步请求已撤回的 9b 版本必须被拒绝，不能用目标为 4 的名单继续它的第二页。
+## 16 Consensus, chain status and 18 charts
 
-### 查看这七步的数据库变化
+> Block inclusion facts, independent consensus evidence, live windows and historical time buckets each have their own cutoff conditions.
 
-| 状态       | 关键记录如何改变                                                                                                 | 必须拒绝的发布                                                |
-| ---------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| 接入历史   | 0–3 只有 PreparedRange。补 4–5 并向左连续接入后，L 才能依次从 6 降至 4 和 0                                      | 向外发布未接通的 0–3，或从提交时刻推算执行顺序                |
-| 追加 10a   | 假设 10a 的 Anchor 为 (10,a,42)。Trace 任务记住它。当前名册指向 R1，目标为 4                                     | 仅从 X→Z 日志更新 R1 的人数或成员                             |
-| 替换 8–10  | 关闭旧接入，登记 (8,b,43)、(9,b,43)、(10,b,43)。这里的 43 是同一批次号，分别与高度合成接入身份。Trace 覆盖截至 7 | 以 (10,a,42) 登记当前 Trace 完整。迟到原始帧可按 10a 身份留存 |
-| 推进确认   | 新增 11b，F 推进到 9b。为目标 (9,b,43) 选定分类修订 12。先写候选 R2 的成员与摘要                                 | 未完成候选、跨目标余额，或不具备完整发现规则的精确汇总        |
-| 采用新版本 | 复查目标、分类 12、前版 R1 与所有权，切换 ActiveRelease 到 R2。R1 在仍受支持的旧查询中可读                       | 从 R2 取人数、从 R1 取第二页                                  |
-| 改正分类   | 修订升至 13，限制 8b 起的依据。R2 即时失去资格。R1 经确认不受影响可重新选用。修复后按新依据生成 R3               | 旧修订 12 的迟到 R2、或仅因为底层覆盖恢复就把 R2 自动设回当前 |
+### Consensus and execution requests
 
-**同一时刻的三个答案。** 第 5 步，一个地址可以在 11b 上点查当前代币数。名册仍显示截至 4 的两人。已经完整到 9b 的订阅类别可以生成用户通知。三个答案各自成立，互相不推导进度。
+Verify the network, root, and execution blocks by referencing a configured Beacon source, storing slot, epoch, proposer, graffiti, operation summary, and source. Provide an overview of independent observation of finalized, justified, synced, and optimistic states with timestamping. Retain basic execution details when indexing is missing. Consensus details arriving late should not alter already verified original transactions.
 
-### 同一个交易哈希再次出现
+Verify deposit, withdrawal, exit, merge, and Builder deposit/exit requests by source, sequence, and integrity according to activation rules. List entries are positioned by block and original sequence number. Inclusion does not automatically imply completed execution. Execution-layer withdrawals and beneficiary addresses are queried directly. Network-applicable rules retain Amsterdam slot, BAL commitments, gas rules, and EIP-7708 protocol logs. Integrity and availability of external materials are managed by the evidence collection module.
 
-若 10a 的某笔交易后来在 11b 被重新包含，哈希反查会返回两次位置。原收据、调用帧、回退、日志与费用归原位置。新执行重取证据。当前查询按 11b 的位置解释，历史查询仍能定位 10a。无需重新编译相同条件的源码，当前部署绑定必须重新核对。这一情形独立于示例代币的余额变化。
+Consensus state and execution block details share a read snapshot. When the body archive is disabled, blob references within blocks remain queryable. Network configuration `chain.amsterdam_time` fixes the activation duration in seconds, requiring both slot and BAL commitments from that second onward. All roles must match the configuration at registration time.
 
-## 21 设计验证、实施顺序与待测成本
+### Recent and historical data
 
-> 用可反驳的行为验收架构。已有检查覆盖简化模型和部分锁交错。真实负载、完整 SQL 与运行恢复仍需独立验证。
+Block-level statistics are derived from on-chain facts. Real-time TPS is calculated using the total transaction volume within a corresponding time window and the actual time duration. Historical time buckets are organized by UTC half-open intervals and are published only after confirmation boundaries have passed the bucket end and the associated materials are complete. Bucket end determination requires a subsequent time boundary or equivalent completeness evidence and is not based on server time. Buckets with zero blocks also require proof at both ends.
 
-### 设计阶段的验证与限制
+| Metrics and counts | Main evidence | Publication rules |
+| --- | --- | --- |
+| Total transactions, failed transaction count, average TPS, contract creation count · 4 | transactions, receipts (success or failure), and window time | Track successful top-level creations with new contract addresses in receipts. List internal creations separately, without waiting for full trace. |
+| block count, average block time · 2 | Time between consecutively selected blocks and the true parent block | Check the first block’s parent across the segment boundary. Explicitly report an undefined result when no valid denominator exists. |
+| Gas usage, gas efficiency, average base fee · 3 | Block fields and applicable fork rules | Store mergeable amounts and weights separately, excluding irrelevant fields |
+| Transaction fees, average transaction cost, priority fee, burn fee · 4 | Per-transaction valid price, Gas, and fork rules | Calculate with original precision, differentiating execution and Blob fees |
+| Blob Gas usage, average Blob base fee, Blob burn cost · 3 | Blob pricing field corresponding to the block | Not assuming that the Blob payload has been archived |
+| ERC-20 transfers, NFT transfers · 2 | events and batch elements that have been verified and meet classification rules | Specify the rule version clearly, defining whether batch elements, minting, or burning are included, and emphasize that they must not be counted as transaction counts. |
 
-架构复审时运行了两组内存模型。第一组使用 64 个固定种子，每个 320 次操作，共 20,480 次。逐步核对主链、接入身份、完成范围与可选版本。另检查 A → B → A 以及越过 F 的拒绝。第二组枚举分支、换链、覆盖、通知和修复。两组均未发现违反所检查条件的结果。数据库实验单独列出。
+Each metric independently computes the affected buckets. Storage key comprises metric, rule version, bucket granularity, and start time, preserving start-to-end block range, input basis, count, mergeable numerator and denominator, and publication time. Hourly to monthly aggregation cannot directly average the hourly bucket averages. Late Token inputs are only supplemented for the relevant two items or affected upper-tier time buckets. Data gaps, uncalculable values, and zeros are explicitly denoted. Trend, year-over-year, detailed, and chart CSV reads use the same versioned bucket. Real-time tail and historical covered portions must not be double-counted.
 
-- **数据库实验。** 使用隔离的 PostgreSQL 19.0 临时实例与两个会话。合成 0–1,000 的选中位置、链视图、输入版本和一条发布记录。分别保护全链行或具体位置，检查更新、换链及同哈希纠错的互斥情况。只验证了[行锁兼容性](https://www.postgresql.org/docs/19/explicit-locking.html)和具体交错，不把无等待探测当吞吐测试。隔离级别的限制见 [PostgreSQL 事务隔离](https://www.postgresql.org/docs/19/transaction-iso.html)。
-- **分支身份。** 以原 L 取 0–3、原 H 取 5–9，枚举合法已选子区间、左扩、共同祖先、重新接入、变短和恢复原分支等 94,950 个组合。逐块检查区间中所有接入号，与只检查末端接入号的判断一致。只查哈希在恢复原分支的构造中会误接纳旧任务。
-- **换链与追赶。** 34,580 个小链组合中，对齐重叠区间后再分批追加，结果与直接选定完整新链一致。假设候选路径已验证，计算并未检验上游选择了正确的链。
-- **覆盖。** 枚举 8 个高度、全部完成与缺失组合和 36 个非空子区间，共 9,216 例。只看目标位置就宣布完整会在 2,815 个组合中误判。把查询起点之前的缺口也算进去会在 1,291 个组合里阻断可答结果。组合数量不代表线上发生概率。
-- **通知与修复。** 检查 46,080 组订阅起点、最终确认与类别覆盖组合，按生效后连续区间推进与逐事件判断一致。另枚举两次切断与旧发布目标，在 1–12 高度的 1,728 个组合中发现只保留最后切断会错误放行 286 个旧结果。此处针对未经重验的旧结果。
+Snapshots in the historical sequence and overview use a `rule_version`. When only the state root is present and execution evidence is missing, statistical gaps are retained and failure and creation counts must not be zeroed.
 
-两会话实验中，发布任务保护全链行时会挡住追加和左接。改为保护高度 900 的选中位置后，追加 1,001、推进最终性和替换 998–1,000 可以继续。替换受保护位置或更改受保护输入时出现预期互斥。实验只覆盖这些交错，生产负载仍需单独验收。
+## 17 Native queries, pagination and public updates
 
-模型假设候选路径已经验证。它们不验证节点真实性、所有事务隔离交错、业务规则、远端留存和实际容量。还需要测试持久层是否能在这些条件下维持同样的行为。
+> Each module on a page can show its actual cutoff. All inputs to a single assertion, list or total must share one target and version.
 
-### 分阶段验收场景
+### Reading published results only
 
-下表按设计依赖归纳七组验收场景。任务编号、分工与依赖以 [P81 工作项](../../plans/P81-backend.md#work-items)为准。实际验证结果与限制见[实施证据](../../plans/P81-backend.md#evidence)。
+Native REST described via OpenAPI, web usage leverages generated client-side proxy, verification tools operate only at protocol boundary transitions. Public queries first acquire a consistent database read view. A selected network, canonical chain scope, and fixed target are then used to query by domain, position, range, observation, or set. A single page may combine different cutoff points, with values participating in the same formula, same pagination, and same assertion required to share the same target and version. For example, asset details may concurrently display chain head supply and earlier Holder counts, with number verification permitted only using the supply value from the same Holder version.
 
-| 组别 | 交付                                              | 必须成立的行为                                                                           |
-| ---- | ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| 1    | 块包、主链映射与最小查询                          | 同一段链按顺序、乱序准备、断点续传，得到相同事实。缺一块不能越过，近期读取仍可用         |
-| 2    | 实时追头、最终性、孤块和写入接管                  | 同高换块、变短、A → B → A、节点落后、F 冲突、旧租约提交。并发读只能看到完整旧版或新版    |
-| 3    | 持续取证、区间覆盖、Trace、状态差异与离线余额     | 有材料时全历史追平，断开节点仍可查。一次缺口只影响需要跨越它的证明。首笔入金不会提前出现 |
-| 4    | Token 与 Holder 作为第一个集合发布样本            | 零变化区间、无事件变化、升级、批次失败、大资产翻页、同块纠错。人数查询不做全历史聚合     |
-| 5    | 合约、验证、ENS、NFT、账户抽象、DeFi、统计与 Blob | 迟到材料仅改变应受影响的结果。不同业务可以独立暂停和重建，所有公开结论有时点与依据       |
-| 6    | 身份、工具接口、导出、通知、用量与付款            | 预查与授权一致。重复请求、恢复、超时和外部状态未知时不重复扣款，不越权外发               |
-| 7    | 全量历史与近期并行压力、两种部署及灾备            | 对比同一输入的可见输出，记录真实追赶净速度、写入与恢复压力、换链影响行数和查询长尾       |
-
-### 三项负载实验
-
-1. **验证主链提交成本。** 相同后缀长度下改变地址活动量、派生数据量和已发布资产数。检查换链事务修改的记录是否只随替换高度和少量覆盖元数据变化。与正在读取、提交、纠错和接管的进程交错。检查共享计数、进度行、区间合并是否再次阻塞无关写入。
-2. **验证历史可以追平。** 使用代表性大块、完整 Trace、状态差异与真实来源配额，同时施加实时流量。分别测接入速率、取证速率、可恢复存储增量和净消化速度，给出容量与降级边界。比较只准备单块事实和为特定协议提前建立可信检查点的首个完整答案时间。
-3. **验证集合发布值得付出写入成本。** 固定目标资产，分别扩大链历史长度和候选数。人数与第一页的访问计划应稳定。量化全量核算、分段复用、纠错和版本保留的成本。若瓶颈转向节点或写库，调整核算频率和分段方式，不降低证据要求。
-
-### 需要实测或核定的参数
-
-近期启动窗口、可自动替换的最大深度、各类资源份额、归档保留期、版本保留时长、Holder 发布间隔与单资产上限需要真实负载决定。缺少可信最终性时暂停相应不可逆操作，不默认使用固定确认数替代。关注通知建议以订阅时已见链头为起点。以上均不宣称已经得到生产环境验证。
+| Response semantics | Rules |
+| --- | --- |
+| Canonical view | Provide the selected chain, range boundaries, head, verified finality, and comparable update versions. Publish a concise progress update. Internal node states are retained for the management zone. |
+| Domain results | With target height and hash, optionally provide version, range, observation period, integrity, and gaps. Distinguish between complete, partial, pending, missing source, unsupported, and conflicting. |
+| Confirmed empty result | Returns only a definite empty set, zero, or non-existence if evidence proves the selected range is complete. Absence of evidence cannot be converted into a regular empty page or explicit 404. |
+| Public contract | Large integers use decimal strings. Structured errors provide stable categories, retriable behavior, and well-defined boundaries. Suppress internal exceptions, credentials, address endpoints, and task details. |
 
-### 跨模块必须通过的场景
-
-- 只补一个高度时，该范围内的肯定事实、否定断言、分页与外发各自按承诺变化。0 行完整结果能前进，丢失输入不能前进。
-- 主链锁交给备用进程时，让旧发布者、旧写入者与修正事务交错。明确检查无关追加可提交、冲突目标不能重复采用、旧租约无法生效。
-- 连续两次修复不同起点，检查旧结果不会因第二次的起点更晚而复活。新规则增加展示信息时保留旧的正确结果。
-- 在候选写到一半、切版提交已完成但响应丢失、通知已发但未获回执、付款已广播尚未入账时分别重启。恢复后只能继续同一操作或进入核对，不能盲目重复外发。
-- 关闭节点和全部缓存，核对完整历史、未完成区间、仍有效的版本与诊断结果。以相同输入比较合并与拆分部署，业务输出和不可逆操作身份应一致。
-
-## 22 138 项产品与架构对照
-
-> 保留已认可的编号和产品定义，每项给出主责、最小依赖、公开条件与可消去的等待。
-
-按编号查[产品定义和调整理由](product-scope.md#全部-138-项决策)，按分组查[验收归属](../../plans/P81-backend.md#product-coverage)。本节的主责列指向实现章节。所有涉及分支、权限或外发的功能还适用通用的发布与授权规则。
-
-[A 首页、搜索与浏览范围](#a-首页搜索与浏览范围) · [B 区块、共识与 Blob](#b-区块共识与-blob) · [C 交易、调用与账户抽象](#c-交易调用与账户抽象) · [D 地址与历史](#d-地址与历史) · [E 代币与 NFT](#e-代币与-nft)
-[F 合约身份与交互](#f-合约身份与交互) · [G 源码验证](#g-源码验证) · [H 名称服务](#h-名称服务) · [I DeFi](#i-defi) · [J 统计和图表](#j-统计和图表)
-[K 账户、订阅与管理](#k-账户订阅与管理) · [L 开发者接口](#l-开发者接口) · [M 用量与支付](#m-用量与支付) · [N 同步与运行](#n-同步与运行)
-
-### A 首页、搜索与浏览范围
-
-[本组产品定义与取舍](product-scope.md#a-首页搜索与浏览范围)
-
-| 编号 | 功能与产品边界                                                                                                                  | 主责与章节                                         | 最低输入                                 | 何时生效                             | 可以消去的依赖或做法 |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------- | ------------------------------------ | -------------------- |
-| A01  | **首页最近区块和交易**　首屏展示已接入头、近期区块、交易、费用入口和更新时间。                                                  | 查询与公开更新 · [§17](#17-原生查询分页和公开更新) | 已选区块及基础交易位置                   | 在同一读视图返回，按提示重取         | 所有派生计算结束     |
-| A02  | **首页链况、节点高度与同步进度**　公开最早可查块、已接入头、确认位置和更新时间。详细节点诊断只给管理者。                        | 主链 · [§07](#07-实时追块最终性与故障恢复)         | L、H、F、观察时点                        | 按可用字段展示，不泄露节点诊断       | 历史接至创世         |
-| A03  | **首页持续更新与公共事件流**　公开流只承诺变更提示。失联重连直接重取当前视图，允许合并普通更新。重组、名称失效优先处理。        | 查询与公开更新 · [§17](#17-原生查询分页和公开更新) | 已提交的变更                             | 可合并，失联重取。撤回优先           | 全站可靠重播         |
-| A04  | **单独的首页快照推送通道**　保留首页自动更新。共享刷新可用并核对直连依赖后，移除 `/home/stream`，客户端改用公共提示和一次查询。 | 查询与公开更新 · [§17](#17-原生查询分页和公开更新) | 公共变化提示和首页查询                   | 删除专用通道后沿用公共流             | 按订阅者构造快照     |
-| A05  | **精确搜索和实体直达**　按高度、块哈希、交易哈希、地址、合约、资产及已支持的 UserOp 哈希直达。冲突列出候选。                    | 搜索与标签 · [§17](#17-原生查询分页和公开更新)     | 精确身份和反查位置                       | 按已覆盖范围直达或列出冲突           | 联想目录完整         |
-| A06  | **名称、标签、代币与 NFT 联想**　仅返回有限候选，显示来源和地址。名称、符号允许重名。                                           | 搜索与标签 · [§17](#17-原生查询分页和公开更新)     | 有版本的目录与公开标签                   | 有限候选，说明来源                   | 全网最新解析         |
-| A07  | **公共标签和运营维护**　保留运营标签、公开展示与维护。                                                                          | 标签管理 · [§17](#17-原生查询分页和公开更新)       | 维护权限、网络、对象及文案               | 审计通过并提交即生效，撤销同理       | 名称、交易或验证完成 |
-| A08  | **历史浏览、部分覆盖与冷启动**　公开一个连续可浏览区间。先接通近期分支，历史向左扩大，未相连区段只作准备。                      | 主链 · [§06](#06-冷启动与历史回填)                 | 完整的相邻块包                           | 原子移动 L 或 H，明示连续范围        | 全历史及全部派生就绪 |
-| A09  | **翻页、快照、空结果和刷新**　位置列表固定区间和上界哈希。动态集合固定发布版本。优先下一页，已有总数仍显示。                    | 查询 · [§17](#17-原生查询分页和公开更新)           | 已接入区间、筛选、上界接入身份或结果版本 | 区间内修订需检查，外部新增不翻动旧页 | 无关全局版本         |
-| A10  | **中英双语、主题、复制与分享**　保留语言、跟随系统主题、链接、精确单位、代码复制、无障碍与地址二维码。                          | Web 路由 · [§17](#17-原生查询分页和公开更新)       | 公开配置或相应链接                       | 前端呈现或跳转，管理读取另行鉴权     | 索引或兼容查询引擎   |
-| A11  | **链身份、功能提示与本地图标**　保留链名、单位、可用能力、系统地址和按网络及合约白名单匹配的图标。                              | 公开配置与路由 · [§17](#17-原生查询分页和公开更新) | 网络绑定、公开配置及前端路由             | 按配置或权限展示                     | 业务索引任务         |
-
-### B 区块、共识与 Blob
-
-[本组产品定义与取舍](product-scope.md#b-区块共识与-blob)
-
-| 编号 | 功能与产品边界                                                                                                      | 主责与章节                                           | 最低输入                     | 何时生效                             | 可以消去的依赖或做法         |
-| ---- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------- | ------------------------------------ | ---------------------------- |
-| B01  | **区块列表、详情与块内交易**　按高度或哈希浏览头字段、父链、位置、时间、费用接收者、Gas、区块交易和原始身份。       | 块包与主链 · [§03](#03-主链块包与执行位置的数据结构) | 完整块包、基础位置和当前选择 | 随主链切换。按哈希可查曾接入的孤块   | Trace、Blob 正文、ABI 或统计 |
-| B02  | **主链、孤块和确认状态**　保留主链、孤块按哈希查询、Safe、Finalized 及确认数。                                      | 主链 · [§08](#08-重组与离线追赶)                     | 当前接入、历史与 F、Safe     | 按哈希区分已退出和仍选中，确认数单列 | 永久复制最新身份             |
-| B03  | **区块提款和地址提款**　保留块内与地址提款查询。                                                                    | 块包与主链 · [§03](#03-主链块包与执行位置的数据结构) | 完整块包、基础位置和当前选择 | 随主链切换。按哈希可查曾接入的孤块   | Trace、Blob 正文、ABI 或统计 |
-| B04  | **创世账户和预分配浏览**　保留已核验的创世分配浏览及来源。                                                          | 创世索引 · [§12](#12-交易地址账户抽象与离线余额)     | 创世身份和完整分配核验       | 独立核验完毕，明确可用范围           | 全历史余额索引               |
-| B05  | **分叉字段、费用规则与协议转账**　保留 Amsterdam 的 slot、BAL 承诺、适用的 Gas 规则和 EIP-7708 协议日志。           | 块包准备 · [§05](#05-节点取证预取与块包准备)         | 规则版、激活时点与原始字段   | 基础字段随块。完整 BAL 另验          | 所有历史都支持同样字段       |
-| B06  | **Beacon 区块关联和共识详情**　对已取得证据的区块展示 slot、epoch、提议者、根、graffiti、操作摘要与来源。允许晚到。 | 共识与请求 · [§16](#16-共识链况与-18-项图表)         | 共识网络、执行身份与根       | 匹配后独立补充                       | 阻塞执行块                   |
-| B07  | **共识网络概览**　保留最近的 finalized、justified、同步和 optimistic 观测及时间。过期明确提示。                     | 共识与请求 · [§16](#16-共识链况与-18-项图表)         | 受信来源与时间               | 逐项标明过期和观测状态               | 所有历史共识块               |
-| B08  | **执行请求列表与详情**　保留存款、提款或退出、合并、Builder 存款及退出五类，按块校验，区分包含和处理成功。          | 共识与请求 · [§16](#16-共识链况与-18-项图表)         | 生效规则、请求顺序与块级证据 | 完整核验后列出，包含与处理结果分开   | 等待全部执行结果             |
-| B09  | **Blob 交易、索引和版本哈希**　保留 Blob 元数据、版本哈希与交易关联。                                               | 块包与主链 · [§03](#03-主链块包与执行位置的数据结构) | 交易位置和版本哈希           | 随块公开                             | 归档正文                     |
-| B10  | **Blob 预览、下载与归档**　保留经核验的归档覆盖、登录预览与下载。另保留受密钥保护的程序化正文获取。                 | Blob · [§05](#05-节点取证预取与块包准备)             | 归档                         | 清单核验后按会话或密钥权限提供       | 等待历史进度再采集           |
-| B11  | **区块短链接入口**　保留区块旧链接。                                                                                | Web 路由 · [§17](#17-原生查询分页和公开更新)         | 公开配置或相应链接           | 前端呈现或跳转，管理读取另行鉴权     | 索引或兼容查询引擎           |
-
-### C 交易、调用与账户抽象
-
-[本组产品定义与取舍](product-scope.md#c-交易执行与账户抽象)
-
-| 编号 | 功能与产品边界                                                                                                                           | 主责与章节                                           | 最低输入                             | 何时生效                           | 可以消去的依赖或做法         |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------ | ---------------------------------- | ---------------------------- |
-| C01  | **交易列表、详情与收据**　保留哈希、发送接收方、金额、包含位置、nonce、类型、状态、确认和孤块说明。                                      | 块包与主链 · [§03](#03-主链块包与执行位置的数据结构) | 完整块包、基础位置和当前选择         | 随主链切换。按哈希可查曾接入的孤块 | Trace、Blob 正文、ABI 或统计 |
-| C02  | **费用明细、访问列表与 Blob 参数**　保留 Legacy、2930、1559、Blob 和授权交易的适用字段、有效价格、销毁、费用上限和原始字节。             | 块包与主链 · [§03](#03-主链块包与执行位置的数据结构) | 完整块包、基础位置和当前选择         | 随主链切换。按哈希可查曾接入的孤块 | Trace、Blob 正文、ABI 或统计 |
-| C03  | **交易动作与方法概述**　立即显示外部转账、创建、调用、观察到的代币事件。方法名附依据，证据不足显示 selector。                            | 交易解释 · [§12](#12-交易地址账户抽象与离线余额)     | 收据、输入和已识别形态               | 先展示可判定的动作，保留原始选择器 | 执行解释全部就绪             |
-| C04  | **原始输入与事件日志**　保留原始输入、Topics 和日志位置。                                                                                | 块包与主链 · [§03](#03-主链块包与执行位置的数据结构) | 完整块包、基础位置和当前选择         | 随主链切换。按哈希可查曾接入的孤块 | Trace、Blob 正文、ABI 或统计 |
-| C05  | **Calldata、事件参数及调用结果解码**　索引只提前生成可筛选的事件与位置，详情按执行时有效的 ABI、代码和代理关系解码。歧义保留候选与原值。 | 执行解释 · [§14](#14-合约身份代理验证与交互)         | 位置、原始字节、执行上下文与适用 ABI | 只对已证实字段解释，歧义展示原文   | 当前 ABI 代替当时身份        |
-| C06  | **失败原因、自定义错误与回退数据**　收据先显示结果，详情按需解释错误、回退数据和自定义错误。证据不足时明确未知。                         | 执行解释 · [§14](#14-合约身份代理验证与交互)         | 位置、原始字节、执行上下文与适用 ABI | 只对已证实字段解释，歧义展示原文   | 当前 ABI 代替当时身份        |
-| C07  | **交易调用树与内部交易**　交易详情按需展开调用树。保留支持历史反查的持续 Trace 采集及索引。                                              | 执行索引 · [§12](#12-交易地址账户抽象与离线余额)     | 该交易的完整调用材料和回退关系       | 按交易位置展开                     | 所有地址索引完成             |
-| C08  | **交易状态变化**　交易页按需展示完整差异。离线余额、执行身份和代理所需的状态变化继续提前获取。                                           | 状态差异 · [§12](#12-交易地址账户抽象与离线余额)     | 完整目标差异与上下文                 | 块内核验后可展开                   | 余额全历史、调用树已解码     |
-| C09  | **EIP-7702 授权明细**　保留授权顺序、签名状态与生效结果。                                                                                | 委托与执行 · [§12](#12-交易地址账户抽象与离线余额)   | 原始授权顺序与执行证据               | 意图随块，生效另证                 | 从签名直接推断生效           |
-| C10  | **待处理和排队交易池**　展示单节点的待处理和排队快照、来源及过期状态，只保留近期观察。                                                   | 交易池观察 · [§12](#12-交易地址账户抽象与离线余额)   | 单一来源的一次有效池观察             | 按时点显示，过期撤下               | 历史交易池回放               |
-| C11  | **待处理替换关系的历史追踪**　保留替换、被替换和原有保留窗口。                                                                           | 交易池观察 · [§12](#12-交易地址账户抽象与离线余额)   | 同节点、相邻有效观察、发送者与 nonce | 独立时钟和过期，已包含由主链确定   | 回填、重组回放池状态         |
-| C12  | **ERC-4337 操作详情与交易内分解**　保留支持的 EntryPoint 与完整操作束详情。                                                              | 账户抽象 · [§12](#12-交易地址账户抽象与离线余额)     | 适用入口、交易与对应日志             | 当前单笔核实即可展示               | 等待全网扫描                 |
-| C13  | **UserOperation 列表、地址页与搜索**　支持已配置的入口及已覆盖区间。全局列表和地址索引可延迟，交易内可先展示。                           | 账户抽象 · [§12](#12-交易地址账户抽象与离线余额)     | 支持的入口范围和逐块核实的操作       | 按覆盖给出索引与列表               | 无关入口或全历史 Trace       |
-| C14  | **交易相关代币转账与授权事件**　保留转账、授权、铸造、销毁和批量事件。                                                                   | 资产事件 · [§13](#13-资产nft-与-holder-发布)         | 原始位置、形态和分类证据             | 交易、地址、资产页共用同一位置     | Holder、元数据               |
-
-### D 地址与历史
-
-[本组产品定义与取舍](product-scope.md#d-地址余额与事件检索)
-
-| 编号 | 功能与产品边界                                                                                                               | 主责与章节                                             | 最低输入                                    | 何时生效                           | 可以消去的依赖或做法                     |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------- | ---------------------------------- | ---------------------------------------- |
-| D01  | **地址概览与当前 ETH 余额**　保留地址类型、余额、nonce、代码哈希、观察块、名称和复制。用同一精确哈希读取。                   | 精确状态读取 · [§12](#12-交易地址账户抽象与离线余额)   | 一端点一哈希的账户、代码和 nonce            | 点查标明观察位置，名称另取         | 历史余额、名称解析                       |
-| D02  | **历史 ETH 余额点查**　历史余额先解析块哈希，保留本地只读查询和不可用状态。当前余额另走 D01。                                | 余额变化索引 · [§12](#12-交易地址账户抽象与离线余额)   | 有效基线、至目标的变化覆盖、冲突检查        | 纯本地读取，按实际采用的证据判定   | 节点在线、全链 Trace、从父块推算全部余额 |
-| D03  | **任意历史高度的离线余额保证**　对具备认证基线与完整变化覆盖的范围，继续支持断网查询。                                       | 余额变化索引 · [§12](#12-交易地址账户抽象与离线余额)   | 有效基线、至目标的变化覆盖、冲突检查        | 纯本地读取，按实际采用的证据判定   | 节点在线、全链 Trace、从父块推算全部余额 |
-| D04  | **地址交易、方向与创建关系**　按外部发送、接收、自转、创建和执行结果展示，支持区间、位置分页与交易跳转。                     | 地址与创建索引 · [§12](#12-交易地址账户抽象与离线余额) | 已选交易位置及实际角色                      | 按方向和位置翻页，自转只列一次     | 内部调用全部完成                         |
-| D05  | **地址全历史内部交易列表**　保留按地址反查历史内部交易。                                                                     | 执行索引 · [§12](#12-交易地址账户抽象与离线余额)       | 调用帧、参与地址、有效区间                  | 完整列表需所选区间连续             | 反向要求用户先查过该地址                 |
-| D06  | **首次入金人和首次入金交易**　保留首笔入金、发送地址与来源交易。                                                             | 地址索引 · [§12](#12-交易地址账户抽象与离线余额)       | 有效 EOA、创世至同一选定 H 的 Core 与 Trace | 按位置找最早合格记录，核实完整范围 | 独立全局首次入金流水线                   |
-| D07  | **合约创建者、创建交易和创世来源**　给出已定位的创世、顶层或内部创建证据。第一笔、唯一来源、完全未找到都要分别满足覆盖要求。 | 地址与创建索引 · [§12](#12-交易地址账户抽象与离线余额) | 创世证明、顶层创建或成功内部帧              | 已定位者先读，唯一或无结果另验范围 | 地址已有源码                             |
-| D08  | **地址日志、区块范围与主题过滤**　保留地址、起止高度、Topic0–3、系统日志、精确值、保存链接和原始事件。                       | 日志 · [§12](#12-交易地址账户抽象与离线余额)           | 位置、地址和主题、范围完整性与扫描预算      | 原始索引分页，全局布尔条件有界     | ABI、Token 分类                          |
-| D09  | **按事件名和参数筛选**　保留名称、签名、索引参数和原始主题过滤。已有历史 ABI 证据时保留按定义筛选。                          | 历史事件定义 · [§12](#12-交易地址账户抽象与离线余额)   | 当时 ABI 归属、签名和匹配位置               | 按有效定义索引，目录计数按版       | 全量参数预解码                           |
-| D10  | **所有历史 ABI 版本的事件名称目录**　保留跨历史 ABI 的事件目录与计数。                                                       | 历史事件定义 · [§12](#12-交易地址账户抽象与离线余额)   | 当时 ABI 归属、签名和匹配位置               | 按有效定义索引，目录计数按版       | 全量参数预解码                           |
-| D11  | **当前委托账户与目标代码**　保留当前授权目标、代码与交互资格。                                                               | 委托与执行 · [§12](#12-交易地址账户抽象与离线余额)     | 同哈希的委托标志及目标代码                  | 当前点查，交互前复核               | 完整授权历史                             |
-| D12  | **委托、重委托和清除历史**　展示已核实的生效记录。只能证明提交时标为授权记录，不能当成生效时间线。                           | 委托与执行 · [§12](#12-交易地址账户抽象与离线余额)     | 授权顺序及真实执行效果                      | 按有效覆盖给出生效时间线           | 把原始授权等同已执行                     |
-| D13  | **地址 ERC-20 与 NFT 转账**　保留 ERC-20、721、1155 地址转账及方向。                                                         | 资产事件 · [§13](#13-资产nft-与-holder-发布)           | 原始位置、形态和分类证据                    | 交易、地址、资产页共用同一位置     | Holder、元数据                           |
-
-### E 代币与 NFT
-
-[本组产品定义与取舍](product-scope.md#e-代币与-nft)
-
-| 编号 | 功能与产品边界                                                                                                                                          | 主责与章节                                     | 最低输入                               | 何时生效                               | 可以消去的依赖或做法       |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | -------------------------------------- | -------------------------------------- | -------------------------- |
-| E01  | **代币目录与分类**　保留 ERC-20、721、1155 和未知候选。按有证据的已发现合约列出，区分推断与核实。                                                       | 资产与持仓 · [§13](#13-资产nft-与-holder-发布) | 候选日志，必要时核实合约身份           | 分类与歧义分开，目录给范围             | 全体余额核实               |
-| E02  | **代币详情、精度与供应量**　保留基本资料、精度、供应量与原始数量。                                                                                      | 资产与持仓 · [§13](#13-资产nft-与-holder-发布) | 同哈希的合约观测与可用分类             | 按字段展示时点和原始值                 | 人数和供应量同时刷新       |
-| E03  | **单个代币的事件时间线**　保留转账、授权、批量元素和操作人。                                                                                            | 资产事件 · [§13](#13-资产nft-与-holder-发布)   | 原始位置、形态和分类证据               | 交易、地址、资产页共用同一位置         | Holder、元数据             |
-| E04  | **指定账户和代币余额**　保留指定地址在所选块的精确代币余额。                                                                                            | 资产与持仓 · [§13](#13-资产nft-与-holder-发布) | 同目标的精确余额调用                   | 声明块和结果状态                       | 全量名册                   |
-| E05  | **地址 ERC-20 资产与 NFT 清单**　按已发现候选分页，批量核实当前页并标明截止块、未核实项和覆盖。缺失与零分开。                                           | 资产与持仓 · [§13](#13-资产nft-与-holder-发布) | 固定候选目录、页内同哈希观测           | 按候选分页，缺失不可冒充零             | 全网余额均可核验           |
-| E06  | **Holder 列表、人数与供应量对账**　已登记且通过完整性核验的资产按最终确认块批次发布人数、名单与供应量，标明截止块。未登记资产保留浏览和单地址精确查询。 | 名册核算 · [§13](#13-资产nft-与-holder-发布)   | 完整发现、目标可核实的全体余额和供应量 | 目标不晚于 F，名单、摘要、对账共同生效 | 逐块派工、请求时重证历史   |
-| E07  | **所有合格候选逐块推进 Holder 的默认要求**　移除全局每块强制调度。仍逐块证明所需输入覆盖，按确认批次核算并发布。                                        | 名册核算 · [§13](#13-资产nft-与-holder-发布)   | 变更、核算预算、F 与已有版本           | 取消逐块强制派工，保留输入覆盖要求     | 每个 Token 每块一条任务    |
-| E08  | **NFT 单件所有权与数量**　保留 ERC-721 所有者和 ERC-1155 指定账户数量。                                                                                 | 资产与持仓 · [§13](#13-资产nft-与-holder-发布) | 按标准核实所有人或指定账户数量         | 同一块身份上读取                       | 从文档或历史转移推断所有权 |
-| E09  | **NFT 名称、描述、属性和外部图片**　保留已抓取文档、来源、观察时间、过期状态与确认后访问外链。只展示有界安全内容。                                      | NFT · [§13](#13-资产nft-与-holder-发布)        | 已知对象、URI 和信号版本               | 材料有时效，按对象合并更新             | 元数据拖住所有权           |
-| E10  | **NFT 元数据发现和更新**　首次发现与 ERC-4906、1155 URI 信号按资产合并，只处理已知 ID 和最新所需版本。                                                  | NFT · [§13](#13-资产nft-与-holder-发布)        | 已知对象、URI 和信号版本               | 材料有时效，按对象合并更新             | 元数据拖住所有权           |
-| E11  | **带密钥的 NFT 图片代理**　保留受控的图片读取。                                                                                                         | NFT · [§13](#13-资产nft-与-holder-发布)        | 已授权的文档来源和有界媒体             | 核实来源和权限后读取                   | 开放任意 URL 转发          |
-
-### F 合约身份与交互
-
-[本组产品定义与取舍](product-scope.md#f-合约阅读代理与交互)
-
-| 编号 | 功能与产品边界                                                                                                         | 主责与章节                                         | 最低输入                               | 何时生效                           | 可以消去的依赖或做法 |
-| ---- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------- | ---------------------------------- | -------------------- |
-| F01  | **合约源码、ABI 与编译详情**　保留文件树、搜索、复制、配置、编译产物、创建与运行代码、构造参数和匹配差异。             | 合约与编译产物 · [§14](#14-合约身份代理验证与交互) | 编译材料与部署证据                     | 可读引用和地址验证分别判断         | 验证全部同代码地址   |
-| F02  | **按地址验证与相同代码引用**　保留本地址已验证、同代码引用和外部线索的区分。                                           | 合约与编译产物 · [§14](#14-合约身份代理验证与交互) | 编译材料与部署证据                     | 可读引用和地址验证分别判断         | 验证全部同代码地址   |
-| F03  | **钱包连接、网络识别和添加网络**　保留钱包选择、切换和添加网络。                                                       | 钱包 · [§14](#14-合约身份代理验证与交互)           | 钱包连接和网络配置                     | 按用户选择切换或添加，核实网络     | 已验证合约           |
-| F04  | **普通合约读写、参数与调用数据**　保留类型化读写、预览、复制、错误与发送。                                             | 钱包交互 · [§14](#14-合约身份代理验证与交互)       | 实际目标和链、ABI、对应的读写权限      | 交互前复查最新绑定                 | 借用历史授权         |
-| F05  | **当前代理识别和实现地址**　按需核对克隆、1967、Transparent、UUPS 与 Beacon 等当前绑定。主动观测留给有明确依赖的对象。 | 当前路由 · [§14](#14-合约身份代理验证与交互)       | 代码、槽、Beacon 或 Loupe 等针对性证据 | 按块确认，明确部分与未知           | 全网升级历史已完成   |
-| F06  | **代理实现与委托账户交互**　保留经证据支持的读写。调用目标仍是代理或授权账户，操作前复核最新绑定，变化则停止。         | 钱包交互 · [§14](#14-合约身份代理验证与交互)       | 实际目标和链、ABI、对应的读写权限      | 交互前复查最新绑定                 | 借用历史授权         |
-| F07  | **升级、初始化及 Beacon 变化记录**　保留可核实的升级、初始化、Beacon 变化以及已证实的历史绑定。未覆盖区间明示未知。    | 历史路由 · [§14](#14-合约身份代理验证与交互)       | 真实执行顺序和已核实变化               | 按相关对象折叠、保留历史版本       | 用当前值解释旧交易   |
-| F08  | **专门的代理管理操作面板**　保留专门管理操作及风险提示。                                                               | 钱包交互 · [§14](#14-合约身份代理验证与交互)       | 当前绑定、可管理路径和用户权限         | 管理动作复核及确认后交由钱包       | 旧身份自动续用       |
-| F09  | **最小克隆和 CWIA 不可变参数**　按具体代码识别克隆并展示固定实现和原始参数。有可信定义才解码。                         | 当前路由 · [§14](#14-合约身份代理验证与交互)       | 克隆字节及适用参数定义                 | 固定实现与参数按证据解释           | 完整升级史           |
-| F10  | **Safe 代理与 singleton 识别**　按已核实指纹识别 Safe，区分外壳和 singleton。                                          | 当前路由 · [§14](#14-合约身份代理验证与交互)       | 外壳指纹、指向与 singleton 身份        | 分别标注核验强度                   | 仅凭接口相似判断     |
-| F11  | **Diamond 当前 facets 与 selector**　有界查询当前 Loupe，显示映射、部分结果和验证强度。明确操作目标是 Diamond。        | 当前路由 · [§14](#14-合约身份代理验证与交互)       | 当前 Loupe、选择器与限制               | 明示部分和冲突，调用目标为 Diamond | 全部历史路由         |
-| F12  | **完整 DiamondCut 时间线与历史路由**　保留逐次 DiamondCut、初始化和历史路由。                                          | 历史路由 · [§14](#14-合约身份代理验证与交互)       | 历史变更、初始化和实际调用位置         | 按选择器和时间顺序还原             | 套用当前映射         |
-
-### G 源码验证
-
-[本组产品定义与取舍](product-scope.md#g-源码验证与外部来源)
-
-| 编号 | 功能与产品边界                                                                                                               | 主责与章节                                         | 最低输入                               | 何时生效                         | 可以消去的依赖或做法 |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------- | -------------------------------- | -------------------- |
-| G01  | **单地址本地源码验证**　保留 Solidity、Yul、Vyper 的标准 JSON 或相应源码文件输入、编译选项与匹配结果。                       | 验证 · [§14](#14-合约身份代理验证与交互)           | 精确部署、代码、编译器、程序输入与设置 | 隔离编译匹配后重查部署及所有权   | 全网派生或 ABI 解码  |
-| G02  | **Geas 验证**　保留 Geas 及既有匹配条件。                                                                                    | 验证 · [§14](#14-合约身份代理验证与交互)           | 精确部署、代码、编译器、程序输入与设置 | 隔离编译匹配后重查部署及所有权   | 全网派生或 ABI 解码  |
-| G03  | **提交身份、任务状态、结果与编译器目录**　保留会话及密钥提交、进度、失败原因、结果链接和编译器目录。                         | 验证 · [§14](#14-合约身份代理验证与交互)           | 提交身份、任务与核实的编译器清单       | 按权限查询进度、结果和可用版本   | 所有任务成功         |
-| G04  | **程序化单件字节码与源码匹配**　保留单件程序化验证，收敛不同输入封装。只有能证明目标地址和运行时才可发布到地址。             | 验证 · [§14](#14-合约身份代理验证与交互)           | 给定程序材料、目标字节或具体部署       | 比对可独立返回，发布到地址要另证 | 比对即地址验证       |
-| G05  | **批量 Solidity 验证入口**　保留批量标准 JSON 和多文件验证。                                                                 | 验证 · [§14](#14-合约身份代理验证与交互)           | 批次授权和分项输入                     | 逐项核实并报告                   | 强制整批同成败       |
-| G06  | **方法到源码位置的映射**　提供字节码、ABI、source map 和文件编号，查方法签名、选择器及对应文件位置。                         | 合约与编译产物 · [§14](#14-合约身份代理验证与交互) | 编译单元、源映射、文件编号和选择器     | 可定位的映射单独可读             | 重新扫描链           |
-| G07  | **主动导入 Sourcify 到本地**　保留从 Sourcify 导入到本地。                                                                   | 外部验证 · [§14](#14-合约身份代理验证与交互)       | 指定目标和远端材料                     | 重新在本地编译、匹配             | 远端直接授予验证身份 |
-| G08  | **代用户向 Sourcify 发布源码**　保留明确同意后的对外源码发布、轮询与回导。                                                   | 外部验证 · [§14](#14-合约身份代理验证与交互)       | 明确同意、材料、站点及操作身份         | 独立外发，按原操作查结果         | 索引回放重新上传     |
-| G09  | **经 Etherscan 凭证转交 Sourcify**　停止代管用户可选的上游 Etherscan API Key。保留上游支持的无密钥模式和 Sourcify 直接导入。 | 外部验证 · [§14](#14-合约身份代理验证与交互)       | 获准的无密钥方式或直接导入             | 停止接收用户第三方凭据           | 托管上游密钥         |
-| G10  | **自动扫描外部字节码数据库**　保留可选的外部字节码库自动发现。                                                               | 派生验证 · [§14](#14-合约身份代理验证与交互)       | 已启用的外部库和受限查询               | 发现材料只作线索                 | 占用实时接入         |
-| G11  | **工厂子合约全量自动派生验证**　保留可选工厂子合约的回填和向前派生。                                                         | 派生验证 · [§14](#14-合约身份代理验证与交互)       | 工厂编译材料和成功创建证据             | 可选按位置回填，唯一匹配后绑定   | 等待全网扫描完成     |
-| G12  | **工厂创建的定向验证与溯源**　用户提供定位线索时，按精确区块取得创建输入并核对成功路径和子合约身份。                         | 验证 · [§14](#14-合约身份代理验证与交互)           | 定位线索与实际创建路径、输入、运行时   | 核实目标部署后独立发布           | 全量工厂派生         |
-
-### H 名称服务
-
-[本组产品定义与取舍](product-scope.md#h-ens-名称)
-
-| 编号 | 功能与产品边界                                                                                                   | 主责与章节                                   | 最低输入                       | 何时生效                     | 可以消去的依赖或做法 |
-| ---- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------ | ---------------------------- | -------------------- |
-| H01  | **精确 ENS 查询与名称页**　保留名称规范化、来源链、解析器、观察块与有效期。区分未设置、未收录和未知。            | 名称服务 · [§15](#15-ens-与-defi-的顺序状态) | 名称、解析路径、精确观测与期限 | 可核验字段先读，链外路径受限 | 完整跨代历史         |
-| H02  | **地址主名称和批量反查**　按当前页有限地址批量显示正反向一致的主名。过期先撤下，缺失允许稍后补齐。               | 名称服务 · [§15](#15-ens-与-defi-的顺序状态) | 正反向记录与时效               | 按页批量，失效先撤           | 无限刷新冷门名称     |
-| H03  | **注册档案、管理权与有效期**　已支持的注册体系显示注册人、管理人、保留、宽限和到期等可核实字段。未知路径不推断。 | 名称服务 · [§15](#15-ens-与-defi-的顺序状态) | 注册体系、权限链与到期字段     | 按可信字段显示               | 解析出地址           |
-| H04  | **链外解析与附加记录**　受支持的解析任务才允许受限链外查询。无法验证时只展示已证明的链上字段。                   | 名称服务 · [§15](#15-ens-与-defi-的顺序状态) | 名称、解析路径、精确观测与期限 | 可核验字段先读，链外路径受限 | 完整跨代历史         |
-| H05  | **全网名称目录、候选导入与周期刷新**　保留目录发现、导入和定期刷新。                                             | 名称历史 · [§15](#15-ens-与-defi-的顺序状态) | 已核实的发现信号和导入         | 目录可先于解析生效           | 每个名称已解析       |
-| H06  | **名称历史、交易分组和事件展开**　保留事件时点可证的名称归属、历史文本、交易分组和展开，涵盖已支持的跨代关系。   | 名称历史 · [§15](#15-ens-与-defi-的顺序状态) | 发现、实际路径、注册体系及位置 | 目录与历史分开，迁移按序     | 解析已成功才允许搜索 |
-| H07  | **完整重建跨代名称关系**　保留跨代路径、注册表、封装、权限及记录关系。                                           | 名称历史 · [§15](#15-ens-与-defi-的顺序状态) | 发现、实际路径、注册体系及位置 | 目录与历史分开，迁移按序     | 解析已成功才允许搜索 |
+**Reads across external calls.** Current precise query first selects a target and closes the database snapshot, then proceeds with rate-limited data collection, and finally initiates a new short transaction to verify the target block and its dependencies. If H has advanced but the original target remains on-chain, it allows returning a clearly labeled observation of the original target. Any request currently bound or about to interact must be rechecked. Upon change, limited retries or termination shall occur.
+
+**Pagination.** Position lists pin the network, filters, range, upper attachment ID, relevant range revisions and last composite position. New blocks and backfill outside the range leave subsequent pages unchanged. Late data within the range requires a refresh if the previous version cannot be preserved. Set cursors pin the release ID. Users can finish paging through a historical version while it remains valid. Reject requests to combine pages when a version is missing, expired or withdrawn. Expensive lists default to cursor-based forward pagination. Existing exact counts still come from the same version’s summary.
+
+**Concurrency.** Change markers advance with the protected current record upon submission. The canonical chain sequence is written only by chain selection proposers. The domain maintains its own version. Merge reads can use either a notified version from a short transaction update or a set of related versions. It is prohibited to treat the maximum sequence number of concurrent transactions as "fully committed prior." Read replicas can only be used when provably at the required release position, initially operating directly on the database. A single request cannot stitch together views from two different replicas.
+
+Current browsing requests use the primary. Replica health, correct chain identity and matching height cannot establish that a particular publication, correction or withdrawal has been replayed. Keep detail, provenance and pagination reads on the primary until the publication position can be verified.
+
+### Logical query structure
+
+```text
+View         network, dataset, L, H, F, chain_view_seq, status timestamp
+Result       kind, target, coverage, completeness, observed_at, optional release_id
+PositionPage fixed filters, [from,to], upper attachment ID, relevant range revisions, last composite position
+SetPage      product, scope, filters, release_id, last sort key, expiry
+```
+
+Only transmit fields that are meaningful and publicly visible for the result. Cursors are validated or referenced from persisted query context on the server side. Client-provided identity or scope is not trusted. Internal version, leases, and keys are not included in public responses. A committed read snapshot is defined at the consistency timestamp of the request, and no guarantee is provided that the chain has not changed by the time it reaches the browser.
+
+### Typical queries
+
+- **Home page.** A public change stream services all pages. GET homepage may request the minimum seen canonical chain version. Merge concurrent requests of the same version and separately verify waiters' lower bounds. On reconnection, re-read and prioritize branch switch rollback. Upon version lag, implement bounded waiting with explicit retryable timeout. No separate homepage snapshot push channel is maintained. Name expiration and branch switch hints are prioritized.
+- **Search and navigation.** Use reverse indices for exact block, transaction, address, contract, asset and UserOperation lookups. Bounded suggestions use available names, labels and catalog versions and show provenance and ambiguity. This avoids maintaining a complete paginated search view for every head. Operators maintain public labels with exact network and object bindings. Legacy short links are simple routes.
+- **Developer interfaces.** Support bounded batch balance and code origin, time-based block positioning, beneficiary-based block lookup, withdrawal scope, transaction and internal transaction direction combinations, global log boolean filtering, precise Token state, Holder and programmatic Blob reads. First select a bounded position set, then load large fields. Report completeness of per-source block-level statistical subtotals. Future height estimation uses recent continuous samples with uncertainty marked.
+- **Configuration and optional capabilities.** Return network, fork-related capabilities, units, system addresses, and icon identities. Bilingual, theming, copying, and sharing are handled via Web. External ETH pricing is isolated as an optional and independent source with separate timeliness, without affecting synchronization. Native token total supply and uncle lists are not listed as available capabilities for disconnected chains.
+- **Errors and expiry.** Out-of-range, materials pending, source unsupported, evidence conflict, cursor expired, quota insufficient, already confirmed non-existent are all assigned to stable types. Status queries provide users with actionable boundaries. Diagnostic details are left to operations.
+
+## 18 Identity, notifications, exports, usage and payments
+
+> Index gaps can be rediscovered. User commands must retain their own identity, authorization scope and outcome. Block replay cannot recover them.
+
+### Identity and authorization boundaries
+
+Browsing is anonymous. Wallet connections, SIWE user sessions, program keys, admin privileges, and payment authorizations are separated. A one-time login challenge binds the site, network, and validity period. Upon successful signature verification, the challenge is consumed and a revocable session is created. A clear prompt is displayed when switching accounts. Program credentials are scoped and authorized, supporting rotation, revocation, and independent limits. Admin actions such as initial setup, role changes, deactivation, session revocation, and reconciliation retain operator identity and timestamp.
+
+Web interface performs session, source, CSRF, and permission validation, with optional human verification and quotas enabled per configuration. Programmatic calls undergo key-based permission checks. Authorization must be re-validated before background execution, ensuring only active and valid grants are honored. Restricted independent roles hold required credentials, while public queries, user task records, and diagnostic logs do not return any credentials.
+
+### Watchlists and notifications
+
+1. Subscribe to account, address, direction, type, private tags, device, and effective version. Recommend using the reliable chain head height observed at intake as the upper bound for exclusion, and begin counting from the next height. Replacement at the same height remains within the exclusion range. If the node is lagging or the head is untrusted, temporarily store the pending entry and display it to the user only after a clear starting point is established. Pause, delete, and re-enable actions are explicitly separated in their effective scopes.
+2. For each activity, continuously read events with integrity proofs within the intersection of its effective scope and F, grouped by category and address for batch matching of valid subscriptions without replicating the entire chain per user. New subscriptions, changes, and scan progress must be mutually exclusive or recorded in the same logical order, without skipping newly activated subscriptions.
+3. Deduplicate by subscription version, event position and type on-chain, and intent insertion proceeds with transaction completion at the same transactional level. Permanent deduplication of identity does not include release IDs that may change during reconstruction. Pushes are merged at the level of consolidated domain events. Ranges without outbound delivery may also be advanced.
+4. Verify version, device, stop conditions, source, and permissions before actual sending. Acquire send authority within the transaction, then invoke the supplier outside the transaction. Upon cancellation, no further authority is acquired. Issued requests cannot be revoked. When the channel supports idempotency, retry using the original identity. Otherwise, timeout records are marked unknown and handled as best-effort delivery. Rebuilding does not reset previously sent records.
+
+### How one gap affects five user operations
+
+Users start watching from height 100. Current F = 106. Regular transactions are fully processed up to 106, token events are completed at 101–102 and 104–106, missing 103. Using global minimum progress would stall regular notifications at 102. Relying solely on F risks missing the token notification at 103.
+
+| User action | How far it can proceed | What to persist |
+| --- | --- | --- |
+| Independent notification for regular transactions | Can be advanced to 106 | Deduplicate based on watchlist scope and event identity |
+| Independent token alerts | Progress continuously to 102. Fix 103 first, then continue. | This input type refers to the contiguous position prior to the effective start point. |
+| Export separately the two types of activities for positions 104–106. | Two types with complete scope in request range, exportable | Two versions, confirmation scope, and permissions |
+| Merge export 101–106 | Wait for 103 to be filled or explicitly notify the gap | The complete range specified by the user, without silent truncation |
+| A notification must include all activities related to this transaction. | Only wait for this merged result with necessary inputs. | Deduplicate based on merge intent, without splitting into multiple erroneous transmissions. |
+
+Identical filtering and scanning positions may share a single match. Delivery eligibility and progress remain independently tracked per device. Consecutive empty blocks can be advanced up to 64 heights at once, pausing upon encountering gaps or activity. At export acceptance, fixed request ranges, final confirmation upper bound, version, filtering criteria, and download permissions are specified. Historical exports with confirmation undergo independent validation of the canonical chain F and scope integrity, independent of current term or latest head, and export halts during safe stop periods. Revision numbers are allocated serially by phase, with separate comparisons of the highest revisions within Core and Token within the interval. Short transactions are segmented for reading, retaining required versions or a fixed set of verifiable positions, with eligibility rechecked prior to task completion. Reversion of older versions immediately terminates the process. Download permissions, validity period, and result eligibility are revalidated during download. Chart CSVs use the selected bucket version directly.
+
+### Usage, payments and outbound delivery
+
+| Operation | Local commit | External calls and recovery |
+| --- | --- | --- |
+| Paid queries | After authentication, rate limiting, and parameter validation, record price versions and quota reservations based on account, operation, request ID, and request content. | Settle each qualifying success once. Release the reservation on failure and reconcile unknown outcomes first. If a charge succeeds but the response is lost, look up the original request in the ledger. Reject reuse of the same ID with different content. |
+| Top-up | Fix payment network, asset, amount, recipient, account, and duration by intent ID. Validate EIP-3009 or Permit2 authorization against supported configurations. | Unknown retention after broadcast. Verify using original execution identity, prohibit initiating a new transaction. Intention expires without erasing accepted payments. |
+| Confirmed credit | Verify payment chain settlement and its one-to-one correspondence with intent, ensuring uniqueness of the payment network and settlement identity. Record entries and balance changes align with transactional events. | Duplicate acknowledgments return existing results. Manual corrections append independent transaction records. Users can view balances, invoices, and payment histories. Administrators can filter and verify aggregated data. |
+| Publishing verification materials | User explicitly authorizes the target site, materials, and operations, with submission and compilation separated. | Use the original operation query result. If the upstream cannot confirm effectiveness, retain unknown. Prohibit re-outbound delivery via historical replay. |
+
+Free native capabilities, paid developer operations, and tool preliminary lookups and submissions each define permissions and pricing. Operational keys are exempt from credit consumption under policy but remain subject to scope and limits. The ledger retains the price and outcome at the time of transaction execution and does not recompute with new prices.
+
+The independent x402 execution service retains eight entry points. GET endpoints provide `/supported`, `/metrics`, `/healthz`, and `/readyz`. POST endpoints provide `/verify`, `/settle`, `/result`, and `/progress`. The service independently holds payment network connectivity, signing capabilities, authorization usage records, and settlement logs. The browsing chain's F does not replace payment chain confirmation. Even when both point to the same network, browsing chain reorgs cannot directly modify account balances.
+
+## 19 Physical layout, deployment and disaster recovery
+
+> Combined and split deployments share durable data and commit semantics. The runtime can isolate resources. Recovery trusts only committed records.
+
+### Initial physical layout
+
+| Access path | Preferred layout | Avoid |
+| --- | --- | --- |
+| Continuous interval, block-level details | The fact table is segmented by height, with transactions and sub-position organized within each block. The canonical chain map is uniquely positioned by height. | Each domain maintains its own set of writable canonical chain flags. |
+| Direct hash lookup | An independent narrow-positioning table locates all known positions by block hash or transaction hash, then intersects with the canonical chain view. | If the height is unknown, scan all historical partitions or use transaction hash coverage for multiple inclusions. |
+| Addresses, contracts, topics, and directions | A narrow reverse lookup index sorted by query subject and composite position. First select a page position, then retrieve the large field. | Deep pagination for popular addresses, copy all receipts and log bodies |
+| Historical balances | Lookup most recent evidence by address and reverse-positioned index, with independent indexing to locate coverage interval. | Store the same balance per address per block, or perform forward summation per block. |
+| Sets and statistics | Object + release ID locates summary. Members paginated by version and sort key. Statistics aggregated by time bucket. | On request, perform a full historical verification progress scan or aggregate all member data. |
+| Large payloads | Core materials and essential execution facts are durably preserved. Optional Blob body is managed jointly by object archiving and database manifests. | Cache expiration results in permanent loss of committed historical capability |
+
+The base table is partitioned by height, but this does not imply that all reverse lookups use height as their first column. Frequent address and global hash queries are independently optimized based on actual access keys. Raw large fields are separated from high-frequency lists. Individual hot contracts are separately validated for read page count, disk amplification, write log volume, and background merge pressure. Partition width and whether further storage splitting occurs are determined by empirical measurement.
+
+### Deployment and fault isolation
+
+Recommend starting with a single codebase and a unified logical database. Common execution groups include query and command attachment, node data collection and canonical chain write, indexing and collection computation, compilation and external data retrieval, background maintenance, and notifications. These can be co-deployed. Compilation and untrusted external inputs remain in a restricted environment. Transaction execution is isolated. No requirement exists for a separate process per domain.
+
+- A single chain selection writer operates at any given time, with a standby writer taking over via database lease generation. All chain selection submissions must be re-validated for generation and validity within a transaction. Both processes believe they are active, and thus no submission is made by a stale writer.
+- Parallel computation work with takeover requirements acquires bounded leases by segment, object, or batch. Database operations do not include network waiting. Regular releases begin protection from their own target as specified in Section 10, without acquiring a global chain view lock. Multiple objects of the same type are sorted by stable key.
+- Each role obtains only the node permissions, build environment, outbound access rights, and keys it needs. Both aggregated and split deployments use the same submission protocol and data. Cache and notification failures degrade to database polling without affecting correctness.
+- Readiness is divided into process liveness, writeable database availability, basic browsability, domain coverage, and external dependencies. Historical data prior to genesis does not block recent reads. When upstream sources are unreliable, retain the last known view and timestamp. Outbound delivery is paused when current interactions and dependencies involve uncertainty.
+
+### Lifecycle and startup requirements
+
+- The same runtime component supports `serve --roles=all` and decomposed deployment. The list, dependencies, database, role permissions, readiness, and exit semantics remain consistent. Payment execution remains isolated. Redis, NATS, and Trace display caches can be cleared. After disconnecting from the notification system, changes can be re-detected from the database.
+- Start by validating network instance, database schema, role configuration, and required sources before enabling corresponding capabilities. In the absence of a trusted F, strictly confirm that business operations remain within verifiable boundaries. When no archival sources are available, explicitly document the gap. Previously completed history can still be read offline.
+- Exit: first remove readiness and halt order intake, conclude short transactions, save progress for resumption. Only after external requests have settled and operational identities can be verified, return the lease. Abnormal exits rely on expiration and new generation takeover, not on graceful exit execution.
+- Exposes only service capabilities and timestamps. Displays management zones by network and domain, showing current responsibilities, source capabilities, effective boundaries, latest version, blocking reasons, pending operations, and audit-tracked remediation entry points.
+
+### Recovery sequence
+
+First, restore database and network binding, then verify the canonical chain endpoint, attachment history, finality, and object list. Next, acquire a new lease, cross-check external payments and outbound delivery records, and resume pending tasks. Finally, rebuild the drop-index and cache. After restoring from historical backups, do not use retroactive F to override existing trusted anchors, nor should old cursors and old leases be reactivated in the new instance. The data set is assigned a new instance identity. Existing writers must be isolated first. Cross-recovery retention includes all prior payments, deduplication, and message identities. Operations remain disabled in the absence of the latest external reconciliation evidence.
+
+Long-term backups include audits and ledgers, irrevocable observations, archival manifests and contents, verification materials, and release justifications. Periodic drills for independent recovery and switchover are required. Before purging old versions, verify ongoing usage by readers, tasks, exports, audits, and archival references.
+
+### Operational metrics
+
+Head-to-attachment distance, earliest public height, block gap age, remaining time to collect input evidence, per-domain continuous coverage and latest effective version, unprocessed work load and net catch-up speed, release rejection reasons, reorg depth and switch duration, query scan row count, write database pressure, pending payments and send results. Aggregate by domain and error category, avoid creating metric series by address or transaction hash.
+
+## 20 Walkthrough from cold start to correction of the same block
+
+> Follow one chain, one holder list and one late Trace job. Each step shows what readers can see.
+
+A and B represent different branches. Blocks 7 and earlier are identical. Assuming the token satisfies complete discovery requirements, the total supply is 100, and balances remain unchanged outside of the transactions listed, except as otherwise noted. Step 1 only knows recent facts. Step 2 fulfills the condition for establishing a complete ledger. Intermediate processing times are omitted.
+
+| Time | Public canonical chain | F | Trace coverage | Holder version | Observable result |
+| --- | --- | --- | --- | --- | --- |
+| 1 · Recent range opens | 6–9a | 6 | 6–9a | None yet | Blocks 0–3 are ready, but 4–5 are missing. The first funding event since genesis is still unknown. |
+| 2 · History connects | 0–9a | 6 | 0–9a | 4 · 2 holders | Backfill and the required historical indices are complete. X holds 40 and Y holds 60. |
+| 3 · Append 10a | 0–10a | 6 | 0–9a | 4 · 2 holders | X transfers 10 to Z. The transaction is visible while its trace is pending. The holder list stays unchanged. |
+| 4 · Same-height reorg | 0–10b | 6 | 0–7 | 4 · 2 holders | The common ancestor is 7. Blocks 8a–10a leave the canonical chain. Reject any late trace for 10a. In 9b, X transfers 40 to Y instead. |
+| 5 · Finality advances | 0–11b | 9b | 0–10b | 4 · 2 holders | Block 9b on the new branch is eligible for post-finality computations. Eligible notifications can go out. A strict first-funding answer still needs the trace for 11b. |
+| 6 · New holder list | 0–11b | 9b | 0–11b | 9b · 1 holder | Verification finishes for the new target. Y holds 100. Switch the list, supply and count together. Z never appears on the new branch. |
+| 7 · Same-block correction | 0–11b | 9b | 0–11b | Revalidate and revert to 4 · 2 holders | Classification evidence is unreliable from 8b onward. Keep the canonical chain intact and withdraw the 9b list and related metrics. Do not automatically resend messages. |
+
+**Check three points in time.** At step 3, publication of a new transaction can proceed before Trace completes. At step 4, users see different transactions at the same head height. At step 7, domain data must be withdrawn even though the canonical chain and finality remain unchanged. A single progress height would misrepresent at least one of these cases.
+
+**Existing cursors.** At step 4, ordinary position pages confined to 0–7 can still load. Lists covering 10a require a refresh. At step 6, a user who opened the list for target 4 before the switch can finish paging through it. At step 7, reject requests for withdrawn version 9b. Never serve its second page from the list for target 4.
+
+### Database changes across the seven steps
+
+| State | How do key records get modified? | Publications to reject |
+| --- | --- | --- |
+| Attachment history | 0–3 contain only PreparedRange. To add 4–5 and attach continuously to the left, L can then sequentially descend from 6 to 4 and 0. | Outbound delivery of unattached 0–3, or execution ordering inferred from submission timestamp |
+| Append 10a | Assume the Anchor for 10a is (10,a,42). The Trace task records it. The current roster points to R1, with a target of 4. | Updating the R1 count or members from the X→Z log alone |
+| Replace 8–10 | Close old attachments, register (8,b,43), (9,b,43), (10,b,43). Here, 43 is the same batch ID, each associated with a height-synthesized attachment identity. Trace coverage extends to 7. | Register the current Trace fully with (10,a,42). Late-origin frames may be retained under identity 10a. |
+| Advance finality | Append 11b and advance F to 9b. Select classification revision 12 for target (9,b,43). Write the members and summary for candidate R2 first. | Incomplete candidates, cross-target balances, or lack of complete discovery rule-based precision aggregation |
+| Adopt the new version | Reverify target, classify 12, prior version R1 and ownership, switch ActiveRelease to R2. R1 remains readable in currently supported legacy queries. | Reading the count from R2 and the second page from R1 |
+| Correct the classification | Revision upgraded to 13, with eligibility criteria effective from 8b onward. R2 immediately loses eligibility. R1, if confirmed unaffected, may be reselected. R3 is generated according to the new criteria post-fix. | A late R2 based on old revision 12, or automatic reinstatement of R2 solely because underlying coverage recovered |
+
+**Three simultaneous answers.** At step 5, an address can query its token balance at 11b. The holder list still shows two members as of block 4. Subscription categories complete through 9b can generate notifications. All three answers are valid, and none establishes the progress of the others.
+
+### When a transaction hash reappears
+
+If a transaction from 10a is later reincluded in 11b, hash reverse lookup will return two positions. The original receipt, call frame, revert, logs, and fees are anchored to the original position. A new execution revalidates the evidence. Current queries are interpreted at the 11b position, while historical queries can still resolve the 10a position. No recompilation of source code under identical conditions is required. The current deployment must be reverified. This behavior is independent of balance changes for example tokens.
+
+## 21 Design validation, implementation order and costs to measure
+
+> Use testable behavior as the acceptance criterion. Existing checks cover simplified models and some lock interleavings. Real workloads, the complete SQL implementation and operational recovery still need independent verification.
+
+### Design validation and limitations
+
+The architecture review ran two groups of in-memory models. The first used 64 fixed seeds and 320 operations per seed for a total of 20,480 operations. Each step checked the canonical chain, attachment identities, completed ranges and selectable versions. Additional checks covered A → B → A and rejection of changes crossing F. The second group enumerated branches, branch switches, coverage, notifications and repairs. Neither group found violations of the conditions tested. Database experiments are listed separately.
+
+- **Database experiment.** Two sessions used an isolated temporary PostgreSQL 19.0 instance with synthetic selected positions 0–1,000, a chain view, input versions and one publication record. The experiment protected either the chain-wide row or specific positions to test mutual exclusion during updates, branch switches and same-hash corrections. It checked only [row lock compatibility](https://www.postgresql.org/docs/19/explicit-locking.html) and specific interleavings. Nonblocking probes do not measure throughput. See [PostgreSQL transaction isolation](https://www.postgresql.org/docs/19/transaction-iso.html) for isolation-level limits.
+- **Branch identity.** With initial L ranging from 0–3 and H from 5–9, the review enumerated 94,950 combinations of selected subranges, left extensions, common ancestors, reattachments, shorter chains and returns to the original branch. Checking every attachment ID in the range agreed with checking only the final attachment ID. Checking only hashes incorrectly admitted stale jobs when the original branch returned.
+- **Branch replacement and catch-up.** Across 34,580 small-chain configurations, aligning the overlap before appending batches produced the same result as selecting the entire new chain directly. The model assumed verified candidate paths and did not check whether the upstream source selected the correct chain.
+- **Coverage.** The review enumerated 8 heights, all combinations of complete and missing data and 36 nonempty subranges, yielding 9,216 cases. Checking only the target position would have incorrectly declared completeness in 2,815 cases. Counting gaps before the query start would have blocked valid answers in 1,291 cases. These counts do not estimate production probabilities.
+- **Notifications and repairs.** Across 46,080 combinations of subscription start, finality and category coverage, advancing through contiguous ranges after activation agreed with checking each event. Enumerating two truncations and an earlier publication target at heights 1–12 yielded 1,728 combinations. Retaining only the last truncation incorrectly admitted 286 stale results. This check concerns old results that have yet to be revalidated.
+
+In the two-node experiment, task publication protecting the canonical chain blocked head attachment and left attachment. After modifying to protect the selected position at height 900, head attachment at 1,001, finalization progression, and replacement of 998–1,000 could proceed. Expected mut exclusivity occurs when replacing a protected position or modifying protected inputs. The experiment only covers these intersections. Production load still requires individual validation.
+
+Model assumes candidate paths have been verified. It does not validate node authenticity, transaction isolation interleaving, domain rules, remote retention, or actual throughput. Additionally, it requires testing whether the persistence layer maintains the same behavior under these conditions.
+
+### Acceptance scenarios by stage
+
+The following table categorizes seven acceptance scenarios by design dependency. Task numbers, responsibilities, and dependencies are governed by [P81 work item](../../plans/P81-backend.md#work-items). Actual validation results and constraints are detailed in [Implementation Evidence](../../plans/P81-backend.md#evidence).
+
+| Group | Deliverable | Required behavior |
+| --- | --- | --- |
+| 1 | Block bundles, canonical chain mapping, and minimal query | Process the same chain in sequence, random order, or with breakpoints and resume transmission to achieve consistent facts. Missing any single block prevents progression. Recent reads remain usable. |
+| 2 | Real-time head tracking, finality, orphan blocks, and write attach takeover | High-sync block swaps, shortening, A → B → A, node lag, F conflict, old lease submission. Concurrent reads can only see the complete old or new version. |
+| 3 | Continuous evidence collection, interval coverage, Trace, state differences, and offline balance | With materials available, full historical backfill is achieved. Disconnected nodes remain queryable. A single gap affects only the proofs that must traverse it. The first funding event does not appear prematurely. |
+| 4 | Token and Holder are released as the first sample set. | Zero-change interval, no event changes, upgrades, batch failures, large asset pagination, same-block corrections. No full historical aggregation for user count queries. |
+| 5 | smart contracts, verification, ENS, NFT, account abstraction, DeFi, statistics and blobs | Late materials only affect results that are impacted. Different domains can independently pause and rebuild. All public conclusions include a timestamp and rationale. |
+| 6 | Identity, tool APIs, export, notifications, usage and billing | Preliminary lookup and authorization are consistent. No repeated deductions, no unauthorized outbound delivery, even in cases of repeated requests, recovery, timeouts, or unknown external state. |
+| 7 | Full historical and recent parallel pressure, two deployment strategies, and disaster recovery | Compare visible outputs from the same input, record the net pursuit speed, write and recovery pressure, number of rows affected by branch switches, and query long-tail performance. |
+
+### Three load experiments
+
+1. **Verify the cost of canonical chain submission.** Under identical suffix lengths, vary address activity count, derived data volume, and published asset count. Verify that records of branch-switch transactions change only with replacement height and minimal metadata coverage. Interleave with processes currently reading, submitting, correcting, and taking over. Ensure shared counting, progress rows, and interval merging do not again block unrelated writes.
+2. **Historical verification can catch up.** Measure attachment rate, evidence collection rate, recoverable storage increment, and net digestion speed using representative large blocks, complete traces, state differences, and authentic source-of-truth quotas, with real-time traffic injection. Define capacity and degradation boundaries. Compare the first full answer time for a scenario with only a single block of facts versus one that pre-establishes trusted checkpoints for a specific protocol.
+3. **Verifying the set of released evidence incurs write cost.** Fixed target asset. Expand chain historical depth and candidate set size. User count and first-page access plan should remain stable. Quantify the cost of full-scale reconciliation, segmented reuse, error correction, and version retention. If bottlenecks shift to nodes or write libraries, adjust reconciliation frequency and segmentation strategy without reducing evidence requirements.
+
+### Parameters to measure or confirm
+
+Recent launch window, maximum auto-replace depth, resource share allocations, archival retention period, version retention duration, Holder release intervals and per-asset caps require real-world load determination. Operations with no verifiable finality are paused, and fixed confirmation thresholds are not assumed by default. Watchlist notifications are recommended to start from the chain head observed at subscription time. None of the above claims production environment validation.
+
+### Required cross-module scenarios
+
+- When one height is backfilled, positive facts, negative assertions, pagination and outbound delivery in that range change according to their respective guarantees. A complete result with 0 rows can advance coverage. Missing inputs cannot.
+- When the canonical chain is handed off to a backup process, interleave the previous publisher, previous writer, and correction transactions. Explicitly verify that irrelevant appends are submittable, conflicting targets are not re-adopted, and old leases cannot take effect.
+- Fixes two different starting points consecutively, ensuring old results are not revived due to a later second starting point. The new rule retains the previous correct result when displaying information.
+- Restart when candidate writing is incomplete, branch switch submission is complete but response is lost, notification is sent but acknowledgment is not received, or payment is broadcasted but not credited. After recovery, proceed only with the same operation or enter verification. Do not blindly retry outbound delivery.
+- Shut down the node and all caches, verify the complete history, uncompleted intervals, active versions, and diagnostic results. Compare identical inputs for merge and split deployments. Business outputs and irreversible operation identities must remain consistent.
+
+## 22 Architecture mapping for all 138 product decisions
+
+> Each approved product ID and definition has an owner, minimum dependencies, publication requirements and dependencies that can be removed.
+
+Lookup by [product definition and adjustment rationale](product-scope.md#all-138-product-decisions) via ID, group by [acceptance ownership](../../plans/P81-backend.md#product-coverage). The main responsibility column points to the implementation section. All features involving branches, permissions, or outbound delivery are subject to general release and authorization rules.
+
+[A Home, search and browsing scope](#a-home-search-and-browsing-scope) · [B Blocks, consensus and blobs](#b-blocks-consensus-and-blobs) · [C Transactions, calls and account abstraction](#c-transactions-calls-and-account-abstraction) · [D Addresses and history](#d-addresses-and-history) · [E Tokens and NFTs](#e-tokens-and-nfts)
+[F Contract identity and interaction](#f-contract-identity-and-interaction) · [G Source verification](#g-source-verification) · [H Name services](#h-name-services) · [I DeFi](#i-defi) · [J Statistics and charts](#j-statistics-and-charts)
+[K Accounts, subscriptions and administration](#k-accounts-subscriptions-and-administration) · [L Developer interfaces](#l-developer-interfaces) · [M Usage and payments](#m-usage-and-payments) · [N Synchronization and operations](#n-synchronization-and-operations)
+
+### A Home, search and browsing scope
+
+[Product definitions and trade-offs](product-scope.md#a-home-search-and-browsing-scope)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| A01 | **Recent blocks and transactions on the home page** Displays on the homepage the attached head, recent blocks, transactions, fee entry, and last update time. | Queries and public updates · [§17](#17-native-queries-pagination-and-public-updates) | Selected block and base transaction positions | Return under the same read view, re-fetch on hint | All derived calculations completed |
+| A02 | **Chain status, node height and sync progress on the home page** Publicly expose the earliest verifiable block, attached head, confirmation position, and update timestamp. Detailed node diagnostics are restricted to administrators. | Canonical chain · [§07](#07-head-tracking-finality-and-recovery) | L, H, F, observation point | Display only available fields without revealing node diagnostics | History attached to genesis |
+| A03 | **Live home page updates and the public event stream** The public stream only commits changes via hints. Lost-reconnection immediately reverts to the current view, allowing merging of regular updates. Reorgs and name expiration are prioritized. | Queries and public updates · [§17](#17-native-queries-pagination-and-public-updates) | Submitted changes | Merge-compatible, re-fetch on disconnection. Withdrawal priority. | Site-reliable replay |
+| A04 | **Dedicated home page snapshot stream** Retain automatic updates on the homepage. After shared refresh is available and direct dependency validation is confirmed, remove `/home/stream`. Clients shall use public hints and a single query. | Queries and public updates · [§17](#17-native-queries-pagination-and-public-updates) | Public change hints and homepage queries | After removing the dedicated channel, continue using the public stream. | Construct a snapshot by subscriber |
+| A05 | **Exact search and direct navigation** Direct to height, block hash, transaction hash, address, contract, asset, and supported UserOp hash. List candidates on conflict. | Search and tags · [§17](#17-native-queries-pagination-and-public-updates) | Precise identity and reverse position lookup | Reach directly or list conflicts based on coverage scope | Link directory complete |
+| A06 | **Name, label, token and NFT suggestions** Return only limited candidates with source and address indications. Names and symbols may overlap. | Search and tags · [§17](#17-native-queries-pagination-and-public-updates) | Directory and public labels by version | Limited candidates imply source of truth. | Latest full-network parse |
+| A07 | **Public labels and operator maintenance** Retain operational tags, public display, and maintenance. | Label management · [§17](#17-native-queries-pagination-and-public-updates) | maintain permissions, network, objects, and copywriting | Audit passes and is submitted for effect. Revocation operates similarly. | Name, transaction, or verification completed |
+| A08 | **Historical browsing, partial coverage and cold starts** Expose a continuously browsable interval. First attach recent branches, expand history to the left, and treat disconnected segments as preparatory only. | Canonical chain · [§06](#06-cold-start-and-historical-backfill) | Complete adjacent block bundle | Atomically move L or H, explicitly specifying a continuous range | Full history and all derived data ready |
+| A09 | **Pagination, snapshots, empty results and refresh** Position list fixed within a range and upper bound hash. Dynamic set fixed to a release version. Prioritize next page. Total count already present remains displayed. | Query · [§17](#17-native-queries-pagination-and-public-updates) | Attached interval, filtering, upper-bound attached identity or result version | Revisions within the range must be checked. External additions shall not redraw old pages. | version unrelated to the global chain |
+| A10 | **Chinese and English, themes, copying and sharing** retain language, follow system theme, links, precise units, code replication, accessibility and address QR codes. | Web Routing · [§17](#17-native-queries-pagination-and-public-updates) | Public configuration or corresponding link | Front-end presentation or redirection. Read access managed with separate authentication. | Indexing or compatibility query engine |
+| A11 | **Chain identity, capability indicators and local icons** Retain chain name, unit, available capabilities, system address, and icon matching by network and contract whitelists. | Public configuration and routing · [§17](#17-native-queries-pagination-and-public-updates) | Network binding, public configuration, and frontend routing | Display based on configuration or permissions | Business indexing task |
+
+### B Blocks, consensus and blobs
+
+[Product definitions and trade-offs](product-scope.md#b-blocks-consensus-and-blobs)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| B01 | **Block lists, details and transactions** Browse head fields, parent chain, position, time, fee recipient, gas, block transactions, and original identity by height or hash. | Block bundles and the canonical chain · [§03](#03-canonical-chain-block-bundles-and-execution-positions) | Complete block bundle, base position, and current chain selection | Switching with the canonical chain. Query previously attached orphans by hash. | Trace, Blob payload, ABI, or statistics |
+| B02 | **Canonical blocks, orphans and confirmations** Retain the canonical chain, query orphans by hash, Safe, Finalized, and confirmation count. | Canonical chain · [§08](#08-reorgs-and-catch-up-after-downtime) | Current attachment, historical and F, Safe | Distinguish exited and still selected by hash, list confirmation count separately. | Permanently replicate the latest identity |
+| B03 | **Withdrawals by block and address** Retain on-chain and address withdrawal lookup queries. | Block bundles and the canonical chain · [§03](#03-canonical-chain-block-bundles-and-execution-positions) | Complete block bundle, base position, and current chain selection | Switching with the canonical chain. Query previously attached orphans by hash. | Trace, Blob payload, ABI, or statistics |
+| B04 | **Genesis accounts and allocations** Retain browsing and source of truth for verified genesis distribution. | Genesis index · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Genesis identity and complete allocation verification | Independent verification completed, clear usable scope established. | Full historical balance index |
+| B05 | **Fork fields, fee rules and protocol transfers** Retain Amsterdam's slot, BAL commitment, applicable gas rules, and EIP-7708 protocol logs. | Bundle preparation · [§05](#05-node-evidence-prefetching-and-bundle-preparation) | Rule version, activation timestamp, and original fields | Base fields follow the block. Full BAL verified separately. | All historical data supports the same fields |
+| B06 | **Beacon block links and consensus details** Display for a block with evidence: slot, epoch, proposer, root, graffiti, operation summary, and source. Allow late arrival. | Consensus and Requests · [§16](#16-consensus-chain-status-and-18-charts) | Consensus network, execution identity, and root | Supplement independently after matching | Block execution blocking |
+| B07 | **Consensus network overview** Retain the most recent finalized, justified, synchronized, and optimistic observations along with their timestamps. Clearly prompt upon expiration. | Consensus and Requests · [§16](#16-consensus-chain-status-and-18-charts) | Trustworthy source and timestamp | Indicate expiration and observation status item by item | All historical consensus blocks |
+| B08 | **Execution request lists and details** Retain deposit, withdrawal or exit, merge, Builder deposit and exit categories, validate by block, distinguish between included and successfully processed. | Consensus and Requests · [§16](#16-consensus-chain-status-and-18-charts) | Effective rules, request order, and block-level evidence | After full verification, list results separated from processing outcomes. | Waiting for all execution results |
+| B09 | **Blob transactions, indices and versioned hashes** Retain Blob metadata, versioned hash, and transaction associations. | Block bundles and the canonical chain · [§03](#03-canonical-chain-block-bundles-and-execution-positions) | transaction position and versioned hash | Block-attached public disclosure | Archival body |
+| B10 | **Blob previews, downloads and archival** Retain verified archival coverage, login preview, and download. Also retain programmatic body retrieval protected by cryptographic keys. | Blob · [§05](#05-node-evidence-prefetching-and-bundle-preparation) | Archival | After list verification, provide access based on session or key-based permissions. | Wait for historical progress before collection |
+| B11 | **Block short links** Retain old block links. | Web Routing · [§17](#17-native-queries-pagination-and-public-updates) | Public configuration or corresponding link | Front-end presentation or redirection. Read access managed with separate authentication. | Indexing or compatibility query engine |
+
+### C Transactions, calls and account abstraction
+
+[Product definitions and trade-offs](product-scope.md#c-transactions-execution-and-account-abstraction)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| C01 | **Transaction lists, details and receipts** Retain hash, sender and receiver, amount, position included, nonce, type, status, confirmation, and orphan block annotation. | Block bundles and the canonical chain · [§03](#03-canonical-chain-block-bundles-and-execution-positions) | Complete block bundle, base position, and current chain selection | Switching with the canonical chain. Query previously attached orphans by hash. | Trace, Blob payload, ABI, or statistics |
+| C02 | **Fee breakdowns, access lists and blob parameters** Retain applicable fields, valid prices, burn, fee cap, and original bytes for Legacy, 2930, 1559, Blob, and authorized transactions. | Block bundles and the canonical chain · [§03](#03-canonical-chain-block-bundles-and-execution-positions) | Complete block bundle, base position, and current chain selection | Switching with the canonical chain. Query previously attached orphans by hash. | Trace, Blob payload, ABI, or statistics |
+| C03 | **Transaction actions and method summaries** Immediately display external transfers, creations, calls, and observed token events. Method name includes rationale. Insufficient evidence displays selector. | Transaction explanation · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Receipts, inputs, and identified forms | Show determinable actions first, retain original selector | Execute explanation all ready |
+| C04 | **Raw input and event logs** retain original input, Topics and log positions | Block bundles and the canonical chain · [§03](#03-canonical-chain-block-bundles-and-execution-positions) | Complete block bundle, base position, and current chain selection | Switching with the canonical chain. Query previously attached orphans by hash. | Trace, Blob payload, ABI, or statistics |
+| C05 | **Decoding calldata, event parameters and call results** Indexing generates only precomputed events and positions for filtering. Details are decoded at execution time using the effective ABI, code, and proxy relationships. Ambiguities retain candidates and original values. | Execute explanation · [§14](#14-contract-identity-proxies-verification-and-interaction) | position, raw bytes, execution context, and applicable ABI | Only explain verified fields. Show ambiguity in original text. | Current ABI replaces the previous identity |
+| C06 | **Failure reasons, custom errors and revert data** Receipts display results first. Details on errors, rollback data, and custom errors are provided only as needed. Clearly indicate unknown when evidence is insufficient. | Execute explanation · [§14](#14-contract-identity-proxies-verification-and-interaction) | position, raw bytes, execution context, and applicable ABI | Only explain verified fields. Show ambiguity in original text. | Current ABI replaces the previous identity |
+| C07 | **Call trees and internal transactions** Transaction details trigger an on-demand call tree expansion. Retain continuous trace collection and indexing with support for historical reverse lookup. | Execute indexing · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | The complete call context and rollback relationship of the transaction | Expand by transaction position | All address indices completed |
+| C08 | **Transaction state changes** Display full differences on-demand in the transaction page. Offline balance, execution identity, and proxy-required state changes continue to be pre-fetched. | State diffs · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Complete target divergence and context | After block-level verification, expansion is permitted. | Balance full history and call tree already decoded |
+| C09 | **EIP-7702 authorization details** Preserve authorization order, signature status, and effectiveness outcome. | Delegation and Execution · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Original authorization order and execution evidence | Publish intent with the block. Prove its effect separately. | Infer activation directly from signature |
+| C10 | **Pending and queued transaction pools** Display per-node pending and queued snapshot entries, sources, and expiration statuses, retaining only recently observed ones. | Transaction pool observation · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | A single-source, once-effective pool observation | At a given point in time, expired entries are removed. | Historical transaction pool replay |
+| C11 | **Pending transaction replacement history** Retain replacement, replaced, and original retention windows. | Transaction pool observation · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Same node, adjacent valid observation, sender and nonce | Independent clock and expiration, already includes determination by the canonical chain | Backfill, reorg replay of pool state |
+| C12 | **ERC-4337 operation details and breakdown by transaction** Retain support for the EntryPoint and full operation bundle details. | Account Abstraction · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Entry points, transactions, and corresponding logs | Verification of a single transaction is sufficient for display. | Waiting for full-network scan |
+| C13 | **UserOperation lists, address pages and search** Supports configured entry points and covered intervals. Global lists and address indices can be deferred. Transaction-level display can be prioritized initially. | Account Abstraction · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Supported entry scope and block-by-block verification operations | Index and list by coverage | Irrelevant entry or full history Trace |
+| C14 | **Token transfers and approval events by transaction** Retain transfer, authorization, mint, burn, and batch events. | Asset event · [§13](#13-assets-nfts-and-holder-publication) | original position, form, and classification evidence | Transactions, addresses, and asset pages share the same position. | Holder, metadata |
+
+### D Addresses and history
+
+[Product definitions and trade-offs](product-scope.md#d-addresses-balances-and-event-search)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| D01 | **Address overview and current ETH balance** Retain address type, balance, nonce, code hash, watched blocks, name, and copy. Use the same precise hash for reading. | Precise state read · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | An account, code, and nonce tied to a single endpoint hash | Point lookup indicates the watched position. Name is otherwise specified. | Historical balances, name resolution |
+| D02 | **Historical ETH balance lookups** Parse historical balance by block hash, retain local read-only queries and unavailable states. Current balance routes through D01. | Balance change index · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Effective baseline, coverage of changes to target, conflict detection | Local-only read, with chain selection determined by actual evidence used | Node online, full-chain trace, and balance derivation from parent block |
+| D03 | **Offline balance guarantees at arbitrary historical heights** Continues to support offline queries within the scope having authenticated baseline and complete change coverage. | Balance change index · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Effective baseline, coverage of changes to target, conflict detection | Local-only read, with chain selection determined by actual evidence used | Node online, full-chain trace, and balance derivation from parent block |
+| D04 | **Address transactions, direction and creation relationships** Supports outbound, inbound, self-transfer, creation, and execution result displays with interval and position-based pagination, and transaction jump functionality. | Address and index creation · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Selected transaction position and actual role | Paginate by direction and position. Self-rotate counts only once | All internal calls have been completed. |
+| D05 | **Full internal transaction history by address** Retain the ability to look up historical internal transactions by address. | Execute indexing · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | call frame, participating address, valid period | A complete list requires contiguous coverage of the selected range | Reverse requirement: users must first lookup the address. |
+| D06 | **First funder and funding transaction** Retain the first funding event, sending address, and source transaction. | Address index · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Valid EOA, Core and Trace from genesis to the same selected H | Look up the earliest eligible record by position and verify the complete scope. | A separate global first-funding pipeline |
+| D07 | **Contract creator, creation transaction and genesis origin** Provide evidence of genesis, top-level, or internally generated blocks. Coverage requirements must be met for the first instance, sole source, and any completely unlocated case. | Address and index creation · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Genesis proof, top-level creation, or successful internal frame | First, serve the located. If unique or no result, verify the scope. | Address already has source code |
+| D08 | **Address logs, block ranges and topic filters** Retain addresses, start and end heights, Topic0–3, system logs, exact values, save links and original events. | logs · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | position, address, and theme. Scope integrity and scan budget | Raw index pagination, global boolean conditions bounded | ABI, Token Classification |
+| D09 | **Filtering by event name and parameters** Retain names, signatures, index parameters, and original topic filters. Preserve filtering by defined ABI evidence when historical ABI evidence exists. | Historical event definition · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | ABI ownership, signature, and matching position at that time | Index by effective definition. Directory count by version | Full-parameter pre-decoding |
+| D10 | **Event name catalog across all historical ABI versions** Retain the event catalog and counting rules for cross-history ABI. | Historical event definition · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | ABI ownership, signature, and matching position at that time | Index by effective definition. Directory count by version | Full-parameter pre-decoding |
+| D11 | **Current delegated account and target code** Retain current authorization target, code, and interaction eligibility. | Delegation and Execution · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Delegated flags and target code with the same hash | Current point lookup, pre-verification before interaction | Complete authorization history |
+| D12 | **Delegation, redelegation and revocation history** Display verified effective records. Can only certify that the submission timestamp matches the authorized record and cannot be construed as a timeline of effective times. | Delegation and Execution · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | Authorization order and actual execution outcome | Timeline of effective times based on effective coverage | Treat original authorization as executed. |
+| D13 | **ERC-20 and NFT transfers by address** Retain ERC-20, 721, and 1155 token address transfers and directions. | Asset event · [§13](#13-assets-nfts-and-holder-publication) | original position, form, and classification evidence | Transactions, addresses, and asset pages share the same position. | Holder, metadata |
+
+### E Tokens and NFTs
+
+[Product definitions and trade-offs](product-scope.md#e-tokens-and-nfts)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| E01 | **Token catalog and classification** Retain ERC-20, 721, 1155, and unknown candidates. List discovered contracts with evidence, differentiating inferred from verified. | Assets and Holdings · [§13](#13-assets-nfts-and-holder-publication) | Candidate logs. Verify contract identity when necessary | Separate classification and ambiguity, provide directory ranges. | Verify total balance across all accounts. |
+| E02 | **Token details, decimals and supply** Retain basic information, accuracy, supply, and original quantity. | Assets and Holdings · [§13](#13-assets-nfts-and-holder-publication) | Contract observation and availability classification by hash | When displaying by field, show the timestamp and original value. | Number and supply are refreshed simultaneously. |
+| E03 | **Event timeline for a single token** Retain transfer, authorization, batch elements, and operator. | Asset event · [§13](#13-assets-nfts-and-holder-publication) | original position, form, and classification evidence | Transactions, addresses, and asset pages share the same position. | Holder, metadata |
+| E04 | **Balance for a specific account and token** Retain the exact token balance of a specified address within the selected block. | Assets and Holdings · [§13](#13-assets-nfts-and-holder-publication) | Precise balance call targeting the same destination | Declaration block and result state | Comprehensive registry |
+| E05 | **ERC-20 and NFT inventory by address** Paginate by discovered candidate chains, batch verify current page and mark the cutoff block, unverified items, and coverage. Separate missing entries from zero entries. | Assets and Holdings · [§13](#13-assets-nfts-and-holder-publication) | Fixed candidate directory, page-level hash observation | Paginate by candidate. Missing cannot be forged zero | All network balances are verifiable. |
+| E06 | **Holder lists, counts and supply reconciliation** Assets that are registered and passed integrity verification are published by finalization block batch, including the number of participants, list, and supply volume, with a cutoff block specified. Unregistered assets retain browsing capabilities and precise address-level lookups. | Ledger accounting · [§13](#13-assets-nfts-and-holder-publication) | Complete discovery, total balance and supply volume verifiable by target validators | Objective no later than F: the list, summary, and reconciliation jointly take effect. | Task assignment per block, request-time revalidation of historical evidence |
+| E07 | **Default requirement to update all eligible holder sets every block** Remove global per-block mandatory scheduling. Continue to prove required input coverage block by block, and calculate and publish based on confirmation batches. | Ledger accounting · [§13](#13-assets-nfts-and-holder-publication) | Changes, budget reconciliation, F versus existing version | Disable per-block mandatory assignment. Retain input coverage requirement | Each Token has one task per block |
+| E08 | **Individual NFT ownership and quantities** Retain the owner from ERC-721 and the specified account count from ERC-1155. | Assets and Holdings · [§13](#13-assets-nfts-and-holder-publication) | Verify all parties or specified account counts according to standard criteria | Read from the same identity. | Infer ownership from documentation or historical transfers |
+| E09 | **NFT names, descriptions, attributes and external images** Retain fetched documents, sources, observation timestamps, expiration status, and access to external links upon verification. Display only bounded-safe content. | NFT · [§13](#13-assets-nfts-and-holder-publication) | Known object, URI, and signal version | Materials have expiration. Update in aggregate by object. | Metadata holds ownership |
+| E10 | **NFT metadata discovery and updates** First detected and merged with ERC-4906 and 1155 URI signals by asset, processing only known IDs and the latest required version. | NFT · [§13](#13-assets-nfts-and-holder-publication) | Known object, URI, and signal version | Materials have expiration. Update in aggregate by object. | Metadata holds ownership |
+| E11 | **NFT image proxy with API credentials** Retain controlled image retrieval. | NFT · [§13](#13-assets-nfts-and-holder-publication) | Authorized document source and bounded media | Verify source and permissions before reading | Supports forwarding any URL |
+
+### F Contract identity and interaction
+
+[Product definitions and trade-offs](product-scope.md#f-contract-reads-proxies-and-interaction)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| F01 | **Contract source, ABI and compilation details** Preserve file tree, search, copy, configuration, build artifacts, code creation and execution, construction parameters and difference matching. | Smart contracts and compiled artifacts · [§14](#14-contract-identity-proxies-verification-and-interaction) | Compile materials and deploy evidence | Readable reference and address verification are evaluated separately. | Verify all addresses with identical code |
+| F02 | **Address verification and identical code references** Distinguish between this address being verified, shared via identical code references, and external clues. | Smart contracts and compiled artifacts · [§14](#14-contract-identity-proxies-verification-and-interaction) | Compile materials and deploy evidence | Readable reference and address verification are evaluated separately. | Verify all addresses with identical code |
+| F03 | **Wallet connection, network detection and network addition** Retain wallet selection, switching, and network addition. | wallet · [§14](#14-contract-identity-proxies-verification-and-interaction) | Wallet connection and network configuration | Switch or add based on user selection and verify the network | verified contract |
+| F04 | **Standard contract reads, writes, parameters and calldata** Retain typed read/write, preview, copy, error handling, and send. | Wallet interaction · [§14](#14-contract-identity-proxies-verification-and-interaction) | Actual target and chain, ABI, and corresponding read/write permissions | Pre-interaction verification of the latest binding | Borrow historical authorization |
+| F05 | **Current proxy detection and implementation address** Verify clones on demand, 1967, Transparent, UUPS, and Beacon bindings as needed. Proactively monitor only for objects with explicit dependencies. | Current route · [§14](#14-contract-identity-proxies-verification-and-interaction) | targeted evidence such as code, slots, Beacon, or Loupe | Block-by-block confirmation, clear vs. Unknown | Global network upgrade history has been completed |
+| F06 | **Interaction with proxy implementations and delegated accounts** Retain read-write operations supported by evidence. The target remains a proxy or authorized account. Prior to execution, verify the latest binding. If changed, halt. | Wallet interaction · [§14](#14-contract-identity-proxies-verification-and-interaction) | Actual target and chain, ABI, and corresponding read/write permissions | Pre-interaction verification of the latest binding | Borrow historical authorization |
+| F07 | **Upgrade, initialization and beacon history** Retain verifiable upgrades, initializations, Beacon changes, and historically proven bindings. Explicitly unknown in uncovered intervals. | Historical routing · [§14](#14-contract-identity-proxies-verification-and-interaction) | True execution order and verified changes | Fold by related object, retain historical versions | Explain a past transaction using the current value. |
+| F08 | **Dedicated proxy administration panel** Retain dedicated management of operations and risk alerts. | Wallet interaction · [§14](#14-contract-identity-proxies-verification-and-interaction) | Current binding, manageable paths, and user permissions | Hand the administrative action to the wallet after rechecking and confirming it | Old identity automatically renewed |
+| F09 | **Minimal clones and CWIA immutable arguments** Identify clones by specific code and display fixed implementation and original parameters. Decode only if a trustworthy definition exists. | Current route · [§14](#14-contract-identity-proxies-verification-and-interaction) | Clone bytes and associated parameter definitions | Fixed implementation and parameters interpreted according to evidence | Complete upgrade history |
+| F10 | **Safe proxy and singleton detection** Identify Safe by verified fingerprint, differentiate between shell and singleton. | Current route · [§14](#14-contract-identity-proxies-verification-and-interaction) | Shell fingerprint, pointing, and singleton identity | Respectively annotate verification strength | Judging solely on interface similarity |
+| F11 | **Current Diamond facets and selectors** Bounded query against current Loupe, displaying mappings, partial results, and verification strength. Explicit operation target is Diamond. | Current route · [§14](#14-contract-identity-proxies-verification-and-interaction) | Current Loupe, selector, and constraints | Explicit section and conflicts, calling target is Diamond | All historical routes |
+| F12 | **Full DiamondCut timeline and historical routing** Retain sequential DiamondCut, initialization, and historical routing. | Historical routing · [§14](#14-contract-identity-proxies-verification-and-interaction) | Historical changes, initialization, and actual call sites | Reconstruct in selector and chronological order | Apply current mapping |
+
+### G Source verification
+
+[Product definitions and trade-offs](product-scope.md#g-source-verification-and-external-sources)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| G01 | **Local source verification for a single address** Retain Solidity, Yul, Vyper standard JSON or corresponding source code file inputs, compilation options, and matching results. | verify · [§14](#14-contract-identity-proxies-verification-and-interaction) | Precise deployment, code, compiler, program input, and configuration | Isolate compile matching followed by recheck deployment and ownership | Derive or ABI decoding across the entire network |
+| G02 | **Geas verification** Retain Geas and existing matching conditions. | verify · [§14](#14-contract-identity-proxies-verification-and-interaction) | Precise deployment, code, compiler, program input, and configuration | Isolate compile matching followed by recheck deployment and ownership | Derive or ABI decoding across the entire network |
+| G03 | **Submission identity, job status, results and compiler catalog** Retain session and key submission, progress, failure reasons, result links, and compiler directory. | verify · [§14](#14-contract-identity-proxies-verification-and-interaction) | Compiler list for identity, task, and verification submission | Query progress, results, and available versions by permission | All tasks successfully completed |
+| G04 | **Programmatic matching of individual bytecode and source submissions** Retain individual programmatic verification, converge diverse input encapsulations. Only release to an address if the target address and runtime can be proven. | verify · [§14](#14-contract-identity-proxies-verification-and-interaction) | Given program materials, target bytecode, or specific deployment | Comparison can independently return. Delivery to an address requires separate verification. | Address verification via comparison |
+| G05 | **Batch Solidity verification endpoint** Retain batch standard JSON and multi-file validation. | verify · [§14](#14-contract-identity-proxies-verification-and-interaction) | Batch authorization and itemized input | Verify and report item by item | Enforce batch-wide success or failure together |
+| G06 | **Mapping methods to source locations** Provide bytecode, ABI, source map, and file number to look up method signature, selector, and corresponding file position. | Smart contracts and compiled artifacts · [§14](#14-contract-identity-proxies-verification-and-interaction) | compile unit, source map, file identifier, selector | A locatable mapping is read-only | Rescan the chain |
+| G07 | **Proactive local import from Sourcify** Retain imported from Sourcify to local. | External verification · [§14](#14-contract-identity-proxies-verification-and-interaction) | Specify target and remote materials | Recompile locally and align | Remote direct grant of verification identity |
+| G08 | **Publishing source to Sourcify on behalf of users** Retain external code release, polling, and back-delivery after explicit consent is given. | External verification · [§14](#14-contract-identity-proxies-verification-and-interaction) | Explicit consent, documents, site, and operational identity | Outbound delivery independently, query results as per original operation. | Index backfill and re-upload |
+| G09 | **Forwarding to Sourcify with Etherscan credentials** Disable optional upstream Etherscan API Key for user-managed accounts. Retain upstream-supported no-key mode and Sourcify direct import. | External verification · [§14](#14-contract-identity-proxies-verification-and-interaction) | Approved keyless method or direct import | Stop receiving user third-party credentials | host upstream keys |
+| G10 | **Automatic scans of external bytecode databases** Retain optional automatic discovery of external bytecode libraries. | Derivation verification · [§14](#14-contract-identity-proxies-verification-and-interaction) | External libraries and restricted queries enabled | Materials discovered are for reference only. | Occupies real-time attachment |
+| G11 | **Automatic verification of all factory children** Retain backfill and forward derivation for optional factory child contracts. | Derivation verification · [§14](#14-contract-identity-proxies-verification-and-interaction) | Factory compiles materials and successfully creates evidence | Optional position-based backfill. Bind after unique match | Waiting for full network scan to complete |
+| G12 | **Targeted verification and provenance for factory deployments** When a user provides location clues, retrieve the input at the exact block and verify the successful path and sub-contract identity. | verify · [§14](#14-contract-identity-proxies-verification-and-interaction) | Locate leads and actual creation paths, inputs, and runtime | Verify the target deployment before independent release | Full factory derivation |
+
+### H Name services
+
+[Product definitions and trade-offs](product-scope.md#h-ens-names)
+
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| H01 | **Exact ENS lookups and name pages** Retain name normalization, source chain, parser, observed block and validity period. Distinguish unset, not included, and unknown. | Name Service · [§15](#15-ordered-state-for-ens-and-defi) | Name, DNS resolution path, precise observation and validity period | Verify fields first, external path constrained | Complete cross-generation history |
+| H02 | **Primary names and batch reverse lookups** Display a limited number of addresses per page, showing main names consistently in both forward and backward directions. Remove expired entries first. Missing entries may be supplemented later. | Name Service · [§15](#15-ordered-state-for-ens-and-defi) | Forward and backward record tracking with time validity | Batch by page, revoke failed entries first | Infinite refresh of obscure names |
+| H03 | **Registration records, control and expiry** The supported registration system displays verifiable fields such as registrant, manager, retention, grace period, and expiration. No inference is made for unknown paths. | Name Service · [§15](#15-ordered-state-for-ens-and-defi) | Registration system, permission chain, and expiration field | Display by trusted field | Parse out the address |
+| H04 | **Offchain resolution and additional records** Only supported parsing tasks are allowed to perform restricted off-chain queries. When verification fails, only on-chain fields with proven evidence are displayed. | Name Service · [§15](#15-ordered-state-for-ens-and-defi) | Name, DNS resolution path, precise observation and validity period | Verify fields first, external path constrained | Complete cross-generation history |
+| H05 | **Network-wide name catalog, candidate imports and periodic refresh** Retain directory discovery, import, and periodic refresh. | Name history · [§15](#15-ordered-state-for-ens-and-defi) | Verified discovery signals and import | Directory may take effect prior to parsing | Each name has been resolved |
+| H06 | **Name history, transaction grouping and event expansion** Retain event timestamp-provable name ownership, historical text, transaction grouping, and expansion, covering supported cross-generation relationships. | Name history · [§15](#15-ordered-state-for-ens-and-defi) | Discovery, actual path, registration system, and position | Separate directory and history. Migrate in sequence | Search is allowed only after parsing has succeeded. |
+| H07 | **Full reconstruction of name relationships across generations** Preserve cross-generation paths, registry, encapsulation, permissions, and record relationships. | Name history · [§15](#15-ordered-state-for-ens-and-defi) | Discovery, actual path, registration system, and position | Separate directory and history. Migrate in sequence | Search is allowed only after parsing has succeeded. |
 
 ### I DeFi
 
-[本组产品定义与取舍](product-scope.md#i-defi-仓位)
+[Product definitions and trade-offs](product-scope.md#i-defi-positions)
 
-| 编号 | 功能与产品边界                                                                 | 主责与章节                               | 最低输入                             | 何时生效                           | 可以消去的依赖或做法 |
-| ---- | ------------------------------------------------------------------------------ | ---------------------------------------- | ------------------------------------ | ---------------------------------- | -------------------- |
-| I01  | **地址 DeFi 仓位总览和筛选**　保留可选的地址仓位、分类、风险提示、汇总和分页。 | DeFi · [§15](#15-ens-与-defi-的顺序状态) | 同一协议配置、目标、发现范围和明细   | 汇总、筛选与分页同版，部分覆盖明示 | 所有地址共同切版     |
-| I02  | **Uniswap V2 池份额**　保留 Uniswap V2 池份额和储备拆分。                      | DeFi · [§15](#15-ens-与-defi-的顺序状态) | 池身份、LP 份额、储备、总量          | 同一目标下计算底层数量             | 全网 Holder          |
-| I03  | **Uniswap V3 集中流动性**　保留 Uniswap V3 NFT 仓位、价格区间与费用。          | DeFi · [§15](#15-ens-与-defi-的顺序状态) | 头寸、所有权、流动性、范围和费率输入 | 同一目标下本金、费用分列           | NFT 媒体             |
-| I04  | **Uniswap V4 池与头寸**　保留 Uniswap V4 管理器、池和支持的头寸。              | DeFi · [§15](#15-ens-与-defi-的顺序状态) | 管理器、池、头寸和 hooks 语义        | 仅支持可信模型，未知单列           | 支持所有扩展         |
-| I05  | **Aave V3 供应、借款与抵押**　保留 Aave V3 供应、债务与抵押状态。              | DeFi · [§15](#15-ens-与-defi-的顺序状态) | 储备、凭证身份、指数和地址头寸       | 同点供应、负债和抵押状态           | 全网借款人目录       |
-| I06  | **Curve 池与嵌套头寸**　保留 Curve 的池份额与受支持的嵌套展开。                | DeFi · [§15](#15-ens-与-defi-的顺序状态) | 池实现和有界嵌套关系                 | 展开核实路径，避免重复计入         | 所有池均可解释       |
-| I07  | **Lido 质押、包装、提现与领取**　保留 Lido 质押、包装、提现排队与可领取状态。  | DeFi · [§15](#15-ens-与-defi-的顺序状态) | 份额、包装及提款队列状态             | 质押、包装、等待和领取分列         | 跨时点累加           |
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| I01 | **DeFi position overview and filters by address** Retain optional fields for address position, category, risk hint, summary, and pagination. | DeFi · [§15](#15-ordered-state-for-ens-and-defi) | same protocol configuration, objectives, discovery scope, and details | Consolidate, filter, and paginate uniformly. Partial coverage explicitly stated | All addresses undergo a unified version cut |
+| I02 | **Uniswap V2 pool shares** Retain Uniswap V2 pool share and reserve splitting. | DeFi · [§15](#15-ordered-state-for-ens-and-defi) | Pool identity, LP share, reserve, total supply | Calculate the base layer count under the same target. | Global Holder |
+| I03 | **Uniswap V3 concentrated liquidity** Retain Uniswap V3 NFT position, price range, and fees. | DeFi · [§15](#15-ordered-state-for-ens-and-defi) | Position, ownership, liquidity, scope, and fee inputs | Separate principal and fee amounts for the same target. | NFT media |
+| I04 | **Uniswap V4 pools and positions** Retain the Uniswap V4 Manager, Pool, and supported positions. | DeFi · [§15](#15-ordered-state-for-ens-and-defi) | Manager, pool, position, and hooks semantics | Supports only trusted models. Unknown single-column | Supports all extensions |
+| I05 | **Aave V3 supply, borrowing and collateral** Retain Aave V3 supply, debt, and collateral states. | DeFi · [§15](#15-ordered-state-for-ens-and-defi) | reserves, credential identity, index, and address position | Point supply, liability, and collateral status | Global list of borrowers |
+| I06 | **Curve pools and nested positions** Retain Curve's pool share and supported nested expansions. | DeFi · [§15](#15-ordered-state-for-ens-and-defi) | Pool implementation and bounded nesting relationships | Unfold verification paths to prevent duplicate counting | All pools are interpretable |
+| I07 | **Lido staking, wrapping, withdrawals and claims** Retain Lido staking, packaging, withdrawal queueing, and withdrawable status. | DeFi · [§15](#15-ordered-state-for-ens-and-defi) | Share, bundle, and withdrawal queue statuses | Staking, packaging, waiting, and claiming handled separately | Cross-point accumulation |
 
-### J 统计和图表
+### J Statistics and charts
 
-[本组产品定义与取舍](product-scope.md#j-统计与图表)
+[Product definitions and trade-offs](product-scope.md#j-statistics-and-charts)
 
-| 编号 | 功能与产品边界                                                                                                                | 主责与章节                                 | 最低输入                               | 何时生效                          | 可以消去的依赖或做法     |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | -------------------------------------- | --------------------------------- | ------------------------ |
-| J01  | **逐块统计和最近区间汇总**　保留按块统计与最近区间。                                                                          | 近期统计 · [§16](#16-共识链况与-18-项图表) | 有界连续块及相应标量                   | 按明确窗口计算                    | 历史桶和全部分类同时完成 |
-| J02  | **历史统计总览和 18 项图表**　18 项图表全部保留。历史按已最终确认、来源完备且结束的时间桶发布。注明实际截止、对比区间和缺口。 | 历史统计 · [§16](#16-共识链况与-18-项图表) | 每项指标的真实输入、完整边界和最终确认 | 18 项按独立口径发布，导出复用版本 | 最慢指标挡住费用图       |
-| J03  | **代币和 NFT 事件统计口径**　两项转账指标明确为已识别且满足公布规则的事件，说明批量元素、铸造和销毁口径。                     | 历史统计 · [§16](#16-共识链况与-18-项图表) | 已核实资产事件、分类版和闭合确认桶     | 按明确的批量和铸销口径发布        | 等待 Holder              |
-| J04  | **时间筛选、区间与导出**　保留 UTC、对比、缩放、明细与图表 CSV。                                                              | 历史统计 · [§16](#16-共识链况与-18-项图表) | 固定所选指标、桶与版本                 | 对比、明细、下载同口径            | 另建导出指标             |
-| J05  | **即时指标与历史末端**　最新费用、近期 TPS 和利用率只给明示窗口。跨时段累计必须从该业务实际进度补齐。                         | 近期统计 · [§16](#16-共识链况与-18-项图表) | 有界连续块及相应标量                   | 按明确窗口计算                    | 历史桶和全部分类同时完成 |
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| J01 | **Per-block statistics and recent range summaries** Retain block-level statistics and recent interval data. | Recent statistics · [§16](#16-consensus-chain-status-and-18-charts) | bounded continuous blocks and their corresponding scalars | Calculate based on a defined window | Historical bucket and full classification completed simultaneously |
+| J02 | **Historical overview and 18 charts** All 18 charts are retained. Historical data is published in time-bucketed intervals based on finality, complete source, and end time. Actual cutoff times, comparison periods, and gaps are specified. | Historical statistics · [§16](#16-consensus-chain-status-and-18-charts) | The true input, complete boundaries, and final confirmation for each metric. | 18 items published independently per counting rule, export and reuse version | Slowest metric blocks fee chart |
+| J03 | **Counting rules for token and NFT events** Two transfer metrics are explicitly defined as identified events meeting published rules, specifying the counting rules for batch elements, minting, and burning. | Historical statistics · [§16](#16-consensus-chain-status-and-18-charts) | Verified asset events, categorized versions, and closed confirmation buckets | Publish according to clear batch and minting counting rules | Waiting for Holder |
+| J04 | **Time filters, ranges and exports** Retain UTC, comparison, scaling, detail, and chart CSV exports. | Historical statistics · [§16](#16-consensus-chain-status-and-18-charts) | Fixed selected metrics, buckets, and versions | comparative, detailed, download under same counting rules | Add export metrics |
+| J05 | **Live metrics and the end of historical coverage** Latest fees, recent TPS, and utilization are provided only for the explicit window. Cross-period accumulations must be supplemented from the actual progress of the domain. | Recent statistics · [§16](#16-consensus-chain-status-and-18-charts) | bounded continuous blocks and their corresponding scalars | Calculate based on a defined window | Historical bucket and full classification completed simultaneously |
 
-### K 账户、订阅与管理
+### K Accounts, subscriptions and administration
 
-[本组产品定义与取舍](product-scope.md#k-账户关注与管理)
+[Product definitions and trade-offs](product-scope.md#k-accounts-watchlists-and-administration)
 
-| 编号 | 功能与产品边界                                                                                        | 主责与章节                                     | 最低输入                             | 何时生效                         | 可以消去的依赖或做法           |
-| ---- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------ | -------------------------------- | ------------------------------ |
-| K01  | **SIWE 登录、会话与退出**　保留 SIWE 登录、退出及会话撤销。                                           | 身份与权限 · [§18](#18-身份通知导出用量与付款) | 登录挑战、用户和有效会话             | 按会话生命周期授权与撤销         | 索引完成                       |
-| K02  | **账户概览与会话管理**　保留账户、切换提醒、会话与账单入口。                                          | 身份与权限 · [§18](#18-身份通知导出用量与付款) | 登录挑战、用户和有效会话             | 按会话生命周期授权与撤销         | 索引完成                       |
-| K03  | **私人关注地址**　保留私有标签、地址、方向、类型、暂停、恢复与删除。                                  | 关注与发送 · [§18](#18-身份通知导出用量与付款) | 所有人、关注条件和生效起点           | 用户操作提交生效，外发另核       | 历史回放                       |
-| K04  | **浏览器推送和设备订阅**　关注订阅、取消与点击跳转保留。最终确认后尽力发送，不追补订阅之前的历史。    | 关注与发送 · [§18](#18-身份通知导出用量与付款) | 订阅生效范围、F 和本类完整前缀       | 生成发送意图与移动进度同事务     | 全业务共同位置，补历史时补发   |
-| K05  | **地址活动 CSV**　地址活动 CSV 支持原有交易和资产筛选，范围限于完整且已最终确认的区间，明示导出截止。 | 导出 · [§18](#18-身份通知导出用量与付款)       | 固定请求区间内选中类别均完整且已确认 | 按授权及版本分段读取             | 其他类别、未确认头、范围外缺口 |
-| K06  | **人机校验和写操作配额**　保留按配置启用的人机校验、验证和导出配额。                                  | 身份与权限 · [§18](#18-身份通知导出用量与付款) | 操作者、可授予权限与策略             | 变更审计，按权限和配额执行       | 主链重放                       |
-| K07  | **个人 API Key**　保留个人密钥、权限、轮换、撤销、移除与限额。                                        | 身份与权限 · [§18](#18-身份通知导出用量与付款) | 操作者、可授予权限与策略             | 变更审计，按权限和配额执行       | 主链重放                       |
-| K08  | **运营 API Key 与独立配额**　保留运营密钥管理、读写范围与独立配额。                                   | 身份与权限 · [§18](#18-身份通知导出用量与付款) | 操作者、可授予权限与策略             | 变更审计，按权限和配额执行       | 主链重放                       |
-| K09  | **用户管理和管理员权限**　保留管理员首建、用户查询、角色、启停和撤销会话。                            | 身份与权限 · [§18](#18-身份通知导出用量与付款) | 操作者、可授予权限与策略             | 变更审计，按权限和配额执行       | 主链重放                       |
-| K10  | **管理概览和同步状态**　保留用户数量、同步诊断与能力状态，合并进管理区。公开首页只展示精简进度。      | 运行管理 · [§19](#19-物理布局部署和灾难恢复)   | 节点、链及各业务独立状态             | 管理诊断与公开状态分离           | 一项慢就把全站标不可用         |
-| K11  | **管理页和状态跳转入口**　用户、状态和账务旧链接均跳到统一管理区。保留账务入口。                      | Web 路由 · [§17](#17-原生查询分页和公开更新)   | 公开配置或相应链接                   | 前端呈现或跳转，管理读取另行鉴权 | 索引或兼容查询引擎             |
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| K01 | **SIWE login, sessions and logout** Retain SIWE login, logout, and session revocation. | Identity and Permissions · [§18](#18-identity-notifications-exports-usage-and-payments) | Login challenges, users, and valid sessions | Authorize and revoke based on session lifecycle | Indexing completed |
+| K02 | **Account overview and session management** Retain account, switch notifications, session and billing entry points. | Identity and Permissions · [§18](#18-identity-notifications-exports-usage-and-payments) | Login challenges, users, and valid sessions | Authorize and revoke based on session lifecycle | Indexing completed |
+| K03 | **Private address watchlists** Retain private tags, addresses, directions, types, pause, resume, and deletion. | Watchlist and sending · [§18](#18-identity-notifications-exports-usage-and-payments) | All users, watchlist conditions, and effective start time | User actions take effect at commit. Check outbound delivery separately. | History replay |
+| K04 | **Browser push and device subscriptions** Retain watchlist subscriptions, cancellation and navigation from notifications. Deliver on a best-effort basis after finality. Exclude history before subscription activation. | Watchlist and sending · [§18](#18-identity-notifications-exports-usage-and-payments) | Subscription effective scope, F, and the full prefix of this class | Generate send intent and mobile progress in the same transaction. | Shared business position. Backfill historical data via outbound delivery |
+| K05 | **Address activity CSV** Address activity CSV supports existing transaction and asset filtering, within the scope of complete and finally confirmed intervals, with explicit export cutoff. | Export · [§18](#18-identity-notifications-exports-usage-and-payments) | Within a fixed request interval, the selected category is fully present and confirmed. | Read by authorization and version segment | Other categories, unconfirmed heads, out-of-range gaps |
+| K06 | **Human verification and write quotas** Retain human verification, validation, and export quotas as configured. | Identity and Permissions · [§18](#18-identity-notifications-exports-usage-and-payments) | Operators, authorized permissions, and policies | Change auditing performed with permission and quota enforcement | canonical chain replay |
+| K07 | **Personal API keys** Retain personal keys, permissions, rotation, revocation, removal, and limits. | Identity and Permissions · [§18](#18-identity-notifications-exports-usage-and-payments) | Operators, authorized permissions, and policies | Change auditing performed with permission and quota enforcement | canonical chain replay |
+| K08 | **Operator API keys and separate quotas** Retain operational key management, read-write scope, and independent quotas. | Identity and Permissions · [§18](#18-identity-notifications-exports-usage-and-payments) | Operators, authorized permissions, and policies | Change auditing performed with permission and quota enforcement | canonical chain replay |
+| K09 | **User management and administrator privileges** Retain administrator onboarding, user queries, role management, session start/stop, and session cancellation. | Identity and Permissions · [§18](#18-identity-notifications-exports-usage-and-payments) | Operators, authorized permissions, and policies | Change auditing performed with permission and quota enforcement | canonical chain replay |
+| K10 | **Administration overview and sync status** Retain user count, synchronization diagnosis, and capability status, consolidate into the management zone. The public homepage displays only a simplified progress indicator. | Operation and management · [§19](#19-physical-layout-deployment-and-disaster-recovery) | Independent status for the node, chain and each domain | Separate diagnosis management from public state exposure | A slow operation will make the entire site unavailable. |
+| K11 | **Administration and status shortcuts** User, state, and financial links are redirected to a centralized management zone. The financial entry remains accessible. | Web Routing · [§17](#17-native-queries-pagination-and-public-updates) | Public configuration or corresponding link | Front-end presentation or redirection. Read access managed with separate authentication. | Indexing or compatibility query engine |
 
-### L 开发者接口
+### L Developer interfaces
 
-[本组产品定义与取舍](product-scope.md#l-开发者接口与兼容能力)
+[Product definitions and trade-offs](product-scope.md#l-developer-interfaces-and-compatibility)
 
-| 编号 | 功能与产品边界                                                                                                               | 主责与章节                                     | 最低输入                           | 何时生效                           | 可以消去的依赖或做法     |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------- | ---------------------------------- | ------------------------ |
-| L01  | **原生 REST、生成客户端和公开配置**　保留原生 REST、生成客户端、精确数值和公开配置。                                         | 原生 API · [§17](#17-原生查询分页和公开更新)   | 同一业务定义、权限和配置           | 共享目标、错误和数值规则           | 两套业务引擎             |
-| L02  | **Etherscan V2 整体兼容层**　原生 API 承接查询及代理验证，保留 Foundry 与 Hardhat 源码验证。                                 | 开发者接口 · [§14](#14-合约身份代理验证与交互) | 工具动作与本地验证任务             | 仅四动作验证适配，代理使用原生任务 | 维护 V2 全量动作         |
-| L03  | **时间找区块、按出块地址和区块计数**　用原生查询承接按时间定位、按出块受益地址查询、块内交易数。其余分类计数按各自覆盖发布。 | 原生查询 · [§17](#17-原生查询分页和公开更新)   | 基础位置与指定分类的证据           | 按项说明覆盖，限制范围与字节       | 查询核心数时等待全部分类 |
-| L04  | **多地址余额、代币余额与总量**　原生承接批量余额、代币余额及供应量。批量共享区块哈希与来源，显式返回逐项状态。               | 节点采集 · [§05](#05-节点取证预取与块包准备)   | 固定端点、共同块哈希和有限地址清单 | 整组定位，逐项返回状态             | 全体 Holder 或跨点拼接   |
-| L05  | **按方向、合约、地址和时间段筛选**　原生查询保留按地址、方向、合约、区间、提款和内部交易筛选。按资源限制范围与游标。         | 原生查询 · [§17](#17-原生查询分页和公开更新)   | 基础位置与指定分类的证据           | 按项说明覆盖，限制范围与字节       | 查询核心数时等待全部分类 |
-| L06  | **跨全网任意布尔日志与多维组合**　保留无地址的全局日志及已有主题布尔组合，限定范围、资源与游标。                             | 日志 · [§12](#12-交易地址账户抽象与离线余额)   | 范围、可选地址、主题组合和扫描预算 | 按有界位置索引分页                 | 提供某个地址或已有 ABI   |
-| L07  | **按地址查源码、ABI 和创建者**　原生承接已验证源码、ABI 和批量创建来源。明确部署位置、证据与覆盖。                           | 开发者接口 · [§14](#14-合约身份代理验证与交互) | 已核实材料和创建位置               | 批量有界，按项给证据               | 把引用当作本地址验证     |
-| L08  | **代理验证 GUID 任务**　原生保留提交、轮询、期望实现和可追溯的验证结果。                                                     | 开发者接口 · [§14](#14-合约身份代理验证与交互) | 代理目标、预期实现及精确绑定       | 原生任务轮询，当前性另验           | 工具协议代理扩展         |
-| L09  | **未来区块倒计时**　将未来高度估时归入原生区块统计，明确依据和不确定性。                                                     | 近期统计 · [§16](#16-共识链况与-18-项图表)     | 近期有效样本和目标高度             | 明确估算与不确定性                 | 历史图表                 |
-| L10  | **外部 ETH 价格接口**　退出独立 ETH 行情，不提供替代报价。                                                                   | 公开能力 · [§17](#17-原生查询分页和公开更新)   | 项目方确认无外部客户及合同义务     | 移除报价入口和专用配置             | 影响 API 计价和支付结算  |
-| L11  | **原生币总供应量与叔块占位**　去掉未接通的 ethsupply 及不支持的 uncles 查询承诺。                                            | 公开能力 · [§17](#17-原生查询分页和公开更新)   | 能力配置                           | 不再提供无数据占位                 | 创建空结果索引           |
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| L01 | **Native REST API, generated client and public configuration** Retain native REST, generate client, exact numeric values, and public configuration. | Native API · [§17](#17-native-queries-pagination-and-public-updates) | Same domain definition, permissions, and configuration | Shared goals, errors, and numeric rules | Two domain engines |
+| L02 | **Full Etherscan V2 compatibility layer** Native API supports query and proxy validation, retaining Foundry and Hardhat source-level verification. | Developer API · [§14](#14-contract-identity-proxies-verification-and-interaction) | Tool actions and local verification tasks | Only four-action verification adaptation, proxy uses native tasks | Maintain V2 full-action operations |
+| L03 | **Block lookup by time, producer queries and block counts** Native query supports time-based positioning, block producer beneficiary address lookup, and transaction count per block. All other category counts are aggregated based on individual coverage and release ID. | Native query · [§17](#17-native-queries-pagination-and-public-updates) | Base position and evidence for a specified category | Describe coverage per item and bound both range and bytes | Wait for all classifications when querying core count |
+| L04 | **Multi-address balances, token balances and supply** Natively supports batched balance queries for native assets, token balances, and supply. Shares block hash and source explicitly, returning per-item status. | Node data collection · [§05](#05-node-evidence-prefetching-and-bundle-preparation) | Fixed endpoint, shared block hash, and limited address list | Locate the entire set, return status item by item. | All Holders or cross-point stitching |
+| L05 | **Filtering by direction, contract, address and time range** Native query retains filtering by address, direction, contract, range, withdrawal, and internal transaction. Constrained by resource limits and cursor. | Native query · [§17](#17-native-queries-pagination-and-public-updates) | Base position and evidence for a specified category | Describe coverage per item and bound both range and bytes | Wait for all classifications when querying core count |
+| L06 | **Network-wide Boolean log queries and multidimensional filters** Retain global logging without addresses and existing topic boolean combinations, scoped by range, resources, and cursor. | logs · [§12](#12-transactions-addresses-account-abstraction-and-offline-balances) | scope, optional address, theme combination, and scan budget | Paginate by bounded position indexing | Provide an address or existing ABI |
+| L07 | **Source, ABI and creator lookups by address** Natively integrates verified source code, ABI, and batch creation sources. Clearly defines deployment position, evidence, and coverage. | Developer API · [§14](#14-contract-identity-proxies-verification-and-interaction) | Verified materials and created position | Batch bounded, provide evidence per item | Treat the reference as validation of this address. |
+| L08 | **Proxy verification GUID jobs** Native retention of submissions, polling, expected implementations, and traceable verification results. | Developer API · [§14](#14-contract-identity-proxies-verification-and-interaction) | Proxy target, expected outcomes, and precise binding | Native task polling, currentness validation | Tool Protocol Proxy Extension |
+| L09 | **Future block countdown** Incorporate future height estimations into native block statistics with clear criteria and acknowledged uncertainty. | Recent statistics · [§16](#16-consensus-chain-status-and-18-charts) | Recent effective samples and target heights | Clear estimation and uncertainty | Historical charts |
+| L10 | **External ETH price endpoint** Exit independent ETH market data. Do not provide alternative quotes. | Public capabilities · [§17](#17-native-queries-pagination-and-public-updates) | Project side confirms no external clients or contractual obligations | Remove quote entry and dedicated configuration | impacts API pricing and payment settlement |
+| L11 | **Native currency supply and uncle block placeholders** Remove unconnected ethsupply entries and uncle query promises not supported. | Public capabilities · [§17](#17-native-queries-pagination-and-public-updates) | Capability configuration | No longer providing data placeholder entries | Create an empty result index |
 
-### M 用量与支付
+### M Usage and payments
 
-[本组产品定义与取舍](product-scope.md#m-商业计费与支付)
+[Product definitions and trade-offs](product-scope.md#m-billing-and-payments)
 
-| 编号 | 功能与产品边界                                                                   | 主责与章节                                     | 最低输入                             | 何时生效                           | 可以消去的依赖或做法      |
-| ---- | -------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------ | ---------------------------------- | ------------------------- |
-| M01  | **付费查询、价目与信用扣费**　保留可选收费、预留、成功扣费、释放和运营豁免。     | 用量与账本 · [§18](#18-身份通知导出用量与付款) | 实际操作、计价及幂等身份             | 按授权结算，保留审计               | 因浏览链回放而重新记账    |
-| M02  | **个人余额、账单与支付历史产品**　保留余额、价目、消费明细与支付历史。           | 用量与账本 · [§18](#18-身份通知导出用量与付款) | 授权、已提交账本与筛选条件           | 按已提交流水取汇总，调账追加新记录 | 当前价格解释历史          |
-| M03  | **充值意图和多网络付款**　保留多网络充值、支付意图、EIP-3009 与 Permit2。        | 支付执行 · [§18](#18-身份通知导出用量与付款)   | 账户、网络、金额、收款方、期限和授权 | 生成持久意图，独立校验及执行       | 浏览链确认                |
-| M04  | **充值进度、过期与自动入账**　保留进度、过期、结算核对与自动入账。               | 支付执行 · [§18](#18-身份通知导出用量与付款)   | 支付网络与独立结算身份               | 按付款链核实，未知继续核对         | 借用浏览链 F 作为付款确认 |
-| M05  | **计费管理、筛选、汇总与人工调账**　保留运营筛选、统计、余额查询和人工调整。     | 用量与账本 · [§18](#18-身份通知导出用量与付款) | 授权、已提交账本与筛选条件           | 按已提交流水取汇总，调账追加新记录 | 当前价格解释历史          |
-| M06  | **独立 x402 支付服务**　保留独立 x402 支付服务及八个入口，包括运行探针。         | 支付执行 · [§18](#18-身份通知导出用量与付款)   | 支付配置、授权与独立执行记录         | 按服务职责核实、结算和核对         | 浏览器持有支付签名权      |
-| M07  | **已有资产、账本、未知付款和对账责任**　保留历史资产、未知结算、账本和对账责任。 | 用量与账本 · [§18](#18-身份通知导出用量与付款) | 实际操作、计价及幂等身份             | 按授权结算，保留审计               | 因浏览链回放而重新记账    |
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| M01 | **Paid queries, pricing and credit debits** Retain optional fees, reservations, successful deductions, release, and operational exemptions. | Usage and Ledger · [§18](#18-identity-notifications-exports-usage-and-payments) | operational execution, pricing, and idempotent identity | Settlement by authorization, with audit retention | Reaccounting due to chain replay during browsing |
+| M02 | **Personal balance, billing and payment history** Retain balance, pricing, consumption details, and payment history. | Usage and Ledger · [§18](#18-identity-notifications-exports-usage-and-payments) | Authorization, submitted ledger, and filtering criteria | Aggregate by submitted transaction flow, adjust accounts and append new records | Current price explanation history |
+| M03 | **Top-up intents and payments across networks** Retain multi-network deposits, payment intents, EIP-3009, and Permit2. | Payment execution · [§18](#18-identity-notifications-exports-usage-and-payments) | account, network, amount, recipient, duration, and authorization | Generate persistent intent, independently validate and execute | Chain browsing confirmation |
+| M04 | **Top-up progress, expiry and automatic crediting** Retain progress, expiration, settlement reconciliation, and automatic crediting. | Payment execution · [§18](#18-identity-notifications-exports-usage-and-payments) | Payment network and independent settlement identity | Verify by payment chain. If unknown, continue checking | Use browsing chain F as payment confirmation |
+| M05 | **Billing administration, filters, summaries and manual adjustments** Retain operations filtering, statistics, balance inquiry, and manual adjustments. | Usage and Ledger · [§18](#18-identity-notifications-exports-usage-and-payments) | Authorization, submitted ledger, and filtering criteria | Aggregate by submitted transaction flow, adjust accounts and append new records | Current price explanation history |
+| M06 | **Standalone x402 payment service** Retain independent x402 payment service and eight entry points, including probe operation. | Payment execution · [§18](#18-identity-notifications-exports-usage-and-payments) | Payment configuration, authorization, and independent execution records | Verify, settle, and reconcile by service responsibility | Browser holds payment signing authority |
+| M07 | **Existing assets, ledger, unknown payment outcomes and reconciliation obligations** Retain historical assets, unknown settlements, ledger, and reconciliation responsibilities. | Usage and Ledger · [§18](#18-identity-notifications-exports-usage-and-payments) | operational execution, pricing, and idempotent identity | Settlement by authorization, with audit retention | Reaccounting due to chain replay during browsing |
 
-### N 同步与运行
+### N Synchronization and operations
 
-[本组产品定义与取舍](product-scope.md#n-同步恢复与运行边界)
+[Product definitions and trade-offs](product-scope.md#n-synchronization-recovery-and-operational-boundaries)
 
-| 编号 | 功能与产品边界                                                                                                                     | 主责与章节                                     | 最低输入                         | 何时生效                           | 可以消去的依赖或做法   |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | -------------------------------- | ---------------------------------- | ---------------------- |
-| N01  | **历史建库、实时追头和公开就绪**　一条主链写入路径。并行准备近期分支与历史区段，近期优先并给回填保留资源，验证连接后扩展可见区间。 | 主链 · [§06](#06-冷启动与历史回填)             | 已核实块包、两侧边界和写入权     | 左接和追加独立复核，选链短事务串行 | 重型业务完成           |
-| N02  | **最终性核对、重组与冲突停止**　保留最终性核验、孤块、分叉切换与冲突停止。                                                         | 主链 · [§08](#08-重组与离线追赶)               | 权威路径、祖先和已接受的信任锚   | 冲突区间原子替换，再分批追赶       | 先下载全部远端欠账     |
-| N03  | **状态采集、证据留存和重型工作**　同步模块统一访问执行及 Beacon 节点。可重取的详情按需，易丢材料及历史承诺要求的输入提前采集。     | 节点采集 · [§05](#05-节点取证预取与块包准备)   | 来源能力、哈希、时限、需求与预算 | 急迫材料提前抢救，普通精确读有界   | 等待全部历史接通       |
-| N04  | **修复、重建与人工操作**　保留审计、原地修复、范围重建和进度。受损结果先隔离，新版核验后切换。                                     | 修复与恢复 · [§11](#11-同哈希纠错重建与旧版本) | 证据、范围、原因、修订与所有权   | 隔离后重验，审计恢复               | 自动复活旧发布         |
-| N05  | **健康检查、诊断、指标与可恢复性**　保留健康、就绪、诊断、指标、备份与恢复。                                                       | 运行管理 · [§19](#19-物理布局部署和灾难恢复)   | 节点、链及各业务独立状态         | 管理诊断与公开状态分离             | 一项慢就把全站标不可用 |
-| N06  | **部署和后台执行形态**　单个逻辑主链写入者，允许并行采集、计算、受限编译与外部访问。保留一体及拆分部署。                           | 运行管理 · [§19](#19-物理布局部署和灾难恢复)   | 相同依赖、持久数据和角色权限     | 部署形态不改变提交语义             | 每种角色各建一套逻辑   |
+| ID | Feature and scope | Owner and section | Minimum inputs | When it takes effect | Unnecessary dependencies or practices |
+| --- | --- | --- | --- | --- | --- |
+| N01 | **Historical indexing, live head tracking and public readiness** A canonical chain write path. Parallelly prepares recent branches and historical segments, prioritizing recent ones and reserving backfill resources. Expands visible range after verification and connection. | Canonical chain · [§06](#06-cold-start-and-historical-backfill) | Verified block bundle, bilateral boundaries, and write authority | Recheck left extensions and appends separately. Serialize short chain selection transactions. | Heavy-domain operations completed |
+| N02 | **Finality checks, reorgs and halting on conflicts** Retain finality verification, orphan blocks, branch switching, and conflict halting. | Canonical chain · [§08](#08-reorgs-and-catch-up-after-downtime) | authority path, ancestors, and accepted trust anchor | Atomic replacement within conflict intervals, followed by batch head tracking | First download all remote outstanding debts |
+| N03 | **State collection, evidence retention and expensive work** The sync module uniformly accesses execution and Beacon nodes. Detailed information can be re-fetched as needed, with proactive collection of input data required for easily lost materials and historical commitments. | Node data collection · [§05](#05-node-evidence-prefetching-and-bundle-preparation) | source capability, hash, timeout, requirements, and budget | Urgent material pre-emptive rescue, standard precise read with bounds | Waiting for all historical attachments to be connected |
+| N04 | **Repairs, rebuilds and manual operations** Retain audit, in-place repair, scope reconstruction, and progress. Isolate compromised results first, then switch after new version verification. | Fix and recovery · [§11](#11-same-hash-corrections-rebuilds-and-old-versions) | evidence, coverage, reason, revision, and ownership | Post-isolation re-verification, audit recovery | Auto-restore old releases |
+| N05 | **Health checks, diagnostics, metrics and recoverability** Retain health, readiness, diagnostics, metrics, backup and recovery. | Operation and management · [§19](#19-physical-layout-deployment-and-disaster-recovery) | Independent status for the node, chain and each domain | Separate diagnosis management from public state exposure | A slow operation will make the entire site unavailable. |
+| N06 | **Deployment and background execution** A single logical canonical chain writer enables parallel data collection, computation, restricted compilation, and external access. Supports monolithic and decoupled deployment options. | Operation and management · [§19](#19-physical-layout-deployment-and-disaster-recovery) | Same dependencies, persistent data, and role-based permissions | Deployment form does not alter submission semantics | Each role operates with its own independent logic. |
