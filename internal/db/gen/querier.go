@@ -477,6 +477,8 @@ type Querier interface {
 	FailBillingTopupResult(ctx context.Context, arg FailBillingTopupResultParams) (pgtype.UUID, error)
 	FailBillingTopupSettlement(ctx context.Context, arg FailBillingTopupSettlementParams) (pgtype.UUID, error)
 	FailDeFiSource(ctx context.Context, failureCode string, iD string, leaseToken *string) (int64, error)
+	// A terminal failure is a publication too. A fork can replace the target
+	// after selection, or the scanned parent after rewind but before selection.
 	FailENSSyncCollection(ctx context.Context, arg FailENSSyncCollectionParams) (int64, error)
 	FenceDeFiSource(ctx context.Context, iD string, leaseToken *string) (string, error)
 	FindBillingAdjustment(ctx context.Context, chainID pgtype.Numeric, actorID pgtype.UUID, requestID string) (BillingAccountEntry, error)

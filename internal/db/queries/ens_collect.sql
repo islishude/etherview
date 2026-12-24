@@ -79,8 +79,30 @@ FROM ens_sync_blocks b WHERE p.source_id= @source_id AND b.source_id=p.source_id
   AND p.state NOT IN ('halted','unsupported') AND (p.scanned_number IS NULL OR b.number>=p.scanned_number) AND p.revision= @revision;
 
 -- name: FailENSSyncCollection :execrows
-UPDATE ens_sync_progress SET state= CASE WHEN @state::text='pending' AND target_hash IS NOT NULL THEN state ELSE @state::text END, failure_code= @failure_code
-WHERE source_id= @source_id AND state NOT IN ('halted','unsupported') AND revision= @revision;
+-- A terminal failure is a publication too. A fork can replace the target
+-- after selection, or the scanned parent after rewind but before selection.
+UPDATE ens_sync_progress p
+SET state = CASE WHEN @state::text='pending' AND p.target_hash IS NOT NULL THEN p.state ELSE @state::text END,
+    failure_code = @failure_code
+FROM ens_sync_sources s
+WHERE p.source_id = @source_id AND s.id=p.source_id AND p.revision = @revision
+  AND p.state NOT IN ('halted','unsupported')
+  AND (@state::text='pending' OR (
+    p.scanned_hash IS NOT DISTINCT FROM sqlc.narg(scanned_hash)::bytea
+    AND EXISTS (
+      SELECT FROM canonical_blocks c
+      WHERE c.chain_id=s.source_chain_id AND c.block_hash = @target_hash
+        AND c.attachment = @target_attachment AND c.bundle_revision = @target_revision
+      FOR SHARE OF c NOWAIT
+    )
+    AND (p.scanned_hash IS NULL OR EXISTS (
+      SELECT FROM ens_sync_scans scan
+      JOIN canonical_blocks c ON c.chain_id=s.source_chain_id AND c.block_hash=scan.block_hash
+        AND c.attachment=scan.core_attachment AND c.bundle_revision=scan.core_bundle_revision
+      WHERE scan.source_id=p.source_id AND scan.block_hash=p.scanned_hash
+      FOR SHARE OF c NOWAIT
+    ))
+  ));
 
 -- name: GetENSSyncLatestProjection :one
 SELECT p.* FROM ens_sync_projections p

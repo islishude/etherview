@@ -50,26 +50,32 @@ func storedHeader(raw []byte) (*types.Header, error) {
 
 // Resume an unfinished scan at its exact canonical target. A new core head can
 // arrive between submitting deployment checks and consuming their results.
-func (r *Repository) collectionTarget(ctx context.Context, m Manifest, progress dbgen.EnsSyncProgress, storedInputs bool) (*types.Header, error) {
+func (r *Repository) collectionTarget(ctx context.Context, m Manifest, progress dbgen.EnsSyncProgress, storedInputs bool) (collectedBlock, error) {
 	chain, _ := unsignedNumeric(m.SourceChainID)
 	if storedInputs && progress.TargetNumber.Valid && !bytes.Equal(progress.TargetHash, progress.ScannedHash) {
 		row, err := dbgen.New(r.db).GetENSSyncCoreBlock(ctx, chain, m.Genesis.Bytes(), progress.TargetNumber)
 		if err == nil && bytes.Equal(row.Hash, progress.TargetHash) {
-			return storedHeader(row.Raw)
+			return coreBlock(row)
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrStorage
+			return collectedBlock{}, ErrStorage
 		}
 	}
 	row, err := dbgen.New(r.db).GetENSSyncCoreTip(ctx, chain, m.Genesis.Bytes())
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrCoverageGap
+		return collectedBlock{}, ErrCoverageGap
 	}
 	if err != nil {
-		return nil, ErrStorage
+		return collectedBlock{}, ErrStorage
 	}
-	return storedHeader(row.Raw)
+	return coreBlock(dbgen.GetENSSyncCoreBlockRow(row))
 }
+
+func coreBlock(row dbgen.GetENSSyncCoreBlockRow) (collectedBlock, error) {
+	header, err := storedHeader(row.Raw)
+	return collectedBlock{Header: header, Attachment: row.Attachment, BundleRevision: row.BundleRevision}, err
+}
+
 func (r *Repository) localBlock(ctx context.Context, m Manifest, number uint64, limit int) (collectedBlock, error) {
 	var block collectedBlock
 	chain, _ := unsignedNumeric(m.SourceChainID)
@@ -80,12 +86,11 @@ func (r *Repository) localBlock(ctx context.Context, m Manifest, number uint64, 
 	if err != nil {
 		return block, ErrStorage
 	}
-	header, err := storedHeader(row.Raw)
+	block, err = coreBlock(row)
 	if err != nil {
 		return block, err
 	}
-	block.Header = header
-	block.Attachment, block.BundleRevision = row.Attachment, row.BundleRevision
+	header := block.Header
 	addresses := [][]byte{}
 	for _, d := range m.Deployments {
 		if d.Number <= number {

@@ -23,6 +23,9 @@ func collectionError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+		return ErrFenceLost
+	}
 	for _, known := range []error{ErrFenceLost, ErrInvalidEvent, ErrCollectionLimit, ErrUnsupportedDeployment, ErrSourceIdentity, ErrSourceIntegrity, ErrCoverageGap, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, known) {
 			return known
@@ -136,7 +139,8 @@ func putHeader(ctx context.Context, q *dbgen.Queries, source int64, h *types.Hea
 	}
 	return nil
 }
-func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.EnsSyncProgress, target *types.Header, deployments []verifiedDeployment, blocks []collectedBlock) error {
+func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.EnsSyncProgress, selected collectedBlock, deployments []verifiedDeployment, blocks []collectedBlock) error {
+	target := selected.Header
 	err := dbaccess.WithTransaction(ctx, c.repo.db, func(q *dbgen.Queries) error {
 		progress, e := q.LockENSSyncSource(ctx, source)
 		if e != nil {
@@ -219,8 +223,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 		check := func(number uint64, hash common.Hash, attachment, revision int64) error {
 			row, err := q.LockENSSyncCoreBlock(ctx, chain, dbaccess.NumericFromUint64(number))
 			if err != nil {
-				pgErr, ok := errors.AsType[*pgconn.PgError](err)
-				if errors.Is(err, pgx.ErrNoRows) || ok && pgErr.Code == "55P03" {
+				if errors.Is(err, pgx.ErrNoRows) {
 					return ErrFenceLost
 				}
 				return err
@@ -230,7 +233,7 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 			}
 			return nil
 		}
-		if err := check(target.Number.Uint64(), target.Hash(), 0, 0); err != nil {
+		if err := check(target.Number.Uint64(), target.Hash(), selected.Attachment, selected.BundleRevision); err != nil {
 			return err
 		}
 		for _, b := range blocks {

@@ -49,6 +49,13 @@ events cannot invalidate newer exact reads. Relevant later core logs and reorgs
 withdraw results independently of the scan cursor. Finite validity, half-period
 refresh and no renewal on failure bound unobserved changes.
 
+Collection pins the target hash, attachment and bundle revision before
+reading deployment evidence. A terminal failure also requires the selected
+target and the previously scanned parent to remain canonical. If a reorg
+or repair supersedes that work, the collector drops the round and rechecks
+the cursor on the next poll. A deployment mismatch on current evidence
+still stops collection for that source.
+
 PostgreSQL supplies the observation time during the job check after
 resolution or when reading a reusable projection. Workers derive freshness,
 refresh and retention from that sample, subject to earlier dependency

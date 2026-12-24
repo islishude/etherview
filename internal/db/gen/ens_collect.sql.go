@@ -72,23 +72,53 @@ func (q *Queries) EnsureENSSyncDiscoveredCandidate(ctx context.Context, arg Ensu
 }
 
 const failENSSyncCollection = `-- name: FailENSSyncCollection :execrows
-UPDATE ens_sync_progress SET state= CASE WHEN $1::text='pending' AND target_hash IS NOT NULL THEN state ELSE $1::text END, failure_code= $2
-WHERE source_id= $3 AND state NOT IN ('halted','unsupported') AND revision= $4
+UPDATE ens_sync_progress p
+SET state = CASE WHEN $1::text='pending' AND p.target_hash IS NOT NULL THEN p.state ELSE $1::text END,
+    failure_code = $2
+FROM ens_sync_sources s
+WHERE p.source_id = $3 AND s.id=p.source_id AND p.revision = $4
+  AND p.state NOT IN ('halted','unsupported')
+  AND ($1::text='pending' OR (
+    p.scanned_hash IS NOT DISTINCT FROM $5::bytea
+    AND EXISTS (
+      SELECT FROM canonical_blocks c
+      WHERE c.chain_id=s.source_chain_id AND c.block_hash = $6
+        AND c.attachment = $7 AND c.bundle_revision = $8
+      FOR SHARE OF c NOWAIT
+    )
+    AND (p.scanned_hash IS NULL OR EXISTS (
+      SELECT FROM ens_sync_scans scan
+      JOIN canonical_blocks c ON c.chain_id=s.source_chain_id AND c.block_hash=scan.block_hash
+        AND c.attachment=scan.core_attachment AND c.bundle_revision=scan.core_bundle_revision
+      WHERE scan.source_id=p.source_id AND scan.block_hash=p.scanned_hash
+      FOR SHARE OF c NOWAIT
+    ))
+  ))
 `
 
 type FailENSSyncCollectionParams struct {
-	State       string  `db:"state" json:"state"`
-	FailureCode *string `db:"failure_code" json:"failure_code"`
-	SourceID    int64   `db:"source_id" json:"source_id"`
-	Revision    int64   `db:"revision" json:"revision"`
+	State            string  `db:"state" json:"state"`
+	FailureCode      *string `db:"failure_code" json:"failure_code"`
+	SourceID         int64   `db:"source_id" json:"source_id"`
+	Revision         int64   `db:"revision" json:"revision"`
+	ScannedHash      []byte  `db:"scanned_hash" json:"scanned_hash"`
+	TargetHash       []byte  `db:"target_hash" json:"target_hash"`
+	TargetAttachment int64   `db:"target_attachment" json:"target_attachment"`
+	TargetRevision   int64   `db:"target_revision" json:"target_revision"`
 }
 
+// A terminal failure is a publication too. A fork can replace the target
+// after selection, or the scanned parent after rewind but before selection.
 func (q *Queries) FailENSSyncCollection(ctx context.Context, arg FailENSSyncCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, failENSSyncCollection,
 		arg.State,
 		arg.FailureCode,
 		arg.SourceID,
 		arg.Revision,
+		arg.ScannedHash,
+		arg.TargetHash,
+		arg.TargetAttachment,
+		arg.TargetRevision,
 	)
 	if err != nil {
 		return 0, err

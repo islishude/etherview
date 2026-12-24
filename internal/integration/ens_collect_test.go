@@ -22,6 +22,8 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enssync"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/testpgx"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -247,6 +249,97 @@ func TestENSCollectorMissingHistoryAndDeployment(t *testing.T) {
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_progress WHERE state='unsupported'`, 1)
 }
+
+// Commit on the independent Core pool at a specific collection boundary.
+type beforeENSQuery struct {
+	name string
+	run  func()
+}
+
+func (hook *beforeENSQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if hook.run != nil && strings.HasPrefix(data.SQL, "-- name: "+hook.name+" ") {
+		hook.run()
+		hook.run = nil
+	}
+	return ctx
+}
+
+func (*beforeENSQuery) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestENSCollectorRecoversFromConcurrentCoreChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, before       string
+		scannedTip, repair bool
+	}{
+		{name: "reorg after target selection", before: "PutENSSyncBlock"},
+		{name: "reorg during scan", before: "GetENSSyncCoreBlock"},
+		{name: "reorg after cursor check", before: "GetENSSyncCoreTip", scannedTip: true},
+		{name: "same hash repair after target selection", before: "PutENSSyncBlock", repair: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newENSCollectorFixture(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			first, err := f.collector.Step(ctx, true)
+			if err != nil || first.Scanned != 1 {
+				t.Fatalf("genesis: %+v %v", first, err)
+			}
+			replacement := testBundle(1, testHash(150030), f.genesis.Block.Hash(), testHash(150031), "replacement")
+			if tc.repair {
+				replacement = f.original
+			}
+			branch := []chainbundle.Bundle{replacement}
+			if tc.scannedTip {
+				if _, err := f.collector.Step(ctx, true); err != nil {
+					t.Fatal(err)
+				}
+				branch = append(branch, testBundle(2, testHash(150032), replacement.Block.Hash(), testHash(150033), "successor"))
+			}
+			tip := mustBlockRef(t, branch[len(branch)-1])
+			cfg := f.db.Config().ConnConfig
+			cfg.Tracer = &beforeENSQuery{name: tc.before, run: func() {
+				if tc.repair {
+					if err := f.core.RefreshCanonical(ctx, "1", replacement, store.RefreshOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err := f.core.ApplyReorg(ctx, "1", store.Reorg{
+					Ancestor: mustBlockRef(t, f.genesis), Detached: []store.BlockRef{mustBlockRef(t, f.original)},
+					Attached: branch, Checkpoint: store.NewCoreCheckpoint(tip), Reason: "concurrent ENS collection",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			pool := testpgx.Pool(t, cfg, 1)
+			defer pool.Close()
+			repo, err := enssync.NewRepository(pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			collector, err := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := collector.Step(ctx, true); !errors.Is(err, enssync.ErrFenceLost) {
+				t.Errorf("superseded round: %v", err)
+			}
+			if tc.scannedTip {
+				if result, err := collector.Step(ctx, true); err != nil || !result.Rewound {
+					t.Fatalf("rewind: %+v %v", result, err)
+				}
+			}
+			if result, err := collector.Step(ctx, true); err != nil || result.Scanned != len(branch) {
+				t.Fatalf("replacement scan: %+v %v", result, err)
+			}
+			progress, err := dbgen.New(f.db).GetENSSyncProgress(ctx, first.SourceID)
+			if err != nil || progress.State != "active" || !bytes.Equal(progress.ScannedHash, tip.Hash[:]) {
+				t.Fatalf("state=%s scanned=%x err=%v", progress.State, progress.ScannedHash, err)
+			}
+		})
+	}
+}
+
 func TestENSCollectorYieldsToCoreBeforeLockingTip(t *testing.T) {
 	f := newENSCollectorFixture(t)
 	ctx := t.Context()
