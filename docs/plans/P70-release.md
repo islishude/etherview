@@ -20,14 +20,14 @@ release acceptance and publication only.
 
 ## Work Items
 
-| ID      | Status  | Depends on                                  | Deliverable                                                                                                                       | Verification              |
-| ------- | ------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| P70-T01 | todo    | P10, P20, P30, P40, P50, P60                | Execution/API/token/holder/proxy/verification/authentication/billing and database-only current-chain ENS v1/v2 conformance matrix | conformance suite         |
-| P70-T02 | todo    | P10, P20, P30, P40, P50, P60                | Threat model, security audit, dependency, compiler, session, holder/payment and ENS source/CCIP/publication review                | security gates            |
-| P70-T03 | blocked | P10, P20, P30, P40, P50, P60 | Monolith/split E2E, migration/rollback, outage, reorg, Holder/payment and ENS recovery/soak, push and disaster cutover | Release CI and independent K04, M07, N05 evidence |
-| P70-T04 | blocked | P10, P20, P30, P40, P50 | Full-history load, Holder rebuilds, fork costs, hot reads and 500 RPS reference capacity with concurrent Holder/ENS reconciliation, plus tuning guide | N01, N03 and capacity reports |
-| P70-T05 | todo    | P00, P10, P20, P30, P40, P50, P60           | User/operator/API/authentication/billing/holder/ENS synchronization and recovery/runbook/upgrade documentation                    | doc review and link check |
-| P70-T06 | todo    | P70-T01, P70-T02, P70-T03, P70-T04, P70-T05 | SBOM, checksums, signed multi-arch artifacts and v1.0.0 release                                                                   | release verification      |
+| ID      | Status  | Depends on                                  | Deliverable                                                                                                                                           | Verification                                      |
+| ------- | ------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| P70-T01 | todo    | P10, P20, P30, P40, P50, P60                | Execution/API/token/holder/proxy/verification/authentication/billing and database-only current-chain ENS v1/v2 conformance matrix                     | conformance suite                                 |
+| P70-T02 | todo    | P10, P20, P30, P40, P50, P60                | Threat model, security audit, dependency, compiler, session, holder/payment and ENS source/CCIP/publication review                                    | security gates                                    |
+| P70-T03 | blocked | P10, P20, P30, P40, P50, P60                | Monolith/split E2E, migration/rollback, outage, reorg, Holder/payment and ENS recovery/soak, push and disaster cutover                                | Release CI and independent K04, M07, N05 evidence |
+| P70-T04 | blocked | P10, P20, P30, P40, P50                     | Full-history load, Holder rebuilds, fork costs, hot reads and 500 RPS reference capacity with concurrent Holder/ENS reconciliation, plus tuning guide | N01, N03 and capacity reports                     |
+| P70-T05 | todo    | P00, P10, P20, P30, P40, P50, P60           | User/operator/API/authentication/billing/holder/ENS synchronization and recovery/runbook/upgrade documentation                                        | doc review and link check                         |
+| P70-T06 | todo    | P70-T01, P70-T02, P70-T03, P70-T04, P70-T05 | SBOM, checksums, signed multi-arch artifacts and v1.0.0 release                                                                                       | release verification                              |
 
 ## Acceptance
 

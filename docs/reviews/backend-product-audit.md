@@ -12,15 +12,15 @@ In `make test-history-load`, each layout replaced a crashed writer, verified
 a higher term, closed a 32-block gap during four live arrivals and served
 1,200 hot requests in 30 seconds with zero errors and zero final lag.
 
-| Measurement | All roles | Split roles |
-| --- | ---: | ---: |
-| Net catch-up (blocks/s) | 30.35 | 30.00 |
-| P95 / P99 (ms) | 203.10 / 257.55 | 35.13 / 139.25 |
-| Database growth (bytes) | 15,998,976 | 16,449,536 |
-| WAL (bytes) | 21,427,240 | 22,965,208 |
-| Writer replacement (s) | 25.50 | 25.09 |
-| Verified dump and restore (s) | 2.19 | 7.18 |
-| Restored head / finalized | 40 / 38 | 40 / 38 |
+| Measurement                   |       All roles |    Split roles |
+| ----------------------------- | --------------: | -------------: |
+| Net catch-up (blocks/s)       |           30.35 |          30.00 |
+| P95 / P99 (ms)                | 203.10 / 257.55 | 35.13 / 139.25 |
+| Database growth (bytes)       |      15,998,976 |     16,449,536 |
+| WAL (bytes)                   |      21,427,240 |     22,965,208 |
+| Writer replacement (s)        |           25.50 |          25.09 |
+| Verified dump and restore (s) |            2.19 |           7.18 |
+| Restored head / finalized     |         40 / 38 |        40 / 38 |
 
 At depth one, withdrawing one or 200 transfers touched 64 monitored rows
 in each layout. A separate 60-second trial at 500 RPS initially saw 9,618
@@ -406,19 +406,19 @@ identify Playwright specs or named Web test files.
 | L09 | Future estimate               | Paid countdown sample and past-height refusal                                                                                 | Both                                                                               |
 | L10 | Quote retired                 | Paid rejected stats.ethprice without charge, Unit RetiredActionsCannotDispatchOrCharge                                        | Both                                                                               |
 | L11 | Supply and uncle placeholders | Paid rejected ethsupply and the retired mined-block uncle mode without charge                                                 | Both                                                                               |
-| M01 | Reservation and debit         | Paid priced reads and releases, Billing concurrent settlement                                                                     | Both                                                                               |
+| M01 | Reservation and debit         | Paid priced reads and releases, Billing concurrent settlement                                                                 | Both                                                                               |
 | M02 | Account statements            | Paid paged statements against six credits and two key prefixes, Web account-billing                                           | Both                                                                               |
-| M03 | Multi-network top-ups         | Billing Rustack two chains with EIP-3009 and Permit2                                                                              | Both                                                                               |
-| M04 | Recovery and expiry           | Billing paused mining, outage and once-only recovery, PG PostgresBillingFailureAndExpiryAreTerminal                               | Both                                                                               |
+| M03 | Multi-network top-ups         | Billing Rustack two chains with EIP-3009 and Permit2                                                                          | Both                                                                               |
+| M04 | Recovery and expiry           | Billing paused mining, outage and once-only recovery, PG PostgresBillingFailureAndExpiryAreTerminal                           | Both                                                                               |
 | M05 | Billing administration        | Paid six filtered settlements, one seven-unit credit after a retry and a conflicting amount                                   | Both                                                                               |
 | M06 | Standalone facilitator        | Paid health, readiness, supported, verify, settle, progress, result and metrics                                               | Both                                                                               |
 | M07 | Existing obligations          | Restored pending and credited Rustack ledgers, two local payment chains                                                       | External – reconcile a restored ledger against independent payment records         |
 | N01 | Backfill and live head        | History crash, four live arrivals and bounded Mainnet acquisition                                                             | External – representative workload, sustained net rate and archive quota           |
-| N02 | Forks and finality            | History replacement and rejection below finality, History branch selection                                                        | Both                                                                               |
+| N02 | Forks and finality            | History replacement and rejection below finality, History branch selection                                                    | Both                                                                               |
 | N03 | Evidence acquisition          | History 74 inputs, eight Mainnet inputs and exact-hash state reads                                                            | External – measure sustained acquisition and Holder rebuilds under provider limits |
 | N04 | Repair and rebuild            | Mixed Repair repeated forks, shared Core repair invalidates both releases and both republish                                  | Both                                                                               |
 | N05 | Health and recovery           | History and Preview PostgreSQL plus full local bucket restore and dataset rotation                                            | External – joint restore in another failure domain against trusted finality        |
-| N06 | Deployment parity             | Runtime restart and role comparison, History recovery, History deployment bounds                                                  | Both                                                                               |
+| N06 | Deployment parity             | Runtime restart and role comparison, History recovery, History deployment bounds                                              | Both                                                                               |
 
 ## Evidence limits
 

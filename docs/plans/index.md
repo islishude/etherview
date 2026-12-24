@@ -34,18 +34,18 @@ The architecture consolidation (P80) and backend rewrite (P81) are folded
 into the milestones below. The [product audit](../reviews/backend-product-audit.md#product-audit)
 records local coverage and the five open [release checks](P70-release.md#backend-release-acceptance).
 
-| Former items | Owning milestones | Scope |
-| --- | --- | --- |
-| P80-T01, T03 | P00-T04, P10-T01, P40-T06, P60-T13 | Exact SQL values, RPC errors, address presentation and billing rows |
-| P80-T02, T05 | P00-T03, P00-T05, P30-T33, P50-T01 | Dependency checks, shared runtime, compiler and browser rules |
-| P80-T04 | P20-T02, P30-T20 | Fork-bound ABI decoding |
-| P81-T01, T02 | P10-T02 through T05, P30-T154 | Continuous history, durable block facts and writer takeover |
-| P81-T03 | P10-T08, P20-T36 through T39, P40-T37 | Execution inputs, coverage and historical balances |
-| P81-T04 | P20-T04, P20-T09, P20-T18, P40-T21 | Token, NFT and Holder publications |
-| P81-T05 | P20-T13, T17, T19–T21, T27, T33, T35; P30-T15, T20, T24, T158 | Contract identity, ERC-4337, consensus, archives, ENS, charts and DeFi |
-| P81-T06 | P40-T01, T05, T06, T09; P50-T11, T14 | Native API, shared refresh, verification tools and browser workflows |
-| P81-T07 | P40-T23, P50-T74, P60-T11–T13, T18, T20, T25, T26, T32 | Export, watches, charges and payment recovery |
-| P81-T08 | P10-T04, P10-T05, P30-T33, P70-T03, P70-T04 | Local history and topology checks; independent recovery and capacity gates |
+| Former items | Owning milestones                                             | Scope                                                                      |
+| ------------ | ------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| P80-T01, T03 | P00-T04, P10-T01, P40-T06, P60-T13                            | Exact SQL values, RPC errors, address presentation and billing rows        |
+| P80-T02, T05 | P00-T03, P00-T05, P30-T33, P50-T01                            | Dependency checks, shared runtime, compiler and browser rules              |
+| P80-T04      | P20-T02, P30-T20                                              | Fork-bound ABI decoding                                                    |
+| P81-T01, T02 | P10-T02 through T05, P30-T154                                 | Continuous history, durable block facts and writer takeover                |
+| P81-T03      | P10-T08, P20-T36 through T39, P40-T37                         | Execution inputs, coverage and historical balances                         |
+| P81-T04      | P20-T04, P20-T09, P20-T18, P40-T21                            | Token, NFT and Holder publications                                         |
+| P81-T05      | P20-T13, T17, T19–T21, T27, T33, T35; P30-T15, T20, T24, T158 | Contract identity, ERC-4337, consensus, archives, ENS, charts and DeFi     |
+| P81-T06      | P40-T01, T05, T06, T09; P50-T11, T14                          | Native API, shared refresh, verification tools and browser workflows       |
+| P81-T07      | P40-T23, P50-T74, P60-T11–T13, T18, T20, T25, T26, T32        | Export, watches, charges and payment recovery                              |
+| P81-T08      | P10-T04, P10-T05, P30-T33, P70-T03, P70-T04                   | Local history and topology checks; independent recovery and capacity gates |
 
 ENS discovery, resolution, registration profiles and history belong to P20-T27;
 P40-T27 owns database-only APIs and P50-T81 owns browsing. P30-T150 retains local
