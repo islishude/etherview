@@ -240,9 +240,12 @@ and verified functions.
   identity. If diff-only evidence omits or cannot resolve any top-level call
   target, the same endpoint receives one additional exact-block
   `debug_traceBlockByHash` with complete prestate. Its transaction order and
-  hashes are bound independently, and only the top-level target plus a present
-  first-hop delegate may supplement execution identity; an absent target proves
-  empty code, while an absent delegate remains unavailable. It has no
+  hashes are bound independently. An absent top-level target proves empty
+  code, while an absent first-hop delegate remains unavailable. Once fetched,
+  each call transaction's own prestate supplies unchanged runtime code missing
+  from its diff, including proxy implementations even when the proxy changed
+  storage. These code identities add no state changes. A matching Trace frame
+  still has to prove which code executed and emitted each log. State Diff has no
   per-transaction debug fallback. A missing block method, recognized unavailable
   history, missing item evidence, or any failed item makes the whole stage
   unavailable or failed without partial rows or journal; contradictory

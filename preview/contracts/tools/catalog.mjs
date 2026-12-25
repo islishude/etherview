@@ -55,7 +55,7 @@ export const catalog = {
     ["nft_metadata"],
     ["transfer", "approve", "burn", "metadata-update", "metadata-invalid", "activity"],
     [
-      "余额、持有人、批量转账、大整数 Token ID 和分页",
+      "ERC-20 总供应量和地址余额、批量转账、大整数 Token ID 和分页",
       "NFT 元数据及更新；本地 IPFS 图片仍需人工确认访问",
     ],
   ),

@@ -19,16 +19,26 @@ import (
 func TestStateDiffRPCProcessorUsesCompletePrestateForOmittedTopLevelTargets(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "state-block", Stage: StateDiffStage, ChainID: "1", BlockHash: uintWord(530), BlockNumber: 530}
-	firstHash, secondHash := uintWord(531), uintWord(532)
+	hashes := []common.Hash{uintWord(531), uintWord(532), uintWord(533)}
 	firstTarget, secondTarget := testAddress(0x31), testAddress(0x32)
+	implementation := testAddress(0x33)
+	proxy, proxyImplementation := testAddress(0x34), testAddress(0x35)
 	transactions := []stateDiffTransaction{
-		{hash: firstHash, tx: types.NewTx(&types.LegacyTx{To: &firstTarget}), sender: testAddress(0x41)},
-		{hash: secondHash, tx: types.NewTx(&types.LegacyTx{To: &secondTarget}), sender: testAddress(0x42)},
+		{hash: hashes[0], tx: types.NewTx(&types.LegacyTx{To: &firstTarget}), sender: testAddress(0x41)},
+		{hash: hashes[1], tx: types.NewTx(&types.LegacyTx{To: &secondTarget}), sender: testAddress(0x42)},
+		{hash: hashes[2], tx: types.NewTx(&types.LegacyTx{To: &proxy}), sender: testAddress(0x43)},
 	}
 	diff := json.RawMessage(`{"pre":{},"post":{}}`)
+	// Writing storage puts the proxy in the diff while the implementation stays unchanged.
+	slot := uintWord(0).Hex()
+	proxyPre := `"` + proxy.Hex() + `":{"code":"0x6002","storage":{"` + slot + `":"` + uintWord(1).Hex() + `"}}`
+	proxyDiff := json.RawMessage(`{"pre":{` + proxyPre + `},
+		"post":{"` + proxy.Hex() + `":{"storage":{"` + slot + `":"` + uintWord(2).Hex() + `"}}}}`)
 	completePrestates := []json.RawMessage{
 		json.RawMessage(`{}`),
-		json.RawMessage(`{"` + secondTarget.Hex() + `":{"balance":"0x0","nonce":"0x0","code":"0x6000","storage":{}}}`),
+		json.RawMessage(`{"` + secondTarget.Hex() + `":{"balance":"0x0","nonce":"0x0","code":"0x6000","storage":{}},
+			"` + implementation.Hex() + `":{"code":"0x6001"},"` + firstTarget.Hex() + `":{"balance":"0x1"}}`),
+		json.RawMessage(`{` + proxyPre + `,"` + proxyImplementation.Hex() + `":{"code":"0x6003"}}`),
 	}
 	call := 0
 	caller := &traceTestCaller{handler: func(method, hash string) (json.RawMessage, error) {
@@ -37,11 +47,9 @@ func TestStateDiffRPCProcessorUsesCompletePrestateForOmittedTopLevelTargets(t *t
 		}
 		call++
 		if call == 1 {
-			return repeatedBlockTraceResponse(t, diff, firstHash, secondHash), nil
+			return blockTraceResponse(t, hashes, []json.RawMessage{diff, diff, proxyDiff}, nil), nil
 		}
-		return blockTraceResponse(
-			t, []common.Hash{firstHash, secondHash}, completePrestates, nil,
-		), nil
+		return blockTraceResponse(t, hashes, completePrestates, nil), nil
 	}}
 	processor := &StateDiffRPCProcessor{limits: DefaultStateDiffLimits()}
 	if err := processor.fetch(t.Context(), caller, job, transactions, &stateDiffBudget{}); err != nil {
@@ -55,16 +63,26 @@ func TestStateDiffRPCProcessorUsesCompletePrestateForOmittedTopLevelTargets(t *t
 		caller.calls[1].tracer != "prestateTracer" || caller.calls[1].diffMode == nil || *caller.calls[1].diffMode {
 		t.Fatalf("calls=%+v", caller.calls)
 	}
-	for index := range transactions {
-		if len(transactions[index].changes) != 0 {
-			t.Fatalf("transaction %d changes=%+v", index, transactions[index].changes)
-		}
+	if len(transactions[0].changes) != 0 || len(transactions[1].changes) != 0 {
+		t.Fatal("complete prestate introduced changes to unchanged accounts")
+	}
+	if changes := transactions[2].changes; len(changes) != 1 || changes[0].address != proxy || changes[0].kind != "storage" {
+		t.Fatalf("proxy changes=%+v", changes)
 	}
 	if got := executionResolutionForContext(transactions[0].executions, firstTarget); got != "empty" {
 		t.Fatalf("omitted EOA execution resolution = %q, want empty", got)
 	}
 	if got := executionResolutionForContext(transactions[1].executions, secondTarget); got != "direct" {
 		t.Fatalf("unchanged contract execution resolution = %q, want direct", got)
+	}
+	if got := executionResolutionForContext(transactions[1].executions, implementation); got != "direct" {
+		t.Fatalf("unchanged implementation execution resolution = %q, want direct", got)
+	}
+	if got := executionResolutionForContext(transactions[2].executions, proxyImplementation); got != "direct" {
+		t.Fatalf("storage-writing implementation execution resolution = %q, want direct", got)
+	}
+	if len(transactions[0].executions) != 1 || len(transactions[1].executions) != 2 || len(transactions[2].executions) != 2 {
+		t.Fatal("supplement included unrelated empty accounts or crossed transaction boundaries")
 	}
 }
 
@@ -106,14 +124,22 @@ func TestStateDiffRPCProcessorSkipsCompletePrestateWhenDiffProvesTarget(t *testi
 func TestCompletePrestateSupplementKeepsMissingDelegatedCodeUnavailable(t *testing.T) {
 	t.Parallel()
 	authority, delegate := testAddress(0x71), testAddress(0x72)
+	created, otherAuthority := testAddress(0x74), testAddress(0x75)
 	tx := types.NewTx(&types.LegacyTx{To: &authority})
-	evidence := transactionStateEvidence{pre: map[common.Address]stateAccountEvidence{
-		authority: {code: types.AddressToDelegation(delegate)},
-	}}
-	supplementTransactionExecutionEvidence(tx, &evidence, map[common.Address]stateAccountEvidence{})
+	evidence := transactionStateEvidence{
+		pre:  map[common.Address]stateAccountEvidence{authority: {code: types.AddressToDelegation(delegate)}},
+		post: map[common.Address]stateAccountEvidence{created: {code: []byte{0x60, 0x01}}},
+	}
+	supplementTransactionExecutionEvidence(tx, &evidence, map[common.Address]stateAccountEvidence{
+		created:        evidence.post[created],
+		otherAuthority: {code: types.AddressToDelegation(created)},
+	})
 	_, executions, err := deriveEIP7702Evidence("1", tx, testAddress(0x73), evidence)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(executions) != 1 {
+		t.Fatalf("supplement included post-only code or an unrelated delegation: %+v", executions)
 	}
 	if got := executionResolutionForContext(executions, authority); got != "unavailable" {
 		t.Fatalf("delegated execution resolution = %q, want unavailable", got)

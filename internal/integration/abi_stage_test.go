@@ -301,7 +301,18 @@ func TestABIStageRoutesAcrossUpgradeWithinTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := map[common.Address][]byte{router: {0x60, 0}, proxy: {0x60, 1}, before: {0x60, 2}, after: {0x60, 3}}
-	publishABIStateDiff(t, ctx, db, ref, code)
+	// Unchanged implementation code only appears in the complete prestate.
+	prestate := make(map[common.Address]map[string]hexutil.Bytes)
+	for address, runtime := range code {
+		prestate[address] = map[string]hexutil.Bytes{"code": runtime}
+	}
+	complete, err := json.Marshal(prestate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishABIStateDiffService(t, ctx, db, ref, &stateDiffCompletePrestateService{
+		blockHash: ref.Hash, transactionHash: tx.Hash(), prestate: complete,
+	})
 	// Identical calldata and receipt bytes make the two executions
 	// distinguishable only by their positions and delegate targets.
 	tracedLog := func(index int) []map[string]any {
@@ -409,6 +420,12 @@ func TestABIStageRoutesAcrossUpgradeWithinTransaction(t *testing.T) {
 	}
 	check()
 	publishABIStage(t, ctx, db, processor, ref)
+	history, err := reader.AddressLogs(ctx, catalog.AddressLogRequest{
+		ChainID: "1", Address: proxy.Hex(), EventSignature: "Transfer(address,address,uint256)",
+	})
+	if err != nil || len(history.Items) != 2 {
+		t.Fatalf("proxy historical signature: logs=%d err=%v", len(history.Items), err)
+	}
 	assertRowCount(t, ctx, db, `
 		SELECT count(*) FROM abi_decodings WHERE chain_id=1 AND block_hash=$1 AND transaction_hash=$2
         AND object_kind='log' AND object_index='0' AND source_address=$3`,

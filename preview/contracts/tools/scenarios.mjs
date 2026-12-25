@@ -143,21 +143,20 @@ function metadataCheck(e, s, state, name) {
       : {}),
   });
 }
-async function tokenChecks(e, s) {
-  const balance = String(
-    await e.read(s.entities.erc20, "ToolERC20", "balanceOf", [e.account.address]),
-  );
-  const supply = String(await e.read(s.entities.erc20, "ToolERC20", "totalSupply"));
-  s.entities.erc20OwnerBalance = balance;
-  s.entities.erc20TotalSupply = supply;
-  e.check(s, "ERC20", "/api/v1/tokens/" + s.entities.erc20, {
-    "data.standard": "erc20",
-    "data.decimals": 18,
-  });
-  e.check(s, "holders", "/api/v1/tokens/" + s.entities.erc20 + "/holders", {
-    data: { $contains: { holder_address: e.account.address, balance } },
-    "meta.total_supply": supply,
-  });
+async function recordTokenAmounts(e, s, { blockHash }) {
+  const token = {
+    address: s.entities.erc20,
+    abi: e.artifacts.ToolERC20.abi,
+    blockHash,
+    requireCanonical: true,
+  };
+  const [balance, supply] = await Promise.all([
+    e.rpc.readContract({ ...token, functionName: "balanceOf", args: [e.account.address] }),
+    e.rpc.readContract({ ...token, functionName: "totalSupply" }),
+  ]);
+  s.entities.erc20OwnerBalance = String(balance);
+  s.entities.erc20TotalSupply = String(supply);
+  e.run.save();
 }
 async function tokens(e, s) {
   tokenMetadata(e, s);
@@ -170,7 +169,11 @@ async function tokens(e, s) {
     await e.deploy(s, id, a);
   s.entities.tokenID = String(largeID);
   s.entities.recipient = actor(e.run, "recipient").address;
-  await e.call(s, "mint20", s.entities.erc20, "ToolERC20", "mint", [owner, 10n ** 30n]);
+  const mint = await e.call(s, "mint20", s.entities.erc20, "ToolERC20", "mint", [
+    owner,
+    10n ** 30n,
+  ]);
+  if (s.name === "tokens") await recordTokenAmounts(e, s, mint);
   for (const id of [largeID, largeID + 1n, largeID + 2n])
     await e.call(s, "mint721-" + id, s.entities.erc721, "ToolERC721", "mint", [
       owner,
@@ -183,7 +186,6 @@ async function tokens(e, s) {
     s.entities.metadataInitial,
   ]);
   await e.verify(s, ["erc20", "erc721", "erc1155"]);
-  await tokenChecks(e, s);
   e.check(s, "NFT", "/api/v1/nfts/" + s.entities.erc721 + "/" + largeID, {
     "data.token_id": String(largeID),
     "data.owner": s.name === "wallet" ? e.run.state.to : owner,
@@ -502,10 +504,11 @@ async function wallet(e, s) {
     e.unlockSender(unlock, s.steps["local-usd"]);
   }
   await tokens(e, s);
-  await e.call(s, "wallet-erc20", s.entities.erc20, "ToolERC20", "transfer", [
+  const transfer = await e.call(s, "wallet-erc20", s.entities.erc20, "ToolERC20", "transfer", [
     e.run.state.to,
     1000n * 10n ** 18n,
   ]);
+  await recordTokenAmounts(e, s, transfer);
   await e.call(s, "wallet-erc721", s.entities.erc721, "ToolERC721", "transferFrom", [
     e.account.address,
     e.run.state.to,
@@ -518,7 +521,6 @@ async function wallet(e, s) {
     10n,
     "0x",
   ]);
-  await tokenChecks(e, s);
 }
 export async function setup(e, s) {
   if (s.name.startsWith("proxy.")) await proxies(e, s);
@@ -751,11 +753,13 @@ export async function action(e, s, name, id) {
   }
   if (s.name === "tokens") {
     const recipient = entity.recipient;
+    const erc20Step = id + "-20";
     if (name === "transfer") {
-      await e.call(s, id + "-20", entity.erc20, "ToolERC20", "transfer", [
+      const transfer = await e.call(s, erc20Step, entity.erc20, "ToolERC20", "transfer", [
         recipient,
         1000000000000000001n,
       ]);
+      await recordTokenAmounts(e, s, transfer);
       await e.call(s, id + "-721", entity.erc721, "ToolERC721", "transferFrom", [
         e.account.address,
         recipient,
@@ -769,7 +773,7 @@ export async function action(e, s, name, id) {
         "0x",
       ]);
     } else if (name === "approve") {
-      await e.call(s, id + "-20", entity.erc20, "ToolERC20", "approve", [recipient, largeID]);
+      await e.call(s, erc20Step, entity.erc20, "ToolERC20", "approve", [recipient, largeID]);
       await e.call(s, id + "-721", entity.erc721, "ToolERC721", "setApprovalForAll", [
         recipient,
         true,
@@ -779,7 +783,8 @@ export async function action(e, s, name, id) {
         true,
       ]);
     } else if (name === "burn") {
-      await e.call(s, id + "-20", entity.erc20, "ToolERC20", "burn", [10n]);
+      const burn = await e.call(s, erc20Step, entity.erc20, "ToolERC20", "burn", [10n]);
+      await recordTokenAmounts(e, s, burn);
       await e.call(s, id + "-721", entity.erc721, "ToolERC721", "burn", [largeID + 2n]);
       await e.call(s, id + "-1155", entity.erc1155, "ToolERC1155", "burn", [largeID, 1n]);
     } else
@@ -787,7 +792,6 @@ export async function action(e, s, name, id) {
         largeID,
         name === "metadata-update" ? entity.metadataUpdated : entity.metadataInvalid,
       ]);
-    await tokenChecks(e, s);
     if (name === "transfer")
       e.check(s, "NFT", "/api/v1/nfts/" + entity.erc721 + "/" + largeID, {
         "data.token_id": String(largeID),

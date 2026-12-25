@@ -88,6 +88,19 @@ metadata), so inspect the initial state first if you need a visual comparison.
 Actions are real transactions. For example, repeating a transfer of the same
 ERC-721 after ownership has changed can revert. Reports retain that outcome.
 
+### ERC-20 checks
+
+`tokens` and `wallet` deploy a fresh ERC-20 per scenario. The tool records
+`totalSupply` and the run owner's `balanceOf` at the canonical block hash of
+the mint, transfer or burn. It saves both amounts before the following NFT
+transactions. In `wallet`, the saved balance reflects the transfer to the
+browser wallet. The checks match the token address and supply in token detail
+and the owner's `rpc_exact` balance for that contract. Each balance scan
+follows up to 100 pages of 100 candidates within the publication timeout,
+restarting at the first page if the cursor expires. These temporary
+deployments have no [reviewed holder release](../../docs/architecture/tokens.md#confirmed-holder-releases).
+`check` reuses the saved amounts, including for runs that timed out on `holders`.
+
 ### Contract event logs
 
 `run events` prepares a verified emitter with more than 25 logs, a separate
@@ -218,7 +231,8 @@ make preview-tool ARGS='report --run RUN_ID --json'
 
 `check` queries receipts and public APIs without signing or sending operations.
 It also reconciles the funding transaction shown separately in the report.
-It cannot mark unfinished setup or actions complete; those still require `resume`.
+For unfinished setup or actions it reconciles submitted operations, then
+prompts for `resume` before polling for the final state.
 `resume` reuses the recorded identities and continues only after previous
 transactions are confirmed. A submitted or prepared operation with no known
 receipt remains uncertain: the tool does not replace it or allocate a new nonce.

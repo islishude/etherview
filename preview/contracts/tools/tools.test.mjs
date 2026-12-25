@@ -17,6 +17,7 @@ import {
   checkScenario,
 } from "./engine.mjs";
 import { assertEventPages, checkEventPages, eventTopics, registerEventRanges } from "./events.mjs";
+import { action } from "./scenarios.mjs";
 import { createRun, openRun, acquireLock, publicReport, writeReport } from "./state.mjs";
 const endpoints = {
   rpc: "http://127.0.0.1:8545",
@@ -43,10 +44,10 @@ test("rate limit backoff honors bounded Retry-After without replaying a request"
   assert.equal(requests, 1);
   assert.ok(Date.now() - start >= 900);
 });
-function fixture(t) {
+function fixture(t, names = ["transactions"]) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "preview-tools-test-"));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const run = createRun(base, ["transactions"], endpoints);
+  const run = createRun(base, names, endpoints);
   run.state.chainId = "48815";
   run.state.genesis = "0x1234";
   run.save();
@@ -540,6 +541,34 @@ test("read-only checks cannot complete an unstarted scenario or an unfinished ac
   assert.equal(s.actions[0].status, "started");
   assert.notEqual(s.status, "api_published");
 });
+test("interrupted token scenarios reconcile submitted transactions before asking to resume", async (t) => {
+  const { run } = fixture(t, ["wallet", "tokens"]);
+  const e = new Engine(run, {}, {});
+  const reconciled = [];
+  e.reconcile = async (step) => {
+    reconciled.push(step.hash);
+    return step;
+  };
+  t.mock.method(globalThis, "fetch", () => assert.fail("polled an unfinished scenario"));
+  for (const s of Object.values(run.state.scenarios)) {
+    s.steps.transfer = { hash: "0x" + (s.name === "wallet" ? "11" : "22").repeat(32) };
+    if (s.name === "wallet") {
+      e.check(s, "holders", "/api/v1/tokens/old/holders");
+      e.check(s, "NFT", "/api/v1/nfts/pending/1", { "data.owner": "0xabc" });
+    } else {
+      s.setupComplete = true;
+      s.actions.push({ name: "transfer", status: "started" });
+      e.check(s, "ERC20 owner balance", "/api/v1/addresses/owner/erc20-balances");
+    }
+    await assert.rejects(checkScenario(e, s), /unfinished steps; use resume/);
+    assert.ok(!s.checks.some((c) => c.label === "holders"));
+    assert.notEqual(s.status, "api_published");
+  }
+  assert.deepEqual(
+    reconciled,
+    Object.values(run.state.scenarios).map((s) => s.steps.transfer.hash),
+  );
+});
 test("publication timeout is bounded and preserves the saved operation", async (t) => {
   const { run } = fixture(t);
   const e = new Engine(run, { timeout: 0.01 }, {});
@@ -709,24 +738,149 @@ test("network identity and action dependencies reject unsafe continuation", () =
   assert.equal(actionProblem(diamond, "remove"), undefined);
 });
 
-test("holder checks find exact balances in address-sorted pages", () => {
-  const expected = { data: { $contains: { holder_address: "0xff", balance: "9007199254740993" } } };
-  assert.equal(
-    matches(
-      {
-        data: [
-          { holder_address: "0x01", balance: "1" },
-          { holder_address: "0xFF", balance: "9007199254740993" },
-        ],
-      },
-      expected,
-    ),
-    true,
-  );
-  assert.equal(
-    matches({ data: [{ holder_address: "0xff", balance: "9007199254740992" }] }, expected),
-    false,
-  );
+test("tokens and wallet check exact owner balances and supply without a holder release", async (t) => {
+  const { run } = fixture(t, ["tokens", "wallet"]);
+  const owner = "0x" + "ab".repeat(20);
+  run.state.owner = owner;
+  const e = new Engine(run, { timeout: 1 }, {});
+  const supply = "1000000000000000000000000000000";
+  const balances = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.method, "GET");
+    if (url === `${endpoints.app}/api/v1/addresses/${owner}/erc20-balances?limit=100`)
+      return Response.json({ data: balances });
+    const address = new URL(url).pathname.split("/").at(-1);
+    assert.equal(url, `${endpoints.app}/api/v1/tokens/${address}`);
+    assert.ok(balances.some((b) => b.token_address === address));
+    return Response.json({
+      data: { address, standard: "erc20", decimals: 18, total_supply: supply },
+    });
+  });
+  for (const s of Object.values(run.state.scenarios)) {
+    const erc20 = "0x" + (s.name === "tokens" ? "cd" : "ef").repeat(20);
+    const balance = s.name === "tokens" ? supply : "999999999000000000000000000000";
+    s.entities = { erc20, erc20OwnerBalance: balance, erc20TotalSupply: supply };
+    const row = { owner, token_address: erc20, balance, confidence: "rpc_exact" };
+    balances.push(row);
+    e.check(s, "holders", `/api/v1/tokens/${erc20}/holders`);
+    if (s.name === "wallet")
+      e.check(s, "ERC20", `/api/v1/tokens/${erc20}`, { "data.standard": "erc20" });
+    s.setupComplete = true;
+    await checkScenario(e, s);
+    assert.equal(s.status, "api_published");
+    assert.equal(s.checks.length, 2);
+    const token = s.checks.find((c) => c.label === "ERC20");
+    assert.equal(token.expected["data.total_supply"], supply);
+    assert.equal(
+      matches(
+        { data: { address: owner, standard: "erc20", decimals: 18, total_supply: supply } },
+        token.expected,
+      ),
+      false,
+    );
+    const { expected } = s.checks.find((c) => c.label === "ERC20 owner balance");
+    for (const change of [
+      { balance: String(BigInt(balance) - 1n) },
+      { token_address: owner },
+      { owner: erc20 },
+      { confidence: "unverified" },
+    ])
+      assert.equal(matches({ data: [{ ...row, ...change }] }, expected), false);
+    assert.ok(matches({ data: [{ ...row, owner: owner.toUpperCase() }] }, expected));
+    const report = publicReport(run.state).scenarios.find((item) => item.name === s.name);
+    assert.ok(
+      report.links.some((link) => link.url === `${endpoints.app}/address/${owner}?tab=assets`),
+    );
+  }
+});
+test("ERC-20 balance checks follow empty pages, restart stale cursors and reject cycles", async (t) => {
+  const { run } = fixture(t, ["tokens"]);
+  const s = run.state.scenarios.tokens;
+  const owner = "0x" + "ab".repeat(20);
+  const erc20 = "0x" + "cd".repeat(20);
+  run.state.owner = owner;
+  s.entities = { erc20, erc20OwnerBalance: "7", erc20TotalSupply: "10" };
+  s.setupComplete = true;
+  const e = new Engine(run, {}, {});
+  e.wait = async (read, predicate) => {
+    for (let n = 0; n < 5; n++) if (predicate(await read())) return;
+    assert.fail("balance pagination did not recover");
+  };
+  const cursors = [];
+  let cycle = false;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === `${endpoints.app}/api/v1/tokens/${erc20}`)
+      return Response.json({
+        data: { address: erc20, standard: "erc20", decimals: 18, total_supply: "10" },
+      });
+    const { pathname, searchParams } = new URL(url);
+    assert.equal(pathname, `/api/v1/addresses/${owner}/erc20-balances`);
+    assert.equal(searchParams.get("limit"), "100");
+    const cursor = searchParams.get("cursor");
+    cursors.push(cursor);
+    if (cursor === "old")
+      return Response.json({ error: { code: "invalid_cursor" } }, { status: 400 });
+    if (cycle || !cursor)
+      return Response.json({
+        data: [],
+        meta: { next_cursor: cursors.length === 1 ? "old" : "a+b" },
+      });
+    return Response.json({
+      data: [{ owner, token_address: erc20, balance: "7", confidence: "rpc_exact" }],
+    });
+  });
+  await checkScenario(e, s);
+  assert.deepEqual(cursors, [null, "old", null, "a+b"]);
+  cycle = true;
+  await assert.rejects(checkScenario(e, s), /Repeated ERC-20 balance cursor/);
+});
+test("a failed NFT transfer leaves the confirmed ERC-20 amounts on disk", async (t) => {
+  const { base, run } = fixture(t, ["tokens"]);
+  const s = run.state.scenarios.tokens;
+  s.entities = { erc20: "0x" + "ab".repeat(20), erc20OwnerBalance: "1000000000000000008" };
+  run.save();
+  const e = new Engine(run, {}, { ToolERC20: { abi: [] } });
+  e.account = { address: "0x" + "cd".repeat(20) };
+  const blockHash = "0x" + "12".repeat(32);
+  e.call = async (_, step) => {
+    if (step === "transfer-20") return { blockHash };
+    assert.equal(step, "transfer-721");
+    throw Error("NFT transfer rejected");
+  };
+  e.rpc = {
+    readContract(token) {
+      assert.equal(token.blockHash, blockHash);
+      assert.equal(token.requireCanonical, true);
+      return token.functionName === "balanceOf" ? 7n : 10n ** 30n;
+    },
+  };
+  await assert.rejects(action(e, s, "transfer", "transfer"), /NFT transfer rejected/);
+  const saved = openRun(base, run.state.id).state.scenarios.tokens.entities;
+  assert.equal(saved.erc20OwnerBalance, "7");
+  assert.equal(saved.erc20TotalSupply, "1000000000000000000000000000000");
+});
+test("a burn pins balance and supply to the ERC-20 receipt despite later NFT blocks", async (t) => {
+  const { run } = fixture(t, ["tokens"]);
+  const s = run.state.scenarios.tokens;
+  s.entities.erc20 = "0x" + "ab".repeat(20);
+  const e = new Engine(run, {}, { ToolERC20: { abi: [] } });
+  e.account = { address: "0x" + "cd".repeat(20) };
+  const hash = "0x" + "12".repeat(32);
+  e.call = async (_, step) => ({ blockHash: step === "burn-20" ? hash : "0x" + "34".repeat(32) });
+  e.rpc = {
+    readContract({ address, blockHash, requireCanonical, functionName, args }) {
+      assert.equal(address, s.entities.erc20);
+      assert.equal(blockHash, hash);
+      assert.equal(requireCanonical, true);
+      if (functionName === "totalSupply") return 10n ** 30n - 10n;
+      assert.equal(functionName, "balanceOf");
+      assert.deepEqual(args, [e.account.address]);
+      return 9007199254740993n;
+    },
+  };
+  await action(e, s, "burn", "burn");
+  assert.equal(s.entities.erc20TotalSupply, "999999999999999999999999999990");
+  assert.equal(s.entities.erc20OwnerBalance, "9007199254740993");
 });
 test("custom state directories share the developer-account writer lock", (t) => {
   const first = fixture(t),

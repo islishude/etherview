@@ -209,7 +209,10 @@ export function links(state, s) {
   }
   if (s.name === "eip7702" && s.entities.authority)
     add("delegation", "/address/" + s.entities.authority + "?tab=delegation");
-  if (s.entities.erc20) add("holders", "/token/" + s.entities.erc20 + "?tab=holders");
+  if (s.entities.erc20) {
+    add("ERC20 supply", "/token/" + s.entities.erc20);
+    add("ERC20 owner balance", "/address/" + state.owner + "?tab=assets");
+  }
   if (s.entities.erc721) add("NFT", "/nft/" + s.entities.erc721 + "/" + s.entities.tokenID);
   if (s.name === "wallet") {
     for (const tab of ["overview", "billing", "api-keys", "watchlist"])

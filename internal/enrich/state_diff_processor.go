@@ -307,9 +307,9 @@ func (processor *StateDiffRPCProcessor) fetch(
 				TransactionIndex: transactions[index].index, HasTransaction: true,
 			})
 		}
-		if !transactionNeedsFullPrestate(
-			transactions[index].tx, transactions[index].executions,
-		) {
+		// Once the block prestate is available, even a resolved call target
+		// can have nested calls whose code is missing from the diff.
+		if transactions[index].tx.To() == nil {
 			continue
 		}
 		prestate, counts, err := decodeTransactionPrestate(
@@ -322,7 +322,11 @@ func (processor *StateDiffRPCProcessor) fetch(
 			return Permanent(err)
 		}
 		evidence := evidenceByTransaction[index]
+		knownAccounts := len(evidence.pre)
 		supplementTransactionExecutionEvidence(transactions[index].tx, &evidence, prestate)
+		if len(evidence.pre) == knownAccounts {
+			continue
+		}
 		authorities, executions, err := deriveEIP7702Evidence(
 			job.ChainID, transactions[index].tx, transactions[index].sender, evidence,
 		)
@@ -364,23 +368,29 @@ func supplementTransactionExecutionEvidence(
 	target := *tx.To()
 	account, exists := evidence.pre[target]
 	if !exists {
-		account = cloneStateAccountEvidence(prestate[target])
+		account = prestate[target]
 		evidence.pre[target] = account
 	}
 	delegate, delegated := types.ParseDelegation(account.code)
-	if !delegated {
-		return
+	// DELEGATECALL writes to the proxy's storage, so the implementation
+	// can be absent from the diff. Retain its runtime as a candidate; only
+	// a matching frame in this transaction can establish that it ran.
+	for address, candidate := range prestate {
+		if _, known := evidence.pre[address]; known {
+			continue
+		}
+		if delegated && address == delegate {
+			evidence.pre[address] = candidate
+			continue
+		}
+		if _, created := evidence.post[address]; created || len(candidate.code) == 0 {
+			continue
+		}
+		if _, designator := types.ParseDelegation(candidate.code); designator {
+			continue
+		}
+		evidence.pre[address] = candidate
 	}
-	if _, exists := evidence.pre[delegate]; exists {
-		return
-	}
-	if delegateAccount, exists := prestate[delegate]; exists {
-		evidence.pre[delegate] = cloneStateAccountEvidence(delegateAccount)
-	}
-}
-
-func cloneStateAccountEvidence(account stateAccountEvidence) stateAccountEvidence {
-	return stateAccountEvidence{nonce: account.nonce, code: append([]byte(nil), account.code...)}
 }
 
 func (processor *StateDiffRPCProcessor) transactions(

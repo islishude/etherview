@@ -38,6 +38,7 @@ type stateDiffCompletePrestateService struct {
 	malformed       bool
 	blockHash       common.Hash
 	transactionHash common.Hash
+	prestate        json.RawMessage
 	diffModes       []bool
 }
 
@@ -60,6 +61,8 @@ func (service *stateDiffCompletePrestateService) TraceBlockByHash(
 		result = json.RawMessage(`{"pre":{},"post":{}}`)
 	} else if service.malformed {
 		result = json.RawMessage(`{"0x1":{}}`)
+	} else if service.prestate != nil {
+		result = service.prestate
 	}
 	return marshalIntegrationBlockTraceResults(
 		[]common.Hash{service.transactionHash},

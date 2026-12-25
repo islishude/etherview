@@ -710,13 +710,75 @@ export function matches(body, expected) {
       : actual === value;
   });
 }
+const erc20BalanceLabel = "ERC20 owner balance";
+const maxBalancePages = 100;
+const maxCursorLength = 1024; // OpenAPI OpaqueCursor
+function registerTokenChecks(engine, s) {
+  const { erc20, erc20OwnerBalance, erc20TotalSupply } = s.entities;
+  const owner = engine.run.state.owner;
+  engine.check(s, "ERC20", `/api/v1/tokens/${erc20}`, {
+    "data.address": erc20,
+    "data.standard": "erc20",
+    "data.decimals": 18,
+    "data.total_supply": erc20TotalSupply,
+  });
+  engine.check(s, erc20BalanceLabel, `/api/v1/addresses/${owner}/erc20-balances?limit=100`, {
+    data: {
+      $contains: {
+        owner,
+        token_address: erc20,
+        balance: erc20OwnerBalance,
+        confidence: "rpc_exact",
+      },
+    },
+  });
+}
+async function waitForPublication(engine, { label, route, expected }) {
+  // Keep the cursor local to this wait. Empty balance pages can still have
+  // a continuation because the API pages candidates before filtering zeros.
+  const cursors = new Set();
+  let cursor;
+  await engine.wait(
+    async () => {
+      const page = cursor ? route + "&" + new URLSearchParams({ cursor }) : route;
+      const result = await request(engine.run.state.endpoints.app, page);
+      if ([404, 409, 429, 503].includes(result.status)) return false;
+      if (cursor && result.status === 400 && result.body.error?.code === "invalid_cursor") {
+        cursor = undefined;
+        cursors.clear();
+        return false;
+      }
+      if (result.status !== 200) throw Error("API check HTTP " + result.status);
+      if (matches(result.body, expected)) return true;
+      if (label !== erc20BalanceLabel) return false;
+      cursor = result.body.meta?.next_cursor;
+      if (cursor == null) {
+        cursors.clear();
+        return false;
+      }
+      if (typeof cursor !== "string" || !cursor.length || cursor.length > maxCursorLength)
+        throw Error("Invalid ERC-20 balance cursor");
+      if (cursors.has(cursor)) throw Error("Repeated ERC-20 balance cursor");
+      if (cursors.size + 1 >= maxBalancePages) throw Error("ERC-20 balance page limit exceeded");
+      cursors.add(cursor);
+      return false;
+    },
+    Boolean,
+    label,
+  );
+}
 export async function checkScenario(engine, s) {
+  const complete = s.setupComplete && s.actions.every((a) => a.status === "complete");
+  const tokenScenario = s.name === "tokens" || s.name === "wallet";
+  // Older runs saved this check even before the wallet transfer finished.
+  if (tokenScenario) s.checks = s.checks.filter((c) => c.label !== "holders");
   for (const [id, step] of Object.entries(s.steps)) {
     if (!step.hash || step.status === "rejected") continue;
     s.activeStep = "check:" + id;
     engine.run.save();
     const resolved = await engine.reconcile(step);
     if (!resolved) throw Error("Pending inclusion: " + id);
+    if (!complete) continue;
     const route = step.kind === "userop" ? "/api/v1/user-operations/" : "/api/v1/transactions/";
     engine.check(s, id + " indexed", route + step.hash, {
       ...(step.kind === "userop"
@@ -784,7 +846,12 @@ export async function checkScenario(engine, s) {
       }
     }
   }
+  if (!complete) {
+    delete s.activeStep;
+    throw Error("Scenario has unfinished steps; use resume after checking the saved operations");
+  }
   registerEventRanges(engine, s);
+  if (tokenScenario) registerTokenChecks(engine, s);
   for (const c of s.checks) {
     if (
       c.label === "DeFi exact-block accounting" ||
@@ -794,24 +861,13 @@ export async function checkScenario(engine, s) {
     c.status = "pending";
     s.activeStep = "check:" + c.label;
     engine.run.save();
-    await engine.wait(
-      async () => {
-        const result = await request(engine.run.state.endpoints.app, c.route);
-        if ([404, 409, 429, 503].includes(result.status)) return false;
-        if (result.status !== 200) throw Error("API check HTTP " + result.status);
-        return matches(result.body, c.expected);
-      },
-      Boolean,
-      c.label,
-    );
+    await waitForPublication(engine, c);
     c.status = "passed";
     engine.run.save();
   }
   await checkEventPages(engine, s, request);
   await checkDeFi(engine, s, request);
   await checkRequests(engine, s, request);
-  if (!s.setupComplete || s.actions.some((a) => a.status !== "complete"))
-    throw Error("Scenario has unfinished steps; use resume after checking the saved operations");
   s.status = "api_published";
   delete s.activeStep;
   delete s.error;

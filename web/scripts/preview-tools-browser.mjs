@@ -270,14 +270,15 @@ try {
               page.getByLabel(mobile ? "起始区块" : "From block", { exact: true }),
             ).toHaveValue(rangeURL.searchParams.get("from_block"));
             await expect(page.locator(".address-log-entry")).toHaveCount(count);
+            await expect(page.locator(".address-log-context").first()).toContainText(
+              rangeURL.searchParams.get("from_block"),
+            );
+            // Opening the menu starts a separate read that a publication can cancel.
+            await page
+              .getByRole("button", { name: mobile ? /^事件签名:/ : /^Event signature:/ })
+              .click();
+            await expect(page.getByRole("option").filter({ hasText: signature })).toHaveCount(1);
           }).toPass({ timeout: 60000, intervals: [4000] });
-          await expect(page.locator(".address-log-context").first()).toContainText(
-            rangeURL.searchParams.get("from_block"),
-          );
-          await page
-            .getByRole("button", { name: mobile ? /^事件签名:/ : /^Event signature:/ })
-            .click();
-          await expect(page.getByRole("option").filter({ hasText: signature })).toHaveCount(1);
           if (label === "post-upgrade events")
             await expect(page.getByRole("option").filter({ hasText: "Changed(" })).toHaveCount(0);
           await page.keyboard.press("Escape");
