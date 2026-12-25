@@ -1558,7 +1558,7 @@ func (h *harness) captureAPI(ctx context.Context) apiSnapshot {
 	if nativeMethod != "Native Transfer" {
 		h.t.Fatalf("native transfer list method = %q", nativeMethod)
 	}
-	eip7702 := h.captureEIP7702API(ctx)
+	eip7702 := h.captureEIP7702API(ctx, expectedRuntimeHash)
 	var chart gen.ChartOverviewResponse
 	h.mustGetJSON(ctx, "/api/v1/stats/charts/overview", &chart)
 	if len(chart.Data.Metrics) != 18 || chart.Data.Snapshot.BlockNumber != "1" {
@@ -1627,7 +1627,7 @@ func (h *harness) captureAPI(ctx context.Context) apiSnapshot {
 	}
 }
 
-func (h *harness) captureEIP7702API(ctx context.Context) eip7702APISnapshot {
+func (h *harness) captureEIP7702API(ctx context.Context, expectedRuntimeHash string) eip7702APISnapshot {
 	h.t.Helper()
 	var authority gen.AddressResponse
 	h.mustGetJSON(ctx, "/api/v1/addresses/"+h.fixture.authority, &authority)
@@ -1722,36 +1722,27 @@ func (h *harness) captureEIP7702API(ctx context.Context) eip7702APISnapshot {
 		h.t.Fatalf("EIP-7702 transaction type = %#v", setCodeIncluded.Type)
 	}
 
-	delegatedCalls := []struct {
-		hash           string
-		delegate       string
-		evidenceSource gen.TransactionExecutionEvidenceSource
-	}{
-		{
-			hash:           h.fixture.delegationHash,
-			delegate:       h.fixture.delegateB,
-			evidenceSource: gen.TransactionExecutionEvidenceSourceRootTraceCodeObservation,
-		},
-		{
-			hash:           h.fixture.redelegationHash,
-			delegate:       h.fixture.delegateA,
-			evidenceSource: gen.TransactionExecutionEvidenceSourceRootTraceCodeObservation,
-		},
-		{
-			hash:           h.fixture.delegatedCallHash,
-			delegate:       h.fixture.delegateA,
-			evidenceSource: gen.TransactionExecutionEvidenceSourcePrestateTracer,
-		},
-	}
-	for _, call := range delegatedCalls {
+	// Anvil's complete prestate includes the executed delegate's code even
+	// when the transaction itself changes the authority's delegation.
+	for _, call := range []struct{ hash, delegate string }{
+		{h.fixture.delegationHash, h.fixture.delegateB},
+		{h.fixture.redelegationHash, h.fixture.delegateA},
+		{h.fixture.delegatedCallHash, h.fixture.delegateA},
+	} {
 		var response gen.TransactionCalldataResponse
 		h.mustGetJSON(ctx, "/api/v1/transactions/"+call.hash+"/calldata", &response)
-		if response.Data.Execution.Resolution != gen.TransactionExecutionResolutionEip7702Delegate ||
-			response.Data.Execution.EvidenceSource != call.evidenceSource ||
-			!strings.EqualFold(string(response.Data.Execution.ContextAddress), h.fixture.authority) ||
-			response.Data.Execution.Address == nil ||
-			!strings.EqualFold(string(*response.Data.Execution.Address), call.delegate) {
-			h.t.Fatalf("delegated calldata %s = %#v", call.hash, response.Data)
+		execution := response.Data.Execution
+		if execution.Resolution != gen.TransactionExecutionResolutionEip7702Delegate ||
+			execution.EvidenceSource != gen.TransactionExecutionEvidenceSourcePrestateTracer ||
+			!strings.EqualFold(execution.ContextAddress, h.fixture.authority) ||
+			execution.Address == nil || !strings.EqualFold(*execution.Address, call.delegate) ||
+			execution.CodeHash == nil || !strings.EqualFold(*execution.CodeHash, expectedRuntimeHash) {
+			got, err := json.Marshal(execution)
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			h.t.Fatalf("delegated calldata %s: execution = %s, want prestate_tracer delegate %s with code hash %s",
+				call.hash, got, call.delegate, expectedRuntimeHash)
 		}
 	}
 	var clearing gen.TransactionCalldataResponse

@@ -114,11 +114,15 @@
   trust store.
   A bounded test-only Go RPC adapter removes the orphan `blobGasPrice` field
   emitted by Anvil when `blobGasUsed` is absent. Raw transaction prestate
-  and post-state from the fixture node exercise EIP-7702 delegation clearing
-  and `abi@5` recovery from the exact root trace and prior
-  canonical code observations. Both monolith and the seven-role topology assert that the
-  adapter observed `debug_traceBlockByHash` and no `debug_traceTransaction`
-  calls. Complete provider observations pass through unchanged, so production
+  and post-state from the fixture node exercise EIP-7702 delegation clearing.
+  For delegation, redelegation and the ordinary delegated call, Anvil's complete
+  prestate supplies the delegate code. The API must report `prestate_tracer`
+  and the exact execution address and code hash for each transaction.
+  `TestABIStageIsolatesSameBlockRedelegationsByTransaction` covers `abi@5`
+  recovery from the exact root trace and prior canonical code observations
+  when the delegate code is missing. Both topologies assert that the adapter
+  observed `debug_traceBlockByHash` and no `debug_traceTransaction` calls.
+  Complete provider observations pass through unchanged, so production
   receipt and trace validation remain strict. The runtime gate does not require
   an orphan blob fee field to occur; synthetic receipt regressions cover both
   normalization and unchanged complete observations.
