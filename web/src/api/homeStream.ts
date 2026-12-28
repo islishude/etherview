@@ -61,7 +61,7 @@ export function useHomeSnapshot(): HomeStreamState {
           message: "Home snapshot dataset changed",
         });
       }
-      const response = parseHomeSnapshot(JSON.stringify(requireEnvelope(result)));
+      const response = validateHomeSnapshot(requireEnvelope(result));
       if (!meetsEventFloor(response.event_id, eventWatermark(queryClient))) {
         throw new ApiError(503, undefined, {
           code: "home_snapshot_unavailable",
@@ -94,14 +94,15 @@ export function useHomeSnapshot(): HomeStreamState {
   };
 }
 
-export function parseHomeSnapshot(raw: string): HomeSnapshotResponse {
+export function validateHomeSnapshot(parsed: unknown): HomeSnapshotResponse {
+  // The SDK already decoded the response. The budget applies to its compact JSON.
+  const encoded = JSON.stringify(parsed);
   if (
-    typeof raw !== "string" ||
-    new TextEncoder().encode(raw).byteLength > MAX_HOME_SNAPSHOT_BYTES
+    encoded === undefined ||
+    new TextEncoder().encode(encoded).byteLength > MAX_HOME_SNAPSHOT_BYTES
   ) {
     throw new Error("Home snapshot exceeds its size limit");
   }
-  const parsed: unknown = JSON.parse(raw);
   const response = objectWithKeys(
     parsed,
     ["data", "meta", "event_id"],
@@ -451,11 +452,16 @@ function objectWithKeys(
     throw new Error("Expected object");
   }
   const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if (
-    keys.some((key) => !allowed.includes(key)) ||
-    required.some((key) => !Object.hasOwn(record, key))
-  ) {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) throw new Error("Object shape is invalid");
+    // Normalize numbers on the freshly decoded envelope as JSON serialization did.
+    const field = record[key];
+    if (typeof field === "number") {
+      if (!Number.isFinite(field)) record[key] = null;
+      else if (Object.is(field, -0)) record[key] = 0;
+    }
+  }
+  if (required.some((key) => !Object.hasOwn(record, key))) {
     throw new Error("Object shape is invalid");
   }
   return record;

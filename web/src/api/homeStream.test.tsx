@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { eventWatermark, observeEvent } from "./chainEvents";
 
-import { parseHomeSnapshot, useHomeSnapshot } from "./homeStream";
+import { validateHomeSnapshot, useHomeSnapshot } from "./homeStream";
 import type { Completeness, HomeSnapshotResponse } from "./types";
 
 const prefix = "f1c13d90-62df-4502-811a-a777f38bce24.";
@@ -124,25 +124,41 @@ describe("home snapshot query", () => {
 
   it("rejects oversized, unknown, partial, and overlong payloads", () => {
     const valid = snapshot("10", ["10"]);
-    expect(parseHomeSnapshot(JSON.stringify(valid)).data.blocks).toHaveLength(1);
-    expect(() => parseHomeSnapshot(JSON.stringify({ ...valid, unknown: true }))).toThrow();
+    expect(validateHomeSnapshot(valid).data.blocks).toHaveLength(1);
+    expect(() => validateHomeSnapshot({ ...valid, unknown: true })).toThrow();
     expect(() =>
-      parseHomeSnapshot(
-        JSON.stringify({
-          ...valid,
-          data: { ...valid.data, blocks: Array.from({ length: 7 }, () => valid.data.blocks[0]) },
-        }),
-      ),
+      validateHomeSnapshot({
+        ...valid,
+        data: { ...valid.data, blocks: Array.from({ length: 7 }, () => valid.data.blocks[0]) },
+      }),
     ).toThrow();
     expect(() =>
-      parseHomeSnapshot(
-        JSON.stringify({
-          ...valid,
-          data: { ...valid.data, transactions: [{ hash: `0x${"01".repeat(32)}` }] },
-        }),
-      ),
+      validateHomeSnapshot({
+        ...valid,
+        data: { ...valid.data, transactions: [{ hash: `0x${"01".repeat(32)}` }] },
+      }),
     ).toThrow();
-    expect(() => parseHomeSnapshot(" ".repeat(2 * 1024 * 1024 + 1))).toThrow();
+  });
+
+  it("preserves JSON number normalization for SDK results", () => {
+    const raw = JSON.stringify(snapshot("10", ["10"]))
+      .replace('"transaction_count":0', '"transaction_count":-0')
+      .replace('"first_gap":null', '"first_gap":1e400');
+    const decoded = JSON.parse(raw);
+    const previous = JSON.parse(JSON.stringify(decoded));
+    expect(validateHomeSnapshot(decoded)).toStrictEqual(previous);
+    const invalid = JSON.parse(raw.replace('"transaction_count":-0', '"transaction_count":-1e400'));
+    expect(() => validateHomeSnapshot(invalid)).toThrow();
+  });
+
+  it("enforces the compact UTF-8 limit on the decoded envelope", () => {
+    const value = snapshot("10", []);
+    value.meta.request_id = "链";
+    const size = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    value.meta.request_id += "x".repeat(2 * 1024 * 1024 - size);
+    expect(validateHomeSnapshot(value).event_id).toBe(value.event_id);
+    value.meta.request_id += "x";
+    expect(() => validateHomeSnapshot(value)).toThrow("size limit");
   });
 
   it.each(["0", "18446744073709551615"])("preserves block slot %s in home snapshots", (slot) => {
@@ -151,15 +167,13 @@ describe("home snapshot query", () => {
       ...valid,
       data: { ...valid.data, blocks: [{ ...valid.data.blocks[0], slot_number: slot }] },
     };
-    expect(parseHomeSnapshot(JSON.stringify(raw)).data.blocks[0]?.slot_number).toBe(slot);
+    expect(validateHomeSnapshot(raw).data.blocks[0]?.slot_number).toBe(slot);
     for (const invalid of [0, null, "0x1", "-1", "01"]) {
       expect(() =>
-        parseHomeSnapshot(
-          JSON.stringify({
-            ...raw,
-            data: { ...raw.data, blocks: [{ ...raw.data.blocks[0], slot_number: invalid }] },
-          }),
-        ),
+        validateHomeSnapshot({
+          ...raw,
+          data: { ...raw.data, blocks: [{ ...raw.data.blocks[0], slot_number: invalid }] },
+        }),
       ).toThrow();
     }
   });
@@ -167,51 +181,49 @@ describe("home snapshot query", () => {
   it("accepts protocol block and typed-transaction fields", () => {
     const valid = snapshot("10", ["10"]);
     const completeness = valid.data.status.completeness;
-    const parsed = parseHomeSnapshot(
-      JSON.stringify({
-        ...valid,
-        data: {
-          ...valid.data,
-          blocks: [
-            {
-              ...valid.data.blocks[0],
-              withdrawals: [
-                {
-                  index: "1",
-                  validator_index: "2",
-                  address: `0x${"11".repeat(20)}`,
-                  amount: "3",
-                },
-              ],
-            },
-          ],
-          transactions: [
-            {
-              hash: `0x${"22".repeat(32)}`,
-              from: `0x${"33".repeat(20)}`,
-              to: `0x${"44".repeat(20)}`,
-              nonce: "1",
-              value: "0",
-              gas: "21000",
-              base_fee_per_gas: "5",
-              blob_base_fee_per_gas: "6",
-              max_fee_per_blob_gas: "7",
-              access_list: [
-                {
-                  address: `0x${"55".repeat(20)}`,
-                  storage_keys: [`0x${"66".repeat(32)}`],
-                },
-              ],
-              blob_versioned_hashes: [`0x${"77".repeat(32)}`],
-              input: "0x",
-              canonical: true,
-              finality: "safe",
-              completeness,
-            },
-          ],
-        },
-      }),
-    );
+    const parsed = validateHomeSnapshot({
+      ...valid,
+      data: {
+        ...valid.data,
+        blocks: [
+          {
+            ...valid.data.blocks[0],
+            withdrawals: [
+              {
+                index: "1",
+                validator_index: "2",
+                address: `0x${"11".repeat(20)}`,
+                amount: "3",
+              },
+            ],
+          },
+        ],
+        transactions: [
+          {
+            hash: `0x${"22".repeat(32)}`,
+            from: `0x${"33".repeat(20)}`,
+            to: `0x${"44".repeat(20)}`,
+            nonce: "1",
+            value: "0",
+            gas: "21000",
+            base_fee_per_gas: "5",
+            blob_base_fee_per_gas: "6",
+            max_fee_per_blob_gas: "7",
+            access_list: [
+              {
+                address: `0x${"55".repeat(20)}`,
+                storage_keys: [`0x${"66".repeat(32)}`],
+              },
+            ],
+            blob_versioned_hashes: [`0x${"77".repeat(32)}`],
+            input: "0x",
+            canonical: true,
+            finality: "safe",
+            completeness,
+          },
+        ],
+      },
+    });
 
     expect(parsed.data.blocks[0]?.withdrawals).toHaveLength(1);
     expect(parsed.data.transactions[0]?.access_list).toHaveLength(1);
@@ -227,32 +239,30 @@ describe("home snapshot query", () => {
       { ...status, completeness: { ...status.completeness, state_diff: "unknown" } },
     ]) {
       expect(() =>
-        parseHomeSnapshot(JSON.stringify({ ...valid, data: { ...valid.data, status: invalid } })),
+        validateHomeSnapshot({ ...valid, data: { ...valid.data, status: invalid } }),
       ).toThrow();
     }
     expect(() =>
-      parseHomeSnapshot(
-        JSON.stringify({
-          ...valid,
-          data: {
-            ...valid.data,
-            blocks: [
-              {
-                ...valid.data.blocks[0],
-                withdrawals: [
-                  {
-                    index: "1",
-                    validator_index: "2",
-                    address: `0x${"11".repeat(20)}`,
-                    amount: "3",
-                    unknown: true,
-                  },
-                ],
-              },
-            ],
-          },
-        }),
-      ),
+      validateHomeSnapshot({
+        ...valid,
+        data: {
+          ...valid.data,
+          blocks: [
+            {
+              ...valid.data.blocks[0],
+              withdrawals: [
+                {
+                  index: "1",
+                  validator_index: "2",
+                  address: `0x${"11".repeat(20)}`,
+                  amount: "3",
+                  unknown: true,
+                },
+              ],
+            },
+          ],
+        },
+      }),
     ).toThrow();
   });
 });
@@ -282,30 +292,26 @@ it("accepts consensus snapshots and exact slot sources without relaxing unknown 
       })),
     },
   };
-  const result = parseHomeSnapshot(JSON.stringify(payload));
+  const result = validateHomeSnapshot(payload);
   expect(result.data.status.consensus?.slot).toBe("9007199254740993");
   expect(result.data.blocks[0]?.slot_number_source).toBe("consensus");
   expect(() =>
-    parseHomeSnapshot(
-      JSON.stringify({
-        ...payload,
-        data: {
-          ...payload.data,
-          status: { ...payload.data.status, consensus: { ...consensus, endpoint: "secret" } },
-        },
-      }),
-    ),
+    validateHomeSnapshot({
+      ...payload,
+      data: {
+        ...payload.data,
+        status: { ...payload.data.status, consensus: { ...consensus, endpoint: "secret" } },
+      },
+    }),
   ).toThrow();
   expect(() =>
-    parseHomeSnapshot(
-      JSON.stringify({
-        ...payload,
-        data: {
-          ...payload.data,
-          status: { ...payload.data.status, consensus: { ...consensus, slot: 9007199254740992 } },
-        },
-      }),
-    ),
+    validateHomeSnapshot({
+      ...payload,
+      data: {
+        ...payload.data,
+        status: { ...payload.data.status, consensus: { ...consensus, slot: 9007199254740992 } },
+      },
+    }),
   ).toThrow();
 });
 
