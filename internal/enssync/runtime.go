@@ -27,15 +27,11 @@ type RuntimeOptions struct {
 	Logger       *slog.Logger
 	Observer     ensresolver.Observer
 }
-type runtimeSource struct {
-	source    RuntimeSource
-	collector *Collector
-	id        atomic.Int64
-}
 type Runtime struct {
-	repo    *Repository
-	options RuntimeOptions
-	source  *runtimeSource
+	options   RuntimeOptions
+	collector *Collector
+	worker    Worker
+	sourceID  atomic.Int64
 }
 
 func NewRuntime(repo *Repository, options RuntimeOptions) (*Runtime, error) {
@@ -45,29 +41,28 @@ func NewRuntime(repo *Repository, options RuntimeOptions) (*Runtime, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	runtime := &Runtime{repo: repo, options: options}
 	source := options.Source
 	m := source.Manifest
 	if m.Policy != options.Policy.Digest || m.TargetChainID != options.Policy.TargetChainID {
 		return nil, ErrSourceIdentity
 	}
-	pool := source.Pool
-	collector, e := NewCollector(repo, m, pool, options.Collector)
+	collector, e := NewCollector(repo, m, source.Pool, options.Collector)
 	if e != nil {
 		return nil, e
 	}
 	workerOptions := options.Worker
-	workerOptions.SourceID = 1
-	workerOptions.Manifest = m
+	workerOptions.SourceID = 0
+	workerOptions.Observer = options.Observer
+	workerOptions.Manifest = collector.manifest
 	workerOptions.Pool = source.Pool
 	workerOptions.Registry = m.Registry
 	workerOptions.UniversalResolver = m.UniversalResolver
 	workerOptions.Gateways = source.Gateways
-	if _, e = NewWorker(repo, workerOptions); e != nil {
+	worker, e := prepareWorker(repo, workerOptions, collector.digest)
+	if e != nil {
 		return nil, e
 	}
-	runtime.source = &runtimeSource{source: source, collector: collector}
-	return runtime, nil
+	return &Runtime{options: options, collector: collector, worker: *worker}, nil
 }
 
 type CollectionService struct{ runtime *Runtime }
@@ -84,57 +79,37 @@ func (*CollectionService) Name() string   { return "ens-collection" }
 func (s *ResolutionService) Name() string { return "ens-resolution-" + strconv.Itoa(s.index) }
 func (s *CollectionService) Run(ctx context.Context) error {
 	r := s.runtime
-	registered := false
+	worker := r.worker
 	return poll(ctx, r.options.PollInterval, func() {
-		source := r.source
-		if !registered {
-			id, err := source.collector.EnsureSource(ctx)
+		if worker.options.SourceID == 0 {
+			id, err := r.collector.EnsureSource(ctx)
 			if err != nil {
 				r.report(ctx, "identity", err)
 				return
 			}
-			source.id.Store(id)
 			policy := r.options.Policy
 			policy.SourceID = id
-			if err := r.repo.RegisterPolicy(ctx, policy); err != nil {
+			if err := worker.repo.RegisterPolicy(ctx, policy); err != nil {
 				r.report(ctx, "policy", err)
 				return
 			}
-			registered = true
+			worker.options.SourceID = id
+			r.sourceID.Store(id)
 		}
-		if _, err := source.collector.Step(ctx, true); err != nil && !errors.Is(err, chaininput.ErrPending) {
+		if _, err := r.collector.Step(ctx, true); err != nil && !errors.Is(err, chaininput.ErrPending) {
 			r.report(ctx, "collection", err)
 		}
-		worker, err := r.worker()
-		if err == nil {
-			err = worker.Schedule(ctx, 100)
-		}
-		if err != nil {
+		if err := worker.Schedule(ctx, 100); err != nil {
 			r.report(ctx, "schedule", err)
 		}
 	})
 }
-func (r *Runtime) worker() (*Worker, error) {
-	source := r.source
-	options := r.options.Worker
-	options.Observer = r.options.Observer
-	options.SourceID = source.id.Load()
-	options.Manifest = source.source.Manifest
-	options.Pool = source.source.Pool
-	options.Registry = options.Manifest.Registry
-	options.UniversalResolver = options.Manifest.UniversalResolver
-	options.Gateways = source.source.Gateways
-	return NewWorker(r.repo, options)
-}
 func (s *ResolutionService) Run(ctx context.Context) error {
 	r := s.runtime
+	worker := r.worker
 	return poll(ctx, r.options.PollInterval, func() {
-		if r.source.id.Load() == 0 {
-			return
-		}
-		worker, err := r.worker()
-		if err != nil {
-			r.report(ctx, "worker", err)
+		worker.options.SourceID = r.sourceID.Load()
+		if worker.options.SourceID == 0 {
 			return
 		}
 		// Each lane has bounded work and yields to collection and cancellation.

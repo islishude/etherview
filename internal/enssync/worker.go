@@ -39,7 +39,7 @@ type Worker struct {
 var endpointLabel = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 func NewWorker(repo *Repository, options WorkerOptions) (*Worker, error) {
-	if repo == nil || options.SourceID < 1 || options.Resolver == nil || options.Registry == (common.Address{}) || options.UniversalResolver == (common.Address{}) || len(options.Gateways) > 4 {
+	if repo == nil || options.SourceID < 1 {
 		return nil, ErrInvalidInput
 	}
 	m, digest, _, e := validateManifest(options.Manifest)
@@ -47,9 +47,18 @@ func NewWorker(repo *Repository, options WorkerOptions) (*Worker, error) {
 		return nil, e
 	}
 	options.Manifest = m
+	return prepareWorker(repo, options, digest)
+}
+
+// prepareWorker uses the validated manifest. The runtime binds the registered
+// source ID to a private copy for each scheduling and resolution lane.
+func prepareWorker(repo *Repository, options WorkerOptions, digest common.Hash) (*Worker, error) {
+	if options.Resolver == nil || options.Registry == (common.Address{}) || options.UniversalResolver == (common.Address{}) || len(options.Gateways) > 4 {
+		return nil, ErrInvalidInput
+	}
 	options.Gateways = append([]string(nil), options.Gateways...)
 	found := false
-	for _, d := range m.Deployments {
+	for _, d := range options.Manifest.Deployments {
 		if d.Address == options.UniversalResolver && d.Profile == "universal" {
 			found = true
 		}

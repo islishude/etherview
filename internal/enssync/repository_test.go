@@ -1,11 +1,14 @@
 package enssync
 
 import (
+	"errors"
 	"math/big"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
+	ensresolver "github.com/islishude/etherview/internal/ens"
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -86,5 +89,39 @@ func TestNumericIdentityIncludesPostgresExponent(t *testing.T) {
 		if equalUnsignedNumeric(encoded, value) != want || equalUnsignedNumeric(encoded, different) {
 			t.Fatalf("incorrect numeric identity for %+v", tc)
 		}
+	}
+}
+
+func TestENSRuntimePreparesUnboundWorker(t *testing.T) {
+	hash := common.HexToHash("0x1")
+	registry, resolver := common.HexToAddress("0x1"), common.HexToAddress("0x2")
+	manifest := Manifest{
+		Registry: registry, UniversalResolver: resolver, Genesis: hash, StartHash: hash,
+		Policy: hash, TargetChainID: "1", SourceChainID: "1", CoinType: "60", ParentName: "test",
+		Deployments: []Deployment{
+			{Address: registry, Profile: "registry", Hash: hash, CodeHash: hash},
+			{Address: resolver, Profile: "universal", Hash: hash, CodeHash: hash},
+		},
+	}
+	options := RuntimeOptions{
+		Source:       RuntimeSource{Manifest: manifest, Gateways: []string{"gateway"}},
+		Policy:       EffectivePolicy{Digest: hash, TargetChainID: "1"},
+		PollInterval: time.Second,
+		Worker:       WorkerOptions{Resolver: &ensresolver.Resolver{}, SourceID: 99, Timeout: time.Millisecond},
+	}
+	if _, err := NewRuntime(&Repository{}, options); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid timeout accepted before registration: %v", err)
+	}
+	options.Worker.Timeout = 0
+	r, err := NewRuntime(&Repository{}, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.Source.Gateways[0] = "changed"
+	manifest.Deployments[0].Address = common.Address{}
+	w := r.worker
+	if r.sourceID.Load() != 0 || w.options.SourceID != 0 || w.options.Timeout != 8*time.Second ||
+		w.options.Gateways[0] != "gateway" || w.options.Manifest.Deployments[0].Address != registry || w.digest != r.collector.digest {
+		t.Fatal("runtime did not isolate validated settings from the caller or used an unregistered source")
 	}
 }
