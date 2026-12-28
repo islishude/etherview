@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthProvider } from "@/auth/AuthProvider";
 import type { ContractProxyDetails } from "@/contracts/proxy";
@@ -97,6 +97,11 @@ afterEach(() => {
 });
 
 describe("contract proxy route", () => {
+  beforeAll(async () => {
+    // Keep the lazy address route's cold import outside the first panel assertion's timeout.
+    await import("@/pages/AddressPage");
+  });
+
   it("keeps Code visible while proxy classification is pending and then shows unverified state", async () => {
     let resolveResponse: ((response: Response) => void) | undefined;
     const pendingResponse = new Promise<Response>((resolve) => {
