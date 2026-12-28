@@ -57,13 +57,15 @@ SELECT
 	      AND published_state_diff.stage = 'state_diff'
 	      AND published_state_diff.stage_version = 3
 	      AND published_state_diff.state = 'complete'
-	),
+    ) AS state_diff_complete,
     execution.resolution,
     execution.execution_address,
     execution.execution_code_hash,
     decoding.signature,
     decoding.source,
-    decoding.confidence
+    decoding.confidence,
+    EXISTS (SELECT FROM verified_function_selectors
+            WHERE chain_id = $1::numeric) AS has_verified_selectors
 FROM candidates
 JOIN transaction_inclusions AS inclusion
   ON inclusion.chain_id = $1::numeric
@@ -176,24 +178,25 @@ type QueryListAddressTransactionsParams struct {
 }
 
 type QueryListAddressTransactionsRow struct {
-	Raw                []byte         `db:"raw" json:"raw"`
-	ReceiptRaw         []byte         `db:"receipt_raw" json:"receipt_raw"`
-	BlockNumber        string         `db:"block_number" json:"block_number"`
-	BlockHash          []byte         `db:"block_hash" json:"block_hash"`
-	TxIndex            int64          `db:"tx_index" json:"tx_index"`
-	TxHash             []byte         `db:"tx_hash" json:"tx_hash"`
-	Canonical          bool           `db:"canonical" json:"canonical"`
-	SafeNumber         pgtype.Numeric `db:"safe_number" json:"safe_number"`
-	FinalizedNumber    pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
-	BlockTimestamp     string         `db:"block_timestamp" json:"block_timestamp"`
-	BlockBaseFeePerGas *string        `db:"block_base_fee_per_gas" json:"block_base_fee_per_gas"`
-	Exists             bool           `db:"exists" json:"exists"`
-	Resolution         pgtype.Text    `db:"resolution" json:"resolution"`
-	ExecutionAddress   []byte         `db:"execution_address" json:"execution_address"`
-	ExecutionCodeHash  []byte         `db:"execution_code_hash" json:"execution_code_hash"`
-	Signature          *string        `db:"signature" json:"signature"`
-	Source             *string        `db:"source" json:"source"`
-	Confidence         *string        `db:"confidence" json:"confidence"`
+	Raw                  []byte         `db:"raw" json:"raw"`
+	ReceiptRaw           []byte         `db:"receipt_raw" json:"receipt_raw"`
+	BlockNumber          string         `db:"block_number" json:"block_number"`
+	BlockHash            []byte         `db:"block_hash" json:"block_hash"`
+	TxIndex              int64          `db:"tx_index" json:"tx_index"`
+	TxHash               []byte         `db:"tx_hash" json:"tx_hash"`
+	Canonical            bool           `db:"canonical" json:"canonical"`
+	SafeNumber           pgtype.Numeric `db:"safe_number" json:"safe_number"`
+	FinalizedNumber      pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
+	BlockTimestamp       string         `db:"block_timestamp" json:"block_timestamp"`
+	BlockBaseFeePerGas   *string        `db:"block_base_fee_per_gas" json:"block_base_fee_per_gas"`
+	StateDiffComplete    bool           `db:"state_diff_complete" json:"state_diff_complete"`
+	Resolution           pgtype.Text    `db:"resolution" json:"resolution"`
+	ExecutionAddress     []byte         `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash    []byte         `db:"execution_code_hash" json:"execution_code_hash"`
+	Signature            *string        `db:"signature" json:"signature"`
+	Source               *string        `db:"source" json:"source"`
+	Confidence           *string        `db:"confidence" json:"confidence"`
+	HasVerifiedSelectors bool           `db:"has_verified_selectors" json:"has_verified_selectors"`
 }
 
 func (q *Queries) QueryListAddressTransactions(ctx context.Context, arg QueryListAddressTransactionsParams) ([]QueryListAddressTransactionsRow, error) {
@@ -224,13 +227,14 @@ func (q *Queries) QueryListAddressTransactions(ctx context.Context, arg QueryLis
 			&i.FinalizedNumber,
 			&i.BlockTimestamp,
 			&i.BlockBaseFeePerGas,
-			&i.Exists,
+			&i.StateDiffComplete,
 			&i.Resolution,
 			&i.ExecutionAddress,
 			&i.ExecutionCodeHash,
 			&i.Signature,
 			&i.Source,
 			&i.Confidence,
+			&i.HasVerifiedSelectors,
 		); err != nil {
 			return nil, err
 		}
@@ -285,13 +289,15 @@ SELECT
 	      AND published_state_diff.stage = 'state_diff'
 	      AND published_state_diff.stage_version = 3
 	      AND published_state_diff.state = 'complete'
-	),
+    ) AS state_diff_complete,
     execution.resolution,
     execution.execution_address,
     execution.execution_code_hash,
     decoding.signature,
     decoding.source,
-    decoding.confidence
+    decoding.confidence,
+    EXISTS (SELECT FROM verified_function_selectors
+            WHERE chain_id = $1::numeric) AS has_verified_selectors
 FROM candidates
 JOIN transaction_inclusions AS inclusion
   ON inclusion.chain_id = $1::numeric
@@ -402,24 +408,25 @@ type QueryListAddressTransactionsFirstParams struct {
 }
 
 type QueryListAddressTransactionsFirstRow struct {
-	Raw                []byte         `db:"raw" json:"raw"`
-	ReceiptRaw         []byte         `db:"receipt_raw" json:"receipt_raw"`
-	BlockNumber        string         `db:"block_number" json:"block_number"`
-	BlockHash          []byte         `db:"block_hash" json:"block_hash"`
-	TxIndex            int64          `db:"tx_index" json:"tx_index"`
-	TxHash             []byte         `db:"tx_hash" json:"tx_hash"`
-	Canonical          bool           `db:"canonical" json:"canonical"`
-	SafeNumber         pgtype.Numeric `db:"safe_number" json:"safe_number"`
-	FinalizedNumber    pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
-	BlockTimestamp     string         `db:"block_timestamp" json:"block_timestamp"`
-	BlockBaseFeePerGas *string        `db:"block_base_fee_per_gas" json:"block_base_fee_per_gas"`
-	Exists             bool           `db:"exists" json:"exists"`
-	Resolution         pgtype.Text    `db:"resolution" json:"resolution"`
-	ExecutionAddress   []byte         `db:"execution_address" json:"execution_address"`
-	ExecutionCodeHash  []byte         `db:"execution_code_hash" json:"execution_code_hash"`
-	Signature          *string        `db:"signature" json:"signature"`
-	Source             *string        `db:"source" json:"source"`
-	Confidence         *string        `db:"confidence" json:"confidence"`
+	Raw                  []byte         `db:"raw" json:"raw"`
+	ReceiptRaw           []byte         `db:"receipt_raw" json:"receipt_raw"`
+	BlockNumber          string         `db:"block_number" json:"block_number"`
+	BlockHash            []byte         `db:"block_hash" json:"block_hash"`
+	TxIndex              int64          `db:"tx_index" json:"tx_index"`
+	TxHash               []byte         `db:"tx_hash" json:"tx_hash"`
+	Canonical            bool           `db:"canonical" json:"canonical"`
+	SafeNumber           pgtype.Numeric `db:"safe_number" json:"safe_number"`
+	FinalizedNumber      pgtype.Numeric `db:"finalized_number" json:"finalized_number"`
+	BlockTimestamp       string         `db:"block_timestamp" json:"block_timestamp"`
+	BlockBaseFeePerGas   *string        `db:"block_base_fee_per_gas" json:"block_base_fee_per_gas"`
+	StateDiffComplete    bool           `db:"state_diff_complete" json:"state_diff_complete"`
+	Resolution           pgtype.Text    `db:"resolution" json:"resolution"`
+	ExecutionAddress     []byte         `db:"execution_address" json:"execution_address"`
+	ExecutionCodeHash    []byte         `db:"execution_code_hash" json:"execution_code_hash"`
+	Signature            *string        `db:"signature" json:"signature"`
+	Source               *string        `db:"source" json:"source"`
+	Confidence           *string        `db:"confidence" json:"confidence"`
+	HasVerifiedSelectors bool           `db:"has_verified_selectors" json:"has_verified_selectors"`
 }
 
 func (q *Queries) QueryListAddressTransactionsFirst(ctx context.Context, arg QueryListAddressTransactionsFirstParams) ([]QueryListAddressTransactionsFirstRow, error) {
@@ -448,13 +455,14 @@ func (q *Queries) QueryListAddressTransactionsFirst(ctx context.Context, arg Que
 			&i.FinalizedNumber,
 			&i.BlockTimestamp,
 			&i.BlockBaseFeePerGas,
-			&i.Exists,
+			&i.StateDiffComplete,
 			&i.Resolution,
 			&i.ExecutionAddress,
 			&i.ExecutionCodeHash,
 			&i.Signature,
 			&i.Source,
 			&i.Confidence,
+			&i.HasVerifiedSelectors,
 		); err != nil {
 			return nil, err
 		}

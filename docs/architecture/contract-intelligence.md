@@ -234,6 +234,12 @@ and verified functions.
   only historical decoding. The
   current proxy binding and wallet permissions follow the fixed-block probes.
 
+- The global transaction list selects its canonical page and one lookahead
+  row before resolving methods. It checks `abi@5` and `state_diff@3` publication
+  once per distinct block on that page. Global and address transaction lists
+  skip selector lookups when the same writer snapshot has no verified function
+  selectors for the chain. A later request can see new verifications immediately.
+
 - `state_diff@3` first calls `debug_traceBlockByHash` with `prestateTracer` and
   `diffMode=true`, then replays geth-owned EIP-7702 authorization tuples against
   each exact ordered transaction item and publishes first-hop execution-code

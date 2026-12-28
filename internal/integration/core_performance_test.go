@@ -3,7 +3,9 @@
 package integration_test
 
 import (
+	"encoding/json"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/core/types"
@@ -11,6 +13,7 @@ import (
 	"github.com/islishude/etherview/internal/chainbundle/testfixture"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/testpgx"
 )
 
 var (
@@ -93,7 +96,58 @@ func BenchmarkCorePersistenceAndProjection(b *testing.B) {
 	}
 }
 
-func benchmarkCoreBundle(b *testing.B, transactionCount, logsPerTransaction int) chainbundle.Bundle {
+func TestTransactionPageBoundsMethodLookups(t *testing.T) {
+	db := newMigratedPostgres(t)
+	repository, err := store.NewPostgresRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := benchmarkCoreBundle(t, 100, 1)
+	commitCanonical(t, t.Context(), repository, bundle)
+	execFixture(t, t.Context(), db, "UPDATE transactional_outbox SET published_at = clock_timestamp()")
+	publishABIStateDiff(t, t.Context(), db, mustBlockRef(t, bundle), nil)
+	execFixture(t, t.Context(), db, "ANALYZE transaction_inclusions")
+	execFixture(t, t.Context(), db, "ANALYZE receipts")
+
+	// The 20-item runtime page fetches one extra row to determine the next cursor.
+	const pageSize = 21
+	var raw []byte
+	err = db.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) "+
+		testpgx.Statement("QueryListTransactionsWithMethod"), "1", "0", nil, "0", int32(pageSize)).Scan(&raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type node struct {
+		Relation string  `json:"Relation Name"`
+		Rows     float64 `json:"Actual Rows"`
+		Loops    int     `json:"Actual Loops"`
+		Plans    []node
+	}
+	var plans []struct{ Plan node }
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		t.Fatal(err)
+	}
+	if len(plans) != 1 || plans[0].Plan.Rows != pageSize {
+		t.Fatal("expected a full transaction page")
+	}
+	var probes int
+	var visit func(node)
+	visit = func(n node) {
+		if strings.HasPrefix(n.Relation, "transaction_effective_execution_identities") ||
+			strings.HasPrefix(n.Relation, "transaction_execution_code_resolutions") {
+			probes = max(probes, n.Loops)
+		}
+		for _, child := range n.Plans {
+			visit(child)
+		}
+	}
+	visit(plans[0].Plan)
+	if probes == 0 || probes > pageSize {
+		t.Errorf("execution identity probes = %d, want 1..%d", probes, pageSize)
+	}
+}
+
+func benchmarkCoreBundle(b testing.TB, transactionCount, logsPerTransaction int) chainbundle.Bundle {
 	b.Helper()
 	transactionTypes := make([]uint8, transactionCount)
 	for index := range transactionTypes {

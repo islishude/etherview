@@ -53,7 +53,8 @@ func (r *PostgresReader) projectTransactionMethods(
 		if record.method.decodedSource.String == string(abicontract.SourceProxyImplementation) {
 			record.method.decodedSignature = pgtype.Text{}
 		}
-		if record.Model.To == nil || strongPublishedMethod(record.method) {
+		// Every candidate route requires a verified selector in this snapshot.
+		if !record.method.hasVerifiedSelectors || record.Model.To == nil || strongPublishedMethod(record.method) {
 			projectTransactionMethod(
 				&record.Model, record.method.executionResolution, record.method.decodedSignature,
 			)

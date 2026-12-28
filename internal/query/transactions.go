@@ -39,13 +39,14 @@ type transactionRecord struct {
 }
 
 type transactionMethodContext struct {
-	stateDiffComplete   bool
-	executionResolution pgtype.Text
-	executionAddress    []byte
-	executionCodeHash   []byte
-	decodedSignature    pgtype.Text
-	decodedSource       pgtype.Text
-	decodedConfidence   pgtype.Text
+	stateDiffComplete    bool
+	hasVerifiedSelectors bool
+	executionResolution  pgtype.Text
+	executionAddress     []byte
+	executionCodeHash    []byte
+	decodedSignature     pgtype.Text
+	decodedSource        pgtype.Text
+	decodedConfidence    pgtype.Text
 }
 
 func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string, limit int) ([]gen.Transaction, publicquery.PageInfo, error) {
@@ -78,23 +79,17 @@ func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string,
 		return nil, publicquery.PageInfo{}, err
 	}
 
-	chain := r.chainNumeric
-	queries := dbgen.New(r.db).WithTx(tx)
-	var rows []dbgen.QueryListTransactionsWithMethodFirstRow
-	if encodedCursor == "" {
-		rows, err = queries.QueryListTransactionsWithMethodFirst(ctx, chain, dbaccess.NumericFromUint64(cursor.SnapshotNumber), int32(limit+1))
-	} else {
-		var page []dbgen.QueryListTransactionsWithMethodRow
-		page, err = queries.QueryListTransactionsWithMethod(ctx, dbgen.QueryListTransactionsWithMethodParams{
-			ChainID:        chain,
-			MaxBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber), TxIndex: int64(cursor.BeforeTxIndex),
-			MinBlockNumber: dbaccess.NumericFromUint64(cursor.Range.From), Limit: int32(limit + 1),
-		})
-		rows = make([]dbgen.QueryListTransactionsWithMethodFirstRow, len(page))
-		for index, row := range page {
-			rows[index] = dbgen.QueryListTransactionsWithMethodFirstRow(row)
-		}
+	var beforeIndex *int64
+	if encodedCursor != "" {
+		beforeIndex = new(int64(cursor.BeforeTxIndex))
 	}
+	rows, err := dbgen.New(tx).QueryListTransactionsWithMethod(ctx, dbgen.QueryListTransactionsWithMethodParams{
+		ChainID:        r.chainNumeric,
+		MaxBlockNumber: dbaccess.NumericFromUint64(cursor.BeforeBlockNumber),
+		TxIndex:        beforeIndex,
+		MinBlockNumber: dbaccess.NumericFromUint64(cursor.Range.From),
+		Limit:          int32(limit + 1),
+	})
 	if err != nil {
 		return nil, publicquery.PageInfo{}, fmt.Errorf("query canonical transaction page: %w", err)
 	}
@@ -138,12 +133,18 @@ func (r *PostgresReader) Transactions(ctx context.Context, encodedCursor string,
 	return items, publicquery.PageInfo{Browsing: status, NextCursor: next}, nil
 }
 
-func (r *PostgresReader) decodeTransactionWithMethod(row dbgen.QueryListTransactionsWithMethodFirstRow, tipNumber uint64) (transactionRecord, error) {
+func (r *PostgresReader) decodeTransactionWithMethod(row dbgen.QueryListTransactionsWithMethodRow, tipNumber uint64) (transactionRecord, error) {
 	record, err := r.decodeTransaction(dbgen.ListBlockTransactionsRow{Raw: row.Raw, ReceiptRaw: row.ReceiptRaw, BlockNumber: row.BlockNumber, BlockHash: row.BlockHash, TxIndex: row.TxIndex, TxHash: row.TxHash, Canonical: row.Canonical, SafeNumber: row.SafeNumber, FinalizedNumber: row.FinalizedNumber, BlockTimestamp: row.BlockTimestamp, BlockBaseFeePerGas: row.BlockBaseFeePerGas}, tipNumber)
 	if err != nil {
 		return transactionRecord{}, err
 	}
-	record.method = transactionMethodContext{stateDiffComplete: row.Exists, executionResolution: row.Resolution, executionAddress: row.ExecutionAddress, executionCodeHash: row.ExecutionCodeHash}
+	record.method = transactionMethodContext{
+		stateDiffComplete:    row.StateDiffComplete,
+		hasVerifiedSelectors: row.HasVerifiedSelectors,
+		executionResolution:  row.Resolution,
+		executionAddress:     row.ExecutionAddress,
+		executionCodeHash:    row.ExecutionCodeHash,
+	}
 	if row.Signature != nil {
 		record.method.decodedSignature = pgtype.Text{String: *row.Signature, Valid: true}
 	}

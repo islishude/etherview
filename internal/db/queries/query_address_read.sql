@@ -44,13 +44,15 @@ SELECT
 	      AND published_state_diff.stage = 'state_diff'
 	      AND published_state_diff.stage_version = 3
 	      AND published_state_diff.state = 'complete'
-	),
+    ) AS state_diff_complete,
     execution.resolution,
     execution.execution_address,
     execution.execution_code_hash,
     decoding.signature,
     decoding.source,
-    decoding.confidence
+    decoding.confidence,
+    EXISTS (SELECT FROM verified_function_selectors
+            WHERE chain_id = sqlc.arg('chain_id')::numeric) AS has_verified_selectors
 FROM candidates
 JOIN transaction_inclusions AS inclusion
   ON inclusion.chain_id = sqlc.arg('chain_id')::numeric
@@ -195,13 +197,15 @@ SELECT
 	      AND published_state_diff.stage = 'state_diff'
 	      AND published_state_diff.stage_version = 3
 	      AND published_state_diff.state = 'complete'
-	),
+    ) AS state_diff_complete,
     execution.resolution,
     execution.execution_address,
     execution.execution_code_hash,
     decoding.signature,
     decoding.source,
-    decoding.confidence
+    decoding.confidence,
+    EXISTS (SELECT FROM verified_function_selectors
+            WHERE chain_id = sqlc.arg('chain_id')::numeric) AS has_verified_selectors
 FROM candidates
 JOIN transaction_inclusions AS inclusion
   ON inclusion.chain_id = sqlc.arg('chain_id')::numeric

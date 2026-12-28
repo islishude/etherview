@@ -823,8 +823,9 @@ type Querier interface {
 	QueryListBlocks(ctx context.Context, arg QueryListBlocksParams) ([]QueryListBlocksRow, error)
 	QueryListBlocksFirst(ctx context.Context, chainID pgtype.Numeric, maxNumber pgtype.Numeric, limit int32) ([]QueryListBlocksFirstRow, error)
 	QueryListTransactionsFirst(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, limit int32) ([]QueryListTransactionsFirstRow, error)
+	// Fix the canonical page before resolving methods. Each method join uses
+	// the full identity of an inclusion already selected in this snapshot.
 	QueryListTransactionsWithMethod(ctx context.Context, arg QueryListTransactionsWithMethodParams) ([]QueryListTransactionsWithMethodRow, error)
-	QueryListTransactionsWithMethodFirst(ctx context.Context, chainID pgtype.Numeric, maxBlockNumber pgtype.Numeric, limit int32) ([]QueryListTransactionsWithMethodFirstRow, error)
 	QueryOriginGenesis(ctx context.Context, chainID pgtype.Numeric) (QueryOriginGenesisRow, error)
 	// These labels describe protocol activity only when no funding transfer exists.
 	QueryProtocolOrigin(ctx context.Context, chainID pgtype.Numeric, target pgtype.Numeric, address []byte) (QueryProtocolOriginRow, error)

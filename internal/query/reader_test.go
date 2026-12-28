@@ -32,7 +32,6 @@ func TestPublicQueriesDoNotTransferFullBlockRaw(t *testing.T) {
 		"block list first":     testpgx.Statement("QueryListBlocksFirst"),
 		"transaction":          testpgx.Statement("QueryTransactionByHash"),
 		"transaction list":     testpgx.Statement("QueryListTransactionsWithMethod"),
-		"transaction first":    testpgx.Statement("QueryListTransactionsWithMethodFirst"),
 		"block transactions":   testpgx.Statement("ListBlockTransactions"),
 		"address transactions": testpgx.Statement("QueryListAddressTransactions"),
 	} {
@@ -312,20 +311,21 @@ func TestTransactionsUseSnapshotBoundCompositeCursor(t *testing.T) {
 		positionRangeExpectation(),
 		queryExpectation{
 			contains: "inclusion.block_number <= $2::numeric",
-			columns:  columns(18),
+			columns:  columns(19),
 			rows: [][]any{
-				{testTransactionRawAt(2, 3, 102, 1), testReceiptRawAt(2, 3, 102, 1, "0x1"), "2", testHashBytes(3), int64(1), testTransactionHashBytes(102), true, "1", "0", "100", "0x3b9aca00", true, "direct", testAddressBytes(1), testHashBytes(4), "transfer(address,uint256)", "verified", "verified"},
-				{testTransactionRawAt(2, 3, 101, 0), testReceiptRawAt(2, 3, 101, 0, "0x1"), "2", testHashBytes(3), int64(0), testTransactionHashBytes(101), true, "1", "0", "100", "0x3b9aca00", true, "empty", nil, nil, nil, nil, nil},
-				{testTransactionRawAt(1, 2, 100, 0), testReceiptRawAt(1, 2, 100, 0, "0x1"), "1", testHashBytes(2), int64(0), testTransactionHashBytes(100), true, "1", "0", "100", "0x3b9aca00", false, nil, nil, nil, nil, nil, nil},
+				{testTransactionRawAt(2, 3, 102, 1), testReceiptRawAt(2, 3, 102, 1, "0x1"), "2", testHashBytes(3), int64(1), testTransactionHashBytes(102), true, "1", "0", "100", "0x3b9aca00", true, "direct", testAddressBytes(1), testHashBytes(4), "transfer(address,uint256)", "verified", "verified", false},
+				// An empty selector index must skip route discovery without trusting a stale proxy signature.
+				{testTransactionRawAt(2, 3, 101, 0), testReceiptRawAt(2, 3, 101, 0, "0x1"), "2", testHashBytes(3), int64(0), testTransactionHashBytes(101), true, "1", "0", "100", "0x3b9aca00", true, "direct", testAddressBytes(2), testHashBytes(5), "stale()", "proxy_implementation", "high", false},
+				{testTransactionRawAt(1, 2, 100, 0), testReceiptRawAt(1, 2, 100, 0, "0x1"), "1", testHashBytes(2), int64(0), testTransactionHashBytes(100), true, "1", "0", "100", "0x3b9aca00", false, nil, nil, nil, nil, nil, nil, false},
 			},
 		},
 		queryExpectation{contains: "SELECT EXISTS", columns: columns(1), rows: [][]any{{true}}},
 		positionRangeExpectation(),
 		queryExpectation{
 			contains: "inclusion.tx_index < $3",
-			columns:  columns(18),
+			columns:  columns(19),
 			rows: [][]any{
-				{testTransactionRawAt(1, 2, 100, 0), testReceiptRawAt(1, 2, 100, 0, "0x1"), "1", testHashBytes(2), int64(0), testTransactionHashBytes(100), true, "1", "0", "100", "0x3b9aca00", true, "eip7702_delegate", testAddressBytes(2), testHashBytes(5), "setValue(uint256)", "code_hash", "high"},
+				{testTransactionRawAt(1, 2, 100, 0), testReceiptRawAt(1, 2, 100, 0, "0x1"), "1", testHashBytes(2), int64(0), testTransactionHashBytes(100), true, "1", "0", "100", "0x3b9aca00", true, "eip7702_delegate", testAddressBytes(2), testHashBytes(5), "setValue(uint256)", "code_hash", "high", false},
 			},
 		},
 	)
