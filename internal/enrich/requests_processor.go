@@ -17,10 +17,8 @@ type RequestsProcessor struct {
 	DB dbaccess.Database
 }
 
-func (*RequestsProcessor) Stage() StageID { return RequestsStage }
-func (p *RequestsProcessor) ProcessLease(ctx context.Context, lease Lease, queue *PostgresJobQueue) (StageResult, error) {
-	return p.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*RequestsProcessor) Stage() StageID             { return RequestsStage }
+func (*RequestsProcessor) supportsAtomicPublication() {}
 func (p *RequestsProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if job.Validate() != nil || job.Stage != RequestsStage {
 		return StageResult{}, Permanent(errors.New("invalid_requests_job"))

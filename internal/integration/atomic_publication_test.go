@@ -178,7 +178,7 @@ func TestExpiredWriterCannotPublishAfterReplacementLease(t *testing.T) {
 		FOR EACH ROW EXECUTE FUNCTION block_atomic_stats_output()`)
 	oldResult := make(chan error, 1)
 	go func() {
-		_, runErr := processor.ProcessLease(ctx, oldLease, queue)
+		_, runErr := queue.ProcessLease(ctx, oldLease, processor)
 		oldResult <- runErr
 	}()
 	waitForAdvisoryWaiter(t, ctx, db, outputBarrier)
@@ -204,7 +204,7 @@ func TestExpiredWriterCannotPublishAfterReplacementLease(t *testing.T) {
 		t.Fatalf("replacement=%+v found=%v err=%v", replacement, found, err)
 	}
 	assertAtomicStageAbsent(t, ctx, db, reference, enrich.StatsStage)
-	result, err := processor.ProcessLease(ctx, replacement, queue)
+	result, err := queue.ProcessLease(ctx, replacement, processor)
 	if err != nil || result.State != enrich.ResultComplete {
 		t.Fatalf("replacement publication result=%+v err=%v", result, err)
 	}
@@ -244,7 +244,7 @@ func TestPendingReplayDiscardsOwnedWriterAndInvalidatesPublishedView(t *testing.
 	assertReplayGeneration(t, ctx, db, enqueued.Job.ID, replayGenerationState{
 		Status: "leased", Requested: 2, Claimed: 1, Completed: 0, Leased: true,
 	})
-	if _, err := processor.ProcessLease(ctx, lease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, lease, processor); err != nil {
 		t.Fatalf("consume pending publication: %v", err)
 	}
 	assertReplayGeneration(t, ctx, db, enqueued.Job.ID, replayGenerationState{
@@ -260,7 +260,7 @@ func TestPendingReplayDiscardsOwnedWriterAndInvalidatesPublishedView(t *testing.
 	if err != nil || !found || second.Job.Generation != 2 {
 		t.Fatalf("claim generation two=%+v found=%t err=%v", second, found, err)
 	}
-	if _, err := processor.ProcessLease(ctx, second, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, second, processor); err != nil {
 		t.Fatal(err)
 	}
 	assertPublishedGeneration(t, ctx, db, enqueued.Job.ID, 2)
@@ -317,7 +317,7 @@ func TestAtomicPublicationRollsBackDerivedOutputOnJournalFailure(t *testing.T) {
 		t.Fatalf("claim journal failure=%+v found=%t err=%v", lease, found, err)
 	}
 	processor, _ := enrich.NewPostgresStatsProcessor(db)
-	if _, err := processor.ProcessLease(ctx, lease, queue); err == nil {
+	if _, err := queue.ProcessLease(ctx, lease, processor); err == nil {
 		t.Fatal("atomic publication unexpectedly survived journal failure")
 	}
 	assertAtomicStageAbsent(t, ctx, db, reference, enrich.StatsStage)
@@ -349,7 +349,7 @@ func TestOlderGenerationAndDirectFixtureCannotOverwritePublishedGeneration(t *te
 	if err != nil || !found {
 		t.Fatalf("claim generation one=%+v found=%t err=%v", first, found, err)
 	}
-	if _, err := processor.ProcessLease(ctx, first, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, first, processor); err != nil {
 		t.Fatal(err)
 	}
 	replay, err := queue.Enqueue(ctx, enrich.EnqueueRequest{
@@ -363,12 +363,12 @@ func TestOlderGenerationAndDirectFixtureCannotOverwritePublishedGeneration(t *te
 	if err != nil || !found || second.Job.Generation != 2 {
 		t.Fatalf("claim generation two=%+v found=%t err=%v", second, found, err)
 	}
-	if _, err := processor.ProcessLease(ctx, second, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, second, processor); err != nil {
 		t.Fatal(err)
 	}
 	assertPublishedGeneration(t, ctx, db, enqueued.Job.ID, 2)
 
-	if _, err := processor.ProcessLease(ctx, first, queue); !errors.Is(err, enrich.ErrLeaseLost) {
+	if _, err := queue.ProcessLease(ctx, first, processor); !errors.Is(err, enrich.ErrLeaseLost) {
 		t.Fatalf("generation-one republish error=%v, want ErrLeaseLost", err)
 	}
 	if _, err := processor.Process(ctx, first.Job); !errors.Is(err, enrich.ErrAtomicPublicationRequired) {
@@ -728,7 +728,7 @@ func TestStaleCanonicalPublicationRemainsInvisibleAcrossSameHashReattach(t *test
 	processor, _ := enrich.NewPostgresStatsProcessor(db)
 	published := make(chan error, 1)
 	go func() {
-		_, publishErr := processor.ProcessLease(ctx, lease, queue)
+		_, publishErr := queue.ProcessLease(ctx, lease, processor)
 		published <- publishErr
 	}()
 	waitForAdvisoryWaiter(t, ctx, db, advisoryKey)
@@ -774,7 +774,7 @@ func TestStaleCanonicalPublicationRemainsInvisibleAcrossSameHashReattach(t *test
 	if err != nil || !found || second.Job.Generation != 2 {
 		t.Fatalf("claim reattached generation=%+v found=%t err=%v", second, found, err)
 	}
-	if _, err := processor.ProcessLease(ctx, second, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, second, processor); err != nil {
 		t.Fatal(err)
 	}
 	assertPublishedGeneration(t, ctx, db, enqueued.Job.ID, 2)
@@ -805,7 +805,7 @@ func TestCompletedPublicationRemainsInvisibleUntilSameHashReattachReplay(t *test
 		t.Fatalf("claim initial complete=%+v found=%t err=%v", lease, found, err)
 	}
 	processor, _ := enrich.NewPostgresStatsProcessor(db)
-	if _, err := processor.ProcessLease(ctx, lease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, lease, processor); err != nil {
 		t.Fatal(err)
 	}
 	assertPublishedGeneration(t, ctx, db, enqueued.Job.ID, 1)
@@ -847,7 +847,7 @@ func TestCompletedPublicationRemainsInvisibleUntilSameHashReattachReplay(t *test
 	if err != nil || !found || second.Job.Generation != 2 {
 		t.Fatalf("claim replay complete=%+v found=%t err=%v", second, found, err)
 	}
-	if _, err := processor.ProcessLease(ctx, second, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, second, processor); err != nil {
 		t.Fatal(err)
 	}
 	assertPublishedGeneration(t, ctx, db, enqueued.Job.ID, 2)

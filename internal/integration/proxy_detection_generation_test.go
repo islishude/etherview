@@ -100,7 +100,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	assertProxyDetectionGenerationRejected(
 		t, ctx, db, enqueued.Job.ID, 2, reference, testAddress(9_801),
 	)
-	result, err := processor.ProcessLease(ctx, first, queue)
+	result, err := queue.ProcessLease(ctx, first, processor)
 	if err != nil || result.State != enrich.ResultComplete ||
 		result.Details["rejected_candidates"] != "1" || result.Details["proxies"] != "0" {
 		t.Fatalf("publish proxy detection generation one: result=%+v err=%v", result, err)
@@ -134,7 +134,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	assertProxyDetectionGenerationRejected(
 		t, ctx, db, enqueued.Job.ID, 1, reference, testAddress(9_802),
 	)
-	result, err = processor.ProcessLease(ctx, second, queue)
+	result, err = queue.ProcessLease(ctx, second, processor)
 	if err != nil || result.State != enrich.ResultComplete ||
 		result.Details["rejected_candidates"] != "0" || result.Details["proxies"] != "1" {
 		t.Fatalf("publish proxy detection generation two: result=%+v err=%v", result, err)
@@ -215,7 +215,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	if err != nil || !found || third.Job.Generation != 3 {
 		t.Fatalf("claim Proxy before replacement Trace: lease=%+v found=%t err=%v", third, found, err)
 	}
-	result, err = processor.ProcessLease(ctx, third, queue)
+	result, err = queue.ProcessLease(ctx, third, processor)
 	if err != nil || result.State != enrich.ResultComplete ||
 		result.Details["rejected_candidates"] != "1" || result.Details["proxies"] != "0" {
 		t.Fatalf("publish Proxy without replacement Trace proof: result=%+v err=%v", result, err)
@@ -243,7 +243,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	if err != nil || !found || validTraceLease.Job.Generation != 2 {
 		t.Fatalf("claim replacement Trace: lease=%+v found=%t err=%v", validTraceLease, found, err)
 	}
-	validTraceResult, err := validTraceProcessor.ProcessLease(ctx, validTraceLease, queue)
+	validTraceResult, err := queue.ProcessLease(ctx, validTraceLease, validTraceProcessor)
 	if err != nil || validTraceResult.State != enrich.ResultComplete ||
 		validTraceResult.Details["proxy_requeued"] != "true" {
 		t.Fatalf("publish replacement Trace: result=%+v err=%v", validTraceResult, err)
@@ -255,7 +255,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	if err != nil || !found || fourth.Job.Generation != 4 {
 		t.Fatalf("claim Proxy after replacement Trace: lease=%+v found=%t err=%v", fourth, found, err)
 	}
-	result, err = processor.ProcessLease(ctx, fourth, queue)
+	result, err = queue.ProcessLease(ctx, fourth, processor)
 	if err != nil || result.State != enrich.ResultComplete ||
 		result.Details["rejected_candidates"] != "0" || result.Details["proxies"] != "1" {
 		t.Fatalf("restore exact Clone after replacement Trace: result=%+v err=%v", result, err)
@@ -415,7 +415,7 @@ func TestPublishedCREATEAndCREATE2TracesAuthenticateImmutableCloneArguments(t *t
 	if err != nil || !found {
 		t.Fatalf("claim published clone Proxy: lease=%+v found=%t err=%v", lease, found, err)
 	}
-	result, err := processor.ProcessLease(ctx, lease, queue)
+	result, err := queue.ProcessLease(ctx, lease, processor)
 	if err != nil || result.State != enrich.ResultComplete ||
 		result.Details["proxies"] != "2" || result.Details["rejected_candidates"] != "0" {
 		t.Fatalf("publish immutable clones: result=%+v err=%v", result, err)
@@ -511,7 +511,7 @@ func publishCloneTrace(
 	if err != nil || !found {
 		t.Fatalf("claim immutable clone Trace: lease=%+v found=%t err=%v", lease, found, err)
 	}
-	result, err := processor.ProcessLease(ctx, lease, queue)
+	result, err := queue.ProcessLease(ctx, lease, processor)
 	if err != nil || result.State != enrich.ResultComplete {
 		t.Fatalf("publish immutable clone Trace: result=%+v err=%v", result, err)
 	}

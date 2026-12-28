@@ -27,9 +27,7 @@ func (p *ConsensusProcessor) Stage() StageID {
 	}
 	return ConsensusStage
 }
-func (p *ConsensusProcessor) ProcessLease(ctx context.Context, lease Lease, queue *PostgresJobQueue) (StageResult, error) {
-	return p.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*ConsensusProcessor) supportsAtomicPublication() {}
 func (p *ConsensusProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if job.Validate() != nil || job.Stage != p.Stage() {
 		return StageResult{}, Permanent(errors.New("invalid_consensus_job"))

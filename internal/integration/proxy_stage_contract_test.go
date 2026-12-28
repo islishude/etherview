@@ -351,7 +351,7 @@ func TestProxyStageCreationUpgradeBeaconDependencyAndReorg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDiffProcessor, err := newStateDiffFixture(db, "1", tracePool, enrich.StateDiffLimits{})
+	stateDiffProcessor, err := newStateDiffFixture(db, "1", tracePool)
 	if err != nil {
 		t.Fatal(err)
 	}

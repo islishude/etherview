@@ -245,7 +245,7 @@ func TestLateTraceReplayRacingActiveABILeaseIsConsumedByNextGeneration(t *testin
 		t.Fatalf("claim proxy generation one: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
 	proxyProcessor := newEmptyProxyProcessor(t, db, reference.Hash.String())
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish proxy generation one: %v", err)
 	}
 	abiLease, found, err := queue.Claim(ctx, "abi-after-proxy-generation-one", []enrich.StageID{enrich.ABIStage}, time.Minute)
@@ -288,7 +288,7 @@ func TestLateTraceReplayRacingActiveABILeaseIsConsumedByNextGeneration(t *testin
 	// Trace also invalidates the exact proxy dependency. The active ABI owner
 	// therefore cannot enter publication; its production retry transition
 	// consumes generation one and preserves the pending generation atomically.
-	if _, err := abiProcessor.ProcessLease(ctx, abiLease, queue); err == nil {
+	if _, err := queue.ProcessLease(ctx, abiLease, abiProcessor); err == nil {
 		t.Fatal("initial ABI generation ignored its replayed proxy dependency")
 	}
 	if err := queue.Retry(ctx, abiLease, enrich.Retry{Reason: "proxy dependency replay pending"}); err != nil {
@@ -306,7 +306,7 @@ func TestLateTraceReplayRacingActiveABILeaseIsConsumedByNextGeneration(t *testin
 	if err != nil || !found || proxyLease.Job.Generation != 2 || proxyLease.Job.Attempt != 1 {
 		t.Fatalf("claim proxy generation two: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish proxy generation two: %v", err)
 	}
 	assertReplayGeneration(t, ctx, db, abiJob.Job.ID, replayGenerationState{
@@ -316,7 +316,7 @@ func TestLateTraceReplayRacingActiveABILeaseIsConsumedByNextGeneration(t *testin
 	if err != nil || !found || abiLease.Job.Generation != 3 || abiLease.Job.Attempt != 1 {
 		t.Fatalf("claim ABI generation three: lease=%+v found=%t err=%v", abiLease, found, err)
 	}
-	abiResult, err := abiProcessor.ProcessLease(ctx, abiLease, queue)
+	abiResult, err := queue.ProcessLease(ctx, abiLease, abiProcessor)
 	if err != nil || abiResult.State != enrich.ResultComplete {
 		t.Fatalf("publish ABI generation three: result=%+v err=%v", abiResult, err)
 	}
@@ -391,7 +391,7 @@ func TestExpiredABILeaseReclaimAtomicallyClearsPersistedPreviousGeneration(t *te
 		t.Fatalf("claim crash fixture proxy: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
 	proxyProcessor := newEmptyProxyProcessor(t, db, reference.Hash.String())
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish crash fixture proxy: %v", err)
 	}
 	// The proxy stage sees exact code history and therefore has no RPC candidate.
@@ -476,7 +476,7 @@ func TestExpiredABILeaseReclaimAtomicallyClearsPersistedPreviousGeneration(t *te
 		t.Fatalf("expired generation-one terminal write err=%v, want ErrLeaseLost", err)
 	}
 
-	abiResult, err = abiProcessor.ProcessLease(ctx, reclaimed, queue)
+	abiResult, err = queue.ProcessLease(ctx, reclaimed, abiProcessor)
 	if err != nil || abiResult.State != enrich.ResultComplete {
 		t.Fatalf("publish rebuilt ABI generation two: result=%+v err=%v", abiResult, err)
 	}

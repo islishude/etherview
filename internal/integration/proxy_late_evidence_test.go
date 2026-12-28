@@ -115,7 +115,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	if err != nil || !found {
 		t.Fatalf("claim initial Proxy: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish initial Proxy: %v", err)
 	}
 	assertPublishedGeneration(t, ctx, db, proxyJob.Job.ID, 1)
@@ -133,7 +133,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateProcessor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
+	stateProcessor, err := newStateDiffFixture(db, "1", pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	if err != nil || !found {
 		t.Fatalf("claim ordinary StateDiff: lease=%+v found=%t err=%v", stateLease, found, err)
 	}
-	ordinary, err := stateProcessor.ProcessLease(ctx, stateLease, queue)
+	ordinary, err := queue.ProcessLease(ctx, stateLease, stateProcessor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	if err != nil || !found || stateLease.Job.Generation != 2 {
 		t.Fatalf("claim exact StateDiff: lease=%+v found=%t err=%v", stateLease, found, err)
 	}
-	relevant, err := stateProcessor.ProcessLease(ctx, stateLease, queue)
+	relevant, err := queue.ProcessLease(ctx, stateLease, stateProcessor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 		if err != nil || !found || traceLease.Job.Generation != 4 {
 			t.Fatalf("claim state-dependent Trace: lease=%+v found=%t err=%v", traceLease, found, err)
 		}
-		if _, err := traceProcessor.ProcessLease(ctx, traceLease, queue); err != nil {
+		if _, err := queue.ProcessLease(ctx, traceLease, traceProcessor); err != nil {
 			t.Fatalf("publish state-dependent Trace: %v", err)
 		}
 
@@ -241,7 +241,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	if err != nil || !found || proxyLease.Job.Generation != expectedGeneration {
 		t.Fatalf("claim silent-upgrade Proxy: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish silent-upgrade Proxy: %v", err)
 	}
 	assertPublishedGeneration(t, ctx, db, proxyJob.Job.ID, int64(expectedGeneration))
@@ -303,7 +303,7 @@ func TestPublishedOrdinaryCallReplaysProxyWithoutInventingProxy(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("claim initial Proxy: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish initial Proxy: %v", err)
 	}
 	assertPublishedGeneration(t, ctx, db, proxyJob.Job.ID, 1)
@@ -329,7 +329,7 @@ func TestPublishedOrdinaryCallReplaysProxyWithoutInventingProxy(t *testing.T) {
 	if err != nil || !found || proxyLease.Job.Generation != 2 {
 		t.Fatalf("claim unpublished-trace Proxy: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish Proxy without a Trace generation: %v", err)
 	}
 	assertRowCount(t, ctx, db, `
@@ -366,7 +366,7 @@ func TestPublishedOrdinaryCallReplaysProxyWithoutInventingProxy(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("claim Trace: lease=%+v found=%t err=%v", traceLease, found, err)
 	}
-	traceResult, err := traceProcessor.ProcessLease(ctx, traceLease, queue)
+	traceResult, err := queue.ProcessLease(ctx, traceLease, traceProcessor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestPublishedOrdinaryCallReplaysProxyWithoutInventingProxy(t *testing.T) {
 	if err != nil || !found || proxyLease.Job.Generation != 3 {
 		t.Fatalf("claim published-trace Proxy: lease=%+v found=%t err=%v", proxyLease, found, err)
 	}
-	if _, err := proxyProcessor.ProcessLease(ctx, proxyLease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, proxyLease, proxyProcessor); err != nil {
 		t.Fatalf("publish Proxy from ordinary CALL candidate: %v", err)
 	}
 	assertPublishedGeneration(t, ctx, db, proxyJob.Job.ID, 3)

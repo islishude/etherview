@@ -87,7 +87,7 @@ func TestTokenHeartbeatDuringPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := processor.ProcessLease(ctx, lease, publicationQueue); err != nil {
+	if _, err := publicationQueue.ProcessLease(ctx, lease, processor); err != nil {
 		t.Fatalf("publish with concurrent renewal: %v", err)
 	}
 	if !renewed {

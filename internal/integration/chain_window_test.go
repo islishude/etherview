@@ -184,7 +184,7 @@ func TestAttachmentLifetimeRejectsFirstClaimAfterReturn(t *testing.T) {
 	// Exercise the identity check even after any pending outbox fence is gone.
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
 	processor, _ := enrich.NewPostgresStatsProcessor(db)
-	result, err := processor.ProcessLease(ctx, lease, q)
+	result, err := q.ProcessLease(ctx, lease, processor)
 	if err != nil || result.Details["outcome"] != "stale_canonical_skipped" {
 		t.Fatalf("first attachment published %+v err=%v", result, err)
 	}
@@ -369,7 +369,7 @@ func TestSameHashRepairRejectsPriorWorkWithoutDetaching(t *testing.T) {
 		t.Fatalf("repair changed attachment %+v %v", after, err)
 	}
 	processor, _ := enrich.NewPostgresStatsProcessor(db)
-	got, err := processor.ProcessLease(ctx, lease, queue)
+	got, err := queue.ProcessLease(ctx, lease, processor)
 	if err != nil || got.Details["outcome"] != "stale_canonical_skipped" {
 		t.Fatalf("pre-repair publication %+v %v", got, err)
 	}

@@ -215,14 +215,14 @@ func TestNativeBalanceIncomingExact(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := processor.ProcessLease(ctx, lease, faultQueue); !errors.Is(err, stop) {
+				if _, err := faultQueue.ProcessLease(ctx, lease, processor); !errors.Is(err, stop) {
 					t.Fatalf("rollback: %v", err)
 				}
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM effective_native_balances WHERE details->>'source'='bal'`, 1)
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM stage_state_inputs WHERE outcome='ready'`, 1)
 				assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_conflicts`, 0)
 				faults.commit = func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) }
-				if _, err := processor.ProcessLease(ctx, lease, faultQueue); err != nil {
+				if _, err := faultQueue.ProcessLease(ctx, lease, processor); err != nil {
 					t.Fatal(err)
 				}
 			} else {

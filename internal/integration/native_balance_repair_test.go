@@ -124,7 +124,7 @@ func TestNativeBalanceAuditedCorrection(t *testing.T) {
 	}
 	publish := func(lease enrich.Lease) {
 		t.Helper()
-		if _, err := processor.ProcessLease(ctx, lease, faultQueue); err != nil {
+		if _, err := faultQueue.ProcessLease(ctx, lease, processor); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -205,7 +205,7 @@ func TestNativeBalanceAuditedCorrection(t *testing.T) {
 	}
 	reindex(20)
 	bad := ready(pair(43))
-	result, err := processor.ProcessLease(ctx, bad, faultQueue)
+	result, err := faultQueue.ProcessLease(ctx, bad, processor)
 	if err != nil || result.State != enrich.ResultFailed || result.Error != "balance_repair_incomplete" {
 		t.Fatalf("contradictory repair result=%+v err=%v", result, err)
 	}
@@ -223,7 +223,7 @@ func TestNativeBalanceAuditedCorrection(t *testing.T) {
 	corrected := ready(pair(42))
 	stop := errors.New("stop before commit")
 	faults.commit = func(context.Context, pgx.Tx) error { return stop }
-	if _, err := processor.ProcessLease(ctx, corrected, faultQueue); !errors.Is(err, stop) {
+	if _, err := faultQueue.ProcessLease(ctx, corrected, processor); !errors.Is(err, stop) {
 		t.Fatalf("rollback: %v", err)
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM native_balance_retirements`, 0)
@@ -334,10 +334,10 @@ func TestNativeBalanceFirstDiffPublication(t *testing.T) {
 	}
 	done := make(chan error, 2)
 	nativeLease := claim(enrich.NativeBalanceStage)
-	go func() { _, err := balance.ProcessLease(ctx, nativeLease, q); done <- err }()
+	go func() { _, err := q.ProcessLease(ctx, nativeLease, balance); done <- err }()
 	balancePID := waitForBalanceBlock(t, ctx, db, done, hold.Conn().PgConn().PID())
 	diffLease := claim(enrich.StateDiffStage)
-	go func() { _, err := diff.ProcessLease(ctx, diffLease, q); done <- err }()
+	go func() { _, err := q.ProcessLease(ctx, diffLease, diff); done <- err }()
 	waitForBalanceBlock(t, ctx, db, done, balancePID)
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatal(err)

@@ -45,13 +45,7 @@ func NewTraceProcessor(db dbaccess.Database, limits TraceLimits) (*TraceProcesso
 
 func (*TraceProcessor) Stage() StageID { return TraceStage }
 
-func (processor *TraceProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*TraceProcessor) supportsAtomicPublication() {}
 
 type traceTransaction struct {
 	index      uint64

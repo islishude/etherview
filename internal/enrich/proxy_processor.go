@@ -214,13 +214,7 @@ func NewPostgresProxyProcessor(
 
 func (*PostgresProxyProcessor) Stage() StageID { return ProxyStage }
 
-func (processor *PostgresProxyProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*PostgresProxyProcessor) supportsAtomicPublication() {}
 
 func (processor *PostgresProxyProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if err := job.Validate(); err != nil {

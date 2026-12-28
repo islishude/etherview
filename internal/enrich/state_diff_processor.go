@@ -87,13 +87,7 @@ func NewStateDiffProcessor(db dbaccess.Database, limits StateDiffLimits) (*State
 
 func (*StateDiffProcessor) Stage() StageID { return StateDiffStage }
 
-func (processor *StateDiffProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*StateDiffProcessor) supportsAtomicPublication() {}
 
 type stateDiffTransaction struct {
 	index       uint64

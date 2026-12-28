@@ -51,10 +51,8 @@ func NewPostgresNativeBalanceProcessor(db dbaccess.Database, stateDiffEnabled bo
 	}
 	return &PostgresNativeBalanceProcessor{db: db, stateDiffEnabled: stateDiffEnabled}, nil
 }
-func (*PostgresNativeBalanceProcessor) Stage() StageID { return NativeBalanceStage }
-func (p *PostgresNativeBalanceProcessor) ProcessLease(ctx context.Context, lease Lease, queue *PostgresJobQueue) (StageResult, error) {
-	return p.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*PostgresNativeBalanceProcessor) Stage() StageID             { return NativeBalanceStage }
+func (*PostgresNativeBalanceProcessor) supportsAtomicPublication() {}
 
 type balanceCandidate struct {
 	credits                   withdrawalCredits

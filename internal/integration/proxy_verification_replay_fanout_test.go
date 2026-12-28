@@ -99,7 +99,7 @@ func TestProxyReplayCarriesLargeUntouchedGenerationWithoutRPCFanout(t *testing.T
 	firstProcessor := proxyVerificationProcessor(
 		t, db, blockRef, map[common.Address]proxyVerificationRPCState{},
 	)
-	firstResult, err := firstProcessor.ProcessLease(ctx, firstLease, queue)
+	firstResult, err := queue.ProcessLease(ctx, firstLease, firstProcessor)
 	if err != nil || firstResult.State != enrich.ResultComplete ||
 		firstResult.Details["candidates"] != "0" {
 		t.Fatalf("publish initial proxy generation: result=%+v error=%v", firstResult, err)

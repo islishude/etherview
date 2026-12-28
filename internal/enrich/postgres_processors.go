@@ -37,13 +37,7 @@ func NewPostgresTokenProcessor(db dbaccess.Database, detector TokenBlockDetector
 
 func (*PostgresTokenProcessor) Stage() StageID { return TokenStage }
 
-func (processor *PostgresTokenProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*PostgresTokenProcessor) supportsAtomicPublication() {}
 
 func (processor *PostgresTokenProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if err := job.Validate(); err != nil {
@@ -415,13 +409,7 @@ func NewPostgresStatsProcessor(db dbaccess.Database) (*PostgresStatsProcessor, e
 
 func (*PostgresStatsProcessor) Stage() StageID { return StatsStage }
 
-func (processor *PostgresStatsProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*PostgresStatsProcessor) supportsAtomicPublication() {}
 
 func (processor *PostgresStatsProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if err := job.Validate(); err != nil {

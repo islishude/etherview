@@ -236,7 +236,7 @@ func TestConsensusBlobPublicationReorgAndReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if _, err := bp.ProcessLease(ctx, reading, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, reading, bp); err != nil {
 		t.Fatal(err)
 	}
 	hidden, err := reader.BlockBlobs(ctx, "1")
@@ -287,14 +287,14 @@ func TestConsensusBlobPublicationReorgAndReplay(t *testing.T) {
 	archive.mu.Lock()
 	archive.objects = map[string][]byte{}
 	archive.mu.Unlock()
-	if _, err := bp.ProcessLease(ctx, old, queue); err == nil {
+	if _, err := queue.ProcessLease(ctx, old, bp); err == nil {
 		t.Fatal("missing input published")
 	}
 	collector := syncer.BeaconCollector{DB: db, ChainID: 1, Client: consensus.NewClient(cfg), Archive: archive, Namespace: "1/genesis", Timeout: 10 * time.Second}
 	if found, err := collector.CollectOne(ctx); err != nil || !found {
 		t.Fatalf("collect missing blob found=%v err=%v", found, err)
 	}
-	if _, err := bp.ProcessLease(ctx, old, queue); !errors.Is(err, enrich.ErrLeaseLost) {
+	if _, err := queue.ProcessLease(ctx, old, bp); !errors.Is(err, enrich.ErrLeaseLost) {
 		t.Fatalf("expired publish=%v", err)
 	}
 	unpublished, err := reader.BlockBlobs(ctx, "1")
@@ -308,7 +308,7 @@ func TestConsensusBlobPublicationReorgAndReplay(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("replacement claim=%v %v", found, err)
 	}
-	if _, err := bp.ProcessLease(ctx, newer, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, newer, bp); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := reader.BlobContent(ctx, block.Block.Hash().Hex(), 0); err != nil || !bytes.Equal(data, blob[:]) {

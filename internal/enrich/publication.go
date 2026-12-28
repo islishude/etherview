@@ -39,9 +39,12 @@ type durablePublicationIdentity struct {
 	generation int64
 }
 
-func bindStagePublication(job Job, lease Lease, queue *PostgresJobQueue) Job {
+// ProcessLease binds the claimed job and its heartbeat guard to this queue.
+// Keep the lease itself free of the private binding used by Process.
+func (queue *PostgresJobQueue) ProcessLease(ctx context.Context, lease Lease, processor AtomicProcessor) (StageResult, error) {
+	job := lease.Job
 	job.publication = &stagePublication{queue: queue, lease: lease}
-	return job
+	return processor.Process(ctx, job)
 }
 
 // runStageTransaction preserves the direct Process(Job) fixture path while

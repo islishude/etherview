@@ -127,7 +127,7 @@ func TestStatsQueueMissingParentPreservesExpiredLeaseAndOrphanCleanup(t *testing
 					t.Fatalf("orphan claim=%+v found=%t", lease, found)
 				}
 				processor, _ := enrich.NewPostgresStatsProcessor(db)
-				if result, err := processor.ProcessLease(ctx, lease, queue); err != nil || result.State != enrich.ResultComplete {
+				if result, err := queue.ProcessLease(ctx, lease, processor); err != nil || result.State != enrich.ResultComplete {
 					t.Fatalf("orphan cleanup=%+v err=%v", result, err)
 				}
 			}

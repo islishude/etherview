@@ -241,7 +241,7 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := newStateDiffFixture(db, chain, pool, enrich.StateDiffLimits{})
+	diff, err := newStateDiffFixture(db, chain, pool)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -213,7 +213,7 @@ func TestRequestsPublicationPaginationReorgAndReplay(t *testing.T) {
 		t.Fatalf("expired claim=%v err=%v", found, err)
 	}
 	execFixture(t, ctx, db, `UPDATE durable_jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE stage='requests' AND status='leased'`)
-	if _, err := processor.ProcessLease(ctx, old, queue); !errors.Is(err, enrich.ErrLeaseLost) {
+	if _, err := queue.ProcessLease(ctx, old, processor); !errors.Is(err, enrich.ErrLeaseLost) {
 		t.Fatalf("expired publication=%v", err)
 	}
 	hidden, _, err := reader.BlockRequests(ctx, "1", "", "", 100)

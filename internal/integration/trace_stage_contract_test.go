@@ -24,29 +24,16 @@ import (
 	"github.com/islishude/etherview/internal/syncer"
 )
 
-type fixtureProcessor interface {
-	enrich.Processor
-	ProcessLease(context.Context, enrich.Lease, *enrich.PostgresJobQueue) (enrich.StageResult, error)
-}
-
 // Drive Sync between attempts so direct fixtures and leased jobs replay
 // exactly the evidence written by the production collector.
 type collectedStage struct {
-	fixtureProcessor
+	enrich.AtomicProcessor
 	collect func(context.Context) (bool, error)
 }
 
 func (s *collectedStage) Process(ctx context.Context, job enrich.Job) (enrich.StageResult, error) {
-	return s.run(ctx, func() (enrich.StageResult, error) { return s.fixtureProcessor.Process(ctx, job) })
-}
-
-func (s *collectedStage) ProcessLease(ctx context.Context, lease enrich.Lease, q *enrich.PostgresJobQueue) (enrich.StageResult, error) {
-	return s.run(ctx, func() (enrich.StageResult, error) { return s.fixtureProcessor.ProcessLease(ctx, lease, q) })
-}
-
-func (s *collectedStage) run(ctx context.Context, process func() (enrich.StageResult, error)) (enrich.StageResult, error) {
 	for {
-		result, err := process()
+		result, err := s.AtomicProcessor.Process(ctx, job)
 		if !errors.Is(err, chaininput.ErrPending) {
 			return result, err
 		}
@@ -66,8 +53,8 @@ func newTraceFixture(db dbaccess.Database, pool *ethrpc.Pool, limits enrich.Trac
 	return &collectedStage{p, c.CollectOne}, err
 }
 
-func newStateDiffFixture(db dbaccess.Database, chain string, pool *ethrpc.Pool, limits enrich.StateDiffLimits) (*collectedStage, error) {
-	p, err := enrich.NewStateDiffProcessor(db, limits)
+func newStateDiffFixture(db dbaccess.Database, chain string, pool *ethrpc.Pool) (*collectedStage, error) {
+	p, err := enrich.NewStateDiffProcessor(db, enrich.StateDiffLimits{})
 	c := &enrich.TraceInputCollector{DB: db, Pool: pool, ChainID: chain, StateDiff: true, Timeout: 5 * time.Second}
 	return &collectedStage{p, c.CollectOne}, err
 }
@@ -345,7 +332,7 @@ func TestStateDiffStageBlockItemFailurePublishesUnavailableAtomically(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
+	processor, err := newStateDiffFixture(db, "1", pool)
 	if err != nil {
 		t.Fatal(err)
 	}

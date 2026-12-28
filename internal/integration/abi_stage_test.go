@@ -1838,7 +1838,7 @@ func publishABIStateDiffService(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
+	processor, err := newStateDiffFixture(db, "1", pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1949,7 +1949,7 @@ func publishABIStateDiff(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
+	processor, err := newStateDiffFixture(db, "1", pool)
 	if err != nil {
 		t.Fatal(err)
 	}

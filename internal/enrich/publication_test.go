@@ -107,7 +107,7 @@ func TestPostgresWorkerRejectsFutureDerivedVersionWithoutAtomicProcessor(t *test
 
 func TestKnownDerivedTerminalResultCarriesExactLeaseGeneration(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []StageID{ProxyStage, ABIStage, TokenStage, StatsStage, TraceStage} {
+	for _, stage := range derivedStages {
 		t.Run(stage.String(), func(t *testing.T) {
 			t.Parallel()
 			var committed atomic.Bool
@@ -115,6 +115,10 @@ func TestKnownDerivedTerminalResultCarriesExactLeaseGeneration(t *testing.T) {
 			backend := &fakeSQLBackend{
 				query: func(query string, arguments []any) (pgx.Rows, error) {
 					switch {
+					case strings.Contains(query, "NativeBalanceReadyReplaySource") && stage == NativeBalanceStage:
+						return &testpgx.Rows{ColumnNames: []string{"job_id", "job_generation"}}, nil
+					case strings.Contains(query, "EnrichLegacySelectDependentReplayTargetID"):
+						return &testpgx.Rows{ColumnNames: []string{"id"}}, nil
 					case strings.Contains(query, "UPDATE durable_jobs") && strings.Contains(query, "RETURNING status = 'queued'"):
 						if !strings.Contains(query, "claimed_generation = $11") || !strings.Contains(query, "leased_generation = $11") ||
 							arguments[10] != int64(3) {
@@ -135,7 +139,13 @@ func TestKnownDerivedTerminalResultCarriesExactLeaseGeneration(t *testing.T) {
 						return nil, fmt.Errorf("unexpected query: %s", query)
 					}
 				},
-				exec: func(query string, _ []any) (pgconn.CommandTag, error) {
+				exec: func(query string, args []any) (pgconn.CommandTag, error) {
+					if strings.Contains(query, "NativeBalanceConsume") && stage == NativeBalanceStage {
+						if args[3] != int64(3) {
+							t.Fatalf("consumed wrong generation: %v", args)
+						}
+						return testpgx.Affected(1), nil
+					}
 					if isPublicationControlSQL(query) {
 						return testpgx.Affected(1), nil
 					}
@@ -389,17 +399,58 @@ func TestAtomicPublisherRollsBackWhenPublicationMarkerCannotCommit(t *testing.T)
 	}
 }
 
-func TestAllKnownDerivedProcessorsImplementLeasePublication(t *testing.T) {
+func TestPostgresWorkerRequiresAtomicPublicationForEveryDerivedStage(t *testing.T) {
 	t.Parallel()
-	processors := []leaseProcessor{
-		(*PostgresProxyProcessor)(nil),
-		(*PostgresABIProcessor)(nil),
-		(*PostgresTokenProcessor)(nil),
-		(*PostgresStatsProcessor)(nil),
-		(*TraceProcessor)(nil),
+	queue, err := NewPostgresJobQueue(openFakeSQLDB(t, &fakeSQLBackend{}))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(processors) != 5 {
-		t.Fatalf("lease processor count=%d", len(processors))
+	processors := []Processor{
+		&PostgresNativeBalanceProcessor{}, &PostgresProxyProcessor{}, &PostgresABIProcessor{},
+		&PostgresTokenProcessor{}, &PostgresStatsProcessor{}, &PostgresUserOperationProcessor{},
+		&TraceProcessor{}, &StateDiffProcessor{}, &RequestsProcessor{}, &ConsensusProcessor{}, &ConsensusProcessor{Blobs: true},
+	}
+	options := WorkerOptions{ID: "publication-registration"}
+	worker, err := NewWorker(queue, processors, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range derivedStages {
+		if _, ok := worker.processors[stage.String()]; !ok {
+			t.Errorf("missing production processor for %s", stage)
+		}
+		if _, err := NewWorker(queue, []Processor{ProcessorFunc{ID: stage}}, options); err == nil || !strings.Contains(err.Error(), "lease-fenced atomic publication") {
+			t.Errorf("%s allowed a processor without atomic publication: %v", stage, err)
+		}
+	}
+	if len(worker.stages) != len(derivedStages) {
+		t.Fatalf("registered stages %v, want %v", worker.stages, derivedStages)
+	}
+}
+
+type uncommittedStats struct{ *PostgresStatsProcessor }
+
+func (p uncommittedStats) Process(_ context.Context, job Job) (StageResult, error) {
+	if job.publication == nil || job.publication.lease.heartbeat == nil {
+		return StageResult{}, errors.New("missing lease or heartbeat")
+	}
+	return StageResult{State: ResultComplete}, nil
+}
+
+func TestAtomicWorkerRejectsSuccessWithoutPublicationProof(t *testing.T) {
+	t.Parallel()
+	queue, err := NewPostgresJobQueue(openFakeSQLDB(t, &fakeSQLBackend{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor := uncommittedStats{&PostgresStatsProcessor{}}
+	worker, err := NewWorker(queue, []Processor{processor}, WorkerOptions{ID: "missing-proof"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = worker.handle(t.Context(), publicationTestLease(StatsStage, 1, 1), processor, time.Now())
+	if !errors.Is(err, ErrAtomicPublicationRequired) {
+		t.Fatalf("uncommitted success: %v", err)
 	}
 }
 

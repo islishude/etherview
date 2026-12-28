@@ -331,7 +331,7 @@ func TestNativeBalancePublicationCoverageReplayAndReorg(t *testing.T) {
 	}
 	read(three, address, "0")
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{one, two, three}, []chainbundle.Bundle{replacement}, "balance replacement")
-	if result, err := processor.ProcessLease(ctx, stale, queue); err != nil || result.Details["outcome"] != "stale_canonical_skipped" {
+	if result, err := queue.ProcessLease(ctx, stale, processor); err != nil || result.Details["outcome"] != "stale_canonical_skipped" {
 		t.Fatalf("stale publication=%v,err=%v", result, err)
 	}
 
@@ -792,7 +792,7 @@ func TestNativeBalanceFencedRefresh(t *testing.T) {
 	}
 	processor, _ := enrich.NewPostgresNativeBalanceProcessor(db, false)
 	lease.Token = "wrong"
-	if _, err := processor.ProcessLease(ctx, lease, queue); !errors.Is(err, enrich.ErrLeaseLost) {
+	if _, err := queue.ProcessLease(ctx, lease, processor); !errors.Is(err, enrich.ErrLeaseLost) {
 		t.Fatalf("wrong token: %v", err)
 	}
 	read("43")
@@ -841,7 +841,7 @@ func TestNativeBalanceFencedRefresh(t *testing.T) {
  EXECUTE FUNCTION pause_balance_write()`)
 	done := make(chan error, 1)
 	go func() {
-		_, err := processor.ProcessLease(ctx, old, queue)
+		_, err := queue.ProcessLease(ctx, old, processor)
 		done <- err
 	}()
 	waitForAdvisoryWaiter(t, ctx, db, barrier)
@@ -861,7 +861,7 @@ func TestNativeBalanceFencedRefresh(t *testing.T) {
 	// block remains covered, whichever operation takes its lock first.
 	var group errgroup.Group
 	group.Go(func() error {
-		_, err := processor.ProcessLease(ctx, replacement, queue)
+		_, err := queue.ProcessLease(ctx, replacement, processor)
 		return err
 	})
 	group.Go(func() error { return cache.Save(ctx, ref, map[common.Address]string{address: "43"}) })
@@ -952,7 +952,7 @@ func TestNativeBalanceRecoveryAfterMissingDiff(t *testing.T) {
 	}
 	enqueueBalanceStage(t, queue, "1", block, enrich.NativeBalanceStage, "supersede")
 	processor, _ := enrich.NewPostgresNativeBalanceProcessor(db, true)
-	if _, err := processor.ProcessLease(ctx, lease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, lease, processor); err != nil {
 		t.Fatal(err)
 	}
 	assertJobStatus(t, ctx, db, job.ID, "queued")
@@ -998,7 +998,7 @@ func TestNativeBalanceRecoveryAfterMissingDiff(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal("claim balance", err)
 	}
-	_, missing := processor.ProcessLease(ctx, balanceLease, queue)
+	_, missing := queue.ProcessLease(ctx, balanceLease, processor)
 	if missing == nil || missing.Error() != "native_balance_state_diff_unavailable" {
 		t.Fatalf("missing dependency: %v", missing)
 	}

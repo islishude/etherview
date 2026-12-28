@@ -37,13 +37,7 @@ func NewPostgresUserOperationProcessor(db dbaccess.Database, registry erc4337.Re
 
 func (*PostgresUserOperationProcessor) Stage() StageID { return UserOperationStage }
 
-func (processor *PostgresUserOperationProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*PostgresUserOperationProcessor) supportsAtomicPublication() {}
 
 func (processor *PostgresUserOperationProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if err := job.Validate(); err != nil {

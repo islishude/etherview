@@ -185,12 +185,11 @@ type Processor interface {
 	Process(context.Context, Job) (StageResult, error)
 }
 
-// leaseProcessor is the production PostgreSQL execution path. Process remains
-// available for direct processor fixtures, but a PostgreSQL worker refuses a
-// processor that cannot publish success through this lease-aware boundary.
-type leaseProcessor interface {
+// AtomicProcessor explicitly opts a stage into lease-fenced publication.
+// The worker still requires proof of the transaction outcome before success.
+type AtomicProcessor interface {
 	Processor
-	ProcessLease(context.Context, Lease, *PostgresJobQueue) (StageResult, error)
+	supportsAtomicPublication()
 }
 
 type ProcessorFunc struct {
@@ -343,7 +342,7 @@ func NewWorker(queue JobQueue, processors []Processor, options WorkerOptions) (*
 		}
 		worker.processors[key] = processor
 		if worker.publisher != nil && isKnownDerivedStage(stage) {
-			if _, ok := processor.(leaseProcessor); !ok {
+			if _, ok := processor.(AtomicProcessor); !ok {
 				return nil, fmt.Errorf("PostgreSQL processor %s does not support lease-fenced atomic publication", key)
 			}
 		}
@@ -434,7 +433,7 @@ func (worker *Worker) handle(ctx context.Context, lease Lease, processor Process
 		var result StageResult
 		var err error
 		if atomicPublication {
-			result, err = processor.(leaseProcessor).ProcessLease(processContext, lease, worker.publisher)
+			result, err = worker.publisher.ProcessLease(processContext, lease, processor.(AtomicProcessor))
 		} else {
 			result, err = processor.Process(processContext, lease.Job)
 		}
@@ -604,13 +603,19 @@ func (worker *Worker) observe(transition JobTransition) {
 	}
 }
 
+var derivedStages = [...]StageID{
+	RequestsStage, ConsensusStage, BlobStage, NativeBalanceStage,
+	ProxyStage, ABIStage, TokenStage, StatsStage, TraceStage, StateDiffStage, UserOperationStage,
+}
+
 func isKnownDerivedStage(stage StageID) bool {
-	switch stage.Name {
-	case RequestsStage.Name, ConsensusStage.Name, BlobStage.Name, NativeBalanceStage.Name, ProxyStage.Name, ABIStage.Name, TokenStage.Name, StatsStage.Name, TraceStage.Name, StateDiffStage.Name, UserOperationStage.Name:
-		return true
-	default:
-		return false
+	// A new version of a protected stage must also publish atomically.
+	for _, known := range derivedStages {
+		if stage.Name == known.Name {
+			return true
+		}
 	}
+	return false
 }
 
 func stageFailureResult(state ResultState, cause error) StageResult {

@@ -2058,7 +2058,7 @@ func publishProxyVerificationInteractionCoverage(
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDiff, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
+	stateDiff, err := newStateDiffFixture(db, "1", pool)
 	if err != nil {
 		t.Fatal(err)
 	}

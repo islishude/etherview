@@ -687,7 +687,7 @@ func publishTokenStage(t *testing.T, ctx context.Context, db *pgxpool.Pool, bloc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := processor.ProcessLease(ctx, lease, queue); err != nil {
+	if _, err := queue.ProcessLease(ctx, lease, processor); err != nil {
 		t.Fatalf("publish token state stage: %v", err)
 	}
 }

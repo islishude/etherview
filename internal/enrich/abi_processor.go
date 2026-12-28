@@ -69,13 +69,7 @@ func NewPostgresABIProcessorWithLimits(db dbaccess.Database, limits abidecode.Li
 
 func (*PostgresABIProcessor) Stage() StageID { return ABIStage }
 
-func (processor *PostgresABIProcessor) ProcessLease(
-	ctx context.Context,
-	lease Lease,
-	queue *PostgresJobQueue,
-) (StageResult, error) {
-	return processor.Process(ctx, bindStagePublication(lease.Job, lease, queue))
-}
+func (*PostgresABIProcessor) supportsAtomicPublication() {}
 
 func (processor *PostgresABIProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if err := job.Validate(); err != nil {
