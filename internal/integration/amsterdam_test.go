@@ -53,7 +53,7 @@ func TestAmsterdamReceiptLogsPaginationAndReorg(t *testing.T) {
 	if _, err := repository.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{block}); err != nil {
 		t.Fatal(err)
 	}
-	logReader, err := catalog.NewPostgres(newMigratedPostgres(t), catalog.Options{PositionDB: db})
+	logReader, err := catalog.NewPostgres(db, catalog.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

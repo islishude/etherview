@@ -23,8 +23,6 @@ import (
 const DefaultMaxTextBytes = 1 << 20
 
 type Options struct {
-	// PositionDB reads publication-sensitive pages, releases and revisions on the writer.
-	PositionDB        dbaccess.Database
 	DefaultPageSize   int
 	MaxPageSize       int
 	MaxChartPoints    int
@@ -72,9 +70,6 @@ func NewPostgres(db dbaccess.Database, options Options) (*Postgres, error) {
 		return nil, errors.New("catalog requires a PostgreSQL database")
 	}
 	options.defaults()
-	if options.PositionDB == nil {
-		options.PositionDB = db
-	}
 	if options.DefaultPageSize > options.MaxPageSize || options.MaxPageSize >= int(^uint(0)>>1) {
 		return nil, errors.New("catalog limits are invalid")
 	}
@@ -232,7 +227,7 @@ func (snapshot *Snapshot) bindBrowsing(status *browsing.Status, continuation boo
 // it can change during the call. One writer statement checks both Core and
 // Token revisions through the original upper bound, including reattachments.
 func (catalog *Postgres) recheckTokenDirectory(ctx context.Context, snapshot Snapshot, continuation bool) error {
-	err := readTokenBrowsing(ctx, catalog.options.PositionDB, &snapshot, true)
+	err := readTokenBrowsing(ctx, catalog.db, &snapshot, true)
 	if errors.Is(err, ErrInvalidCursor) && !continuation {
 		return tokenStateUnavailable(snapshot)
 	}

@@ -945,14 +945,13 @@ func assetDirectoryReplay(t *testing.T, continuation, holdings bool) {
 	}
 	insertTokenObservation(t, ctx, db, left, first, testHash(405), "first")
 	insertTokenObservation(t, ctx, db, right, second, testHash(406), "second")
-	replica := newMigratedPostgres(t)
 	catalogFor := func(caller exactStateCaller) *catalog.Postgres {
 		t.Helper()
 		reconciler, err := state.NewTokenReconciler(db, newExactStatePool(t, caller), state.PostgresCanonicalSource{DB: db, ChainID: "1"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, err := catalog.NewPostgres(replica, catalog.Options{PositionDB: db, ERC20State: reconciler})
+		reader, err := catalog.NewPostgres(db, catalog.Options{ERC20State: reconciler})
 		if err != nil {
 			t.Fatal(err)
 		}

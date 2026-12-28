@@ -91,7 +91,7 @@ func TestReviewedHolderReleases(t *testing.T) {
 		t.Fatalf("published before finality: %t %v", worked, err)
 	}
 	finalize(one)
-	reader, err := catalog.NewPostgres(newMigratedPostgres(t), catalog.Options{PositionDB: db})
+	reader, err := catalog.NewPostgres(db, catalog.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

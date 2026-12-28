@@ -125,7 +125,7 @@ func (catalog *Postgres) AddressDelegations(
 	if err != nil {
 		return DelegationHistoryPage{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return DelegationHistoryPage{}, err
 	}

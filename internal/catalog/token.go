@@ -24,7 +24,7 @@ func (c *Postgres) TokenInformation(ctx context.Context, chainID, address string
 	if err != nil {
 		return TokenContract{}, Snapshot{}, err
 	}
-	tx, err := beginCatalogRead(ctx, c.options.PositionDB)
+	tx, err := c.beginRead(ctx)
 	if err != nil {
 		return TokenContract{}, Snapshot{}, err
 	}
@@ -74,7 +74,7 @@ func (catalog *Postgres) TokenContract(ctx context.Context, chainID, addressText
 	if err != nil {
 		return TokenContract{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return TokenContract{}, err
 	}
@@ -109,7 +109,7 @@ func (catalog *Postgres) tokenContractAtSnapshot(ctx context.Context, tx pgx.Tx,
 	if err := number.Scan(snapshot.BlockNumber); err != nil {
 		return TokenContract{}, err
 	}
-	row, err := dbgen.New(catalog.options.PositionDB).WithTx(tx).CatalogTokenContract(ctx, chain, address, number)
+	row, err := dbgen.New(tx).CatalogTokenContract(ctx, chain, address, number)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Standard == "unknown" {
 		// A reviewed allocation can precede the first Transfer event.
 		release, lookupErr := dbgen.New(tx).CatalogReviewedToken(ctx, chain, address, number)
@@ -140,7 +140,7 @@ func (catalog *Postgres) TokenContracts(ctx context.Context, request TokenListRe
 	if err != nil {
 		return TokenPage{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return TokenPage{}, err
 	}
@@ -350,7 +350,7 @@ func (catalog *Postgres) TokenEvents(ctx context.Context, request TokenEventRequ
 	if err != nil {
 		return TokenEventPage{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return TokenEventPage{}, err
 	}

@@ -277,7 +277,7 @@ func (catalog *Postgres) beginTransactionResource(
 	if err := chainID.Scan(request.ChainID); err != nil {
 		return nil, transactionResourceResolution{}, fmt.Errorf("resolve transaction resource identity: %w", err)
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return nil, transactionResourceResolution{}, err
 	}

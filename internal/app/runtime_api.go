@@ -76,8 +76,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			return err
 		}
 		catalogReader, err := catalog.NewPostgres(db, catalog.Options{
-			PositionDB: db,
-			NFTState:   nftState, ERC20State: erc20State,
+			NFTState: nftState, ERC20State: erc20State,
 			TraceCache: traceCache, Logger: logger,
 		})
 		if err != nil {

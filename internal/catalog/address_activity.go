@@ -62,7 +62,7 @@ func (catalog *Postgres) AddressInternalTransactions(
 	if err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return AddressInternalTransactionPage{}, err
 	}
@@ -295,7 +295,7 @@ func (catalog *Postgres) addressTokenTransfers(
 	if err != nil {
 		return AddressTokenTransferPage{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return AddressTokenTransferPage{}, err
 	}

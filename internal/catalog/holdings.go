@@ -93,7 +93,7 @@ func (c *Postgres) Holdings(ctx context.Context, req HoldingRequest) (HoldingPag
 		}
 		cursor = saved
 	}
-	tx, err := beginCatalogRead(ctx, c.options.PositionDB)
+	tx, err := c.beginRead(ctx)
 	if err != nil {
 		return HoldingPage{}, err
 	}

@@ -21,7 +21,7 @@ func (catalog *Postgres) NFTOwner(ctx context.Context, chainID, tokenAddressText
 	if err != nil {
 		return NFTOwnership{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return NFTOwnership{}, err
 	}
@@ -86,7 +86,7 @@ func (catalog *Postgres) NFTBalances(ctx context.Context, request NFTBalanceRequ
 	if err != nil {
 		return NFTBalancePage{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return NFTBalancePage{}, err
 	}

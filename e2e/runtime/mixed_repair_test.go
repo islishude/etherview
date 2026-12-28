@@ -147,6 +147,27 @@ func TestProductionMixedRepair(t *testing.T) {
 			if err := h.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname='frozen')").Scan(&connected); err != nil || !connected {
 				t.Fatalf("reader connected=%t: %v", connected, err)
 			}
+			checkCatalog := func(releaseID string) {
+				t.Helper()
+				tip := h.latestBlock(ctx).Hash
+				var holders gen.TokenHolderListResponse
+				h.mustGetJSON(ctx, "/api/v1/tokens/"+token.Hex()+"/holders", &holders)
+				if holders.Meta.ReleaseId != releaseID || len(holders.Data) != 1 || holders.Data[0].HolderAddress != owner.Hex() {
+					t.Fatalf("expected holder release %s, got %+v", releaseID, holders)
+				}
+				var logs gen.AddressLogListResponse
+				h.mustGetJSON(ctx, "/api/v1/addresses/"+token.Hex()+"/logs", &logs)
+				if logs.Meta.Browsing == nil || logs.Meta.Browsing.Snapshot.BlockHash != tip || len(logs.Data) != 1 {
+					t.Fatalf("log page disagrees with writer %s: %+v", tip, logs)
+				}
+				waitFor(t, ctx, "asset page on writer", func() (bool, string, error) {
+					var assets gen.ERC20BalanceListResponse
+					err := h.getJSON(ctx, "/api/v1/addresses/"+owner.Hex()+"/erc20-balances", &assets)
+					ok := assets.Meta.Browsing != nil && assets.Meta.Browsing.Snapshot.BlockHash == tip &&
+						len(assets.Data) == 1 && assets.Data[0].TokenAddress == token.Hex() && assets.Data[0].Balance == "1"
+					return err == nil && ok, fmt.Sprintf("%+v %v", assets, err), nil
+				})
+			}
 			invalid := func(id string) {
 				var state string
 				if err := h.db.QueryRow(ctx, "SELECT state FROM defi_runs WHERE id=$1", id).Scan(&state); err != nil || state != "invalid" {
@@ -178,6 +199,7 @@ func TestProductionMixedRepair(t *testing.T) {
 					address.Data.Origin == nil || address.Data.Origin.TransactionHash == nil || *address.Data.Origin.TransactionHash != funding {
 					t.Fatalf("reader disagrees with replacement %s, origin=%+v, tx=%v", tip, address.Data.Origin, err)
 				}
+				checkCatalog(first)
 				invalid(last)
 				last = next
 				if release("") != first {
@@ -195,7 +217,7 @@ func TestProductionMixedRepair(t *testing.T) {
 				err := h.db.QueryRow(ctx, `SELECT h.state,r.state FROM erc20_holder_snapshots h,defi_runs r WHERE h.id=$1 AND r.id=$2`, first, last).Scan(&holder, &pool)
 				return holder == "withdrawn" && pool == "invalid", holder + " " + pool, err
 			})
-			release(first)
+			checkCatalog(release(first))
 			if position(6) == last {
 				t.Fatal("repair reused withdrawn pool")
 			}

@@ -123,7 +123,7 @@ func TestAddressDelegationHistoryUsesNumericPositionOrderingAcrossPages(t *testi
 	for _, block := range blocks[1:] {
 		publish(block)
 	}
-	reader, err := catalog.NewPostgres(newMigratedPostgres(t), catalog.Options{PositionDB: db})
+	reader, err := catalog.NewPostgres(db, catalog.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -192,7 +192,7 @@ func (catalog *Postgres) AddressLogs(ctx context.Context, request AddressLogRequ
 	if limit == 0 {
 		limit = 25
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return page, err
 	}
@@ -293,7 +293,7 @@ func (catalog *Postgres) AddressLogEvents(ctx context.Context, request AddressLo
 	if limit == 0 {
 		limit = 25
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return page, err
 	}

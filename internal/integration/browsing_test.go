@@ -132,8 +132,7 @@ func TestActivityPositionsExcludeLaterHistoryAndDetectRepair(t *testing.T) {
 	}
 	publish(blocks[1])
 	publish(blocks[2])
-	// The ordinary reader has no published data. Both pages must use the writer.
-	reader, err := catalog.NewPostgres(newMigratedPostgres(t), catalog.Options{PositionDB: db})
+	reader, err := catalog.NewPostgres(db, catalog.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

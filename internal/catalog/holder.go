@@ -28,7 +28,7 @@ func (catalog *Postgres) TokenHolders(
 	if err != nil {
 		return TokenHolderPage{}, err
 	}
-	tx, err := beginCatalogRead(ctx, catalog.options.PositionDB)
+	tx, err := catalog.beginRead(ctx)
 	if err != nil {
 		return TokenHolderPage{}, err
 	}
@@ -95,7 +95,7 @@ func (catalog *Postgres) TokenHolderCount(
 		return TokenHolderSummary{}, err
 	}
 	// One statement selects both the immutable identity and its summary.
-	return holderSummary(ctx, dbgen.New(catalog.options.PositionDB), chainID, tokenAddress, checksummedToken, releaseID)
+	return holderSummary(ctx, dbgen.New(catalog.db), chainID, tokenAddress, checksummedToken, releaseID)
 }
 
 func holderSummary(ctx context.Context, q *dbgen.Queries, chainID string, address []byte, token string, releaseID int64) (TokenHolderSummary, error) {
