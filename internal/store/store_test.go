@@ -109,6 +109,37 @@ func TestMemoryRepositoryRejectsNonExtendingCommit(t *testing.T) {
 	}
 }
 
+func TestValidateReorgRequiresDetachedBranchToReachAncestor(t *testing.T) {
+	ancestor := BlockRef{Hash: common.Hash{1}}
+	reorg := Reorg{
+		Ancestor:   ancestor,
+		Detached:   []BlockRef{{Number: 1, Hash: common.Hash{2}, ParentHash: ancestor.Hash}},
+		Checkpoint: NewCoreCheckpoint(ancestor),
+	}
+	if err := ValidateReorg(reorg); err != nil {
+		t.Fatal(err)
+	}
+	reorg.Detached[0].ParentHash = common.Hash{3}
+	if err := ValidateReorg(reorg); err == nil {
+		t.Fatal("accepted a detached branch with a different ancestor")
+	}
+}
+
+func TestValidateFinalityMarkers(t *testing.T) {
+	block := &BlockRef{Number: 1, Hash: common.Hash{1}}
+	for _, finality := range []Finality{{Safe: block}, {Finalized: block}, {Safe: block, Finalized: block}} {
+		if err := ValidateFinality(finality); err != nil {
+			t.Errorf("valid markers %+v: %v", finality, err)
+		}
+	}
+	if err := ValidateFinality(Finality{Safe: block, Finalized: &BlockRef{Number: 1, Hash: common.Hash{2}}}); err == nil {
+		t.Fatal("accepted different hashes at the same height")
+	}
+	if err := ValidateFinality(Finality{Safe: block, Finalized: &BlockRef{Number: 2, Hash: common.Hash{2}}}); err == nil {
+		t.Fatal("accepted a finalized height above safe")
+	}
+}
+
 func TestMemoryRepositoryReorgRetainsOrphanAndFlipsJournals(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -204,9 +204,6 @@ func validateReorg(reorg Reorg, validateAttached bool) error {
 	if len(reorg.Detached) == 0 && len(reorg.Attached) == 0 {
 		return errors.New("reorg contains no canonical changes")
 	}
-	if err := validateBlockRef(reorg.Ancestor); err != nil {
-		return fmt.Errorf("invalid common ancestor: %w", err)
-	}
 	boundary := reorg.Ancestor
 	if len(reorg.BeforeWindow) > 0 {
 		if len(reorg.Detached) == 0 {
@@ -230,9 +227,6 @@ func validateReorg(reorg Reorg, validateAttached bool) error {
 		}
 	}
 	for index, detached := range reorg.Detached {
-		if err := validateBlockRef(detached); err != nil {
-			return fmt.Errorf("invalid detached block %d: %w", index, err)
-		}
 		expectedNumber := boundary.Number + uint64(len(reorg.Detached)-index)
 		if detached.Number != expectedNumber {
 			return fmt.Errorf("detached block %d has height %d, expected %d", index, detached.Number, expectedNumber)
@@ -271,13 +265,6 @@ func validateReorg(reorg Reorg, validateAttached bool) error {
 }
 
 func ValidateFinality(finality Finality) error {
-	for name, reference := range map[string]*BlockRef{"safe": finality.Safe, "finalized": finality.Finalized} {
-		if reference != nil {
-			if err := validateBlockRef(*reference); err != nil {
-				return fmt.Errorf("invalid %s block: %w", name, err)
-			}
-		}
-	}
 	if finality.Finalized != nil && finality.Safe != nil {
 		if finality.Finalized.Number > finality.Safe.Number {
 			return errors.New("finalized height exceeds safe height")
@@ -289,5 +276,3 @@ func ValidateFinality(finality Finality) error {
 	}
 	return nil
 }
-
-func validateBlockRef(BlockRef) error { return nil }
