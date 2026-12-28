@@ -28,6 +28,41 @@ import (
 	"github.com/islishude/etherview/internal/store"
 )
 
+// Scope each mock Sync service to one read. Tests switch providers between
+// requests and can overlap distinct batches on the same database.
+type tokenTestReader struct {
+	reader    *state.TokenReconciler
+	collector state.BalanceCollector
+}
+
+func tokenFixture(db *pgxpool.Pool, pool *ethrpc.Pool) *tokenTestReader {
+	store := state.PostgresNativeBalances{DB: db, ChainID: "1"}
+	demand := &state.BalanceDemand{Store: store, Timeout: 10 * time.Second}
+	return &tokenTestReader{
+		reader:    state.NewStoredTokenReconciler(demand, state.PostgresCanonicalSource{DB: db, ChainID: "1"}),
+		collector: state.BalanceCollector{Store: store, Pool: pool, Timeout: time.Second},
+	}
+}
+
+func (r *tokenTestReader) start(ctx context.Context) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = r.collector.Run(ctx) }()
+	return func() { cancel(); <-done }
+}
+func (r *tokenTestReader) Owner(ctx context.Context, snapshot catalog.Snapshot, token, id string) (catalog.NFTOwnerObservation, error) {
+	defer r.start(ctx)()
+	return r.reader.Owner(ctx, snapshot, token, id)
+}
+func (r *tokenTestReader) Balances(ctx context.Context, snapshot catalog.Snapshot, owner string, candidates []catalog.NFTBalanceCandidate) ([]catalog.NFTBalanceObservation, error) {
+	defer r.start(ctx)()
+	return r.reader.Balances(ctx, snapshot, owner, candidates)
+}
+func (r *tokenTestReader) ERC20Balances(ctx context.Context, snapshot catalog.Snapshot, owner string, candidates []catalog.ERC20BalanceCandidate) ([]catalog.ERC20BalanceObservation, error) {
+	defer r.start(ctx)()
+	return r.reader.ERC20Balances(ctx, snapshot, owner, candidates)
+}
+
 func TestDeveloperERC20HoldingsUseExactPostgresCache(t *testing.T) {
 	db := newMigratedPostgres(t)
 	repository, err := store.NewPostgresRepository(db)
@@ -78,12 +113,8 @@ func TestDeveloperERC20HoldingsUseExactPostgresCache(t *testing.T) {
 		mustBytes(t, reference.Hash), mustBytes(t, contract), mustBytes(t, owner),
 	)
 
-	canonical := state.PostgresCanonicalSource{DB: db, ChainID: "1"}
 	caller := &exactERC20Caller{balances: map[common.Address]string{contract: "7"}}
-	reconciler, err := state.NewTokenReconciler(db, newExactStatePool(t, caller), canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reconciler := tokenFixture(db, newExactStatePool(t, caller))
 	reader, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -122,10 +153,7 @@ func TestDeveloperERC20HoldingsUseExactPostgresCache(t *testing.T) {
 	)
 
 	failing := &exactERC20Caller{err: errors.New("cached holding must not call RPC")}
-	cached, err := state.NewTokenReconciler(db, newExactStatePool(t, failing), canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cached := tokenFixture(db, newExactStatePool(t, failing))
 	if cachedRows := holdings(cached); len(cachedRows) != 1 || cachedRows[0].Balance != "7" {
 		t.Fatalf("cached holdings=%+v", cachedRows)
 	}
@@ -173,13 +201,8 @@ func TestExactNFTObservationsRejectConcurrentConflictsAndPreserveIdenticalWrites
 	snapshot := catalog.Snapshot{
 		ChainID: "1", BlockNumber: fmt.Sprint(reference.Number), BlockHash: reference.Hash.String(),
 	}
-	canonical := state.PostgresCanonicalSource{DB: db, ChainID: "1"}
-	newReconciler := func(service any) *state.TokenReconciler {
-		reconciler, reconcileErr := state.NewTokenReconciler(db, newExactStatePool(t, service), canonical)
-		if reconcileErr != nil {
-			t.Fatal(reconcileErr)
-		}
-		return reconciler
+	newReconciler := func(service any) *tokenTestReader {
+		return tokenFixture(db, newExactStatePool(t, service))
 	}
 
 	contract721 := testAddress(1_721)
@@ -198,8 +221,12 @@ func TestExactNFTObservationsRejectConcurrentConflictsAndPreserveIdenticalWrites
 	blockedOwner.waitUntilStarted(t, ctx)
 
 	firstReconciler := newReconciler(&exactNFTCaller{owner: firstOwner})
-	firstObservation, err := firstReconciler.Owner(ctx, snapshot, contract721.String(), "42")
-	if err != nil || !firstObservation.Exists {
+	// Identical input requests coalesce in Sync. Race overlapping facts from
+	// distinct requests so both readers miss the reconciliation cache.
+	firstObservation, err := firstReconciler.Balances(ctx, snapshot, firstOwner.Hex(), []catalog.NFTBalanceCandidate{
+		{Standard: "erc721", TokenAddress: contract721.Hex(), TokenID: "42"},
+	})
+	if err != nil || len(firstObservation) != 1 || firstObservation[0].Balance != "1" {
 		t.Fatalf("persist first exact ERC-721 owner=%+v error=%v", firstObservation, err)
 	}
 	blockedOwner.releaseCall()
@@ -244,8 +271,8 @@ func TestExactNFTObservationsRejectConcurrentConflictsAndPreserveIdenticalWrites
 	}()
 	blockedBalance.waitUntilStarted(t, ctx)
 	firstBalanceReconciler := newReconciler(&exactNFTCaller{erc1155Balance: "7"})
-	firstBalances, err := firstBalanceReconciler.Balances(ctx, snapshot, balanceOwner.String(), candidate)
-	if err != nil || len(firstBalances) != 1 || firstBalances[0].Balance != "7" {
+	firstBalances, err := firstBalanceReconciler.Balances(ctx, snapshot, balanceOwner.String(), append(candidate, catalog.NFTBalanceCandidate{Standard: "erc1155", TokenAddress: contract1155.Hex(), TokenID: "8"}))
+	if err != nil || len(firstBalances) != 2 || firstBalances[0].Balance != "7" {
 		t.Fatalf("persist first exact ERC-1155 balance=%+v error=%v", firstBalances, err)
 	}
 	blockedBalance.releaseCall()
@@ -286,7 +313,7 @@ func TestExactNFTObservationsRejectConcurrentConflictsAndPreserveIdenticalWrites
 		identicalResult <- ownerResult{observation: observation, err: ownerErr}
 	}()
 	blockedIdentical.waitUntilStarted(t, ctx)
-	if _, err := firstReconciler.Owner(ctx, snapshot, contract721.String(), identicalTokenID); err != nil {
+	if _, err := firstReconciler.Balances(ctx, snapshot, firstOwner.Hex(), []catalog.NFTBalanceCandidate{{Standard: "erc721", TokenAddress: contract721.Hex(), TokenID: identicalTokenID}}); err != nil {
 		t.Fatalf("persist first identical ERC-721 observation: %v", err)
 	}
 	var firstObservedAt time.Time
@@ -332,13 +359,8 @@ func TestExactERC20BalanceObservationsRejectConcurrentConflictsAndPreserveIdenti
 	snapshot := catalog.Snapshot{
 		ChainID: "1", BlockNumber: fmt.Sprint(reference.Number), BlockHash: reference.Hash.String(),
 	}
-	canonical := state.PostgresCanonicalSource{DB: db, ChainID: "1"}
-	newReconciler := func(service any) *state.TokenReconciler {
-		reconciler, reconcileErr := state.NewTokenReconciler(db, newExactStatePool(t, service), canonical)
-		if reconcileErr != nil {
-			t.Fatal(reconcileErr)
-		}
-		return reconciler
+	newReconciler := func(service any) *tokenTestReader {
+		return tokenFixture(db, newExactStatePool(t, service))
 	}
 
 	contract, owner := testAddress(20_001), testAddress(20_002)
@@ -354,8 +376,9 @@ func TestExactERC20BalanceObservationsRejectConcurrentConflictsAndPreserveIdenti
 		conflicting <- balanceResult{observations: observations, err: balanceErr}
 	}()
 	blocked.waitUntilStarted(t, ctx)
-	first, err := newReconciler(&exactERC20Caller{balance: "7"}).ERC20Balances(ctx, snapshot, owner.String(), candidates)
-	if err != nil || len(first) != 1 || first[0].Balance != "7" {
+	// Use overlapping batches. Identical demand keys share one acquisition.
+	first, err := newReconciler(&exactERC20Caller{balance: "7"}).ERC20Balances(ctx, snapshot, owner.String(), append(candidates, catalog.ERC20BalanceCandidate{TokenAddress: testAddress(20_004).Hex()}))
+	if err != nil || len(first) != 2 || first[0].Balance != "7" {
 		t.Fatalf("persist first exact ERC-20 balance=%+v error=%v", first, err)
 	}
 	blocked.releaseCall()
@@ -394,7 +417,7 @@ func TestExactERC20BalanceObservationsRejectConcurrentConflictsAndPreserveIdenti
 	}()
 	blockedIdentical.waitUntilStarted(t, ctx)
 	if _, err := newReconciler(&exactERC20Caller{balance: "11"}).ERC20Balances(
-		ctx, snapshot, owner.String(), identicalCandidates,
+		ctx, snapshot, owner.String(), append(identicalCandidates, catalog.ERC20BalanceCandidate{TokenAddress: testAddress(20_005).Hex()}),
 	); err != nil {
 		t.Fatalf("persist first identical ERC-20 balance: %v", err)
 	}
@@ -438,7 +461,6 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 	replacement := testBundle(1, testHash(140_001), testHash(130_000), testHash(141_001), "erc20-cache-new")
 	commitCanonical(t, ctx, repository, genesis)
 	commitCanonical(t, ctx, repository, oldTip)
-	canonical := state.PostgresCanonicalSource{DB: db, ChainID: "1"}
 	owner := testAddress(30_001)
 	contracts := []common.Address{testAddress(30_002), testAddress(30_003)}
 	candidates := []catalog.ERC20BalanceCandidate{
@@ -452,10 +474,7 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 		contracts[0]: "7", contracts[1]: "0",
 	}}
 	observer := &exactNFTObserver{}
-	first, err := state.NewTokenReconciler(db, newExactStatePool(t, firstCaller, observer), canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := tokenFixture(db, newExactStatePool(t, firstCaller, observer))
 	balances, err := first.ERC20Balances(ctx, oldSnapshot, owner.String(), candidates)
 	if err != nil || len(balances) != 2 || balances[0].Balance != "7" || balances[1].Balance != "0" {
 		t.Fatalf("first exact ERC-20 balances=%+v error=%v", balances, err)
@@ -467,7 +486,7 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 
 	directCaller := &exactERC20Caller{balance: "9"}
 	directReader := &state.Reader{
-		Pool: newExactStatePool(t, directCaller), Canonical: canonical,
+		Pool: newExactStatePool(t, directCaller), Canonical: state.PostgresCanonicalSource{DB: db, ChainID: "1"},
 	}
 	amount, err := directReader.TokenAmount(ctx, contracts[0], &owner)
 	if err != nil || amount.Value != "9" || amount.BlockHash != oldSnapshot.BlockHash || directCaller.calls != 1 {
@@ -475,10 +494,7 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 	}
 
 	failing := &exactERC20Caller{err: errors.New("RPC must not be called for cached exact ERC-20 state")}
-	cached, err := state.NewTokenReconciler(db, newExactStatePool(t, failing), canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cached := tokenFixture(db, newExactStatePool(t, failing))
 	cachedBalances, err := cached.ERC20Balances(ctx, oldSnapshot, owner.String(), candidates)
 	if err != nil || len(cachedBalances) != 2 || cachedBalances[0].Balance != "7" || cachedBalances[1].Balance != "0" {
 		t.Fatalf("cached exact ERC-20 balances=%+v error=%v", cachedBalances, err)
@@ -495,20 +511,18 @@ func TestExactERC20BalanceCacheSurvivesRestartAndRejectsOrphanedSnapshots(t *tes
 	if _, err := cached.ERC20Balances(ctx, newSnapshot, owner.String(), candidates); !errors.Is(err, httpapi.ErrUnavailable) {
 		t.Fatalf("replacement exact ERC-20 balance error=%v, want unavailable", err)
 	}
-	if failing.calls != 2 {
-		t.Fatalf("orphan ERC-20 observations were reused; RPC calls=%d", failing.calls)
+	// The collector retries the entire two-address batch four times.
+	if failing.calls != 4*len(candidates) {
+		t.Fatalf("replacement acquisition calls=%d", failing.calls)
 	}
+	// Advance the failed input past its short retention window before retrying.
+	execFixture(t, ctx, db, "UPDATE account_inputs SET expires_at=now() WHERE operation='tokenBatch@1' AND block_hash=$1", newReference.Hash.Bytes())
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc20_balance_reconciliations WHERE block_hash = $1`, 2, mustBytes(t, oldReference.Hash))
 
 	replacementCaller := &exactERC20Caller{balances: map[common.Address]string{
 		contracts[0]: "8",
 	}}
-	replacementReconciler, err := state.NewTokenReconciler(
-		db, newExactStatePool(t, replacementCaller), canonical,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	replacementReconciler := tokenFixture(db, newExactStatePool(t, replacementCaller))
 	partial, err := replacementReconciler.ERC20Balances(ctx, newSnapshot, owner.String(), candidates)
 	if err != nil || len(partial) != 2 || partial[0].Balance != "8" || partial[1].Confidence != catalog.BalanceUnverified || partial[1].Balance != "" {
 		t.Fatalf("partial results %+v %v", partial, err)
@@ -573,11 +587,7 @@ func TestTokenObservationsAndExactNFTStateSurviveRealPostgresReorg(t *testing.T)
 	rpc := &exactNFTCaller{owner: owner, erc1155Balance: "7"}
 	observer := &exactNFTObserver{}
 	pool := newExactStatePool(t, rpc, observer)
-	canonical := state.PostgresCanonicalSource{DB: db, ChainID: "1"}
-	reconciler, err := state.NewTokenReconciler(db, pool, canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reconciler := tokenFixture(db, pool)
 	reference := mustBlockRef(t, replacement)
 	snapshot := catalog.Snapshot{
 		ChainID: "1", BlockNumber: fmt.Sprint(reference.Number), BlockHash: reference.Hash.String(),
@@ -616,10 +626,7 @@ func TestTokenObservationsAndExactNFTStateSurviveRealPostgresReorg(t *testing.T)
 	// A fresh process can serve the exact canonical snapshot from PostgreSQL;
 	// it does not need the RPC endpoint again.
 	failing := &exactNFTCaller{err: errors.New("RPC must not be called for cached exact state")}
-	cached, err := state.NewTokenReconciler(db, newExactStatePool(t, failing), canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cached := tokenFixture(db, newExactStatePool(t, failing))
 	if _, err := cached.Owner(ctx, snapshot, erc721.String(), "42"); err != nil {
 		t.Fatalf("cached owner: %v", err)
 	}
@@ -635,10 +642,10 @@ func TestTokenObservationsAndExactNFTStateSurviveRealPostgresReorg(t *testing.T)
 
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{replacement}, []chainbundle.Bundle{thirdTip}, "orphan exact NFT observations")
 	if _, err := cached.Owner(ctx, snapshot, erc721.String(), "42"); !errors.Is(err, httpapi.ErrUnavailable) {
-		t.Fatalf("orphan cached owner error=%v, want unavailable after fresh RPC failure", err)
+		t.Fatalf("orphan cached owner error=%v, want unavailable before collection", err)
 	}
-	if failing.calls != 1 {
-		t.Fatalf("orphan exact observation was reused; RPC calls=%d", failing.calls)
+	if failing.calls != 0 {
+		t.Fatalf("requested state for a known orphan; RPC calls=%d", failing.calls)
 	}
 	assertRowCount(t, ctx, db, `SELECT count(*) FROM erc721_owner_reconciliations WHERE block_hash = $1`, 1, mustBytes(t, reference.Hash))
 }
@@ -892,10 +899,7 @@ func TestLatestCompletedNFTOwnerSnapshot(t *testing.T) {
 	insertTokenObservation(t, ctx, db, genesis, token, testHash(190012), "NFT completed snapshot")
 	execFixture(t, ctx, db, `UPDATE token_contracts SET standard='erc721' WHERE chain_id=1 AND address=$1`, mustBytes(t, token))
 	caller := &exactNFTCaller{owner: owner}
-	reconciler, err := state.NewTokenReconciler(db, newExactStatePool(t, caller, nil), state.PostgresCanonicalSource{DB: db, ChainID: "1"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	reconciler := tokenFixture(db, newExactStatePool(t, caller, nil))
 	reader, err := catalog.NewPostgres(db, catalog.Options{NFTState: reconciler})
 	if err != nil {
 		t.Fatal(err)
@@ -947,10 +951,7 @@ func assetDirectoryReplay(t *testing.T, continuation, holdings bool) {
 	insertTokenObservation(t, ctx, db, right, second, testHash(406), "second")
 	catalogFor := func(caller exactStateCaller) *catalog.Postgres {
 		t.Helper()
-		reconciler, err := state.NewTokenReconciler(db, newExactStatePool(t, caller), state.PostgresCanonicalSource{DB: db, ChainID: "1"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		reconciler := tokenFixture(db, newExactStatePool(t, caller))
 		reader, err := catalog.NewPostgres(db, catalog.Options{ERC20State: reconciler})
 		if err != nil {
 			t.Fatal(err)

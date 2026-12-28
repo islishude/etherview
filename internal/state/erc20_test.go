@@ -31,7 +31,7 @@ func TestERC20BalancesUseOneExactEndpointAndBlockHash(t *testing.T) {
 			erc20CacheQueryExpectation(nil),
 			erc20InsertExpectation(contract, owner, maximumUint256.String()),
 		),
-		pool:      newERC20TestPool(t, service, nil),
+		inputs:    Reader{Pool: newERC20TestPool(t, service, nil), Canonical: testCanonical{canonical: true}},
 		canonical: testCanonical{reference: reference, canonical: true},
 	}
 	observations, err := reconciler.ERC20Balances(t.Context(), catalog.Snapshot{
@@ -63,7 +63,7 @@ func TestERC20BalancesUseExactCacheWithoutRPC(t *testing.T) {
 		db: stateTestDatabase(t, erc20CacheQueryExpectation([][]any{{
 			contract.Bytes(), "0", catalog.NFTStateConfidenceRPCExact,
 		}})),
-		pool:      newERC20TestPool(t, service, nil),
+		inputs:    Reader{Pool: newERC20TestPool(t, service, nil), Canonical: testCanonical{canonical: true}},
 		canonical: testCanonical{reference: reference, canonical: true},
 	}
 	observations, err := reconciler.ERC20Balances(t.Context(), catalog.Snapshot{
@@ -116,7 +116,7 @@ func TestERC20BalancesBatchOnlyCacheMissesAndPreserveOrder(t *testing.T) {
 			erc20InsertExpectation(contracts[0], owner, "1"),
 			erc20InsertExpectation(contracts[2], owner, "3"),
 		),
-		pool:      newERC20TestPool(t, service, observer),
+		inputs:    Reader{Pool: newERC20TestPool(t, service, observer), Canonical: testCanonical{canonical: true}},
 		canonical: testCanonical{reference: reference, canonical: true},
 	}
 	candidates := make([]catalog.ERC20BalanceCandidate, len(contracts))
@@ -162,7 +162,7 @@ func TestERC20BalancesRejectMalformedCacheWithoutRPC(t *testing.T) {
 				db: stateTestDatabase(t, erc20CacheQueryExpectation([][]any{{
 					test.address, test.balance, test.confidence,
 				}})),
-				pool:      newERC20TestPool(t, service, nil),
+				inputs:    Reader{Pool: newERC20TestPool(t, service, nil), Canonical: testCanonical{canonical: true}},
 				canonical: testCanonical{canonical: true},
 			}
 			_, err := reconciler.ERC20Balances(t.Context(), catalog.Snapshot{
@@ -192,7 +192,7 @@ func TestERC20BalancesRejectMalformedRPCAndCanonicalChange(t *testing.T) {
 			service := &testStateRPC{callResult: test.result, err: test.rpcErr}
 			reconciler := &TokenReconciler{
 				db:        stateTestDatabase(t, erc20CacheQueryExpectation(nil)),
-				pool:      newERC20TestPool(t, service, nil),
+				inputs:    Reader{Pool: newERC20TestPool(t, service, nil), Canonical: testCanonical{canonical: true}},
 				canonical: testCanonical{canonical: test.canonical},
 			}
 			observations, err := reconciler.ERC20Balances(t.Context(), catalog.Snapshot{
@@ -228,7 +228,7 @@ func TestERC20BalancePersistenceRejectsConcurrentConflict(t *testing.T) {
 				columns: []string{"canonical", "stored"}, rows: [][]any{{true, true}},
 			},
 		),
-		pool: newERC20TestPool(t, &testStateRPC{callResult: result}, nil),
+		inputs: Reader{Pool: newERC20TestPool(t, &testStateRPC{callResult: result}, nil), Canonical: testCanonical{canonical: true}},
 		canonical: testCanonical{
 			reference: reference, canonical: true,
 		},

@@ -23,7 +23,7 @@ func TestNFTBalancesValidateWholeBatchBeforeIO(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service := &testStateRPC{err: errors.New("unexpected RPC")}
-			reconciler := &TokenReconciler{db: stateTestDatabase(t), pool: newERC20TestPool(t, service, nil), canonical: testCanonical{canonical: true}}
+			reconciler := &TokenReconciler{db: stateTestDatabase(t), inputs: Reader{Pool: newERC20TestPool(t, service, nil), Canonical: testCanonical{canonical: true}}, canonical: testCanonical{canonical: true}}
 			_, err := reconciler.Balances(t.Context(), catalog.Snapshot{ChainID: "1", BlockNumber: "42", BlockHash: testStateHash(42).Hex()}, valid.TokenAddress, test.candidates)
 			if err == nil || err.Error() != test.want || service.method != "" {
 				t.Fatalf("error=%v, want %q; RPC=%q", err, test.want, service.method)
@@ -48,7 +48,7 @@ func TestNFTBalancesBulkCachePreservesCandidateIdentityAndOrder(t *testing.T) {
 				{contract.Bytes(), "1", "7", confidence},
 			}},
 		),
-		pool: newERC20TestPool(t, service, nil), canonical: testCanonical{canonical: true},
+		inputs: Reader{Pool: newERC20TestPool(t, service, nil), Canonical: testCanonical{canonical: true}}, canonical: testCanonical{canonical: true},
 	}
 	got, err := reconciler.Balances(t.Context(), catalog.Snapshot{ChainID: "1", BlockNumber: "42", BlockHash: testStateHash(42).Hex()}, owner.Hex(), []catalog.NFTBalanceCandidate{
 		{Standard: "erc1155", TokenAddress: contract.Hex(), TokenID: "1"},
@@ -91,8 +91,8 @@ func TestNFTBalancesRejectCorruptBulkCacheWithoutRPC(t *testing.T) {
 			t.Parallel()
 			service := &testStateRPC{err: errors.New("corrupt cache must not fall back to RPC")}
 			reconciler := &TokenReconciler{
-				db:   stateTestDatabase(t, stateSQLExpectation{kind: "query", contains: "StateERC1155BalanceObservations", rows: test.rows}),
-				pool: newERC20TestPool(t, service, nil), canonical: testCanonical{canonical: true},
+				db:     stateTestDatabase(t, stateSQLExpectation{kind: "query", contains: "StateERC1155BalanceObservations", rows: test.rows}),
+				inputs: Reader{Pool: newERC20TestPool(t, service, nil), Canonical: testCanonical{canonical: true}}, canonical: testCanonical{canonical: true},
 			}
 			got, err := reconciler.Balances(t.Context(), catalog.Snapshot{ChainID: "1", BlockNumber: "42", BlockHash: testStateHash(42).Hex()}, contract.Hex(), []catalog.NFTBalanceCandidate{{Standard: "erc1155", TokenAddress: contract.Hex(), TokenID: "1"}})
 			if err == nil || got != nil || service.method != "" {

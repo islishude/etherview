@@ -13,11 +13,10 @@ const maxBalanceCandidates = 256
 
 // TokenReconciler turns bounded event-derived ERC-20 and NFT candidates into
 // exact observations at one canonical block hash. PostgreSQL retains immutable
-// observations; only cache misses require an endpoint-pinned RPC batch.
+// observations. Sync acquires missing inputs in endpoint-pinned batches.
 type TokenReconciler struct {
-	inputs    *Reader
+	inputs    Reader
 	db        dbaccess.Database
-	pool      *ethrpc.Pool
 	canonical CanonicalSource
 }
 
@@ -27,20 +26,7 @@ var (
 )
 
 func NewStoredTokenReconciler(d *BalanceDemand, canonical CanonicalSource) *TokenReconciler {
-	return &TokenReconciler{db: d.Store.DB, canonical: canonical, inputs: &Reader{BalanceDemand: d, Canonical: canonical}}
-}
-
-func NewTokenReconciler(db dbaccess.Database, pool *ethrpc.Pool, canonical CanonicalSource) (*TokenReconciler, error) {
-	if db == nil {
-		return nil, errors.New("token reconciler requires PostgreSQL")
-	}
-	if pool == nil {
-		return nil, errors.New("token reconciler requires a state RPC pool")
-	}
-	if canonical == nil {
-		return nil, errors.New("token reconciler requires a canonical source")
-	}
-	return &TokenReconciler{db: db, pool: pool, canonical: canonical}, nil
+	return &TokenReconciler{db: d.Store.DB, canonical: canonical, inputs: Reader{BalanceDemand: d, Canonical: canonical}}
 }
 
 func validateTokenSnapshot(snapshot catalog.Snapshot) (CanonicalRef, string, error) {

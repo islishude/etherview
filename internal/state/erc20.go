@@ -87,29 +87,14 @@ func (reconciler *TokenReconciler) ERC20Balances(
 		uncached[i] = parsedNFTCandidate{standard: standardERC20, address: parsed[i]}
 	}
 	arg := tokenCandidates(uncached, missing)
-	var values []tokenResult
-	if reconciler.inputs != nil {
-		input, err := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", owner, arg)
-		if err != nil || len(input.TokenResults) != len(missing) {
-			return nil, erc20RPCUnavailable()
-		}
-		values = input.TokenResults
-	} else {
-		endpoint, err := reconciler.pool.Acquire(ethrpc.PurposeState)
-		if err != nil {
-			return nil, erc20RPCUnavailable()
-		}
-		values, err = fetchTokenInputs(ctx, endpoint, reference, owner, arg)
-		if err != nil {
-			reconciler.pool.ReportFailure(endpoint.Name)
-			return nil, erc20RPCUnavailable()
-		}
-		reconciler.pool.ReportSuccess(endpoint.Name)
+	input, err := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", owner, arg)
+	if err != nil || len(input.TokenResults) != len(missing) {
+		return nil, erc20RPCUnavailable()
 	}
 	verified := missing[:0]
 	for i, index := range missing {
-		word := values[i].Value
-		if values[i].Reverted || len(word) != 32 {
+		word := input.TokenResults[i].Value
+		if input.TokenResults[i].Reverted || len(word) != 32 {
 			observations[index].Confidence = catalog.BalanceUnverified
 			continue
 		}

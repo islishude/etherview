@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"math/big"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/catalog"
@@ -284,4 +286,37 @@ func newNFTBatchTestEndpoint(
 		t.Fatal(err)
 	}
 	return endpoint
+}
+
+func callNFTBalanceBatch(
+	ctx context.Context,
+	endpoint *ethrpc.Endpoint,
+	reference CanonicalRef,
+	owner common.Address,
+	candidates []parsedNFTCandidate,
+	missing []int,
+) ([]nftBalanceBatchResult, error) {
+	values, err := fetchTokenInputs(ctx, endpoint, reference, owner, tokenCandidates(candidates, missing))
+	if err != nil {
+		return nil, nftRPCUnavailable()
+	}
+	return decodeNFTBatch(values, owner, candidates, missing)
+}
+
+func callERC721Owner(ctx context.Context, endpoint *ethrpc.Endpoint, ref CanonicalRef, contract common.Address, id *big.Int) (catalog.NFTOwnerObservation, error) {
+	arg := tokenCandidates([]parsedNFTCandidate{{standardERC721, contract, id}}, []int{0})
+	values, err := fetchTokenInputs(ctx, endpoint, ref, common.Address{}, arg)
+	if err != nil {
+		return catalog.NFTOwnerObservation{}, err
+	}
+	return decodeERC721Owner(values[0])
+}
+
+func callERC1155Balance(ctx context.Context, endpoint *ethrpc.Endpoint, ref CanonicalRef, contract, owner common.Address, id *big.Int) (string, error) {
+	arg := tokenCandidates([]parsedNFTCandidate{{standardERC1155, contract, id}}, []int{0})
+	values, err := fetchTokenInputs(ctx, endpoint, ref, owner, arg)
+	if err != nil {
+		return "", err
+	}
+	return decodeERC1155Balance(values[0])
 }

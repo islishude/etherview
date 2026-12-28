@@ -62,31 +62,14 @@ func (reconciler *TokenReconciler) Owner(
 		return cached, nil
 	}
 
-	var observation catalog.NFTOwnerObservation
-	if reconciler.inputs != nil {
-		input, e := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", common.Address{}, tokenCandidates([]parsedNFTCandidate{{standardERC721, tokenAddress, tokenID}}, []int{0}))
-		if e != nil || len(input.TokenResults) != 1 {
-			return observation, nftRPCUnavailable()
-		}
-		var callErr error
-		if input.TokenResults[0].Reverted {
-			callErr = tokenRevert{}
-		}
-		observation, err = decodeERC721Owner(input.TokenResults[0].Value, callErr)
-		if err != nil {
-			return observation, err
-		}
-	} else {
-		endpoint, err := reconciler.pool.Acquire(ethrpc.PurposeState)
-		if err != nil {
-			return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
-		}
-		observation, err = callERC721Owner(ctx, endpoint, reference, tokenAddress, tokenID)
-		if err != nil {
-			reconciler.pool.ReportFailure(endpoint.Name)
-			return catalog.NFTOwnerObservation{}, err
-		}
-		reconciler.pool.ReportSuccess(endpoint.Name)
+	arg := tokenCandidates([]parsedNFTCandidate{{standardERC721, tokenAddress, tokenID}}, []int{0})
+	input, err := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", common.Address{}, arg)
+	if err != nil || len(input.TokenResults) != 1 {
+		return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
+	}
+	observation, err := decodeERC721Owner(input.TokenResults[0])
+	if err != nil {
+		return observation, err
 	}
 	if err := reconciler.requireCanonical(ctx, reference); err != nil {
 		return catalog.NFTOwnerObservation{}, err
@@ -164,27 +147,13 @@ func (reconciler *TokenReconciler) Balances(
 		return results, nil
 	}
 
-	var batchResults []nftBalanceBatchResult
-	if reconciler.inputs != nil {
-		input, e := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", ownerAddress, tokenCandidates(parsed, missing))
-		if e != nil || len(input.TokenResults) != len(missing) {
-			return nil, nftRPCUnavailable()
-		}
-		batchResults, err = decodeNFTBatch(input.TokenResults, ownerAddress, parsed, missing)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		endpoint, err := reconciler.pool.Acquire(ethrpc.PurposeState)
-		if err != nil {
-			return nil, nftRPCUnavailable()
-		}
-		batchResults, err = callNFTBalanceBatch(ctx, endpoint, reference, ownerAddress, parsed, missing)
-		if err != nil {
-			reconciler.pool.ReportFailure(endpoint.Name)
-			return nil, err
-		}
-		reconciler.pool.ReportSuccess(endpoint.Name)
+	input, err := reconciler.inputs.accountInput(ctx, reference, "tokenBatch@1", ownerAddress, tokenCandidates(parsed, missing))
+	if err != nil || len(input.TokenResults) != len(missing) {
+		return nil, nftRPCUnavailable()
+	}
+	batchResults, err := decodeNFTBatch(input.TokenResults, ownerAddress, parsed, missing)
+	if err != nil {
+		return nil, err
 	}
 	verified := missing[:0]
 	ownerObservations := make(map[int]catalog.NFTOwnerObservation)
@@ -251,17 +220,6 @@ func validateNFTRequest(
 	return reference, chainID, tokenAddress, tokenID, nil
 }
 
-func callERC721Owner(
-	ctx context.Context,
-	endpoint *ethrpc.Endpoint,
-	reference CanonicalRef,
-	contract common.Address,
-	tokenID *big.Int,
-) (catalog.NFTOwnerObservation, error) {
-	result, err := fixedNFTCall(ctx, endpoint, reference, contract, erc721OwnerCallData(tokenID))
-	return decodeERC721Owner(result, err)
-}
-
 func erc721OwnerCallData(tokenID *big.Int) []byte {
 	callData := make([]byte, 4+32)
 	copy(callData, erc721OwnerOfSelector)
@@ -269,11 +227,9 @@ func erc721OwnerCallData(tokenID *big.Int) []byte {
 	return callData
 }
 
-func decodeERC721Owner(result []byte, err error) (catalog.NFTOwnerObservation, error) {
-	if err != nil {
-		return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
-	}
-	if len(result) != 32 {
+func decodeERC721Owner(input tokenResult) (catalog.NFTOwnerObservation, error) {
+	result := input.Value
+	if input.Reverted || len(result) != 32 {
 		return catalog.NFTOwnerObservation{}, nftRPCUnavailable()
 	}
 	for _, value := range result[:12] {
@@ -291,18 +247,6 @@ func decodeERC721Owner(result []byte, err error) (catalog.NFTOwnerObservation, e
 	}, nil
 }
 
-func callERC1155Balance(
-	ctx context.Context,
-	endpoint *ethrpc.Endpoint,
-	reference CanonicalRef,
-	contract common.Address,
-	owner common.Address,
-	tokenID *big.Int,
-) (string, error) {
-	result, err := fixedNFTCall(ctx, endpoint, reference, contract, erc1155BalanceCallData(owner, tokenID))
-	return decodeERC1155Balance(result, err)
-}
-
 func erc1155BalanceCallData(owner common.Address, tokenID *big.Int) []byte {
 	ownerBytes := owner.Bytes()
 	callData := make([]byte, 4+64)
@@ -312,40 +256,22 @@ func erc1155BalanceCallData(owner common.Address, tokenID *big.Int) []byte {
 	return callData
 }
 
-func decodeERC1155Balance(result []byte, err error) (string, error) {
-	if err != nil || len(result) != 32 {
+func decodeERC1155Balance(input tokenResult) (string, error) {
+	if input.Reverted || len(input.Value) != 32 {
 		return "", nftRPCUnavailable()
 	}
-	return new(big.Int).SetBytes(result).String(), nil
+	return new(big.Int).SetBytes(input.Value).String(), nil
 }
 
-func callNFTBalanceBatch(
-	ctx context.Context,
-	endpoint *ethrpc.Endpoint,
-	reference CanonicalRef,
-	owner common.Address,
-	candidates []parsedNFTCandidate,
-	missing []int,
-) ([]nftBalanceBatchResult, error) {
-	values, err := fetchTokenInputs(ctx, endpoint, reference, owner, tokenCandidates(candidates, missing))
-	if err != nil {
-		return nil, nftRPCUnavailable()
-	}
-	return decodeNFTBatch(values, owner, candidates, missing)
-}
 func decodeNFTBatch(values []tokenResult, owner common.Address, candidates []parsedNFTCandidate, missing []int) ([]nftBalanceBatchResult, error) {
 	results := make([]nftBalanceBatchResult, len(missing))
 	for batchIndex, candidateIndex := range missing {
 		candidate := candidates[candidateIndex]
 		result := nftBalanceBatchResult{index: candidateIndex}
 		results[batchIndex] = nftBalanceBatchResult{index: candidateIndex, balance: catalog.NFTBalanceObservation{Confidence: catalog.BalanceUnverified}}
-		var callErr error
-		if values[batchIndex].Reverted {
-			callErr = tokenRevert{}
-		}
 		switch candidate.standard {
 		case standardERC721:
-			observation, err := decodeERC721Owner(values[batchIndex].Value, callErr)
+			observation, err := decodeERC721Owner(values[batchIndex])
 			if err != nil {
 				continue
 			}
@@ -362,7 +288,7 @@ func decodeNFTBatch(values []tokenResult, owner common.Address, candidates []par
 			result.balance = exactNFTBalance(balance)
 			result.ownerObservation = &observation
 		case standardERC1155:
-			balance, err := decodeERC1155Balance(values[batchIndex].Value, callErr)
+			balance, err := decodeERC1155Balance(values[batchIndex])
 			if err != nil {
 				continue
 			}
@@ -371,26 +297,6 @@ func decodeNFTBatch(values []tokenResult, owner common.Address, candidates []par
 		results[batchIndex] = result
 	}
 	return results, nil
-}
-
-func fixedNFTCall(
-	ctx context.Context,
-	endpoint *ethrpc.Endpoint,
-	reference CanonicalRef,
-	contract common.Address,
-	callData []byte,
-) ([]byte, error) {
-	var result hexutil.Bytes
-	if err := endpoint.CallContext(
-		ctx,
-		&result,
-		"eth_call",
-		fixedNFTCallObject(contract, callData),
-		canonicalSelector(reference),
-	); err != nil {
-		return nil, err
-	}
-	return []byte(result), nil
 }
 
 func fixedNFTCallObject(contract common.Address, callData []byte) map[string]any {

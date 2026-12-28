@@ -80,14 +80,8 @@ func TestDeveloperFundingReceiptsAndAssets(t *testing.T) {
 
 	canonical := state.PostgresCanonicalSource{DB: db, ChainID: "1"}
 	current := &state.Reader{Canonical: canonical, Pool: newExactStatePool(t, &exactBalanceRPC{hash: tip.Block.Hash()})}
-	erc20, err := state.NewTokenReconciler(db, newExactStatePool(t, &exactERC20Caller{balance: "7"}), canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	erc721, err := state.NewTokenReconciler(db, newExactStatePool(t, &exactNFTCaller{owner: owner}), canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
+	erc20 := tokenFixture(db, newExactStatePool(t, &exactERC20Caller{balance: "7"}))
+	erc721 := tokenFixture(db, newExactStatePool(t, &exactNFTCaller{owner: owner}))
 	client := newDeveloperClient(t, db, current, catalog.Options{ERC20State: erc20, NFTState: erc721}, tip.Block.Hash().Hex())
 	if _, err := client.ledger.Adjust(ctx, billing.AdjustmentInput{ActorID: client.adminID, RequestID: uuid.NewString(), UserID: client.userID, Direction: "credit", AmountAtomic: "3000", Reason: "developer assets", ObservedAt: time.Now()}); err != nil {
 		t.Fatal(err)

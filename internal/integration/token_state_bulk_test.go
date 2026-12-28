@@ -8,7 +8,6 @@ import (
 
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/ethrpc"
-	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
 )
 
@@ -33,13 +32,9 @@ func TestNFTBulkCacheMatchesAddressTokenIDPairsAndBatchesOnlyMisses(t *testing.T
 		candidate("erc1155", a.String(), "2"),
 		candidate("erc721", b.String(), "3"), candidate("erc1155", b.String(), "3"),
 	}
-	newReconciler := func(caller *exactNFTCaller, observers ...ethrpc.Observer) *state.TokenReconciler {
+	newReconciler := func(caller *exactNFTCaller, observers ...ethrpc.Observer) *tokenTestReader {
 		pool := newExactStatePool(t, caller, observers...)
-		reconciler, err := state.NewTokenReconciler(db, pool, state.PostgresCanonicalSource{DB: db, ChainID: "1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return reconciler
+		return tokenFixture(db, pool)
 	}
 	// Distinct facts at paired keys would be conflated by independent IN lists,
 	// positional row decoding, or a key that omitted the contract/standard.

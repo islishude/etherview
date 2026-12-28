@@ -35,11 +35,6 @@ type tokenResult struct {
 	Reverted bool
 }
 
-type tokenRevert struct{}
-
-func (tokenRevert) Error() string  { return "execution reverted" }
-func (tokenRevert) ErrorCode() int { return 3 }
-
 func fetchTokenInputs(ctx context.Context, endpoint *ethrpc.Endpoint, ref CanonicalRef, owner common.Address, arg []byte) ([]tokenResult, error) {
 	if len(arg) == 0 || len(arg)%tokenCandidateBytes != 0 || len(arg) > tokenCandidateBytes*maxBalanceCandidates {
 		return nil, errors.New("invalid token input batch")
