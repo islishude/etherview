@@ -181,31 +181,20 @@ func (processor *TraceRPCProcessor) Process(ctx context.Context, job Job) (Stage
 }
 
 func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) ([]traceTransaction, bool, error) {
-	var canonical bool
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(processor.db).EnrichLegacyTraceCanonical(ctx, queryValue0, queryValue1, job.BlockHash[:])
-		if err != nil {
-			return err
-		}
-		canonical = queryRow
-		return nil
-	}(); err != nil {
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return nil, false, fmt.Errorf("check trace block canonicality: %w", err)
+	}
+	number, blockHash := dbaccess.NumericFromUint64(job.BlockNumber), job.BlockHash[:]
+	queries := dbgen.New(processor.db)
+	canonical, err := queries.EnrichLegacyTraceCanonical(ctx, chain, number, blockHash)
+	if err != nil {
 		return nil, false, fmt.Errorf("check trace block canonicality: %w", err)
 	}
 	if !canonical {
 		return nil, false, nil
 	}
-	var chain, number pgtype.Numeric
-	if err := chain.Scan(job.ChainID); err != nil {
-		return nil, false, err
-	}
-	number = dbaccess.NumericFromUint64(job.BlockNumber)
-	rows, err := dbgen.New(processor.db).EnrichLegacyTraceTransactions(ctx, chain, number, job.BlockHash[:])
+	rows, err := queries.EnrichLegacyTraceTransactions(ctx, chain, number, blockHash)
 	if err != nil {
 		return nil, false, fmt.Errorf("query trace transactions: %w", err)
 	}
@@ -244,36 +233,21 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 			index: uint64(index), hash: hash, from: from, to: to, value: valueText, input: input,
 		})
 	}
-	resolutionRows, err := func() ([]dbgen.EnrichLegacyTraceExecutionResolutionsRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(processor.db).EnrichLegacyTraceExecutionResolutions(ctx, dbgen.EnrichLegacyTraceExecutionResolutionsParams{ChainID: queryValue0, BlockNumber: queryValue1, BlockHash: job.BlockHash[:], Stage: StateDiffStage.Name, StageVersion: int32(StateDiffStage.Version)})
-	}()
+	resolutionRows, err := queries.EnrichLegacyTraceExecutionResolutions(ctx, dbgen.EnrichLegacyTraceExecutionResolutionsParams{
+		ChainID: chain, BlockNumber: number, BlockHash: blockHash,
+		Stage: StateDiffStage.Name, StageVersion: int32(StateDiffStage.Version),
+	})
 	if err != nil {
 		return nil, false, fmt.Errorf("query trace execution-code resolutions: %w", err)
 	}
 
 	byTransaction := make(map[common.Hash]map[common.Address]executionCodeResolution)
 	for _, storedRow := range resolutionRows {
-		var transactionHash, contextAddress, executionAddress, codeHash []byte
-		var resolution, evidenceSource string
-		if err := func() error {
-			transactionHash = storedRow.TransactionHash
-			contextAddress = storedRow.ContextAddress
-			executionAddress = storedRow.ExecutionAddress
-			codeHash = storedRow.ExecutionCodeHash
-			if !storedRow.Resolution.Valid {
-				return errors.New("invalid stored query value")
-			}
-			resolution = storedRow.Resolution.String
-			evidenceSource = storedRow.EvidenceSource
-			return nil
-		}(); err != nil {
-			return nil, false, fmt.Errorf("scan trace execution-code resolution: %w", err)
+		if !storedRow.Resolution.Valid {
+			return nil, false, errors.New("scan trace execution-code resolution: invalid stored query value")
 		}
+		transactionHash, contextAddress := storedRow.TransactionHash, storedRow.ContextAddress
+		executionAddress, codeHash := storedRow.ExecutionAddress, storedRow.ExecutionCodeHash
 		if len(transactionHash) != common.HashLength || len(contextAddress) != common.AddressLength ||
 			(len(executionAddress) != 0 && len(executionAddress) != common.AddressLength) ||
 			(len(codeHash) != 0 && len(codeHash) != common.HashLength) {
@@ -282,7 +256,7 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 		transaction := common.BytesToHash(transactionHash)
 		contextAddressValue := common.BytesToAddress(contextAddress)
 		item := executionCodeResolution{
-			context: contextAddressValue, resolution: resolution, evidenceSource: evidenceSource,
+			context: contextAddressValue, resolution: storedRow.Resolution.String, evidenceSource: storedRow.EvidenceSource,
 		}
 		if len(executionAddress) != 0 {
 			value := common.BytesToAddress(executionAddress)

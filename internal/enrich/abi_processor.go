@@ -125,24 +125,16 @@ func (processor *PostgresABIProcessor) processTx(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return StageResult{}, err
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichInlineProcessTxStatement1(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}(); err != nil {
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
 		return StageResult{}, fmt.Errorf("clear ABI decodings: %w", err)
 	}
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichInlineProcessTxStatement2(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}(); err != nil {
+	number, blockHash := dbaccess.NumericFromUint64(job.BlockNumber), job.BlockHash[:]
+	queries := dbgen.New(tx)
+	if err := queries.EnrichInlineProcessTxStatement1(ctx, chain, number, blockHash); err != nil {
+		return StageResult{}, fmt.Errorf("clear ABI decodings: %w", err)
+	}
+	if err := queries.EnrichInlineProcessTxStatement2(ctx, chain, number, blockHash); err != nil {
 		return StageResult{}, fmt.Errorf("clear ABI bindings: %w", err)
 	}
 	if err := persistEffectiveTransactionExecutions(ctx, tx, job, executions); err != nil {
