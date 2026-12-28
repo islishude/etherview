@@ -214,17 +214,6 @@ func (q *Queries) ConsensusInitializeDiscovery(ctx context.Context, chainID pgty
 	return err
 }
 
-const consensusNetwork = `-- name: ConsensusNetwork :one
-SELECT identity FROM consensus_networks WHERE chain_id = $1::numeric
-`
-
-func (q *Queries) ConsensusNetwork(ctx context.Context, chainID pgtype.Numeric) ([]byte, error) {
-	row := q.db.QueryRow(ctx, consensusNetwork, chainID)
-	var identity []byte
-	err := row.Scan(&identity)
-	return identity, err
-}
-
 const consensusPublishOverview = `-- name: ConsensusPublishOverview :execrows
 UPDATE consensus_overviews SET overview=CASE WHEN $1::text='' THEN $2::jsonb ELSE overview END,
  observed_at=CASE WHEN $1::text='' THEN clock_timestamp() ELSE observed_at END,
@@ -331,18 +320,6 @@ func (q *Queries) ConsensusRetainedManifest(ctx context.Context, chainID pgtype.
 	var manifest []byte
 	err := row.Scan(&manifest)
 	return manifest, err
-}
-
-const consensusRetainedObservation = `-- name: ConsensusRetainedObservation :one
-SELECT observation FROM consensus_observations
-WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3
-`
-
-func (q *Queries) ConsensusRetainedObservation(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
-	row := q.db.QueryRow(ctx, consensusRetainedObservation, chainID, blockNumber, blockHash)
-	var observation []byte
-	err := row.Scan(&observation)
-	return observation, err
 }
 
 const consensusSlots = `-- name: ConsensusSlots :many

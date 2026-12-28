@@ -200,39 +200,6 @@ WHERE coverage.chain_id = sqlc.arg('chain_id')::numeric
 ORDER BY coverage.start_block DESC
 LIMIT 1;
 
--- name: ERC4337ValidateSnapshot :one
-SELECT EXISTS (
-    SELECT 1
-    FROM erc4337_coverage_ranges AS coverage
-    JOIN erc4337_covered_blocks AS required_start
-      ON required_start.chain_id = coverage.chain_id
-     AND required_start.configuration_digest = coverage.configuration_digest
-     AND required_start.block_number = sqlc.arg('index_start')::numeric
-    JOIN erc4337_covered_blocks AS required_end
-      ON required_end.chain_id = coverage.chain_id
-     AND required_end.configuration_digest = coverage.configuration_digest
-     AND required_end.block_number = sqlc.arg('snapshot_number')::numeric
-     AND required_end.block_hash = sqlc.arg('snapshot_hash')::bytea
-    JOIN canonical_blocks AS canonical_end
-      ON canonical_end.chain_id = required_end.chain_id
-     AND canonical_end.number = required_end.block_number
-     AND canonical_end.block_hash = required_end.block_hash
-    JOIN published_block_stage_results AS published
-      ON published.chain_id = required_end.chain_id
-     AND published.block_number = required_end.block_number
-     AND published.block_hash = required_end.block_hash
-     AND published.stage = 'userop'
-     AND published.stage_version = 1
-     AND published.state = 'complete'
-     AND published.durable_job_id = required_end.durable_job_id
-     AND published.job_generation = required_end.job_generation
-     AND published.details->>'configuration_digest' = encode(required_end.configuration_digest, 'hex')
-    WHERE coverage.chain_id = sqlc.arg('chain_id')::numeric
-      AND coverage.configuration_digest = sqlc.arg('configuration_digest')::bytea
-      AND coverage.start_block <= sqlc.arg('index_start')::numeric
-      AND coverage.end_block >= sqlc.arg('snapshot_number')::numeric
-);
-
 -- name: ERC4337ListUserOperations :many
 SELECT
 operation.user_op_hash AS user_op_hash,

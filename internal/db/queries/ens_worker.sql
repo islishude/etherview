@@ -16,11 +16,6 @@ FROM ens_sync_jobs j JOIN ens_sync_candidates c ON c.source_id=j.source_id AND c
 JOIN ens_sync_blocks b ON b.source_id=j.source_id AND b.hash=j.target_hash
 WHERE j.source_id= @source_id AND j.id= @job_id;
 
--- name: ListENSSyncLatestContractDependencies :many
-SELECT p.* FROM ens_sync_projections p JOIN ens_sync_blocks b ON b.source_id=p.source_id AND b.hash=p.block_hash AND b.canonical
-WHERE p.source_id= @source_id AND p.deployment= @deployment AND p.kind='lifecycle' AND p.key= @key
-ORDER BY p.revision DESC LIMIT 1;
-
 -- name: ListENSSyncJobDependencies :many
 SELECT p.* FROM ens_sync_job_dependencies d JOIN ens_sync_projections p
 ON p.source_id=d.source_id AND p.kind=d.kind AND p.key=d.key AND p.revision=d.revision

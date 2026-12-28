@@ -248,23 +248,6 @@ func (q *Queries) GetENSSyncProgress(ctx context.Context, sourceID int64) (EnsSy
 	return i, err
 }
 
-const getENSSyncScan = `-- name: GetENSSyncScan :one
-SELECT source_id, block_number, block_hash, core_attachment, core_bundle_revision FROM ens_sync_scans WHERE source_id= $1 AND block_hash= $2
-`
-
-func (q *Queries) GetENSSyncScan(ctx context.Context, sourceID int64, blockHash []byte) (EnsSyncScan, error) {
-	row := q.db.QueryRow(ctx, getENSSyncScan, sourceID, blockHash)
-	var i EnsSyncScan
-	err := row.Scan(
-		&i.SourceID,
-		&i.BlockNumber,
-		&i.BlockHash,
-		&i.CoreAttachment,
-		&i.CoreBundleRevision,
-	)
-	return i, err
-}
-
 const getENSSyncSource = `-- name: GetENSSyncSource :one
 SELECT id, target_chain_id, source_chain_id, genesis_hash, policy_digest, manifest_digest, start_number, start_hash FROM ens_sync_sources WHERE id = $1
 `

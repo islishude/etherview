@@ -90,18 +90,11 @@ AND j.status='failed' AND j.error_code IN (
 AND j.updated_at<=clock_timestamp()-(sqlc.arg('cooldown_us')::bigint*interval '1 microsecond')
 AND NOT EXISTS (SELECT 1 FROM verification_jobs active WHERE active.request_digest=j.request_digest AND active.id<>j.id AND active.status IN ('queued','running','succeeded'));
 
--- name: BytecodeDBOrigin :one
-SELECT EXISTS(SELECT 1 FROM bytecode_db_attempts WHERE job_id=sqlc.arg('job_id'));
-
 -- name: BytecodeDBBacklog :one
 SELECT count(*) AS count FROM bytecode_db_targets WHERE service_id=sqlc.arg('service_id') AND chain_id=sqlc.arg('chain_id') AND next_attempt_at<=clock_timestamp();
 
 -- name: VerifyLockClaimGate :exec
 SELECT singleton FROM verification_claim_gate WHERE singleton FOR UPDATE;
-
--- name: BytecodeDBResetCooldowns :exec
-UPDATE bytecode_db_lookups SET next_attempt_at=clock_timestamp(), failures=0,requested=true
-WHERE service_id=sqlc.arg('service_id') AND lease_token IS NULL;
 
 -- name: VerifyLockPublication :exec
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg('chain_id')::text || ':' || encode(sqlc.arg('address')::bytea,'hex'), 0));

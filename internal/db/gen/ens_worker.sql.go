@@ -172,40 +172,6 @@ func (q *Queries) ListENSSyncJobDependencies(ctx context.Context, sourceID int64
 	return items, nil
 }
 
-const listENSSyncLatestContractDependencies = `-- name: ListENSSyncLatestContractDependencies :many
-SELECT p.source_id, p.revision, p.kind, p.key, p.deployment, p.block_hash, p.payload FROM ens_sync_projections p JOIN ens_sync_blocks b ON b.source_id=p.source_id AND b.hash=p.block_hash AND b.canonical
-WHERE p.source_id= $1 AND p.deployment= $2 AND p.kind='lifecycle' AND p.key= $3
-ORDER BY p.revision DESC LIMIT 1
-`
-
-func (q *Queries) ListENSSyncLatestContractDependencies(ctx context.Context, sourceID int64, deployment []byte, key string) ([]EnsSyncProjection, error) {
-	rows, err := q.db.Query(ctx, listENSSyncLatestContractDependencies, sourceID, deployment, key)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []EnsSyncProjection{}
-	for rows.Next() {
-		var i EnsSyncProjection
-		if err := rows.Scan(
-			&i.SourceID,
-			&i.Revision,
-			&i.Kind,
-			&i.Key,
-			&i.Deployment,
-			&i.BlockHash,
-			&i.Payload,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listENSSyncSchedulableCandidates = `-- name: ListENSSyncSchedulableCandidates :many
 SELECT c.id, c.source_id, c.direction, c.lookup_key, c.coin_type, c.requested_generation, c.discovery_revision, c.minimum_generation, c.discovered_at, c.refresh_at, j.id AS previous_job_id,
  COALESCE(j.state='complete' AND ens_sync_job_current(j.id),false)::boolean AS refresh_only

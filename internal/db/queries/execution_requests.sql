@@ -14,15 +14,6 @@ ON CONFLICT(chain_id,block_number,block_hash,request_type,sequence_index) DO UPD
 WHERE execution_requests.record=EXCLUDED.record
 RETURNING sequence_index;
 
--- name: RequestsRetainedSet :one
-SELECT manifest FROM execution_request_sets
-WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash);
-
--- name: RequestsRetainedItems :many
-SELECT record FROM execution_requests
-WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash)
-ORDER BY request_type,sequence_index LIMIT 40961;
-
 -- name: RequestsReadSet :one
 SELECT o.manifest,o.durable_job_id,o.job_generation,o.block_number::text AS block_number
 FROM execution_request_sets o JOIN published_block_stage_results p

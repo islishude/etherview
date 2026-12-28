@@ -38,9 +38,6 @@ INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_attachment,cor
 VALUES (@source_id,@block_number,@block_hash,@core_attachment,@core_bundle_revision)
 ON CONFLICT(source_id,block_hash) DO UPDATE SET core_attachment=EXCLUDED.core_attachment,core_bundle_revision=EXCLUDED.core_bundle_revision;
 
--- name: GetENSSyncScan :one
-SELECT * FROM ens_sync_scans WHERE source_id= @source_id AND block_hash= @block_hash;
-
 -- name: ListENSSyncRewindBlocks :many
 WITH RECURSIVE lineage AS (
  SELECT b.*,0 AS depth FROM ens_sync_blocks b WHERE b.source_id= @source_id AND b.hash= @through_hash

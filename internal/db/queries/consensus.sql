@@ -3,15 +3,8 @@ INSERT INTO consensus_networks (chain_id, identity) VALUES (sqlc.arg(chain_id)::
 ON CONFLICT (chain_id) DO UPDATE SET identity = consensus_networks.identity
 WHERE consensus_networks.identity = EXCLUDED.identity;
 
--- name: ConsensusNetwork :one
-SELECT identity FROM consensus_networks WHERE chain_id = sqlc.arg(chain_id)::numeric;
-
 -- name: ConsensusRetainedManifest :one
 SELECT manifest FROM blob_manifests
-WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash);
-
--- name: ConsensusRetainedObservation :one
-SELECT observation FROM consensus_observations
 WHERE chain_id=sqlc.arg(chain_id)::numeric AND block_number=sqlc.arg(block_number)::numeric AND block_hash=sqlc.arg(block_hash);
 
 -- name: ConsensusWriteObservation :execrows

@@ -97,70 +97,6 @@ func (q *Queries) ExpireBillingPayments(ctx context.Context, chainID pgtype.Nume
 	return expired_count, err
 }
 
-const findX402TestnetBillingPayments = `-- name: FindX402TestnetBillingPayments :many
-SELECT id
-FROM billing_payments
-WHERE chain_id = $1::numeric
-  AND operation = $2
-  AND protocol_version = 2
-  AND scheme = 'exact'
-  AND resource_digest = $3
-  AND requirement_digest = $4
-  AND network = $5
-  AND asset = $6
-  AND amount_atomic = $7::numeric
-  AND recipient = $8
-  AND payer = $9
-  AND created_at >= $10::timestamptz
-  AND api_key_prefix IS NULL
-ORDER BY created_at, id
-LIMIT 2
-`
-
-type FindX402TestnetBillingPaymentsParams struct {
-	ChainID           pgtype.Numeric     `db:"chain_id" json:"chain_id"`
-	Operation         string             `db:"operation" json:"operation"`
-	ResourceDigest    []byte             `db:"resource_digest" json:"resource_digest"`
-	RequirementDigest []byte             `db:"requirement_digest" json:"requirement_digest"`
-	Network           string             `db:"network" json:"network"`
-	Asset             []byte             `db:"asset" json:"asset"`
-	AmountAtomic      pgtype.Numeric     `db:"amount_atomic" json:"amount_atomic"`
-	Recipient         []byte             `db:"recipient" json:"recipient"`
-	Payer             []byte             `db:"payer" json:"payer"`
-	CreatedAtFence    pgtype.Timestamptz `db:"created_at_fence" json:"created_at_fence"`
-}
-
-func (q *Queries) FindX402TestnetBillingPayments(ctx context.Context, arg FindX402TestnetBillingPaymentsParams) ([]pgtype.UUID, error) {
-	rows, err := q.db.Query(ctx, findX402TestnetBillingPayments,
-		arg.ChainID,
-		arg.Operation,
-		arg.ResourceDigest,
-		arg.RequirementDigest,
-		arg.Network,
-		arg.Asset,
-		arg.AmountAtomic,
-		arg.Recipient,
-		arg.Payer,
-		arg.CreatedAtFence,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []pgtype.UUID{}
-	for rows.Next() {
-		var id pgtype.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getBillingPaymentByFingerprint = `-- name: GetBillingPaymentByFingerprint :one
 SELECT id, chain_id, fingerprint, reservation_owner, authorization_id, request_digest, verification_owner, verification_expires_at, verification_retryable, reconciliation_owner, reconciliation_expires_at, settlement_transaction_hash, settlement_evidence, method, operation, resource_digest, requirement_digest, protocol_version, scheme, network, asset, amount_atomic, recipient, payer, user_id, api_key_prefix, facilitator_digest, transaction_hash, state, failure_code, reservation_expires_at, handler_started_at, verified_at, settling_at, settled_at, failed_at, expired_at, created_at, updated_at, purpose, asset_transfer_method, payment_flow, fingerprint_version, topup_intent_id
 FROM billing_payments
@@ -335,26 +271,6 @@ func (q *Queries) GetBillingPaymentForInspection(ctx context.Context, iD pgtype.
 		&i.FingerprintVersion,
 		&i.TopupIntentID,
 	)
-	return i, err
-}
-
-const getX402TestnetWriterFence = `-- name: GetX402TestnetWriterFence :one
-SELECT
-    pg_is_in_recovery() AS in_recovery,
-    current_setting('transaction_read_only')::text AS transaction_read_only,
-    clock_timestamp()::timestamptz AS created_at_fence
-`
-
-type GetX402TestnetWriterFenceRow struct {
-	InRecovery          bool               `db:"in_recovery" json:"in_recovery"`
-	TransactionReadOnly string             `db:"transaction_read_only" json:"transaction_read_only"`
-	CreatedAtFence      pgtype.Timestamptz `db:"created_at_fence" json:"created_at_fence"`
-}
-
-func (q *Queries) GetX402TestnetWriterFence(ctx context.Context) (GetX402TestnetWriterFenceRow, error) {
-	row := q.db.QueryRow(ctx, getX402TestnetWriterFence)
-	var i GetX402TestnetWriterFenceRow
-	err := row.Scan(&i.InRecovery, &i.TransactionReadOnly, &i.CreatedAtFence)
 	return i, err
 }
 

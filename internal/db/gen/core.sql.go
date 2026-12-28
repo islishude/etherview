@@ -35,31 +35,6 @@ func (q *Queries) GetCanonicalBlock(ctx context.Context, chainID pgtype.Numeric,
 	return i, err
 }
 
-const getCanonicalTip = `-- name: GetCanonicalTip :one
-SELECT canonical.number::text AS number, canonical.block_hash, block.parent_hash
-FROM canonical_blocks AS canonical
-JOIN blocks AS block
-  ON block.chain_id = canonical.chain_id
- AND block.number = canonical.number
- AND block.hash = canonical.block_hash
-WHERE canonical.chain_id = $1::numeric
-ORDER BY canonical.number DESC
-LIMIT 1
-`
-
-type GetCanonicalTipRow struct {
-	Number     string `db:"number" json:"number"`
-	BlockHash  []byte `db:"block_hash" json:"block_hash"`
-	ParentHash []byte `db:"parent_hash" json:"parent_hash"`
-}
-
-func (q *Queries) GetCanonicalTip(ctx context.Context, chainID pgtype.Numeric) (GetCanonicalTipRow, error) {
-	row := q.db.QueryRow(ctx, getCanonicalTip, chainID)
-	var i GetCanonicalTipRow
-	err := row.Scan(&i.Number, &i.BlockHash, &i.ParentHash)
-	return i, err
-}
-
 const getChainIdentity = `-- name: GetChainIdentity :one
 SELECT chain_id::text AS chain_id, genesis_hash, dataset_id::text AS dataset_id
 FROM chains
@@ -105,63 +80,4 @@ func (q *Queries) GetRawBlockByIdentity(ctx context.Context, chainID pgtype.Nume
 	var raw []byte
 	err := row.Scan(&raw)
 	return raw, err
-}
-
-const listAppliedMigrations = `-- name: ListAppliedMigrations :many
-SELECT version, checksum, applied_at
-FROM etherview_schema_migrations
-ORDER BY version
-`
-
-func (q *Queries) ListAppliedMigrations(ctx context.Context) ([]EtherviewSchemaMigration, error) {
-	rows, err := q.db.Query(ctx, listAppliedMigrations)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []EtherviewSchemaMigration{}
-	for rows.Next() {
-		var i EtherviewSchemaMigration
-		if err := rows.Scan(&i.Version, &i.Checksum, &i.AppliedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCanonicalBlocks = `-- name: ListCanonicalBlocks :many
-SELECT block.raw
-FROM canonical_blocks AS canonical
-JOIN blocks AS block
-  ON block.chain_id = canonical.chain_id
- AND block.number = canonical.number
- AND block.hash = canonical.block_hash
-WHERE canonical.chain_id = $1::numeric
-  AND canonical.number < $2::numeric
-ORDER BY canonical.number DESC
-LIMIT $3
-`
-
-func (q *Queries) ListCanonicalBlocks(ctx context.Context, chainID pgtype.Numeric, beforeNumber pgtype.Numeric, pageLimit int32) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, listCanonicalBlocks, chainID, beforeNumber, pageLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := [][]byte{}
-	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		items = append(items, raw)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

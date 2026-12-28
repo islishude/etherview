@@ -438,17 +438,6 @@ func (q *Queries) BytecodeDBLockTarget(ctx context.Context, arg BytecodeDBLockTa
 	return i, err
 }
 
-const bytecodeDBOrigin = `-- name: BytecodeDBOrigin :one
-SELECT EXISTS(SELECT 1 FROM bytecode_db_attempts WHERE job_id=$1)
-`
-
-func (q *Queries) BytecodeDBOrigin(ctx context.Context, jobID pgtype.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, bytecodeDBOrigin, jobID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const bytecodeDBRenewLookup = `-- name: BytecodeDBRenewLookup :execrows
 UPDATE bytecode_db_lookups SET lease_expires_at=clock_timestamp()+interval '60 seconds'
 WHERE service_id=$1 AND bytecode_type=$2 AND digest=$3 AND lease_token=$4 AND lease_expires_at>clock_timestamp()
@@ -508,16 +497,6 @@ func (q *Queries) BytecodeDBRequestReady(ctx context.Context, id []byte) (bool, 
 	var ready bool
 	err := row.Scan(&ready)
 	return ready, err
-}
-
-const bytecodeDBResetCooldowns = `-- name: BytecodeDBResetCooldowns :exec
-UPDATE bytecode_db_lookups SET next_attempt_at=clock_timestamp(), failures=0,requested=true
-WHERE service_id=$1 AND lease_token IS NULL
-`
-
-func (q *Queries) BytecodeDBResetCooldowns(ctx context.Context, serviceID []byte) error {
-	_, err := q.db.Exec(ctx, bytecodeDBResetCooldowns, serviceID)
-	return err
 }
 
 const bytecodeDBRetryUnavailable = `-- name: BytecodeDBRetryUnavailable :execrows

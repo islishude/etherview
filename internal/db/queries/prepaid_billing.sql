@@ -25,12 +25,6 @@ WHERE users.id = sqlc.arg('user_id')::uuid
   AND users.status = 'active'
 RETURNING *;
 
--- name: GetBillingTopupIntent :one
-SELECT *
-FROM billing_topup_intents
-WHERE id = sqlc.arg('id')::uuid
-  AND chain_id = sqlc.arg('chain_id')::numeric;
-
 -- name: GetUserBillingTopupIntent :one
 SELECT *
 FROM billing_topup_intents
@@ -574,12 +568,6 @@ WITH candidate AS (
     RETURNING charge.*
 )
 SELECT * FROM updated;
-
--- name: GetBillingUsageCharge :one
-SELECT *
-FROM billing_usage_charges
-WHERE id = sqlc.arg('id')::uuid
-  AND chain_id = sqlc.arg('chain_id')::numeric;
 
 -- name: ListUserBillingUsage :many
 SELECT *

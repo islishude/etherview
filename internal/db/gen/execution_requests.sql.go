@@ -91,44 +91,6 @@ func (q *Queries) RequestsReadSet(ctx context.Context, chainID pgtype.Numeric, b
 	return i, err
 }
 
-const requestsRetainedItems = `-- name: RequestsRetainedItems :many
-SELECT record FROM execution_requests
-WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3
-ORDER BY request_type,sequence_index LIMIT 40961
-`
-
-func (q *Queries) RequestsRetainedItems(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, requestsRetainedItems, chainID, blockNumber, blockHash)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := [][]byte{}
-	for rows.Next() {
-		var record []byte
-		if err := rows.Scan(&record); err != nil {
-			return nil, err
-		}
-		items = append(items, record)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const requestsRetainedSet = `-- name: RequestsRetainedSet :one
-SELECT manifest FROM execution_request_sets
-WHERE chain_id=$1::numeric AND block_number=$2::numeric AND block_hash=$3
-`
-
-func (q *Queries) RequestsRetainedSet(ctx context.Context, chainID pgtype.Numeric, blockNumber pgtype.Numeric, blockHash []byte) ([]byte, error) {
-	row := q.db.QueryRow(ctx, requestsRetainedSet, chainID, blockNumber, blockHash)
-	var manifest []byte
-	err := row.Scan(&manifest)
-	return manifest, err
-}
-
 const requestsWriteItems = `-- name: RequestsWriteItems :many
 INSERT INTO execution_requests(chain_id,block_number,block_hash,request_type,sequence_index,record)
 SELECT $1::numeric,$2::numeric,$3,

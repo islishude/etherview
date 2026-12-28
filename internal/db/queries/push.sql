@@ -163,9 +163,6 @@ WHERE id=sqlc.arg(id) AND outcome='unknown';
 -- name: PushLeaderLock :one
 SELECT pg_try_advisory_lock(hashtext('etherview:browser-push'),hashtext(sqlc.arg(chain_id)::text));
 
--- name: PushLeaderUnlock :one
-SELECT pg_advisory_unlock(hashtext('etherview:browser-push'),hashtext(sqlc.arg(chain_id)::text));
-
 -- name: PushCleanup :exec
 DELETE FROM push_subscriptions WHERE id IN (
 SELECT p.id FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id

@@ -197,17 +197,6 @@ func (q *Queries) PushLeaderLock(ctx context.Context, chainID string) (bool, err
 	return pg_try_advisory_lock, err
 }
 
-const pushLeaderUnlock = `-- name: PushLeaderUnlock :one
-SELECT pg_advisory_unlock(hashtext('etherview:browser-push'),hashtext($1::text))
-`
-
-func (q *Queries) PushLeaderUnlock(ctx context.Context, chainID string) (bool, error) {
-	row := q.db.QueryRow(ctx, pushLeaderUnlock, chainID)
-	var pg_advisory_unlock bool
-	err := row.Scan(&pg_advisory_unlock)
-	return pg_advisory_unlock, err
-}
-
 const pushList = `-- name: PushList :many
 SELECT p.id,p.endpoint_hash,p.language,p.start_number,s.expires_at FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id
 WHERE p.user_id=$1::uuid AND p.session_id=$2::uuid ORDER BY p.id LIMIT 10

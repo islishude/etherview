@@ -522,28 +522,3 @@ WHERE chain_id = sqlc.arg('chain_id')::numeric
   )
 GROUP BY state, operation, network, asset
 ORDER BY state, operation, network, asset;
-
--- name: GetX402TestnetWriterFence :one
-SELECT
-    pg_is_in_recovery() AS in_recovery,
-    current_setting('transaction_read_only')::text AS transaction_read_only,
-    clock_timestamp()::timestamptz AS created_at_fence;
-
--- name: FindX402TestnetBillingPayments :many
-SELECT id
-FROM billing_payments
-WHERE chain_id = sqlc.arg('chain_id')::numeric
-  AND operation = sqlc.arg('operation')
-  AND protocol_version = 2
-  AND scheme = 'exact'
-  AND resource_digest = sqlc.arg('resource_digest')
-  AND requirement_digest = sqlc.arg('requirement_digest')
-  AND network = sqlc.arg('network')
-  AND asset = sqlc.arg('asset')
-  AND amount_atomic = sqlc.arg('amount_atomic')::numeric
-  AND recipient = sqlc.arg('recipient')
-  AND payer = sqlc.arg('payer')
-  AND created_at >= sqlc.arg('created_at_fence')::timestamptz
-  AND api_key_prefix IS NULL
-ORDER BY created_at, id
-LIMIT 2;
