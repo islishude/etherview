@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/maintenance"
 	"github.com/islishude/etherview/internal/verify"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type appCompilerCacheInstallLocker struct{}
@@ -541,13 +543,9 @@ func TestVerificationCompilerUsesCompleteConfiguration(t *testing.T) {
 	cfg.Verification.UnsafeAllowPrivateDownloadNetworks = true
 
 	installLocker := appCompilerCacheInstallLocker{}
-	compiler, err := verificationCompiler(cfg, &verify.CompilerCatalog{}, installLocker)
+	router, err := verificationCompiler(cfg, &verify.CompilerCatalog{}, installLocker)
 	if err != nil {
 		t.Fatal(err)
-	}
-	router, ok := compiler.(*verify.CompilerRouter)
-	if !ok {
-		t.Fatalf("verification compiler type = %T", compiler)
 	}
 	solcJS := router.SolcJS
 	if solcJS.ExecutorPath != cfg.Verification.ExecutorPath ||
@@ -577,6 +575,22 @@ func TestVerificationCompilerUsesCompleteConfiguration(t *testing.T) {
 	if _, err := verificationCompiler(cfg, &verify.CompilerCatalog{}, nil); err == nil ||
 		!strings.Contains(err.Error(), "install locker is unavailable") {
 		t.Fatalf("nil compiler cache install locker error = %v", err)
+	}
+}
+
+func TestVerificationAssemblyRejectsMissingCompilerRuntime(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Features.Verification = true
+	cfg.Verification.ExecutorPath = filepath.Join(t.TempDir(), "etherview-solcjs")
+	assembly := runtimeAssembly{
+		ctx: t.Context(), cfg: cfg, db: &pgxpool.Pool{},
+		roleSet:           map[components.Role]bool{components.RoleVerification: true},
+		componentRegistry: components.NewRegistry(),
+		compilerCatalog:   &verify.CompilerCatalog{},
+	}
+	if err := assembly.registerVerificationComponents(); err == nil || !strings.Contains(err.Error(), "validate verification compiler runtime") {
+		t.Fatalf("expected startup to reject the missing compiler runtime, got %v", err)
 	}
 }
 

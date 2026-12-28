@@ -115,12 +115,6 @@ func (provenance CompilerProvenance) valid() bool {
 	}
 }
 
-// RuntimeValidator is implemented by compiler backends with a build-time
-// runtime manifest that must be verified before workers are registered.
-type RuntimeValidator interface {
-	ValidateRuntime(context.Context) error
-}
-
 type CompilerArtifact struct {
 	URL      string
 	SHA256   string

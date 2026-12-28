@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/islishude/etherview/internal/accelerator"
@@ -35,11 +34,7 @@ func (assembly runtimeAssembly) registerVerificationComponents() error {
 		if err != nil {
 			return err
 		}
-		runtimeValidator, ok := compiler.(verify.RuntimeValidator)
-		if !ok {
-			return errors.New("verification compiler lacks runtime validation")
-		}
-		if err := runtimeValidator.ValidateRuntime(ctx); err != nil {
+		if err := compiler.ValidateRuntime(ctx); err != nil {
 			return fmt.Errorf("validate verification compiler runtime: %w", err)
 		}
 		catalogRefresher, err := verify.NewCatalogRefresher(

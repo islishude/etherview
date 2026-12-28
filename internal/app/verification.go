@@ -15,7 +15,7 @@ func verificationCompiler(
 	cfg config.Config,
 	catalog *verify.CompilerCatalog,
 	installLocker verify.CompilerCacheInstallLocker,
-) (verify.Compiler, error) {
+) (*verify.CompilerRouter, error) {
 	if catalog == nil {
 		return nil, errors.New("verification compiler catalog is unavailable")
 	}
