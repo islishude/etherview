@@ -114,7 +114,7 @@ func (assembly runtimeAssembly) registerAPIComponents() error {
 			return err
 		}
 		stateReader := &state.Reader{SyncCapabilities: capabilities.apply,
-			Base: reader, Completeness: completeness,
+			Reader: reader, Completeness: completeness,
 			BalanceDemand: accountDemand,
 			Balances:      state.PostgresNativeBalances{DB: db, ChainID: chainID},
 			Canonical:     canonicalState, Origin: reader, DelegationHistory: reader,

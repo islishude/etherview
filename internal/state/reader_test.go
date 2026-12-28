@@ -168,7 +168,7 @@ func TestReaderQueriesFixedCanonicalState(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &Reader{
-		Base: testBaseReader{}, Pool: pool,
+		Reader: testBaseReader{}, Pool: pool,
 		Canonical: testCanonical{reference: CanonicalRef{Number: 10, Hash: hash}, canonical: true},
 	}
 	model, err := reader.Address(context.Background(), "0x000000000000000000000000000000000000dead")
@@ -198,7 +198,7 @@ func TestReaderExposesCanonicalDelegationHistoryForClearedEOA(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &Reader{
-		Base: testBaseReader{}, Pool: pool,
+		Reader: testBaseReader{}, Pool: pool,
 		Canonical:         testCanonical{reference: CanonicalRef{Number: 10, Hash: hash}, canonical: true},
 		DelegationHistory: history,
 	}
@@ -225,7 +225,7 @@ func TestReaderFailsClosedWhenDelegationHistoryIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &Reader{
-		Base: testBaseReader{}, Pool: pool,
+		Reader: testBaseReader{}, Pool: pool,
 		Canonical:         testCanonical{reference: CanonicalRef{Number: 10, Hash: testStateHash(10)}, canonical: true},
 		DelegationHistory: &testDelegationHistoryReader{err: historyErr},
 	}
@@ -245,7 +245,7 @@ func TestReaderRejectsStateObservedAcrossCanonicalChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &Reader{
-		Base: testBaseReader{}, Pool: pool,
+		Reader: testBaseReader{}, Pool: pool,
 		Canonical: testCanonical{
 			reference: CanonicalRef{Number: 169, Hash: testStateHash(169)},
 			canonical: false,
@@ -280,7 +280,7 @@ func TestReaderReportsUnsupportedFixedBlockStateAsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &Reader{
-		Base: testBaseReader{}, Pool: pool,
+		Reader: testBaseReader{}, Pool: pool,
 		Canonical: testCanonical{reference: CanonicalRef{Number: 10, Hash: testStateHash(1)}, canonical: true},
 	}
 	_, err = reader.Address(context.Background(), "0x000000000000000000000000000000000000dead")

@@ -75,7 +75,7 @@ func TestNativeBalanceReorgDoesNotSaveBaseline(t *testing.T) {
 
 func TestAddressSummaryUsesPublishedBalance(t *testing.T) {
 	reader := fixedStateReader(t, &testStateRPC{balance: big.NewInt(999)}, true)
-	reader.Base = testBaseReader{}
+	reader.Reader = testBaseReader{}
 	address := common.HexToAddress("0xdead")
 	reader.Balances = &memoryNativeBalances{values: map[common.Address]string{address: "0"}}
 	result, err := reader.Address(t.Context(), address.Hex())

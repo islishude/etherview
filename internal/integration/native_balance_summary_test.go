@@ -70,7 +70,7 @@ func TestNativeBalanceSummaryAndCoreRepairRespectQuarantine(t *testing.T) {
 	}
 	cache := state.PostgresNativeBalances{DB: db, ChainID: "1"}
 	api := &state.Reader{
-		Base: reader, DelegationHistory: reader, Canonical: state.PostgresCanonicalSource{DB: db, ChainID: "1"},
+		Reader: reader, DelegationHistory: reader, Canonical: state.PostgresCanonicalSource{DB: db, ChainID: "1"},
 		BalanceDemand: &state.BalanceDemand{Store: cache, Timeout: 5 * time.Second},
 	}
 	check := func(a common.Address) {
@@ -340,7 +340,7 @@ func TestNativeBalanceSyncConflictCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := &state.Reader{
-		Base: reader, DelegationHistory: reader, Canonical: state.PostgresCanonicalSource{DB: db, ChainID: "1"},
+		Reader: reader, DelegationHistory: reader, Canonical: state.PostgresCanonicalSource{DB: db, ChainID: "1"},
 		BalanceDemand: &state.BalanceDemand{Store: cache, Timeout: 5 * time.Second},
 	}
 	if summary, err := api.Address(ctx, a.Hex()); !errors.As(err, &unavailable) || unavailable.Code != "balance_integrity_conflict" || summary.Balance != "" {
