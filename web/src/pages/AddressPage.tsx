@@ -280,13 +280,13 @@ export function AddressDetailPage({
             address={address}
             busy={transactions.isFetching}
             error={transactions.error}
-            hasNext={Boolean(transactions.data?.next_cursor)}
+            hasNext={Boolean(transactions.data?.meta.next_cursor)}
             items={transactions.error ? undefined : transactions.data?.items}
             loading={transactions.isLoading}
             locale={locale}
             nativeDecimals={nativeDecimals}
             nativeSymbol={nativeSymbol}
-            onNext={() => transactionPager.next(transactions.data?.next_cursor)}
+            onNext={() => transactionPager.next(transactions.data?.meta.next_cursor)}
             onPrevious={transactionPager.previous}
             onReset={transactionPager.reset}
             page={transactionPager.page}
@@ -303,13 +303,13 @@ export function AddressDetailPage({
             address={address}
             busy={internalTransactions.isFetching}
             error={internalTransactions.error}
-            hasNext={Boolean(internalTransactions.data?.next_cursor)}
+            hasNext={Boolean(internalTransactions.data?.meta.next_cursor)}
             items={internalTransactions.error ? undefined : internalTransactions.data?.items}
             loading={internalTransactions.isLoading}
             locale={locale}
             nativeDecimals={nativeDecimals}
             nativeSymbol={nativeSymbol}
-            onNext={() => internalPager.next(internalTransactions.data?.next_cursor)}
+            onNext={() => internalPager.next(internalTransactions.data?.meta.next_cursor)}
             onPrevious={internalPager.previous}
             onReset={internalPager.reset}
             page={internalPager.page}
@@ -325,12 +325,12 @@ export function AddressDetailPage({
           <AddressWithdrawals
             busy={withdrawals.isFetching}
             error={withdrawals.error}
-            hasNext={Boolean(withdrawals.data?.next_cursor)}
+            hasNext={Boolean(withdrawals.data?.meta.next_cursor)}
             hasPrevious={withdrawalPager.hasPrevious}
             items={withdrawals.error ? undefined : withdrawals.data?.items}
             loading={withdrawals.isLoading}
             locale={locale}
-            onNext={() => withdrawalPager.next(withdrawals.data?.next_cursor)}
+            onNext={() => withdrawalPager.next(withdrawals.data?.meta.next_cursor)}
             onPrevious={withdrawalPager.previous}
             onReset={withdrawalPager.reset}
             page={withdrawalPager.page}
@@ -346,11 +346,11 @@ export function AddressDetailPage({
             address={address}
             busy={erc20Transfers.isFetching}
             error={erc20Transfers.error}
-            hasNext={Boolean(erc20Transfers.data?.next_cursor)}
+            hasNext={Boolean(erc20Transfers.data?.meta.next_cursor)}
             items={erc20Transfers.error ? undefined : erc20Transfers.data?.items}
             loading={erc20Transfers.isLoading}
             locale={locale}
-            onNext={() => erc20Pager.next(erc20Transfers.data?.next_cursor)}
+            onNext={() => erc20Pager.next(erc20Transfers.data?.meta.next_cursor)}
             onPrevious={erc20Pager.previous}
             onReset={erc20Pager.reset}
             page={erc20Pager.page}
@@ -368,11 +368,11 @@ export function AddressDetailPage({
             address={address}
             busy={nftTransfers.isFetching}
             error={nftTransfers.error}
-            hasNext={Boolean(nftTransfers.data?.next_cursor)}
+            hasNext={Boolean(nftTransfers.data?.meta.next_cursor)}
             items={nftTransfers.error ? undefined : nftTransfers.data?.items}
             loading={nftTransfers.isLoading}
             locale={locale}
-            onNext={() => nftTransferPager.next(nftTransfers.data?.next_cursor)}
+            onNext={() => nftTransferPager.next(nftTransfers.data?.meta.next_cursor)}
             onPrevious={nftTransferPager.previous}
             onReset={nftTransferPager.reset}
             page={nftTransferPager.page}
@@ -412,10 +412,10 @@ export function AddressDetailPage({
                   itemCount={userOperations.data?.items.length ?? 0}
                   onReset={userOperationPager.reset}
                   busy={userOperations.isFetching}
-                  hasNext={Boolean(userOperations.data.next_cursor)}
+                  hasNext={Boolean(userOperations.data.meta.next_cursor)}
                   hasPrevious={userOperationPager.hasPrevious}
                   label={t("pagination.userOperations")}
-                  onNext={() => userOperationPager.next(userOperations.data?.next_cursor)}
+                  onNext={() => userOperationPager.next(userOperations.data?.meta.next_cursor)}
                   onPrevious={userOperationPager.previous}
                   page={userOperationPager.page}
                 />

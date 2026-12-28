@@ -157,10 +157,10 @@ export function BlocksPage() {
           itemCount={blocks.data.items.length}
           onReset={pager.reset}
           busy={blocks.isFetching}
-          hasNext={Boolean(blocks.data.next_cursor)}
+          hasNext={Boolean(blocks.data.meta.next_cursor)}
           hasPrevious={pager.page > 1}
           label={t("pagination.blocks")}
-          onNext={() => pager.next(blocks.data?.next_cursor)}
+          onNext={() => pager.next(blocks.data?.meta.next_cursor)}
           onPrevious={pager.previous}
           page={pager.page}
         />
@@ -229,10 +229,10 @@ export function GenesisPage() {
           itemCount={accounts.data?.items.length ?? 0}
           onReset={pager.reset}
           busy={accounts.isFetching}
-          hasNext={Boolean(accounts.data.next_cursor)}
+          hasNext={Boolean(accounts.data.meta.next_cursor)}
           hasPrevious={pager.hasPrevious}
           label={t("pagination.genesis")}
-          onNext={() => pager.next(accounts.data?.next_cursor)}
+          onNext={() => pager.next(accounts.data?.meta.next_cursor)}
           onPrevious={pager.previous}
           page={pager.page}
         />
@@ -345,12 +345,14 @@ export function TransactionsPage() {
           onReset={pager.reset}
           busy={transactions.isFetching}
           hasNext={
-            Boolean(transactions.data.next_cursor) &&
+            Boolean(transactions.data.meta.next_cursor) &&
             transactions.data.items.length < pager.remaining
           }
           hasPrevious={pager.hasPrevious}
           label={t("pagination.transactions")}
-          onNext={() => pager.next(transactions.data?.next_cursor, transactions.data?.items.length)}
+          onNext={() =>
+            pager.next(transactions.data?.meta.next_cursor, transactions.data?.items.length)
+          }
           onPrevious={pager.previous}
           page={pager.page}
         />
@@ -423,10 +425,12 @@ export function TokensPage() {
             itemCount={tokens.data?.items.length ?? 0}
             onReset={pager.reset}
             busy={tokens.isFetching}
-            hasNext={Boolean(tokens.data.next_cursor) && tokens.data.items.length < pager.remaining}
+            hasNext={
+              Boolean(tokens.data.meta.next_cursor) && tokens.data.items.length < pager.remaining
+            }
             hasPrevious={pager.hasPrevious}
             label={t("pagination.tokens")}
-            onNext={() => pager.next(tokens.data?.next_cursor, tokens.data?.items.length)}
+            onNext={() => pager.next(tokens.data?.meta.next_cursor, tokens.data?.items.length)}
             onPrevious={pager.previous}
             page={pager.page}
           />

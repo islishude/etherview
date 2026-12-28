@@ -46,11 +46,14 @@ export function UserOperationsPage() {
             onReset={pager.reset}
             busy={operations.isFetching}
             hasNext={
-              Boolean(operations.data.next_cursor) && operations.data.items.length < pager.remaining
+              Boolean(operations.data.meta.next_cursor) &&
+              operations.data.items.length < pager.remaining
             }
             hasPrevious={pager.hasPrevious}
             label={t("pagination.userOperations")}
-            onNext={() => pager.next(operations.data?.next_cursor, operations.data?.items.length)}
+            onNext={() =>
+              pager.next(operations.data?.meta.next_cursor, operations.data?.items.length)
+            }
             onPrevious={pager.previous}
             page={pager.page}
           />

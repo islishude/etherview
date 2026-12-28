@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { apiClient, requireEnvelope } from "./client";
 import type {
   AggregateStats,
+  ApiEnvelope,
   AddressInternalTransaction,
   AddressTokenTransfer,
   AddressWithdrawal,
@@ -34,6 +35,10 @@ const liveRefetchInterval = 2_000;
 
 export { useChainStatus } from "./chainStatus";
 
+function cursorPage<T, M>({ data, meta }: ApiEnvelope<T[], M>): CursorPage<T, M> {
+  return { items: data, meta };
+}
+
 export function useBlocks(page: CursorRequest = firstPage, limit = 12) {
   const { cursor, refreshGeneration } = page;
   return useQuery({
@@ -44,11 +49,7 @@ export function useBlocks(page: CursorRequest = firstPage, limit = 12) {
       const response = requireEnvelope(
         await sdk.listBlocks({ client: apiClient, signal, query: { limit, cursor } }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     retry: false,
     // Returning to the cursorless page should restore the same head. Opening
@@ -67,11 +68,7 @@ export function useGenesisAccounts(page: CursorRequest = firstPage, limit = 25) 
       const response = requireEnvelope(
         await sdk.listGenesisAccounts({ client: apiClient, signal, query: { limit, cursor } }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
@@ -87,11 +84,7 @@ export function useTransactions(page: CursorRequest = firstPage, limit = 12) {
       const response = requireEnvelope(
         await sdk.listTransactions({ client: apiClient, signal, query: { limit, cursor } }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     retry: false,
     staleTime: liveRefetchInterval,
@@ -107,7 +100,7 @@ export function useUserOperations(page: CursorRequest = firstPage, limit = 25) {
       const response = requireEnvelope(
         await sdk.listUserOperations({ client: apiClient, signal, query: { limit, cursor } }),
       );
-      return { items: response.data, meta: response.meta, next_cursor: response.meta.next_cursor };
+      return cursorPage(response);
     },
     retry: false,
     staleTime: liveRefetchInterval,
@@ -145,7 +138,7 @@ export function useTransactionUserOperations(
           query: { cursor, limit: 25 },
         }),
       );
-      return { items: response.data, meta: response.meta, next_cursor: response.meta.next_cursor };
+      return cursorPage(response);
     },
     enabled: enabled && hash.length > 0,
     retry: false,
@@ -171,7 +164,7 @@ export function useAddressUserOperations(
           query: { cursor, limit: 25 },
         }),
       );
-      return { items: response.data, meta: response.meta, next_cursor: response.meta.next_cursor };
+      return cursorPage(response);
     },
     enabled: enabled && address.length > 0,
     retry: false,
@@ -233,11 +226,7 @@ export function useBlockTransactions(
           query: { cursor, limit: 25 },
         }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     enabled: enabled && identifier.length > 0,
     retry: false,
@@ -455,11 +444,7 @@ export function useAddressTransactions(
           query: { limit, cursor },
         }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     enabled: enabled && address.length > 0,
     retry: false,
@@ -486,11 +471,7 @@ export function useAddressWithdrawals(
           query: { limit, cursor },
         }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     enabled: enabled && address.length > 0,
     retry: false,
@@ -527,11 +508,7 @@ export function useAddressInternalTransactions(
           query: { limit, cursor },
         }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     enabled: enabled && address.length > 0,
     retry: false,
@@ -606,11 +583,7 @@ function useAddressTokenActivity(
               query: { limit, cursor },
             }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     enabled: enabled && address.length > 0,
     retry: false,
@@ -630,11 +603,7 @@ export function useTokens(page: CursorRequest = firstPage, limit = 25) {
       const response = requireEnvelope(
         await sdk.listTokens({ client: apiClient, signal, query: { limit, cursor } }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     retry: false,
     staleTime: 30_000,
@@ -675,11 +644,7 @@ export function useTokenTransfers(
           query: { limit, cursor },
         }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     enabled: enabled && address.length > 0,
     retry: false,
@@ -725,11 +690,7 @@ export function useTokenHolders(
           query: { limit, cursor, release_id: release },
         }),
       );
-      return {
-        items: response.data,
-        meta: response.meta,
-        next_cursor: response.meta.next_cursor,
-      };
+      return cursorPage(response);
     },
     enabled: enabled && address.length > 0,
     retry: false,
@@ -763,7 +724,6 @@ export function useAddressNFTBalances(
         items: response.data,
         unverified: response.unverified,
         meta: response.meta,
-        next_cursor: response.meta.next_cursor,
       };
     },
     enabled: enabled && address.length > 0,
@@ -798,7 +758,6 @@ export function useAddressERC20Balances(
         items: response.data,
         unverified: response.unverified,
         meta: response.meta,
-        next_cursor: response.meta.next_cursor,
       };
     },
     enabled: enabled && address.length > 0,

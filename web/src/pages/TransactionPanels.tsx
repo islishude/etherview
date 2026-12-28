@@ -286,10 +286,10 @@ export function TransactionUserOperationsPanel({
               itemCount={operations.data?.items.length ?? 0}
               onReset={pager.reset}
               busy={operations.isFetching}
-              hasNext={Boolean(operations.data.next_cursor)}
+              hasNext={Boolean(operations.data.meta.next_cursor)}
               hasPrevious={pager.hasPrevious}
               label={t("transactionTabs.user-operations")}
-              onNext={() => pager.next(operations.data?.next_cursor)}
+              onNext={() => pager.next(operations.data?.meta.next_cursor)}
               onPrevious={pager.previous}
               page={pager.page}
             />

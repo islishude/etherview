@@ -285,7 +285,7 @@ describe("durable chain event invalidation", () => {
       meta: { ...statusQueryMeta },
     });
     client.setQueryData(["address-tokens", "address"], {
-      pages: [{ items: ["old-publication"], next_cursor: "old-revision" }],
+      pages: [{ items: ["old-publication"], meta: { next_cursor: "old-revision" } }],
       pageParams: [undefined],
       meta: { browsing: { from_block: "0", to_block: "100" } },
     });

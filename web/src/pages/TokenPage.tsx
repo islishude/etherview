@@ -231,16 +231,16 @@ export function TokenDetailPage({
           busy={holders.isFetching}
           decimals={token.data.decimals}
           error={holders.error}
-          hasNext={Boolean(holders.data?.next_cursor)}
+          hasNext={Boolean(holders.data?.meta.next_cursor)}
           hasPrevious={holderPager.hasPrevious}
           holders={holders.error ? undefined : holders.data?.items}
           meta={holders.error ? undefined : holders.data?.meta}
           loading={holders.isLoading}
           locale={locale}
           onNext={() => {
-            if (holders.data?.next_cursor) {
+            if (holders.data?.meta.next_cursor) {
               setPin({ address, generation, release: holders.data.meta.release_id });
-              holderPager.next(holders.data.next_cursor);
+              holderPager.next(holders.data.meta.next_cursor);
             }
           }}
           onPrevious={holderPager.previous}
@@ -254,11 +254,11 @@ export function TokenDetailPage({
             busy={transfers.isFetching}
             error={transfers.error}
             events={transfers.data?.items}
-            hasNext={Boolean(transfers.data?.next_cursor)}
+            hasNext={Boolean(transfers.data?.meta.next_cursor)}
             hasPrevious={transferPager.hasPrevious}
             loading={transfers.isLoading}
             locale={locale}
-            onNext={() => transferPager.next(transfers.data?.next_cursor)}
+            onNext={() => transferPager.next(transfers.data?.meta.next_cursor)}
             onPrevious={transferPager.previous}
             onReset={transferPager.reset}
             page={transferPager.page}

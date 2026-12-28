@@ -409,14 +409,14 @@ export function BlockDetailPage({ identifier, tab }: { identifier: string; tab: 
               blockHash={block.data.hash}
               busy={transactions.isFetching}
               error={transactions.error}
-              hasNext={Boolean(transactions.data?.next_cursor)}
+              hasNext={Boolean(transactions.data?.meta.next_cursor)}
               hasPrevious={pager.hasPrevious}
               items={transactions.data?.items}
               loading={transactions.isLoading}
               locale={locale}
               nativeDecimals={nativeDecimals}
               nativeSymbol={nativeSymbol}
-              onNext={() => pager.next(transactions.data?.next_cursor)}
+              onNext={() => pager.next(transactions.data?.meta.next_cursor)}
               onPrevious={pager.previous}
               onReset={pager.reset}
               page={pager.page}

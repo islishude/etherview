@@ -16,10 +16,9 @@ export interface ApiEnvelope<T, Meta = ApiMeta> {
 
 export type ApiErrorPayload = schemas.ErrorResponse;
 
-export interface CursorPage<T> {
+export interface CursorPage<T, Meta = ApiMeta> {
   items: T[];
-  meta: ApiMeta;
-  next_cursor?: string;
+  meta: Meta;
 }
 
 export type ChainStatus = schemas.Status;
@@ -50,11 +49,7 @@ export type TokenContract = schemas.TokenContract;
 export type TokenEvent = schemas.TokenEvent;
 export type TokenHolder = schemas.TokenHolder;
 export type TokenHolderMeta = schemas.TokenHolderMeta;
-export interface TokenHolderPage {
-  items: TokenHolder[];
-  meta: TokenHolderMeta;
-  next_cursor?: string;
-}
+export type TokenHolderPage = CursorPage<TokenHolder, TokenHolderMeta>;
 export type NFTOwnership = schemas.NftOwnership;
 export type NFTMetadata = schemas.NftMetadata;
 export type NFTBalance = schemas.NftBalance;

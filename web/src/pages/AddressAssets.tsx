@@ -108,15 +108,15 @@ export function AddressAssets({ address, asset }: { address: string; asset: Addr
             )}
             {data &&
               !query.error &&
-              (data.items.length > 0 || pager.hasPrevious || data.next_cursor) && (
+              (data.items.length > 0 || pager.hasPrevious || data.meta.next_cursor) && (
                 <CursorPagination
                   itemCount={data.items.length}
                   onReset={pager.reset}
                   busy={query.isFetching}
-                  hasNext={Boolean(data.next_cursor)}
+                  hasNext={Boolean(data.meta.next_cursor)}
                   hasPrevious={pager.hasPrevious}
                   label={t(asset === "tokens" ? "pagination.erc20Balances" : "pagination.nfts")}
-                  onNext={() => pager.next(data.next_cursor)}
+                  onNext={() => pager.next(data.meta.next_cursor)}
                   onPrevious={pager.previous}
                   page={pager.page}
                 />
