@@ -80,19 +80,15 @@ type GatewayRequester interface {
 }
 
 type Resolver struct {
-	normalizer   *Normalizer
 	gateway      GatewayRequester
 	maxCCIPDepth int
 }
 
-func NewResolver(normalizer *Normalizer, gateway GatewayRequester, maxCCIPDepth int) (*Resolver, error) {
-	if normalizer == nil {
-		return nil, errors.New("ENS resolver normalizer is nil")
-	}
+func NewResolver(gateway GatewayRequester, maxCCIPDepth int) (*Resolver, error) {
 	if maxCCIPDepth <= 0 || maxCCIPDepth > 8 {
 		return nil, errors.New("ENS resolver CCIP depth must be between 1 and 8")
 	}
-	return &Resolver{normalizer: normalizer, gateway: gateway, maxCCIPDepth: maxCCIPDepth}, nil
+	return &Resolver{gateway: gateway, maxCCIPDepth: maxCCIPDepth}, nil
 }
 
 func (resolver *Resolver) Forward(
@@ -101,7 +97,7 @@ func (resolver *Resolver) Forward(
 	profile Profile,
 	rawName string,
 ) (ForwardResult, error) {
-	name, err := resolver.normalizer.Normalize(ctx, rawName)
+	name, err := Normalize(ctx, rawName)
 	if err != nil {
 		return ForwardResult{}, err
 	}
@@ -208,7 +204,7 @@ func (resolver *Resolver) Reverse(
 		}
 		return PrimaryResult{Outcome: OutcomeNoRecord, Address: address, ReverseResolver: reverseResolver}, nil
 	}
-	normalized, normalizeErr := resolver.normalizer.Normalize(ctx, name)
+	normalized, normalizeErr := Normalize(ctx, name)
 	if normalizeErr != nil || normalized != name {
 		return PrimaryResult{}, resolutionError(CodeInvalidResponse)
 	}

@@ -83,11 +83,7 @@ func (gateway *gatewayStub) Request(_ context.Context, url string, sender common
 
 func testResolver(t *testing.T, gateway GatewayRequester) *Resolver {
 	t.Helper()
-	normalizer, err := NewNormalizer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolver, err := NewResolver(normalizer, gateway, 4)
+	resolver, err := NewResolver(gateway, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,6 +252,17 @@ func TestCCIPReadValidatesSenderAllowlistAndCallbackDepth(t *testing.T) {
 	var resolution *ResolutionError
 	if !errors.As(err, &resolution) || resolution.Code != CodeCCIPSenderMismatch {
 		t.Fatalf("sender mismatch error = %v", err)
+	}
+
+	limitedGateway := &gatewayStub{response: []byte{5, 6}}
+	resolver, err := NewResolver(limitedGateway, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller = &scriptedRPCCaller{t: t, steps: []rpcStep{{err: offchain}, {err: offchain}}}
+	_, err = resolver.Forward(t.Context(), caller, testProfile(), "name.eth")
+	if !errors.As(err, &resolution) || resolution.Code != CodeCCIPDepthExceeded || limitedGateway.calls != 1 {
+		t.Fatalf("nested lookup error = %v, gateway calls = %d", err, limitedGateway.calls)
 	}
 }
 

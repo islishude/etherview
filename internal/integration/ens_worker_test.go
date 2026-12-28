@@ -99,11 +99,7 @@ func TestENSWorkerAutonomousResolutionAndTerminalBudget(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	normalizer, e := ensresolver.NewNormalizer()
-	if e != nil {
-		t.Fatal(e)
-	}
-	resolver, e := ensresolver.NewResolver(normalizer, nil, 4)
+	resolver, e := ensresolver.NewResolver(nil, 4)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -238,11 +234,7 @@ func TestENSWorkerLateRelevantLogSchedulesReplacement(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	normalizer, e := ensresolver.NewNormalizer()
-	if e != nil {
-		t.Fatal(e)
-	}
-	resolver, e := ensresolver.NewResolver(normalizer, nil, 4)
+	resolver, e := ensresolver.NewResolver(nil, 4)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -354,8 +346,7 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 	client := rpc.DialInProc(server)
 	t.Cleanup(client.Close)
 	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "standard-fixture", Client: client, Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
-	normalizer, _ := ensresolver.NewNormalizer()
-	resolver, _ := ensresolver.NewResolver(normalizer, nil, 4)
+	resolver, _ := ensresolver.NewResolver(nil, 4)
 	worker, e := enssync.NewWorker(repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: registry, UniversalResolver: ur, Pool: pool, Resolver: resolver})
 	if e != nil {
 		t.Fatal(e)
@@ -487,8 +478,7 @@ func TestENSWorkerNegativeRecordsWithdrawBeforeRefresh(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			normalizer, _ := ensresolver.NewNormalizer()
-			resolver, _ := ensresolver.NewResolver(normalizer, nil, 4)
+			resolver, _ := ensresolver.NewResolver(nil, 4)
 			worker, e := enssync.NewWorker(repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: registry, UniversalResolver: ur, Pool: pool, Resolver: resolver})
 			if e != nil {
 				t.Fatal(e)

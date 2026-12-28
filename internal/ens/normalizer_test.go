@@ -8,11 +8,7 @@ import (
 	"testing"
 )
 
-func TestENSIP15NormalizerAndEncoding(t *testing.T) {
-	normalizer, err := NewNormalizer()
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestENSIP15NormalizationAndEncoding(t *testing.T) {
 	for _, test := range []struct {
 		input string
 		want  string
@@ -21,13 +17,13 @@ func TestENSIP15NormalizerAndEncoding(t *testing.T) {
 		{input: "RaFFY🚴‍♂️.eTh", want: "raffy🚴‍♂.eth"},
 		{input: "_ETH.EtH", want: "_eth.eth"},
 	} {
-		got, normalizeErr := normalizer.Normalize(t.Context(), test.input)
+		got, normalizeErr := Normalize(t.Context(), test.input)
 		if normalizeErr != nil || got != test.want {
 			t.Fatalf("Normalize(%q) = %q, %v; want %q", test.input, got, normalizeErr, test.want)
 		}
 	}
 	for _, input := range []string{"", "foo..eth", "nı̇ck.eth", "a/b.eth", string([]byte{0xff})} {
-		if _, err := normalizer.Normalize(t.Context(), input); !errors.Is(err, ErrInvalidName) {
+		if _, err := Normalize(t.Context(), input); !errors.Is(err, ErrInvalidName) {
 			t.Fatalf("Normalize(%q) error = %v", input, err)
 		}
 	}
@@ -49,10 +45,6 @@ func TestENSIP15NormalizerAndEncoding(t *testing.T) {
 }
 
 func TestNamehashENSIP15Unicode(t *testing.T) {
-	normalizer, err := NewNormalizer()
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Fixed vectors cross-checked with the SPA's independent Viem implementation.
 	for _, test := range []struct {
 		input      string
@@ -63,7 +55,7 @@ func TestNamehashENSIP15Unicode(t *testing.T) {
 		{"۰۱۲۳۷۸۹.eth", "٠١٢٣٧٨٩.eth", "0xff4b07401acb2d0f048c20f84a6ab57f6d66a0a16d81d13bbba87e8cfacd6594"},
 	} {
 		t.Run(test.input, func(t *testing.T) {
-			name, err := normalizer.Normalize(t.Context(), test.input)
+			name, err := Normalize(t.Context(), test.input)
 			if err != nil || name != test.normalized {
 				t.Fatalf("Normalize = %q, %v; want %q", name, err, test.normalized)
 			}
@@ -91,13 +83,9 @@ func TestNamehashRejectsENSIP15Violations(t *testing.T) {
 }
 
 func TestNameEncodingBounds(t *testing.T) {
-	normalizer, err := NewNormalizer()
-	if err != nil {
-		t.Fatal(err)
-	}
 	// 249 label bytes plus the .eth suffix consume exactly 255 wire bytes.
 	limit := strings.Repeat("a", 249) + ".eth"
-	if name, err := normalizer.Normalize(t.Context(), limit); err != nil || name != limit {
+	if name, err := Normalize(t.Context(), limit); err != nil || name != limit {
 		t.Fatalf("Normalize at limit = %q, %v", name, err)
 	}
 	if wire, err := DNSWireFormat(limit); err != nil || len(wire) != 255 || wire[len(wire)-1] != 0 {
@@ -111,7 +99,7 @@ func TestNameEncodingBounds(t *testing.T) {
 		strings.Repeat("a", 250) + ".eth", strings.Repeat("a", 256), strings.Repeat("a", 1025),
 		strings.Repeat("é", 125) + ".eth",
 	} {
-		if _, err := normalizer.Normalize(t.Context(), input); !errors.Is(err, ErrInvalidName) {
+		if _, err := Normalize(t.Context(), input); !errors.Is(err, ErrInvalidName) {
 			t.Fatalf("Normalize(%q) error = %v", input, err)
 		}
 		if wire, err := DNSWireFormat(input); !errors.Is(err, ErrInvalidName) || wire != nil {
@@ -123,14 +111,10 @@ func TestNameEncodingBounds(t *testing.T) {
 	}
 }
 
-func TestNormalizerHonorsCancellation(t *testing.T) {
-	normalizer, err := NewNormalizer()
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestNormalizeHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := normalizer.Normalize(ctx, "name.eth"); !errors.Is(err, context.Canceled) {
+	if _, err := Normalize(ctx, "name.eth"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled normalize error = %v", err)
 	}
 }

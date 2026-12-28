@@ -55,7 +55,6 @@ func (r *Repository) ImportCandidates(ctx context.Context, scope OperationScope,
 	if !endpointLabel.MatchString(batch) || len(values) < 1 || len(values) > 1000 {
 		return 0, ErrInvalidInput
 	}
-	normalizer, _ := ensresolver.NewNormalizer()
 	candidates := make([]candidate, 0, len(values))
 	seen := map[string]bool{}
 	for _, raw := range values {
@@ -66,7 +65,7 @@ func (r *Repository) ImportCandidates(ctx context.Context, scope OperationScope,
 			value.Key = addressKey(common.HexToAddress(raw))
 		} else {
 			var e error
-			value.Key, e = normalizer.Normalize(ctx, raw)
+			value.Key, e = ensresolver.Normalize(ctx, raw)
 			if e != nil {
 				return 0, ErrInvalidInput
 			}

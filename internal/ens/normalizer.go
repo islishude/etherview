@@ -15,13 +15,8 @@ import (
 
 var ErrInvalidName = enscontract.ErrInvalidName
 
-// Normalizer keeps resolution code injectable in tests while delegating the
-// actual rules to the user-selected Go ENSIP-15 library.
-type Normalizer struct{}
-
-func NewNormalizer() (*Normalizer, error) { return &Normalizer{}, nil }
-
-func (*Normalizer) Normalize(ctx context.Context, input string) (string, error) {
+// Normalize applies ENSIP-15 and checks that the name fits DNS wire limits.
+func Normalize(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

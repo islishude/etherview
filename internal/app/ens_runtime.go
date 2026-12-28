@@ -38,11 +38,7 @@ func (a runtimeAssembly) registerENSComponents() error {
 	if e != nil {
 		return e
 	}
-	normalizer, e := ensresolver.NewNormalizer()
-	if e != nil {
-		return e
-	}
-	resolver, e := ensresolver.NewResolver(normalizer, gateway, cfg.ENS.MaxCCIPDepth)
+	resolver, e := ensresolver.NewResolver(gateway, cfg.ENS.MaxCCIPDepth)
 	if e != nil {
 		return e
 	}
