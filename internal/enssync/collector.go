@@ -10,12 +10,10 @@ import (
 	"github.com/islishude/etherview/internal/chaininput"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
-	"github.com/islishude/etherview/internal/ethrpc"
 )
 
 // CollectorOptions bounds one reconciliation. A disabled Step makes no source calls.
 type CollectorOptions struct {
-	StoredInputs                               bool
 	MaxBlocks, MaxLogs, MaxBytes, MaxAddresses int
 	Timeout, Health                            time.Duration
 }
@@ -25,8 +23,8 @@ type Collector struct {
 	manifest Manifest
 	digest   common.Hash
 	profiles map[common.Address]contractProfile
-	pool     *ethrpc.Pool
-	options  CollectorOptions
+
+	options CollectorOptions
 }
 
 type CollectionResult struct {
@@ -35,7 +33,7 @@ type CollectionResult struct {
 	Rewound  bool
 }
 
-func NewCollector(repo *Repository, manifest Manifest, pool *ethrpc.Pool, options CollectorOptions) (*Collector, error) {
+func NewCollector(repo *Repository, manifest Manifest, options CollectorOptions) (*Collector, error) {
 	if repo == nil {
 		return nil, ErrInvalidInput
 	}
@@ -56,8 +54,7 @@ func NewCollector(repo *Repository, manifest Manifest, pool *ethrpc.Pool, option
 		options.MaxAddresses = 100
 	}
 	if options.Timeout == 0 {
-		// One collection round verifies deployments and reads multiple exact
-		// headers/log sets. It needs a separate budget from one RPC request.
+		// Each round bounds local work. Sync has its own request deadlines.
 		options.Timeout = time.Minute
 	}
 	if options.Health == 0 {
@@ -66,7 +63,7 @@ func NewCollector(repo *Repository, manifest Manifest, pool *ethrpc.Pool, option
 	if options.MaxBlocks < 1 || options.MaxBlocks > 256 || options.MaxLogs < 1 || options.MaxLogs > 16384 || options.MaxBytes < 1 || options.MaxBytes > 16<<20 || options.MaxAddresses < 1 || options.MaxAddresses > 1000 || options.Timeout < 100*time.Millisecond || options.Timeout > time.Minute || options.Health < time.Second || options.Health > 24*time.Hour {
 		return nil, ErrInvalidInput
 	}
-	return &Collector{repo, m, digest, profiles, pool, options}, nil
+	return &Collector{repo, m, digest, profiles, options}, nil
 }
 
 // Step discovers local addresses independently of event progress, then collects
@@ -134,22 +131,11 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 	if err != nil || result.Rewound {
 		return result, err
 	}
-	selected, err = c.repo.collectionTarget(ctx, c.manifest, progress, c.options.StoredInputs)
+	selected, err = c.repo.collectionTarget(ctx, c.manifest, progress)
 	if err != nil {
 		return result, err
 	}
 	target := selected.Header
-	var session rpcSession
-	if c.pool != nil {
-		endpoint, e := c.pool.Acquire(ethrpc.PurposeState)
-		if e != nil {
-			return result, ErrRPCUnavailable
-		}
-		session = rpcSession{endpoint, c.options}
-		if e = session.verifyIdentity(ctx, c.manifest); e != nil {
-			return result, e
-		}
-	}
 	if target.Number.Uint64() < c.manifest.Start {
 		return result, ErrCoverageGap
 	}
@@ -164,23 +150,7 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 		if d.Number > target.Number.Uint64() {
 			continue
 		}
-		var verified verifiedDeployment
-		if session.endpoint != nil {
-			// Historical identities must already exist in core storage.
-			var local collectedBlock
-			local, err = c.repo.localBlock(ctx, c.manifest, d.Number, c.options.MaxLogs)
-			if err == nil && local.Header.Hash() != d.Hash {
-				err = ErrSourceIdentity
-			}
-			if err == nil {
-				verified.Header, err = session.verifyDeployment(ctx, d, target)
-			}
-			verified.Deployment = d
-		} else if c.options.StoredInputs {
-			verified, err = c.storedDeployment(ctx, d, target)
-		} else {
-			verified, err = c.repo.localDeployment(ctx, c.manifest, d)
-		}
+		verified, err := c.storedDeployment(ctx, d, target)
 		if errors.Is(err, chaininput.ErrPending) {
 			pending = true
 			continue
@@ -219,7 +189,7 @@ func (c *Collector) Step(ctx context.Context, enabled bool) (result CollectionRe
 		}
 		if c.manifest.hasV2() {
 			var found []verifiedDeployment
-			block, found, err = c.discoverV2(ctx, source, session, block)
+			block, found, err = c.discoverV2(ctx, source, block)
 			if err != nil {
 				return result, err
 			}

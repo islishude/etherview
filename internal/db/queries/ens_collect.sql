@@ -33,18 +33,6 @@ SELECT log_index,tx_index,tx_hash,address,raw FROM logs
 WHERE chain_id= @chain_id AND block_number= @number AND block_hash= @block_hash AND (@all_emitters::boolean OR address=ANY(@addresses::bytea[]))
 ORDER BY log_index LIMIT @row_limit;
 
--- name: GetENSSyncCoreDeploymentCode :one
-SELECT code,code_hash,document_digest FROM (
- SELECT g.code,g.code_hash,i.document_sha256 AS document_digest FROM genesis_account_observations g
- JOIN genesis_state_imports i ON i.chain_id=g.chain_id AND i.block_hash=g.block_hash AND i.state='complete'
- JOIN canonical_blocks c ON c.chain_id=g.chain_id AND c.number=0 AND c.block_hash=g.block_hash
- WHERE g.chain_id= @chain_id AND g.address= @address AND g.block_hash= @block_hash
- UNION ALL
- SELECT o.code,o.code_hash,NULL::bytea AS document_digest FROM contract_code_observations o
- JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
- WHERE o.chain_id= @chain_id AND o.address= @address AND o.block_hash= @block_hash AND o.block_number > 0 AND o.code IS NOT NULL
-) evidence ORDER BY document_digest NULLS LAST LIMIT 1;
-
 -- name: SaveENSSyncScan :exec
 INSERT INTO ens_sync_scans(source_id,block_number,block_hash,core_attachment,core_bundle_revision)
 VALUES (@source_id,@block_number,@block_hash,@core_attachment,@core_bundle_revision)
@@ -168,5 +156,11 @@ ORDER BY address LIMIT @row_limit;
 
 -- name: PutENSSyncGenesisBaseline :exec
 INSERT INTO ens_sync_genesis_baselines(source_id,deployment,genesis_hash,document_digest)
-VALUES (@source_id,@deployment,@genesis_hash,@document_digest)
-ON CONFLICT(source_id,deployment) DO UPDATE SET genesis_hash=EXCLUDED.genesis_hash,document_digest=EXCLUDED.document_digest;
+SELECT s.id,d.address,s.genesis_hash,i.document_sha256
+FROM ens_sync_sources s
+JOIN ens_sync_deployments d ON d.source_id=s.id AND d.block_hash=s.genesis_hash
+JOIN genesis_state_imports i ON i.chain_id=s.source_chain_id AND i.block_hash=s.genesis_hash AND i.state='complete'
+JOIN genesis_account_observations g ON g.chain_id=i.chain_id AND g.block_hash=i.block_hash
+    AND g.address=d.address AND g.code_hash=d.code_hash
+WHERE s.id=$1 AND d.address=$2
+ON CONFLICT(source_id,deployment) DO NOTHING;

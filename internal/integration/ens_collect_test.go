@@ -15,8 +15,10 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
 	"github.com/islishude/etherview/internal/chaininput"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -32,7 +34,7 @@ type ensCollectorFixture struct {
 	core              *store.PostgresRepository
 	manifest          enssync.Manifest
 	genesis, original chainbundle.Bundle
-	collector         *enssync.Collector
+	collector         *ensFixtureCollector
 	owner             common.Address
 }
 
@@ -112,7 +114,7 @@ func newENSCollectorFixture(t *testing.T) *ensCollectorFixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	collector, e := enssync.NewCollector(repo, m, nil, enssync.CollectorOptions{MaxBlocks: 1})
+	collector, e := newENSFixtureCollector(t, db, repo, m, nil, enssync.CollectorOptions{MaxBlocks: 1})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -123,7 +125,7 @@ func TestENSKnownAddressCursorExcludesZeroBeforeLimit(t *testing.T) {
 	ctx := t.Context()
 	execFixture(t, ctx, f.db, `INSERT INTO genesis_account_observations(chain_id,address,block_hash,balance,nonce,code_hash,code,storage_root)
  SELECT 1,decode(lpad(to_hex(i),40,'0'),'hex'),$1,0,0,$2,''::bytea,$3 FROM generate_series(0,100) i ON CONFLICT DO NOTHING`, f.genesis.Block.Hash().Bytes(), types.EmptyCodeHash.Bytes(), types.EmptyRootHash.Bytes())
-	if _, err := f.collector.Step(ctx, true); err != nil {
+	if _, err := f.collector.Collector.Step(ctx, true); !errors.Is(err, chaininput.ErrPending) {
 		t.Fatal(err)
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_candidates WHERE direction='primary'`, 100)
@@ -139,7 +141,7 @@ func TestENSCollectorAutonomousDiscoveryRestartAndRewind(t *testing.T) {
 	if e != nil || first.Scanned != 1 {
 		t.Fatalf("first %+v %v", first, e)
 	}
-	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_genesis_baselines`, 2)
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_genesis_baselines WHERE document_digest=$1 AND genesis_hash=$2`, 2, testHash(150020).Bytes(), f.genesis.Block.Hash().Bytes())
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_events`, 0)
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_candidates WHERE direction='primary'`, 5)
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM address_activities`, 0)
@@ -165,7 +167,7 @@ func TestENSCollectorAutonomousDiscoveryRestartAndRewind(t *testing.T) {
 		t.Fatalf("ordered version/deletion: %s", latest)
 	}
 	repo, _ := enssync.NewRepository(f.db)
-	restarted, e := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{MaxBlocks: 1})
+	restarted, e := newENSFixtureCollector(t, f.db, repo, f.manifest, nil, enssync.CollectorOptions{MaxBlocks: 1})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -225,6 +227,27 @@ func TestENSCollectorAutonomousDiscoveryRestartAndRewind(t *testing.T) {
 		t.Fatal("reattachment failed")
 	}
 }
+func TestENSCollectorRejectsMismatchedCoreIdentity(t *testing.T) {
+	f := newENSCollectorFixture(t)
+	ctx := t.Context()
+	repo, err := enssync.NewRepository(f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := f.manifest
+	m.Genesis = testHash(150080)
+	m.StartHash = m.Genesis
+	c, err := enssync.NewCollector(repo, m, enssync.CollectorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Step(ctx, true); !errors.Is(err, enssync.ErrCoverageGap) {
+		t.Fatalf("wrong genesis: %v", err)
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM stage_state_inputs`, 0)
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_deployments`, 0)
+}
+
 func TestENSCollectorMissingHistoryAndDeployment(t *testing.T) {
 	f := newENSCollectorFixture(t)
 	ctx := t.Context()
@@ -240,7 +263,7 @@ func TestENSCollectorMissingHistoryAndDeployment(t *testing.T) {
 	changed.Deployments = append([]enssync.Deployment(nil), changed.Deployments...)
 	changed.Deployments[0].CodeHash = testHash(150098)
 	repo, _ := enssync.NewRepository(f.db)
-	collector, e := enssync.NewCollector(repo, changed, nil, enssync.CollectorOptions{})
+	collector, e := newENSFixtureCollector(t, f.db, repo, changed, nil, enssync.CollectorOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -272,7 +295,7 @@ func TestENSCollectorRecoversFromConcurrentCoreChange(t *testing.T) {
 		scannedTip, repair bool
 	}{
 		{name: "reorg after target selection", before: "PutENSSyncBlock"},
-		{name: "reorg during scan", before: "GetENSSyncCoreBlock"},
+		{name: "reorg during scan", before: "ListENSSyncCoreLogs"},
 		{name: "reorg after cursor check", before: "GetENSSyncCoreTip", scannedTip: true},
 		{name: "same hash repair after target selection", before: "PutENSSyncBlock", repair: true},
 	} {
@@ -310,6 +333,28 @@ func TestENSCollectorRecoversFromConcurrentCoreChange(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
+				if tc.scannedTip {
+					// The new target has exact evidence already. Otherwise a
+					// pending poll would rewind before testing the stale parent.
+					source, err := dbgen.New(f.db).GetENSSyncSource(ctx, first.SourceID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					hash := branch[len(branch)-1].Block.Hash()
+					input, err := chaininput.Open(ctx, f.db, source.SourceChainID, ensNumber("2"), hash, "ens-deployment-"+common.BytesToHash(source.ManifestDigest).Hex())
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, d := range f.manifest.Deployments {
+						var code hexutil.Bytes
+						if err := input.CallContext(ctx, &code, "eth_getCode", d.Address, rpc.BlockNumberOrHashWithHash(hash, true)); !errors.Is(err, chaininput.ErrPending) {
+							t.Fatal(err)
+						}
+					}
+					if worked, err := collectENSInputs(ctx, f.collector.inputs); err != nil || !worked {
+						t.Fatal(worked, err)
+					}
+				}
 			}}
 			pool := testpgx.Pool(t, cfg, 1)
 			defer pool.Close()
@@ -317,11 +362,11 @@ func TestENSCollectorRecoversFromConcurrentCoreChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			collector, err := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{})
+			collector, err := newENSFixtureCollector(t, f.db, repo, f.manifest, nil, enssync.CollectorOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := collector.Step(ctx, true); !errors.Is(err, enssync.ErrFenceLost) {
+			if _, err := collector.Collector.Step(ctx, true); !errors.Is(err, enssync.ErrFenceLost) {
 				t.Errorf("superseded round: %v", err)
 			}
 			if tc.scannedTip {
@@ -408,7 +453,7 @@ func TestStoredENSDeploymentProbesSubmitBothBlockHashes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{StoredInputs: true})
+	c, err := enssync.NewCollector(repo, f.manifest, enssync.CollectorOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,6 @@ import (
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	ensresolver "github.com/islishude/etherview/internal/ens"
 	"github.com/islishude/etherview/internal/enscontract"
-	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -23,7 +22,6 @@ type WorkerOptions struct {
 	SourceID                                    int64
 	Manifest                                    Manifest
 	Registry, UniversalResolver                 common.Address
-	Pool                                        *ethrpc.Pool
 	Resolver                                    *ensresolver.Resolver
 	Gateways                                    []string
 	Freshness, Retention, Timeout, FailureDelay time.Duration
@@ -171,60 +169,45 @@ func (w *Worker) Step(ctx context.Context) (worked bool, failure error) {
 			return true, err
 		}
 	}
-	var endpoint ensresolver.RPCCaller
-	var endpointName string
-	var inputs *chaininput.Session
-	if w.options.Pool != nil {
-		ep, err := w.options.Pool.Acquire(ethrpc.PurposeState)
-		if err != nil {
-			return true, w.retry(ctx, job, ensresolver.CodeRPCUnavailable)
+	hash := common.BytesToHash(job.TargetHash)
+	chain, _ := unsignedNumeric(w.options.Manifest.SourceChainID)
+	inputs, e := chaininput.Open(ctx, w.repo.db, chain, dbaccess.NumericFromUint64(target), hash, "ens-resolution-"+w.digest.Hex())
+	if e != nil {
+		return true, e
+	}
+	session := rpcSession{endpoint: inputs}
+	for _, deployment := range w.options.Manifest.Deployments {
+		if deployment.Number > target {
+			continue
 		}
-		if e = w.verifyEndpoint(ctx, ep, job, target); e != nil {
+		e = session.verifyCode(ctx, deployment, hash)
+		if errors.Is(e, chaininput.ErrPending) {
+			continue
+		}
+		if issue := inputs.Err(); issue != nil && !errors.Is(issue, chaininput.ErrPending) {
+			return true, issue
+		}
+		if e != nil {
 			return true, w.retry(ctx, job, ensresolver.CodeSourceIdentity)
 		}
-		endpoint, endpointName = ep, ep.Name
-	} else {
-		hash := common.BytesToHash(job.TargetHash)
-		chain, _ := unsignedNumeric(w.options.Manifest.SourceChainID)
-		inputs, e = chaininput.Open(ctx, w.repo.db, chain, dbaccess.NumericFromUint64(target), hash, "ens-resolution-"+w.digest.Hex())
-		if e != nil {
-			return true, e
-		}
-		session := rpcSession{endpoint: inputs}
-		for _, deployment := range w.options.Manifest.Deployments {
-			if deployment.Number > target {
-				continue
-			}
-			e = session.verifyCode(ctx, deployment, hash)
-			if errors.Is(e, chaininput.ErrPending) {
-				continue
-			}
-			if issue := inputs.Err(); issue != nil && !errors.Is(issue, chaininput.ErrPending) {
-				return true, issue
-			}
-			if e != nil {
-				return true, w.retry(ctx, job, ensresolver.CodeSourceIdentity)
-			}
-		}
-		if issue := inputs.Err(); issue != nil {
-			return true, w.deferInputs(ctx, job, issue)
-		}
-		endpoint = inputs
-		endpointName, e = inputs.Endpoint(ctx)
-		if e != nil {
-			return true, e
-		}
+	}
+	if issue := inputs.Err(); issue != nil {
+		return true, w.deferInputs(ctx, job, issue)
+	}
+	endpointName, e := inputs.Endpoint(ctx)
+	if e != nil {
+		return true, e
 	}
 	if !endpointLabel.MatchString(endpointName) {
 		return true, w.retry(ctx, job, ensresolver.CodeInvalidResponse)
 	}
 	if data.Direction == "profile" {
-		return true, w.publishProfile(ctx, endpoint, endpointName, job, data, target)
+		return true, w.publishProfile(ctx, inputs, endpointName, job, data, target)
 	}
-	profile := ensresolver.Profile{Registry: w.options.Registry, UniversalResolver: w.options.UniversalResolver, CoinType: coin, Gateways: w.options.Gateways, Block: ensresolver.BlockRef{Number: target, Hash: common.BytesToHash(job.TargetHash)}}
+	profile := ensresolver.Profile{Registry: w.options.Registry, UniversalResolver: w.options.UniversalResolver, CoinType: coin, Gateways: w.options.Gateways, Block: ensresolver.BlockRef{Number: target, Hash: hash}}
 	observation := dbgen.PublishENSSyncObservationParams{SourceID: job.SourceID, CandidateID: job.CandidateID, JobID: job.ID, Generation: job.Generation, LeaseToken: job.LeaseToken, Deployment: w.options.UniversalResolver.Bytes(), Endpoint: endpointName, Evidence: "resolver"}
 	if data.Direction == string(enscontract.Forward) {
-		result, err := w.options.Resolver.Forward(ctx, endpoint, profile, data.LookupKey)
+		result, err := w.options.Resolver.Forward(ctx, inputs, profile, data.LookupKey)
 		e = err
 		if e == nil {
 			observation.Outcome = string(result.Outcome)
@@ -241,7 +224,7 @@ func (w *Worker) Step(ctx context.Context) (worked bool, failure error) {
 			return true, w.retry(ctx, job, ensresolver.CodeInvalidResponse)
 		}
 		address := common.HexToAddress(data.LookupKey)
-		result, err := w.options.Resolver.Reverse(ctx, endpoint, profile, address)
+		result, err := w.options.Resolver.Reverse(ctx, inputs, profile, address)
 		e = err
 		if e == nil {
 			observation.Outcome = string(result.Outcome)
@@ -256,7 +239,7 @@ func (w *Worker) Step(ctx context.Context) (worked bool, failure error) {
 			}
 		}
 	}
-	if inputs != nil && inputs.Err() != nil {
+	if inputs.Err() != nil {
 		return true, w.deferInputs(ctx, job, inputs.Err())
 	}
 	if e != nil {

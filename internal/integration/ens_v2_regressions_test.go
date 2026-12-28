@@ -28,17 +28,9 @@ import (
 // Keep exact historical fixture state available when a later collection round
 // verifies the deployment block as well as its current target.
 type ensV2SnapshotRPC struct {
-	headers map[common.Hash]*types.Header
-	states  map[common.Hash]*state.StateDB
+	states map[common.Hash]*state.StateDB
 }
 
-func (s *ensV2SnapshotRPC) ChainId() hexutil.Uint64 { return 1 }
-func (s *ensV2SnapshotRPC) GetBlockByHash(hash common.Hash, _ bool) (*types.Header, error) {
-	if h := s.headers[hash]; h != nil {
-		return h, nil
-	}
-	return nil, errors.New("unknown fixture block")
-}
 func (s *ensV2SnapshotRPC) snapshot(block rpc.BlockNumberOrHash) (*state.StateDB, error) {
 	if block.BlockHash != nil && block.RequireCanonical {
 		if snapshot := s.states[*block.BlockHash]; snapshot != nil {
@@ -70,7 +62,7 @@ type ensV2CollectionFixture struct {
 	pool      *ethrpc.Pool
 	manifest  enssync.Manifest
 	repo      *enssync.Repository
-	collector *enssync.Collector
+	collector *ensFixtureCollector
 	tip       *types.Header
 	logCursor int
 }
@@ -90,7 +82,7 @@ func newENSV2CollectionFixture(t *testing.T, real *ensfixture.Fixture, registrie
 	if err = store.BindChainIdentity(t.Context(), db, "1", genesis.Hash()); err != nil {
 		t.Fatal(err)
 	}
-	service := &ensV2SnapshotRPC{headers: map[common.Hash]*types.Header{genesis.Hash(): genesis}, states: map[common.Hash]*state.StateDB{}}
+	service := &ensV2SnapshotRPC{states: map[common.Hash]*state.StateDB{}}
 	f := &ensV2CollectionFixture{db: db, core: coreRepo, real: real, rpc: service, tip: genesis}
 	f.appendBlock(t)
 	server := rpc.NewServer()
@@ -142,13 +134,12 @@ func (f *ensV2CollectionFixture) appendBlock(t *testing.T) {
 	}
 	f.tip = block.Block.Header()
 	f.logCursor = len(f.real.Logs)
-	f.rpc.headers[f.tip.Hash()] = f.tip
 	f.rpc.states[f.tip.Hash()] = f.real.State.Copy()
 }
 func (f *ensV2CollectionFixture) restart(t *testing.T) {
 	t.Helper()
 	var err error
-	f.collector, err = enssync.NewCollector(f.repo, f.manifest, f.pool, enssync.CollectorOptions{})
+	f.collector, err = newENSFixtureCollector(t, f.db, f.repo, f.manifest, f.pool, enssync.CollectorOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

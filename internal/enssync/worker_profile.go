@@ -365,10 +365,10 @@ func (w *Worker) v2RegistrationProfile(ctx context.Context, ep ensresolver.RPCCa
 	}
 	return p, watches, nil
 }
-func (w *Worker) publishProfile(ctx context.Context, ep ensresolver.RPCCaller, endpointName string, job dbgen.EnsSyncJob, data dbgen.GetENSSyncWorkerJobRow, number uint64) error {
+func (w *Worker) publishProfile(ctx context.Context, ep *chaininput.Session, endpointName string, job dbgen.EnsSyncJob, data dbgen.GetENSSyncWorkerJobRow, number uint64) error {
 	profile, watches, e := w.registrationProfile(ctx, ep, common.BytesToHash(job.TargetHash), data.LookupKey, number, data.BlockTime.Time)
-	if input, ok := ep.(*chaininput.Session); ok && input.Err() != nil {
-		return w.deferInputs(ctx, job, input.Err())
+	if ep.Err() != nil {
+		return w.deferInputs(ctx, job, ep.Err())
 	}
 	if e != nil {
 		return w.retry(ctx, job, "profile_unavailable")

@@ -119,7 +119,7 @@ func TestENSV2RealContractsDiscoveryAndSharedPaths(t *testing.T) {
 	if err = store.BindChainIdentity(ctx, db, "1", mainnet.Hash()); err != nil {
 		t.Fatal(err)
 	}
-	service := &ensV2RPC{&ensCollectorRPC{genesis: mainnet, block: block}, real}
+	service := &ensV2RPC{&ensCollectorRPC{block: block}, real}
 	server := rpc.NewServer()
 	if e = server.RegisterName("eth", service); e != nil {
 		t.Fatal(e)
@@ -140,7 +140,7 @@ func TestENSV2RealContractsDiscoveryAndSharedPaths(t *testing.T) {
 	manifest.Implementations = []enssync.Implementation{{Address: real.ChildImplementation.Address, CodeHash: crypto.Keccak256Hash(real.ChildImplementation.Code), ProxyCodeHash: crypto.Keccak256Hash(real.State.GetCode(real.Child)), Profile: "v2_registry"}, {Address: real.ResolverImplementation.Address, CodeHash: crypto.Keccak256Hash(real.ResolverImplementation.Code), ProxyCodeHash: crypto.Keccak256Hash(real.State.GetCode(real.Resolver)), Profile: "v2_resolver"}}
 	manifest.Implementations = append(manifest.Implementations, enssync.Implementation{Address: migration.WrapperImplementation.Address, CodeHash: crypto.Keccak256Hash(migration.WrapperImplementation.Code), ProxyCodeHash: crypto.Keccak256Hash(real.State.GetCode(wrapperProxy)), Profile: "v2_registry"})
 	repo, _ := enssync.NewRepository(db)
-	collector, e := enssync.NewCollector(repo, manifest, pool, enssync.CollectorOptions{})
+	collector, e := newENSFixtureCollector(t, db, repo, manifest, pool, enssync.CollectorOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -202,7 +202,7 @@ func TestENSV2RealContractsDiscoveryAndSharedPaths(t *testing.T) {
 	if err != nil || len(before.Items) != 1 || before.Items[0].EventName != "SubregistryUpdated" {
 		t.Fatalf("pending alias: %+v %v", before, err)
 	}
-	restarted, err := enssync.NewCollector(repo, manifest, pool, enssync.CollectorOptions{})
+	restarted, err := newENSFixtureCollector(t, db, repo, manifest, pool, enssync.CollectorOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -122,7 +122,7 @@ func TestCollectorInputBounds(t *testing.T) {
 	if _, e := loadProfile("../registry"); !errors.Is(e, ErrUnsupportedDeployment) {
 		t.Fatal(e)
 	}
-	if _, e := NewCollector(nil, Manifest{}, nil, CollectorOptions{}); !errors.Is(e, ErrInvalidInput) {
+	if _, e := NewCollector(nil, Manifest{}, CollectorOptions{}); !errors.Is(e, ErrInvalidInput) {
 		t.Fatal(e)
 	}
 }

@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -15,14 +16,47 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chaininput"
 	ensresolver "github.com/islishude/etherview/internal/ens"
 	"github.com/islishude/etherview/internal/enscontract"
 	"github.com/islishude/etherview/internal/enssync"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/syncer"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const ensWorkerABI = `[{"type":"function","name":"resolve","inputs":[{"name":"name","type":"bytes"},{"name":"data","type":"bytes"}],"outputs":[{"type":"bytes"},{"type":"address"}]},{"type":"function","name":"reverse","inputs":[{"name":"address","type":"bytes"},{"name":"coinType","type":"uint256"}],"outputs":[{"type":"string"},{"type":"address"},{"type":"address"}]}]`
+
+type ensFixtureWorker struct {
+	*enssync.Worker
+	inputs *syncer.StateInputCollector
+}
+
+func newENSFixtureWorker(db *pgxpool.Pool, pool *ethrpc.Pool, repo *enssync.Repository, opts enssync.WorkerOptions) (*ensFixtureWorker, error) {
+	w, err := enssync.NewWorker(repo, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &ensFixtureWorker{w, &syncer.StateInputCollector{DB: db, ChainID: opts.Manifest.SourceChainID, Pool: pool, Timeout: time.Second}}, nil
+}
+
+func (w *ensFixtureWorker) Step(ctx context.Context) (bool, error) {
+	for {
+		worked, err := w.Worker.Step(ctx)
+		if !worked || err != nil {
+			return worked, err
+		}
+		collected, err := collectENSInputs(ctx, w.inputs)
+		if err != nil || !collected {
+			return true, err
+		}
+		// Advance the fixture clock only for jobs waiting on Sync.
+		if _, err = w.inputs.DB.Exec(ctx, `UPDATE ens_sync_jobs SET retry_at=now() WHERE state='queued' AND failure_code IS NULL AND retry_at>now()`); err != nil {
+			return true, err
+		}
+	}
+}
 
 type ensWorkerRPC struct {
 	*ensCollectorRPC
@@ -73,7 +107,7 @@ func TestENSWorkerAutonomousResolutionAndTerminalBudget(t *testing.T) {
 	ctx := t.Context()
 	f.manifest.Deployments[1].Profile = "universal"
 	repo, _ := enssync.NewRepository(f.db)
-	collector, e := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{})
+	collector, e := newENSFixtureCollector(t, f.db, repo, f.manifest, nil, enssync.CollectorOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -88,7 +122,7 @@ func TestENSWorkerAutonomousResolutionAndTerminalBudget(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{genesis: f.genesis.Block.Header(), block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
+	service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
 	server := rpc.NewServer()
 	if e = server.RegisterName("eth", service); e != nil {
 		t.Fatal(e)
@@ -103,7 +137,7 @@ func TestENSWorkerAutonomousResolutionAndTerminalBudget(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	worker, e := enssync.NewWorker(repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: f.manifest.Deployments[0].Address, UniversalResolver: service.resolver, Pool: pool, Resolver: resolver, FailureDelay: time.Second, MaxAttempts: 2})
+	worker, e := newENSFixtureWorker(f.db, pool, repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: f.manifest.Deployments[0].Address, UniversalResolver: service.resolver, Resolver: resolver, FailureDelay: time.Second, MaxAttempts: 2})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -137,23 +171,49 @@ func TestENSWorkerAutonomousResolutionAndTerminalBudget(t *testing.T) {
 	}
 	// A refresh is background work. Failed generations retain attempt/deadline
 	// history and cannot be recreated just because the scheduler runs again.
+	// A refresh at the original hash would reuse the successful exact call.
+	execFixture(t, ctx, f.db, `UPDATE ens_sync_progress SET scanned_number=1,scanned_hash=$2 WHERE source_id=$1`, result.SourceID, f.original.Block.Hash().Bytes())
+	refresh := testBundle(2, testHash(160108), f.original.Block.Hash(), testHash(160109), "refresh-target")
+	commitCanonical(t, ctx, f.core, refresh)
+	// Select the new target while the historical cursor is still at block 1.
+	if _, err := collector.Collector.Step(ctx, true); !errors.Is(err, chaininput.ErrPending) {
+		t.Fatal(err)
+	}
+	if worked, err := collectENSInputs(ctx, collector.inputs); err != nil || !worked {
+		t.Fatal(worked, err)
+	}
 	execFixture(t, ctx, f.db, `UPDATE ens_sync_candidates SET refresh_at=now()-interval '1 second' WHERE direction='forward'`)
 	if e = worker.Schedule(ctx, 100); e != nil {
 		t.Fatal(e)
 	}
 	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM runtime_events WHERE event_type='names' AND payload->>'invalidated'='true'`, 0)
 	service.mu.Lock()
+	service.block = refresh
 	service.fail = true
 	service.mu.Unlock()
-	_, _ = worker.Step(ctx)
-	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_jobs j JOIN ens_sync_candidates c ON c.id=j.candidate_id WHERE c.direction='forward' AND j.state='queued' AND j.attempts=1`, 1)
-	advanced := testBundle(2, testHash(160110), f.original.Block.Hash(), testHash(160111), "retry-target-advance")
+	// Complete the collector retry budget without spending resolver attempts.
+	for range 8 {
+		if _, err := worker.Step(ctx); err != nil {
+			if _, ok := errors.AsType[*ensresolver.ResolutionError](err); !ok {
+				t.Fatal(err)
+			}
+			break
+		}
+		execFixture(t, ctx, f.db, `UPDATE stage_state_inputs SET lease_until=now() WHERE outcome='' AND attempts>0`)
+		execFixture(t, ctx, f.db, `UPDATE ens_sync_jobs SET retry_at=now() WHERE state='queued' AND failure_code IS NULL`)
+	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_jobs j JOIN ens_sync_candidates c ON c.id=j.candidate_id WHERE c.direction='forward' AND j.state='queued' AND j.attempts=1 AND j.target_hash=$1`, 1, refresh.Block.Hash().Bytes())
+	advanced := testBundle(3, testHash(160110), refresh.Block.Hash(), testHash(160111), "retry-target-advance")
 	if _, e = f.core.CommitCanonicalSegment(ctx, "1", []chainbundle.Bundle{advanced}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = collector.Step(ctx, true); e != nil {
-		t.Fatal(e)
+	// Finish the pending scan first, then select the new head.
+	for range 2 {
+		if _, e = collector.Step(ctx, true); e != nil {
+			t.Fatal(e)
+		}
 	}
+	assertRowCount(t, ctx, f.db, `SELECT count(*) FROM ens_sync_progress WHERE target_hash=$1`, 1, advanced.Block.Hash().Bytes())
 	service.mu.Lock()
 	service.block = advanced
 	service.mu.Unlock()
@@ -188,10 +248,6 @@ func (s *ensWorkerChainRPC) at(hash *common.Hash) *ensWorkerRPC {
 	return s.ensWorkerRPC
 }
 
-func (s *ensWorkerChainRPC) GetBlockByHash(hash common.Hash, full bool) (*types.Header, error) {
-	return s.at(&hash).GetBlockByHash(hash, full)
-}
-
 func (s *ensWorkerChainRPC) GetCode(address common.Address, block rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
 	return s.at(block.BlockHash).GetCode(address, block)
 }
@@ -205,7 +261,7 @@ func TestENSWorkerLateRelevantLogSchedulesReplacement(t *testing.T) {
 	ctx := t.Context()
 	f.manifest.Deployments[1].Profile = "universal"
 	repo, _ := enssync.NewRepository(f.db)
-	collector, e := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{})
+	collector, e := newENSFixtureCollector(t, f.db, repo, f.manifest, nil, enssync.CollectorOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -221,7 +277,7 @@ func TestENSWorkerLateRelevantLogSchedulesReplacement(t *testing.T) {
 		t.Fatal(e)
 	}
 	workerRPC := func() *ensWorkerRPC {
-		return &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{genesis: f.genesis.Block.Header(), block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
+		return &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
 	}
 	service := &ensWorkerChainRPC{ensWorkerRPC: workerRPC(), original: workerRPC()}
 	server := rpc.NewServer()
@@ -238,7 +294,7 @@ func TestENSWorkerLateRelevantLogSchedulesReplacement(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	worker, e := enssync.NewWorker(repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: f.manifest.Deployments[0].Address, UniversalResolver: service.resolver, Pool: pool, Resolver: resolver, FailureDelay: time.Second, MaxAttempts: 2})
+	worker, e := newENSFixtureWorker(f.db, pool, repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: f.manifest.Deployments[0].Address, UniversalResolver: service.resolver, Resolver: resolver, FailureDelay: time.Second, MaxAttempts: 2})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -326,7 +382,7 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 		t.Fatal(e)
 	}
 	repo, _ := enssync.NewRepository(f.db)
-	collector, e := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{})
+	collector, e := newENSFixtureCollector(t, f.db, repo, f.manifest, nil, enssync.CollectorOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -338,7 +394,7 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed, _ := abi.JSON(strings.NewReader(ensWorkerABI))
-	service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{genesis: f.genesis.Block.Header(), block: block}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
+	service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{block: block}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address}
 	server := rpc.NewServer()
 	if e = server.RegisterName("eth", service); e != nil {
 		t.Fatal(e)
@@ -347,7 +403,7 @@ func TestENSWorkerStandardRefreshKeepsValidLabelAndAvoidsRPC(t *testing.T) {
 	t.Cleanup(client.Close)
 	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{{Name: "standard-fixture", Client: client, Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
 	resolver, _ := ensresolver.NewResolver(nil, 4)
-	worker, e := enssync.NewWorker(repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: registry, UniversalResolver: ur, Pool: pool, Resolver: resolver})
+	worker, e := newENSFixtureWorker(f.db, pool, repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: registry, UniversalResolver: ur, Resolver: resolver})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -458,7 +514,7 @@ func TestENSWorkerNegativeRecordsWithdrawBeforeRefresh(t *testing.T) {
 			// Configured future deployments cannot supply dependency markers yet.
 			f.manifest.Deployments = append(f.manifest.Deployments, enssync.Deployment{Address: testAddress(160203), Profile: "default_reverse", Number: 10, Hash: testHash(160204), CodeHash: f.manifest.Deployments[0].CodeHash})
 			repo, _ := enssync.NewRepository(f.db)
-			collector, e := enssync.NewCollector(repo, f.manifest, nil, enssync.CollectorOptions{})
+			collector, e := newENSFixtureCollector(t, f.db, repo, f.manifest, nil, enssync.CollectorOptions{})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -467,7 +523,7 @@ func TestENSWorkerNegativeRecordsWithdrawBeforeRefresh(t *testing.T) {
 				t.Fatal(e)
 			}
 			parsed, _ := abi.JSON(strings.NewReader(ensWorkerABI))
-			service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{genesis: f.genesis.Block.Header(), block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address, noRecord: true}
+			service := &ensWorkerRPC{ensCollectorRPC: &ensCollectorRPC{block: f.original}, abi: parsed, address: f.owner, resolver: f.manifest.Deployments[1].Address, noRecord: true}
 			server := rpc.NewServer()
 			if e = server.RegisterName("eth", service); e != nil {
 				t.Fatal(e)
@@ -479,7 +535,7 @@ func TestENSWorkerNegativeRecordsWithdrawBeforeRefresh(t *testing.T) {
 				t.Fatal(e)
 			}
 			resolver, _ := ensresolver.NewResolver(nil, 4)
-			worker, e := enssync.NewWorker(repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: registry, UniversalResolver: ur, Pool: pool, Resolver: resolver})
+			worker, e := newENSFixtureWorker(f.db, pool, repo, enssync.WorkerOptions{SourceID: result.SourceID, Manifest: f.manifest, Registry: registry, UniversalResolver: ur, Resolver: resolver})
 			if e != nil {
 				t.Fatal(e)
 			}

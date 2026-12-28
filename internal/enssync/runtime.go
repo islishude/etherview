@@ -10,12 +10,10 @@ import (
 
 	"github.com/islishude/etherview/internal/chaininput"
 	ensresolver "github.com/islishude/etherview/internal/ens"
-	"github.com/islishude/etherview/internal/ethrpc"
 )
 
 type RuntimeSource struct {
 	Manifest Manifest
-	Pool     *ethrpc.Pool
 	Gateways []string
 }
 type RuntimeOptions struct {
@@ -46,7 +44,7 @@ func NewRuntime(repo *Repository, options RuntimeOptions) (*Runtime, error) {
 	if m.Policy != options.Policy.Digest || m.TargetChainID != options.Policy.TargetChainID {
 		return nil, ErrSourceIdentity
 	}
-	collector, e := NewCollector(repo, m, source.Pool, options.Collector)
+	collector, e := NewCollector(repo, m, options.Collector)
 	if e != nil {
 		return nil, e
 	}
@@ -54,7 +52,6 @@ func NewRuntime(repo *Repository, options RuntimeOptions) (*Runtime, error) {
 	workerOptions.SourceID = 0
 	workerOptions.Observer = options.Observer
 	workerOptions.Manifest = collector.manifest
-	workerOptions.Pool = source.Pool
 	workerOptions.Registry = m.Registry
 	workerOptions.UniversalResolver = m.UniversalResolver
 	workerOptions.Gateways = source.Gateways

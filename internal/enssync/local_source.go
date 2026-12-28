@@ -9,7 +9,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/islishude/etherview/internal/chainbundle"
 	dbaccess "github.com/islishude/etherview/internal/db"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -25,7 +24,6 @@ type collectedBlock struct {
 type verifiedDeployment struct {
 	Deployment Deployment
 	Header     *types.Header
-	Document   []byte
 }
 
 func stamp(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
@@ -50,9 +48,9 @@ func storedHeader(raw []byte) (*types.Header, error) {
 
 // Resume an unfinished scan at its exact canonical target. A new core head can
 // arrive between submitting deployment checks and consuming their results.
-func (r *Repository) collectionTarget(ctx context.Context, m Manifest, progress dbgen.EnsSyncProgress, storedInputs bool) (collectedBlock, error) {
+func (r *Repository) collectionTarget(ctx context.Context, m Manifest, progress dbgen.EnsSyncProgress) (collectedBlock, error) {
 	chain, _ := unsignedNumeric(m.SourceChainID)
-	if storedInputs && progress.TargetNumber.Valid && !bytes.Equal(progress.TargetHash, progress.ScannedHash) {
+	if progress.TargetNumber.Valid && !bytes.Equal(progress.TargetHash, progress.ScannedHash) {
 		row, err := dbgen.New(r.db).GetENSSyncCoreBlock(ctx, chain, m.Genesis.Bytes(), progress.TargetNumber)
 		if err == nil && bytes.Equal(row.Hash, progress.TargetHash) {
 			return coreBlock(row)
@@ -115,35 +113,4 @@ func (r *Repository) localBlock(ctx context.Context, m Manifest, number uint64, 
 		block.Logs = append(block.Logs, *entry)
 	}
 	return block, nil
-}
-func (r *Repository) localDeployment(ctx context.Context, m Manifest, d Deployment) (verifiedDeployment, error) {
-	var result verifiedDeployment
-	chain, _ := unsignedNumeric(m.SourceChainID)
-	// Deployment identity may precede the indexed range. It is usable only when
-	// exact core history and authenticated code evidence are actually present.
-	row, err := dbgen.New(r.db).GetENSSyncCoreBlock(ctx, chain, m.Genesis.Bytes(), dbaccess.NumericFromUint64(d.Number))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return result, ErrCoverageGap
-	}
-	if err != nil {
-		return result, ErrStorage
-	}
-	header, err := storedHeader(row.Raw)
-	if err != nil {
-		return result, err
-	}
-	if header.Hash() != d.Hash {
-		return result, ErrSourceIdentity
-	}
-	code, err := dbgen.New(r.db).GetENSSyncCoreDeploymentCode(ctx, chain, d.Address.Bytes(), d.Hash.Bytes())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return result, ErrCoverageGap
-	}
-	if err != nil {
-		return result, ErrStorage
-	}
-	if len(code.Code) == 0 || crypto.Keccak256Hash(code.Code) != d.CodeHash || common.BytesToHash(code.CodeHash) != d.CodeHash {
-		return result, ErrUnsupportedDeployment
-	}
-	return verifiedDeployment{d, header, code.DocumentDigest}, nil
 }

@@ -29,7 +29,7 @@ func (c *Collector) deploymentAt(address common.Address, number uint64) (Deploym
 // Factory coverage starts before instance creation. Reading all bounded block
 // logs lets a newly authenticated proxy contribute initialization logs emitted
 // before ProxyDeployed in the same transaction, and records written before link.
-func (c *Collector) discoverV2(ctx context.Context, source int64, session rpcSession, block collectedBlock) (collectedBlock, []verifiedDeployment, error) {
+func (c *Collector) discoverV2(ctx context.Context, source int64, block collectedBlock) (collectedBlock, []verifiedDeployment, error) {
 	if !c.manifest.hasV2() {
 		return block, nil, nil
 	}
@@ -114,15 +114,7 @@ func (c *Collector) discoverV2(ctx context.Context, source int64, session rpcSes
 			continue
 		}
 		instance := Deployment{Address: address, Profile: template.Profile, Number: log.BlockNumber, Hash: log.BlockHash, CodeHash: template.ProxyCodeHash, Implementation: implementation, ImplementationCodeHash: template.CodeHash}
-		verified := verifiedDeployment{Deployment: instance}
-		switch {
-		case session.endpoint != nil:
-			verified.Header, e = session.verifyDeployment(ctx, instance, block.Header)
-		case c.options.StoredInputs:
-			verified, e = c.storedDeployment(ctx, instance, block.Header)
-		default:
-			return block, nil, ErrUnsupportedDeployment
-		}
+		verified, e := c.storedDeployment(ctx, instance, block.Header)
 		if e != nil {
 			return block, nil, e
 		}

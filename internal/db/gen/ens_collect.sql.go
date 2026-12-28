@@ -170,32 +170,6 @@ func (q *Queries) GetENSSyncCoreBlock(ctx context.Context, chainID pgtype.Numeri
 	return i, err
 }
 
-const getENSSyncCoreDeploymentCode = `-- name: GetENSSyncCoreDeploymentCode :one
-SELECT code,code_hash,document_digest FROM (
- SELECT g.code,g.code_hash,i.document_sha256 AS document_digest FROM genesis_account_observations g
- JOIN genesis_state_imports i ON i.chain_id=g.chain_id AND i.block_hash=g.block_hash AND i.state='complete'
- JOIN canonical_blocks c ON c.chain_id=g.chain_id AND c.number=0 AND c.block_hash=g.block_hash
- WHERE g.chain_id= $1 AND g.address= $2 AND g.block_hash= $3
- UNION ALL
- SELECT o.code,o.code_hash,NULL::bytea AS document_digest FROM contract_code_observations o
- JOIN canonical_blocks c ON c.chain_id=o.chain_id AND c.number=o.block_number AND c.block_hash=o.block_hash
- WHERE o.chain_id= $1 AND o.address= $2 AND o.block_hash= $3 AND o.block_number > 0 AND o.code IS NOT NULL
-) evidence ORDER BY document_digest NULLS LAST LIMIT 1
-`
-
-type GetENSSyncCoreDeploymentCodeRow struct {
-	Code           []byte `db:"code" json:"code"`
-	CodeHash       []byte `db:"code_hash" json:"code_hash"`
-	DocumentDigest []byte `db:"document_digest" json:"document_digest"`
-}
-
-func (q *Queries) GetENSSyncCoreDeploymentCode(ctx context.Context, chainID pgtype.Numeric, address []byte, blockHash []byte) (GetENSSyncCoreDeploymentCodeRow, error) {
-	row := q.db.QueryRow(ctx, getENSSyncCoreDeploymentCode, chainID, address, blockHash)
-	var i GetENSSyncCoreDeploymentCodeRow
-	err := row.Scan(&i.Code, &i.CodeHash, &i.DocumentDigest)
-	return i, err
-}
-
 const getENSSyncCoreTip = `-- name: GetENSSyncCoreTip :one
 SELECT b.number::text AS number, b.hash, b.parent_hash, b.raw, c.attachment, c.bundle_revision
 FROM canonical_blocks c JOIN blocks b ON b.chain_id=c.chain_id AND b.number=c.number AND b.hash=c.block_hash
@@ -544,24 +518,18 @@ func (q *Queries) LockENSSyncCoreBlock(ctx context.Context, chainID pgtype.Numer
 
 const putENSSyncGenesisBaseline = `-- name: PutENSSyncGenesisBaseline :exec
 INSERT INTO ens_sync_genesis_baselines(source_id,deployment,genesis_hash,document_digest)
-VALUES ($1,$2,$3,$4)
-ON CONFLICT(source_id,deployment) DO UPDATE SET genesis_hash=EXCLUDED.genesis_hash,document_digest=EXCLUDED.document_digest
+SELECT s.id,d.address,s.genesis_hash,i.document_sha256
+FROM ens_sync_sources s
+JOIN ens_sync_deployments d ON d.source_id=s.id AND d.block_hash=s.genesis_hash
+JOIN genesis_state_imports i ON i.chain_id=s.source_chain_id AND i.block_hash=s.genesis_hash AND i.state='complete'
+JOIN genesis_account_observations g ON g.chain_id=i.chain_id AND g.block_hash=i.block_hash
+    AND g.address=d.address AND g.code_hash=d.code_hash
+WHERE s.id=$1 AND d.address=$2
+ON CONFLICT(source_id,deployment) DO NOTHING
 `
 
-type PutENSSyncGenesisBaselineParams struct {
-	SourceID       int64  `db:"source_id" json:"source_id"`
-	Deployment     []byte `db:"deployment" json:"deployment"`
-	GenesisHash    []byte `db:"genesis_hash" json:"genesis_hash"`
-	DocumentDigest []byte `db:"document_digest" json:"document_digest"`
-}
-
-func (q *Queries) PutENSSyncGenesisBaseline(ctx context.Context, arg PutENSSyncGenesisBaselineParams) error {
-	_, err := q.db.Exec(ctx, putENSSyncGenesisBaseline,
-		arg.SourceID,
-		arg.Deployment,
-		arg.GenesisHash,
-		arg.DocumentDigest,
-	)
+func (q *Queries) PutENSSyncGenesisBaseline(ctx context.Context, iD int64, address []byte) error {
+	_, err := q.db.Exec(ctx, putENSSyncGenesisBaseline, iD, address)
 	return err
 }
 

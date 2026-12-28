@@ -176,8 +176,8 @@ func (c *Collector) commit(ctx context.Context, source int64, expected dbgen.Ens
 			} else if found != nil {
 				return found
 			}
-			if len(verified.Document) > 0 {
-				if e = q.PutENSSyncGenesisBaseline(ctx, dbgen.PutENSSyncGenesisBaselineParams{SourceID: source, Deployment: d.Address.Bytes(), GenesisHash: d.Hash.Bytes(), DocumentDigest: verified.Document}); e != nil {
+			if d.Number == 0 {
+				if e = q.PutENSSyncGenesisBaseline(ctx, source, d.Address.Bytes()); e != nil {
 					return e
 				}
 			}

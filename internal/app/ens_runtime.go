@@ -45,7 +45,7 @@ func (a runtimeAssembly) registerENSComponents() error {
 	background, e := enssync.NewRuntime(repo, enssync.RuntimeOptions{
 		Source: enssync.RuntimeSource{Manifest: m, Gateways: cfg.ENS.Gateways},
 		Policy: enssync.EffectivePolicy{TargetChainID: chain, CoinType: m.CoinType, Digest: m.Policy}, PollInterval: cfg.Runtime.PollInterval, Logger: a.logger, Observer: a.businessObserver,
-		Collector: enssync.CollectorOptions{StoredInputs: true, MaxBytes: int(cfg.ENS.MaxResponseBytes), Health: cfg.ENS.ResolutionFreshness},
+		Collector: enssync.CollectorOptions{MaxBytes: int(cfg.ENS.MaxResponseBytes), Health: cfg.ENS.ResolutionFreshness},
 		Worker:    enssync.WorkerOptions{Resolver: resolver, Freshness: cfg.ENS.ResolutionFreshness, Retention: cfg.ENS.SnapshotTTL, Timeout: cfg.ENS.RequestTimeout, FailureDelay: cfg.ENS.FailureTTL}})
 	if e != nil {
 		return e

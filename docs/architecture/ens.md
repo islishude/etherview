@@ -50,7 +50,11 @@ withdraw results independently of the scan cursor. Finite validity, half-period
 refresh and no renewal on failure bound unobserved changes.
 
 Collection pins the target hash, attachment and bundle revision before
-reading deployment evidence. A terminal failure also requires the selected
+reading deployment evidence. Sync supplies the code and proxy state at both
+the deployment and target hashes. A pending round resumes at that target
+while it remains canonical. A matching completed genesis import also
+records the document digest as provenance for a verified genesis deployment.
+A terminal failure also requires the selected
 target and the previously scanned parent to remain canonical. If a reorg
 or repair supersedes that work, the collector drops the round and rechecks
 the cursor on the next poll. A deployment mismatch on current evidence

@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,71 +17,88 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chaininput"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
 	"github.com/islishude/etherview/internal/enssync"
 	"github.com/islishude/etherview/internal/ethrpc"
+	"github.com/islishude/etherview/internal/syncer"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type ensCollectorRPC struct {
-	mu                             sync.Mutex
-	genesis                        *types.Header
-	block                          chainbundle.Bundle
-	calls                          int
-	logCalls                       int
-	conflict, upgrade, badIdentity bool
+// The fixture contracts retain their imported genesis code at every height.
+type ensGenesisRPC struct{ db *pgxpool.Pool }
+
+func (r *ensGenesisRPC) GetCode(ctx context.Context, address common.Address, block rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
+	if block.BlockHash == nil || !block.RequireCanonical {
+		return nil, errors.New("expected an exact canonical block")
+	}
+	var code []byte
+	err := r.db.QueryRow(ctx, `SELECT g.code FROM genesis_account_observations g
+ JOIN canonical_blocks c ON c.chain_id=g.chain_id
+ WHERE g.chain_id=1 AND g.address=$1 AND c.block_hash=$2`, address.Bytes(), block.BlockHash.Bytes()).Scan(&code)
+	return code, err
 }
 
-func (s *ensCollectorRPC) ChainId() hexutil.Uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls++
-	if s.badIdentity {
-		return 2
-	}
-	return 1
+type ensFixtureCollector struct {
+	*enssync.Collector
+	inputs *syncer.StateInputCollector
 }
-func (s *ensCollectorRPC) GetBlockByNumber(number string, _ bool) (*types.Header, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls++
-	switch number {
-	case "0x0":
-		return s.genesis, nil
-	case "0x1", "finalized":
-		h := s.block.Block.Header()
-		if s.conflict {
-			h.Extra = []byte("finalized-conflict")
+
+func newENSFixtureCollector(t *testing.T, db *pgxpool.Pool, repo *enssync.Repository, m enssync.Manifest, pool *ethrpc.Pool, opts enssync.CollectorOptions) (*ensFixtureCollector, error) {
+	t.Helper()
+	c, err := enssync.NewCollector(repo, m, opts)
+	if err != nil {
+		return nil, err
+	}
+	if pool == nil {
+		pool, err = ethrpc.NewPool([]ethrpc.Endpoint{{Name: "genesis", Client: newIntegrationRPCClient(t, "eth", &ensGenesisRPC{db}), Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true}}}, ethrpc.PoolOptions{})
+		if err != nil {
+			return nil, err
 		}
-		return h, nil
-	default:
-		return nil, errors.New("private RPC unavailable")
+	}
+	return &ensFixtureCollector{c, &syncer.StateInputCollector{DB: db, ChainID: m.SourceChainID, Pool: pool, Timeout: 2 * time.Second}}, nil
+}
+
+// Drive real Sync claims between Enrich attempts. Do not retry a stalled round.
+func collectENSInputs(ctx context.Context, inputs *syncer.StateInputCollector) (bool, error) {
+	anyWork := false
+	for {
+		worked, err := inputs.CollectOne(ctx)
+		if err != nil || !worked {
+			return anyWork, err
+		}
+		anyWork = true
 	}
 }
-func (s *ensCollectorRPC) GetBlockByHash(hash common.Hash, _ bool) (*types.Header, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls++
-	if s.genesis.Hash() == hash {
-		return s.genesis, nil
+
+func (c *ensFixtureCollector) Step(ctx context.Context, enabled bool) (enssync.CollectionResult, error) {
+	for {
+		result, err := c.Collector.Step(ctx, enabled)
+		if !errors.Is(err, chaininput.ErrPending) {
+			return result, err
+		}
+		worked, issue := collectENSInputs(ctx, c.inputs)
+		if issue != nil {
+			return result, issue
+		}
+		if !worked {
+			return result, err
+		}
 	}
-	h := s.block.Block.Header()
-	if s.conflict {
-		h.Extra = []byte("finalized-conflict")
-	}
-	if h.Hash() != hash {
-		return nil, errors.New("wrong hash")
-	}
-	return h, nil
 }
+
+type ensCollectorRPC struct {
+	mu              sync.Mutex
+	block           chainbundle.Bundle
+	calls, logCalls int
+}
+
 func (s *ensCollectorRPC) GetCode(_ common.Address, block rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
 	if block.BlockHash == nil || !block.RequireCanonical || *block.BlockHash != s.block.Block.Hash() {
 		return nil, errors.New("state must be exact")
-	}
-	if s.upgrade {
-		return []byte{1}, nil
 	}
 	return []byte{0x60, 0, 0x00}, nil
 }
@@ -103,7 +121,7 @@ func (s *ensCollectorRPC) GetLogs(filter map[string]json.RawMessage) ([]*types.L
 func TestENSCollectorRoundOutlivesIndividualRequestBudget(t *testing.T) {
 	f := newENSCollectorFixture(t)
 	mainnet := f.genesis.Block.Header()
-	state := &ensCollectorRPC{genesis: mainnet, block: f.original}
+	state := &ensCollectorRPC{block: f.original}
 	server := rpc.NewServer()
 	if err := server.RegisterName("eth", state); err != nil {
 		t.Fatal(err)
@@ -136,31 +154,36 @@ func TestENSCollectorRoundOutlivesIndividualRequestBudget(t *testing.T) {
 		m.Deployments[i].Number, m.Deployments[i].Hash = 1, m.StartHash
 	}
 	repo, _ := enssync.NewRepository(f.db)
-	collector, err := enssync.NewCollector(repo, m, pool, enssync.CollectorOptions{})
+	collector, err := newENSFixtureCollector(t, f.db, repo, m, pool, enssync.CollectorOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Advance the core head while the bounded historical round is in flight.
-	// Its pinned block remains canonical and must still commit.
-	advanced := make(chan error, 1)
-	go func() {
-		time.Sleep(3 * time.Second)
-		next, e := newIntegrationBundle(integrationBundleOptions{Number: 2, ParentHash: f.original.Block.Hash(), ExtraData: []byte("ens-next-head")})
-		if e == nil {
-			_, e = f.core.CommitCanonicalSegment(t.Context(), "1", []chainbundle.Bundle{next})
-		}
-		advanced <- e
-	}()
+	// The first call submits both contracts at block 1. Advance the head
+	// between their exact probes while the original target is unfinished.
+	ctx := t.Context()
+	result, err := collector.Collector.Step(ctx, true)
+	if !errors.Is(err, chaininput.ErrPending) || result.Scanned != 0 {
+		t.Fatalf("initial round: %+v %v", result, err)
+	}
 	started := time.Now()
-	result, err := collector.Step(t.Context(), true)
-	if e := <-advanced; e != nil {
-		t.Fatal(e)
+	if worked, err := collector.inputs.CollectOne(ctx); err != nil || !worked {
+		t.Fatalf("first probe: %t %v", worked, err)
 	}
+	next, err := newIntegrationBundle(integrationBundleOptions{Number: 2, ParentHash: f.original.Block.Hash(), ExtraData: []byte("ens-next-head")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitCanonical(t, ctx, f.core, next)
+	result, err = collector.Step(ctx, true)
 	if err != nil || result.Scanned != 1 {
-		t.Fatalf("bounded calls must commit after a longer collection round: %+v %v", result, err)
+		t.Fatalf("resume: %+v %v", result, err)
 	}
-	if time.Since(started) <= 8*time.Second {
-		t.Fatal("regression did not exercise the former whole-round deadline")
+	if time.Since(started) <= collector.inputs.Timeout {
+		t.Fatal("round did not exceed an individual request deadline")
+	}
+	progress, err := dbgen.New(f.db).GetENSSyncProgress(ctx, result.SourceID)
+	if err != nil || common.BytesToHash(progress.ScannedHash) != m.StartHash || common.BytesToHash(progress.TargetHash) != m.StartHash {
+		t.Fatalf("lost original target: %+v %v", progress, err)
 	}
 	assertRowCount(t, t.Context(), f.db, `SELECT count(*) FROM ens_sync_events`, 5)
 }
@@ -169,7 +192,7 @@ func TestENSCollectorCurrentChainPinnedStateAndCoreGap(t *testing.T) {
 	f := newENSCollectorFixture(t)
 	ctx := t.Context()
 	mainnet := f.genesis.Block.Header()
-	state := &ensCollectorRPC{genesis: mainnet, block: f.original}
+	state := &ensCollectorRPC{block: f.original}
 	server := rpc.NewServer()
 	if e := server.RegisterName("eth", state); e != nil {
 		t.Fatal(e)
@@ -191,7 +214,7 @@ func TestENSCollectorCurrentChainPinnedStateAndCoreGap(t *testing.T) {
 		m.Deployments[i].Hash = m.StartHash
 	}
 	repo, _ := enssync.NewRepository(f.db)
-	collector, e := enssync.NewCollector(repo, m, pool, enssync.CollectorOptions{})
+	collector, e := newENSFixtureCollector(t, f.db, repo, m, pool, enssync.CollectorOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
