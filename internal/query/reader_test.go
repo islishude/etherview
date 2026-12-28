@@ -41,6 +41,38 @@ func TestPublicQueriesDoNotTransferFullBlockRaw(t *testing.T) {
 	}
 }
 
+func syncProgress(latest, indexed, highest any, ready bool) queryExpectation {
+	return queryExpectation{contains: "FROM current_sync_status", columns: columns(6),
+		rows: [][]any{{latest, indexed, highest, false, nil, ready}}}
+}
+
+func TestStatusDistinguishesGenesisFromUnknownOrStaleProgress(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("progress unavailable")
+	for _, test := range []struct {
+		name     string
+		progress queryExpectation
+		ready    bool
+	}{
+		{"genesis", syncProgress("0", "0", "0", true), true},
+		{"unknown latest", syncProgress(nil, "0", "0", true), false},
+		{"different indexed height", syncProgress("0", "1", "0", true), false},
+		{"different coverage", syncProgress("0", "0", "1", true), false},
+		{"read failed", queryExpectation{contains: "FROM current_sync_status", err: failure}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := testDatabase(t, queryExpectation{
+				contains: "configuration.configured_start AS configured_start", columns: columns(14),
+				rows: [][]any{{"0", "0", "0", testHashBytes(1), nil, nil, nil, nil, false, "", "", false, "", "0"}},
+			}, test.progress)
+			got, err := testReader(t, db, Options{ChainID: 1}).Status(t.Context())
+			if !errors.Is(err, test.progress.err) || got.CoreReady != test.ready || got.LatestBlock != 0 {
+				t.Fatalf("status = %+v, error = %v", got, err)
+			}
+		})
+	}
+}
+
 func TestStatusReportsGapFreeCheckpointAndUpstreamHead(t *testing.T) {
 	t.Parallel()
 	tipHash := testHashBytes(3)
@@ -48,11 +80,9 @@ func TestStatusReportsGapFreeCheckpointAndUpstreamHead(t *testing.T) {
 		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
 			"0", "0", "2", tipHash, "1", "0", nil, nil, false, "", "", false, "", "0",
 		}}},
+		syncProgress("2", "2", "2", true),
 	)
-	reader := testReader(t, db, Options{
-		ChainID:     1,
-		LatestBlock: func(context.Context) (uint64, error) { return 2, nil },
-	})
+	reader := testReader(t, db, Options{ChainID: 1})
 	snapshot, err := reader.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -77,11 +107,9 @@ func TestStatusDoesNotClaimReadyOnShorterUpstream(t *testing.T) {
 		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
 			"0", "0", "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
+		syncProgress("1", "2", "2", false),
 	)
-	reader := testReader(t, db, Options{
-		ChainID:     1,
-		LatestBlock: func(context.Context) (uint64, error) { return 1, nil },
-	})
+	reader := testReader(t, db, Options{ChainID: 1})
 	snapshot, err := reader.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -99,16 +127,9 @@ func TestStatusUsesDurableSplitRoleHeadAndReadiness(t *testing.T) {
 		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
 			"0", "0", "8", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
+		syncProgress("12", "8", "8", false),
 	)
-	reader := testReader(t, db, Options{
-		ChainID: 1,
-		RuntimeStatus: func(context.Context) (RuntimeStatus, bool, error) {
-			return RuntimeStatus{
-				Latest: 12, Indexed: 8, HighestCovered: 8,
-				LatestKnown: true, IndexedKnown: true, HighestCoveredKnown: true,
-			}, true, nil
-		},
-	})
+	reader := testReader(t, db, Options{ChainID: 1})
 	snapshot, err := reader.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -125,13 +146,9 @@ func TestStatusDoesNotSubstituteCanonicalTipWhenRuntimeStatusIsMissing(t *testin
 		queryExpectation{contains: "configuration.configured_start AS configured_start", columns: columns(14), rows: [][]any{{
 			"0", "0", "2", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0",
 		}}},
+		queryExpectation{contains: "FROM current_sync_status", columns: columns(6)},
 	)
-	reader := testReader(t, db, Options{
-		ChainID: 1,
-		RuntimeStatus: func(context.Context) (RuntimeStatus, bool, error) {
-			return RuntimeStatus{}, false, nil
-		},
-	})
+	reader := testReader(t, db, Options{ChainID: 1})
 	snapshot, err := reader.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -147,16 +164,10 @@ func TestStatusReadyFromRecentWindowDuringBackfill(t *testing.T) {
 	db := testDatabase(t, queryExpectation{
 		contains: "configuration.configured_start AS configured_start", columns: columns(14),
 		rows: [][]any{{"0", "9", "10", tipHash, nil, nil, nil, nil, false, "", "", false, "", "0"}},
-	})
-	reader := testReader(t, db, Options{
-		ChainID: 1,
-		RuntimeStatus: func(context.Context) (RuntimeStatus, bool, error) {
-			return RuntimeStatus{
-				Latest: 10, HighestCovered: 10, Indexed: 10, Ready: true, IndexedKnown: true,
-				LatestKnown: true, HighestCoveredKnown: true,
-			}, true, nil
-		},
-	})
+	},
+		syncProgress("10", "10", "10", true),
+	)
+	reader := testReader(t, db, Options{ChainID: 1})
 	snapshot, err := reader.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -192,26 +203,24 @@ func TestStatusReportsCurrentTracePublication(t *testing.T) {
 				windowStart, contiguousEnd = "0", "169"
 				contiguousHash = testHashBytes(169)
 			}
-			db := testDatabase(t, queryExpectation{
+			queries := []queryExpectation{{
 				contains: "trace_result.block_hash = tip.block_hash",
 				columns:  columns(14),
 				rows: [][]any{{
 					"0", windowStart, contiguousEnd, contiguousHash,
 					nil, nil, test.stored, "complete", false, "", "", false, "", "0",
 				}},
-			})
+			}}
+			if !test.wantError {
+				queries = append(queries, syncProgress(contiguousEnd, contiguousEnd, contiguousEnd, test.indexed))
+			}
+			db := testDatabase(t, queries...)
 			reader := testReader(t, db, Options{
 				ChainID: 1,
 				OptionalStages: gen.Completeness{
 					Trace:     gen.StageStatePending,
 					StateDiff: new(gen.StageStateUnavailable),
 					State:     gen.StageStateComplete,
-				},
-				LatestBlock: func(context.Context) (uint64, error) {
-					if test.indexed {
-						return 169, nil
-					}
-					return 0, nil
 				},
 			})
 			snapshot, err := reader.Status(t.Context())

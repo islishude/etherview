@@ -793,7 +793,7 @@ func TestReviewedHolderReadPlans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core, err := query.NewPostgresReader(db, query.Options{ChainID: 1, LatestBlock: func(context.Context) (uint64, error) { return 0, nil }})
+	core, err := query.NewPostgresReader(db, query.Options{ChainID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

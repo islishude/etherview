@@ -7,7 +7,6 @@ import (
 
 	dbaccess "github.com/islishude/etherview/internal/db"
 	pgx "github.com/jackc/pgx/v5"
-	pgtype "github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/islishude/etherview/internal/api/gen"
 	dbgen "github.com/islishude/etherview/internal/db/gen"
@@ -29,7 +28,7 @@ func (r *PostgresReader) HomeSnapshot(ctx context.Context) (publicquery.HomeSnap
 	if err != nil {
 		return publicquery.HomeSnapshotState{}, err
 	}
-	status, err := r.status(ctx, tx, r.transactionRuntimeStatus(tx), nil)
+	status, err := r.status(ctx, tx)
 	if err != nil {
 		return publicquery.HomeSnapshotState{}, fmt.Errorf("read home status: %w", err)
 	}
@@ -58,40 +57,6 @@ func (r *PostgresReader) homeEventID(ctx context.Context, tx pgx.Tx) (uint64, er
 		return 0, errors.New("home runtime event identity is invalid")
 	}
 	return uint64(id), nil
-}
-
-func (r *PostgresReader) transactionRuntimeStatus(tx pgx.Tx) RuntimeStatusFunc {
-	return func(ctx context.Context) (RuntimeStatus, bool, error) {
-		row, err := dbgen.New(tx).GetHomeRuntimeStatus(ctx, r.chainNumeric)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return RuntimeStatus{}, false, nil
-		}
-		if err != nil {
-			return RuntimeStatus{}, false, fmt.Errorf("query home runtime status: %w", err)
-		}
-		status := RuntimeStatus{BackfillComplete: row.BackfillComplete, Ready: row.Ready, ObservedAt: &row.LastPollAt.Time}
-		status.Latest, status.LatestKnown, err = nullableRuntimeQuantity(row.LatestNumber)
-		if err != nil {
-			return RuntimeStatus{}, false, fmt.Errorf("decode home latest block: %w", err)
-		}
-		status.Indexed, status.IndexedKnown, err = nullableRuntimeQuantity(row.IndexedNumber)
-		if err != nil {
-			return RuntimeStatus{}, false, fmt.Errorf("decode home indexed block: %w", err)
-		}
-		status.HighestCovered, status.HighestCoveredKnown, err = nullableRuntimeQuantity(row.HighestCoveredNumber)
-		if err != nil {
-			return RuntimeStatus{}, false, fmt.Errorf("decode home highest covered block: %w", err)
-		}
-		return status, true, nil
-	}
-}
-
-func nullableRuntimeQuantity(value pgtype.Numeric) (uint64, bool, error) {
-	if !value.Valid {
-		return 0, false, nil
-	}
-	number, err := storedHeight(value)
-	return number, err == nil, err
 }
 
 func (r *PostgresReader) homeActivity(

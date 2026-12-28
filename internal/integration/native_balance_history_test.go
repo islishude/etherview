@@ -24,6 +24,7 @@ import (
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/httpapi"
 	"github.com/islishude/etherview/internal/observability"
+	"github.com/islishude/etherview/internal/publicquery"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/state"
 	"github.com/islishude/etherview/internal/store"
@@ -96,10 +97,7 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	cfg.Tracer = reorg
 	readonly := testpgx.Pool(t, cfg, 1)
 	defer readonly.Close()
-	var latest uint64
-	reader, err := query.NewPostgresReader(readonly, query.Options{
-		ChainID: 1, LatestBlock: func(context.Context) (uint64, error) { return latest, nil },
-	})
+	reader, err := query.NewPostgresReader(readonly, query.Options{ChainID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,9 +154,15 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	}
 	coverage := func(complete bool, through, highest, firstGap, gaps string) {
 		t.Helper()
-		snapshot, err := reader.Status(ctx)
-		if err != nil {
-			t.Fatal(err)
+		var snapshot publicquery.StatusSnapshot
+		acquired, err := repo.WithChainWriter(ctx, "1", time.Minute, func(run context.Context, _ store.Repository) error {
+			watchLive(t, db)
+			var readErr error
+			snapshot, readErr = reader.Status(run)
+			return readErr
+		})
+		if err != nil || !acquired {
+			t.Fatalf("status under active writer: acquired=%t err=%v", acquired, err)
 		}
 		optional := func(v *string) string {
 			if v == nil {
@@ -167,7 +171,7 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 			return *v
 		}
 		if !snapshot.CoreReady {
-			t.Fatalf("Core became unavailable at head %d with native coverage %+v", latest, snapshot.NativeBalance)
+			t.Fatalf("Core became unavailable at head %d with native coverage %+v", snapshot.IndexedBlock, snapshot.NativeBalance)
 		}
 		c := snapshot.NativeBalance
 		if c.GenesisComplete != (through != "") || c.CoverageComplete != complete || optional(c.IndexedThrough) != through || optional(c.HighestIndexedBlock) != highest || optional(c.FirstGap) != firstGap || c.GapRanges != gaps {
@@ -207,7 +211,6 @@ func TestHistoricalNativeBalanceOfflineProofs(t *testing.T) {
 	if _, err := repo.CommitCanonicalSegment(ctx, "1", blocks[1:]); err != nil {
 		t.Fatal(err)
 	}
-	latest = 4
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
 	coverage(false, "0", "", "1", "1")
 	missing(unseen, "block_number=1", 503, "capability_unavailable", "balance_coverage_incomplete")

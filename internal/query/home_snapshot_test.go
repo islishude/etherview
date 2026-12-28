@@ -1,7 +1,6 @@
 package query
 
 import (
-	"context"
 	"fmt"
 	"testing"
 )
@@ -51,13 +50,7 @@ func TestHomeSnapshotUsesOneTransactionAndReturnsBoundedCanonicalActivity(t *tes
 			check: checkLimit,
 		},
 	)
-	reader := testReader(t, db, Options{
-		ChainID: 1,
-		LatestBlock: func(context.Context) (uint64, error) {
-			t.Fatal("home snapshot called external latest-block source")
-			return 0, nil
-		},
-	})
+	reader := testReader(t, db, Options{ChainID: 1})
 	snapshot, err := reader.HomeSnapshot(t.Context())
 	if err != nil {
 		t.Fatal(err)

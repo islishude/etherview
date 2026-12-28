@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/api/gen"
@@ -25,30 +24,12 @@ import (
 
 var ErrInvalidCursor = publicquery.ErrInvalidCursor
 
-type LatestBlockFunc func(context.Context) (uint64, error)
-
-type RuntimeStatus struct {
-	ObservedAt          *time.Time
-	Latest              uint64
-	Indexed             uint64
-	HighestCovered      uint64
-	LatestKnown         bool
-	IndexedKnown        bool
-	HighestCoveredKnown bool
-	BackfillComplete    bool
-	Ready               bool
-}
-
-type RuntimeStatusFunc func(context.Context) (RuntimeStatus, bool, error)
-
 type Options struct {
 	SyncCapabilities      func(gen.Completeness) gen.Completeness
 	Consensus             config.ConsensusConfig
 	BlobArchive           consensus.Archive
 	ChainID               uint64
 	StartBlock            uint64
-	LatestBlock           LatestBlockFunc
-	RuntimeStatus         RuntimeStatusFunc
 	OptionalStages        gen.Completeness
 	NamePolicy            common.Hash
 	UserOperationRegistry *erc4337.Registry
@@ -62,8 +43,6 @@ type PostgresReader struct {
 	chainID             string
 	chainNumeric        pgtype.Numeric
 	startBlock          uint64
-	latestBlock         LatestBlockFunc
-	runtimeStatus       RuntimeStatusFunc
 	completeness        gen.Completeness
 	namePolicy          common.Hash
 	userOperationDigest []byte
@@ -97,13 +76,11 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 	completeness.Core = gen.StageStateComplete
 	reader := &PostgresReader{
 		consensus: options.Consensus, blobArchive: options.BlobArchive,
-		db:            db,
-		chainID:       strconv.FormatUint(options.ChainID, 10),
-		chainNumeric:  dbaccess.NumericFromUint64(options.ChainID),
-		startBlock:    options.StartBlock,
-		latestBlock:   options.LatestBlock,
-		runtimeStatus: options.RuntimeStatus,
-		completeness:  completeness, syncCapabilities: options.SyncCapabilities,
+		db:           db,
+		chainID:      strconv.FormatUint(options.ChainID, 10),
+		chainNumeric: dbaccess.NumericFromUint64(options.ChainID),
+		startBlock:   options.StartBlock,
+		completeness: completeness, syncCapabilities: options.SyncCapabilities,
 		namePolicy: options.NamePolicy,
 	}
 	if options.UserOperationRegistry != nil {
@@ -120,30 +97,31 @@ func NewPostgresReader(db dbaccess.Database, options Options) (*PostgresReader, 
 }
 
 func (r *PostgresReader) Status(ctx context.Context) (publicquery.StatusSnapshot, error) {
-	if r.runtimeStatus != nil || r.latestBlock != nil {
-		return r.status(ctx, r.db, r.runtimeStatus, r.latestBlock)
-	}
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return publicquery.StatusSnapshot{}, err
 	}
 	defer dbaccess.Rollback(ctx, tx)
-	return r.status(ctx, tx, r.transactionRuntimeStatus(tx), nil)
+	return r.status(ctx, tx)
 }
 
-func (r *PostgresReader) status(
-	ctx context.Context,
-	queryer dbgen.DBTX,
-	runtimeStatus RuntimeStatusFunc,
-	latestBlock LatestBlockFunc,
-) (publicquery.StatusSnapshot, error) {
+func nullableRuntimeQuantity(value pgtype.Numeric) (uint64, bool, error) {
+	if !value.Valid {
+		return 0, false, nil
+	}
+	number, err := storedHeight(value)
+	return number, err == nil, err
+}
+
+func (r *PostgresReader) status(ctx context.Context, tx pgx.Tx) (publicquery.StatusSnapshot, error) {
+	q := dbgen.New(tx)
 	snapshot := publicquery.StatusSnapshot{
-		Consensus:     r.consensusOverview(ctx, queryer),
+		Consensus:     r.consensusOverview(ctx, tx),
 		CoverageStart: r.startBlock,
 		CoverageEnd:   r.startBlock,
 		Completeness:  r.currentCompleteness(),
 	}
-	row, err := dbgen.New(queryer).QueryStatusState(ctx, r.chainNumeric)
+	row, err := q.QueryStatusState(ctx, r.chainNumeric)
 	if err != nil {
 		return publicquery.StatusSnapshot{}, fmt.Errorf("query index status: %w", err)
 	}
@@ -220,7 +198,7 @@ func (r *PostgresReader) status(
 		snapshot.Completeness.StateDiff = &state
 	}
 	if snapshot.Completeness.UserOperations == gen.StageStatePending && r.userOperationDigest != nil {
-		coverage, err := dbgen.New(queryer).ERC4337CurrentSnapshot(ctx, dbaccess.NumericFromUint64(r.userOperationStart), r.chainNumeric, r.userOperationDigest)
+		coverage, err := q.ERC4337CurrentSnapshot(ctx, dbaccess.NumericFromUint64(r.userOperationStart), r.chainNumeric, r.userOperationDigest)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			// No continuous configured-digest range is published yet.
@@ -237,38 +215,30 @@ func (r *PostgresReader) status(
 		}
 	}
 
-	indexedKnown := row.WindowEnd.Valid
-	latestKnown := false
-	runtimeConsistent := true
-	if runtimeStatus != nil {
-		runtime, exists, err := runtimeStatus(ctx)
-		if err != nil {
-			return publicquery.StatusSnapshot{}, fmt.Errorf("read durable sync runtime status: %w", err)
-		}
-		if exists && runtime.LatestKnown {
-			snapshot.ObservedAt = runtime.ObservedAt
-			snapshot.LatestBlock = runtime.Latest
-			latestKnown = true
-		}
-		runtimeConsistent = exists && runtime.LatestKnown &&
-			runtime.IndexedKnown == indexedKnown &&
-			(!indexedKnown || runtime.Indexed == snapshot.IndexedBlock) &&
-			runtime.HighestCoveredKnown == snapshot.HighestCoveredKnown &&
-			(!snapshot.HighestCoveredKnown || runtime.HighestCovered == snapshot.HighestCoveredBlock)
-		if !runtime.Ready {
-			runtimeConsistent = false
-		}
-	} else if latestBlock != nil {
-		latest, err := latestBlock(ctx)
-		if err != nil {
-			return publicquery.StatusSnapshot{}, fmt.Errorf("read upstream latest block: %w", err)
-		}
-		snapshot.LatestBlock = latest
-		latestKnown = true
+	progress, err := q.GetHomeRuntimeStatus(ctx, r.chainNumeric)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return publicquery.StatusSnapshot{}, fmt.Errorf("read durable sync runtime status: %w", err)
 	}
-	caughtUp := indexedKnown && latestKnown && snapshot.IndexedBlock == snapshot.LatestBlock
+	latest, latestKnown, err := nullableRuntimeQuantity(progress.LatestNumber)
+	if err != nil {
+		return publicquery.StatusSnapshot{}, fmt.Errorf("decode latest block: %w", err)
+	}
+	indexed, indexedKnown, err := nullableRuntimeQuantity(progress.IndexedNumber)
+	if err != nil {
+		return publicquery.StatusSnapshot{}, fmt.Errorf("decode indexed block: %w", err)
+	}
+	highest, highestKnown, err := nullableRuntimeQuantity(progress.HighestCoveredNumber)
+	if err != nil {
+		return publicquery.StatusSnapshot{}, fmt.Errorf("decode highest covered block: %w", err)
+	}
+	if latestKnown {
+		snapshot.ObservedAt = &progress.LastPollAt.Time
+		snapshot.LatestBlock = latest
+	}
+	caughtUp := row.WindowEnd.Valid && latestKnown && snapshot.IndexedBlock == latest
 	snapshot.BackfillComplete = caughtUp && snapshot.CoverageStart == r.startBlock
-	snapshot.CoreReady = caughtUp && runtimeConsistent
+	snapshot.CoreReady = caughtUp && progress.Ready && indexedKnown && indexed == snapshot.IndexedBlock &&
+		highestKnown == snapshot.HighestCoveredKnown && (!highestKnown || highest == snapshot.HighestCoveredBlock)
 	if !snapshot.CoreReady {
 		snapshot.Completeness.Core = gen.StageStatePending
 	}
