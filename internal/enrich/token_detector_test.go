@@ -395,6 +395,20 @@ func TestDecodeTokenStringRejectsUnboundedOrNonCanonicalABI(t *testing.T) {
 	}
 }
 
+type tokenDetectorFunc func(context.Context, TokenDetectionRequest) (TokenDetection, error)
+
+func (detect tokenDetectorFunc) DetectBlock(ctx context.Context, job Job, evidence map[common.Address]TokenLogEvidence) (map[common.Address]TokenDetection, error) {
+	results := make(map[common.Address]TokenDetection, len(evidence))
+	for _, address := range sortedTokenAddresses(evidence) {
+		result, err := detect(ctx, TokenDetectionRequest{Job: job, Address: address, Evidence: evidence[address]})
+		if err != nil {
+			return nil, err
+		}
+		results[address] = result
+	}
+	return results, nil
+}
+
 func TestPostgresTokenProcessorDetectsAddressOnceAndPersistsUnknown(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "detect-block", Stage: TokenStage, ChainID: "1", BlockHash: uintWord(77), BlockNumber: 77}
@@ -453,7 +467,7 @@ func TestPostgresTokenProcessorDetectsAddressOnceAndPersistsUnknown(t *testing.T
 			return testpgx.Affected(1), nil
 		},
 	}
-	detector := TokenDetectorFunc(func(_ context.Context, request TokenDetectionRequest) (TokenDetection, error) {
+	detector := tokenDetectorFunc(func(_ context.Context, request TokenDetectionRequest) (TokenDetection, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		detectorCalls++
@@ -466,7 +480,7 @@ func TestPostgresTokenProcessorDetectsAddressOnceAndPersistsUnknown(t *testing.T
 			MetadataState: TokenMetadataUnavailable,
 		}, nil
 	})
-	processor, err := NewPostgresTokenProcessorWithDetector(openFakeSQLDB(t, backend), detector)
+	processor, err := NewPostgresTokenProcessor(openFakeSQLDB(t, backend), detector)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +525,7 @@ func TestPostgresTokenProcessorDoesNotOpenTransactionOnDetectorTransportError(t 
 		},
 		begin: func() { begins.Add(1) },
 	}
-	processor, err := NewPostgresTokenProcessorWithDetector(openFakeSQLDB(t, backend), TokenDetectorFunc(
+	processor, err := NewPostgresTokenProcessor(openFakeSQLDB(t, backend), tokenDetectorFunc(
 		func(context.Context, TokenDetectionRequest) (TokenDetection, error) {
 			return TokenDetection{}, retryable
 		},

@@ -25,17 +25,10 @@ import (
 
 type PostgresTokenProcessor struct {
 	db       dbaccess.Database
-	detector TokenDetector
+	detector TokenBlockDetector
 }
 
-func NewPostgresTokenProcessor(db dbaccess.Database) (*PostgresTokenProcessor, error) {
-	if db == nil {
-		return nil, errors.New("token processor requires a database")
-	}
-	return &PostgresTokenProcessor{db: db}, nil
-}
-
-func NewPostgresTokenProcessorWithDetector(db dbaccess.Database, detector TokenDetector) (*PostgresTokenProcessor, error) {
+func NewPostgresTokenProcessor(db dbaccess.Database, detector TokenBlockDetector) (*PostgresTokenProcessor, error) {
 	if db == nil || detector == nil {
 		return nil, errors.New("token processor requires a database and detector")
 	}
@@ -59,86 +52,6 @@ func (processor *PostgresTokenProcessor) Process(ctx context.Context, job Job) (
 	if job.Stage != TokenStage {
 		return StageResult{}, Permanent(fmt.Errorf("token processor received stage %s", job.Stage))
 	}
-	if processor.detector != nil {
-		return processor.processDetected(ctx, job)
-	}
-	return runStageTransaction(ctx, processor.db, job, func(ctx context.Context, tx pgx.Tx) (StageResult, error) {
-		return processor.processTokenTx(ctx, tx, job)
-	})
-}
-
-func (processor *PostgresTokenProcessor) processTokenTx(ctx context.Context, tx pgx.Tx, job Job) (StageResult, error) {
-	canonical, err := lockCanonicalBlock(ctx, tx, job)
-	if err != nil {
-		return StageResult{}, err
-	}
-	if !canonical {
-		return StageResult{
-			State: ResultComplete, Details: map[string]string{"outcome": "stale_canonical_skipped"},
-		}, nil
-	}
-
-	rows, err := func() ([]dbgen.EnrichLegacyTokenLogsRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichLegacyTokenLogs(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}()
-	if err != nil {
-		return StageResult{}, fmt.Errorf("query token logs: %w", err)
-	}
-	storedLogs, err := readStoredTokenLogs(rows, job)
-	if err != nil {
-		return StageResult{}, err
-	}
-	parsedEvents, malformedLogs := 0, 0
-	for _, stored := range storedLogs {
-		result := ParseTokenLog(stored.log)
-		if result.Status == TokenMalformed {
-			malformedLogs++
-			continue
-		}
-		if result.Status != TokenParsed {
-			continue
-		}
-		standard, confidence, known, err := detectedToken(ctx, tx, job, stored.log.Contract)
-		if err != nil {
-			return StageResult{}, err
-		}
-		for _, event := range result.Events {
-			if event.Standard == TokenERC721Or1155 {
-				if !known || standard != TokenERC721 && standard != TokenERC1155 {
-					continue
-				}
-				event.Standard = standard
-			}
-			if known && event.Standard != standard {
-				// A log layout that conflicts with a positively detected standard is
-				// not accepted as a token event.
-				continue
-			}
-			if known {
-				event.Confidence = confidence
-			} else {
-				event.Confidence = ConfidenceGuess
-			}
-			if err := persistTokenEvent(ctx, tx, job, stored.transactionHash, stored.raw, event); err != nil {
-				return StageResult{}, err
-			}
-			parsedEvents++
-		}
-	}
-	return StageResult{
-		State: ResultComplete,
-		Details: map[string]string{
-			"events": strconv.Itoa(parsedEvents), "malformed_logs": strconv.Itoa(malformedLogs),
-		},
-	}, nil
-}
-
-func (processor *PostgresTokenProcessor) processDetected(ctx context.Context, job Job) (StageResult, error) {
 	canonical, err := processor.tokenBlockCanonical(ctx, job)
 	if err != nil {
 		return StageResult{}, err
@@ -151,22 +64,9 @@ func (processor *PostgresTokenProcessor) processDetected(ctx context.Context, jo
 		return StageResult{}, err
 	}
 	addresses := sortedTokenAddresses(evidence)
-	detections := make(map[common.Address]TokenDetection, len(addresses))
-	if blockDetector, ok := processor.detector.(TokenBlockDetector); ok {
-		detections, err = blockDetector.DetectBlock(ctx, job, evidence)
-		if err != nil {
-			return StageResult{}, err
-		}
-	} else {
-		for _, address := range addresses {
-			detection, detectErr := processor.detector.Detect(ctx, TokenDetectionRequest{
-				Job: job, Address: address, Evidence: evidence[address],
-			})
-			if detectErr != nil {
-				return StageResult{}, detectErr
-			}
-			detections[address] = detection
-		}
+	detections, err := processor.detector.DetectBlock(ctx, job, evidence)
+	if err != nil {
+		return StageResult{}, err
 	}
 	if len(detections) != len(addresses) {
 		return StageResult{}, Permanent(errors.New("token detector returned an incomplete block result"))
@@ -184,38 +84,19 @@ func (processor *PostgresTokenProcessor) processDetected(ctx context.Context, jo
 }
 
 func (processor *PostgresTokenProcessor) tokenBlockCanonical(ctx context.Context, job Job) (bool, error) {
-	var canonical bool
-	if err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(processor.db).EnrichLegacyTokenCanonical(ctx, queryValue0, queryValue1, job.BlockHash[:])
-		if err != nil {
-			return err
-		}
-		canonical = queryRow
-		return nil
-	}(); err != nil {
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return false, fmt.Errorf("check token block canonicality: %w", err)
+	}
+	canonical, err := dbgen.New(processor.db).EnrichLegacyTokenCanonical(ctx, chain, dbaccess.NumericFromUint64(job.BlockNumber), job.BlockHash[:])
+	if err != nil {
 		return false, fmt.Errorf("check token block canonicality: %w", err)
 	}
 	return canonical, nil
 }
 
 func (processor *PostgresTokenProcessor) collectTokenEvidence(ctx context.Context, job Job) (map[common.Address]TokenLogEvidence, error) {
-	rows, err := func() ([]dbgen.EnrichLegacyTokenLogsRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(processor.db).EnrichLegacyTokenLogs(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}()
-	if err != nil {
-		return nil, fmt.Errorf("query token detection logs: %w", err)
-	}
-	storedLogs, err := readStoredTokenLogs(rows, job)
+	storedLogs, err := readStoredTokenLogs(ctx, processor.db, job)
 	if err != nil {
 		return nil, err
 	}
@@ -270,18 +151,7 @@ func (processor *PostgresTokenProcessor) persistDetectedTokenBlockTx(
 			return StageResult{}, err
 		}
 	}
-	rows, err := func() ([]dbgen.EnrichLegacyTokenLogsRow, error) {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return nil, err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		return dbgen.New(tx).EnrichLegacyTokenLogs(ctx, queryValue0, queryValue1, job.BlockHash[:])
-	}()
-	if err != nil {
-		return StageResult{}, fmt.Errorf("query detected token logs: %w", err)
-	}
-	storedLogs, err := readStoredTokenLogs(rows, job)
+	storedLogs, err := readStoredTokenLogs(ctx, tx, job)
 	if err != nil {
 		return StageResult{}, err
 	}
@@ -348,7 +218,16 @@ type storedTokenLog struct {
 }
 
 // Generated queries have closed the database rows before token decoding starts.
-func readStoredTokenLogs(rows []dbgen.EnrichLegacyTokenLogsRow, job Job) ([]storedTokenLog, error) {
+func readStoredTokenLogs(ctx context.Context, db dbgen.DBTX, job Job) ([]storedTokenLog, error) {
+	var chain pgtype.Numeric
+	if err := chain.Scan(job.ChainID); err != nil {
+		return nil, fmt.Errorf("query token logs: %w", err)
+	}
+	rows, err := dbgen.New(db).EnrichLegacyTokenLogs(ctx, chain, dbaccess.NumericFromUint64(job.BlockNumber), job.BlockHash[:])
+	if err != nil {
+		return nil, fmt.Errorf("query token logs: %w", err)
+	}
+
 	stored := make([]storedTokenLog, 0, len(rows))
 	for _, row := range rows {
 		tokenLog, transactionHash, raw, err := scanStoredTokenLog(row, job)
@@ -441,38 +320,6 @@ func indexedTokenLog(wire types.Log, logIndex uint64, transactionHash, address [
 		Data:     common.CopyBytes(wire.Data),
 		LogIndex: logIndex,
 	}, nil
-}
-
-func detectedToken(ctx context.Context, tx pgx.Tx, job Job, address common.Address) (TokenStandard, Confidence, bool, error) {
-	var standard, confidence string
-	err := func() error {
-		var queryValue0 pgtype.Numeric
-		if err := queryValue0.Scan(job.ChainID); err != nil {
-			return err
-		}
-		queryValue1 := dbaccess.NumericFromUint64(job.BlockNumber)
-		queryRow, err := dbgen.New(tx).EnrichLegacyDetectedToken(ctx, queryValue0, address[:], queryValue1)
-		if err != nil {
-			return err
-		}
-		standard = queryRow.Standard
-		confidence = queryRow.Confidence
-		return nil
-	}()
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false, nil
-	}
-	if err != nil {
-		return "", "", false, fmt.Errorf("query detected token: %w", err)
-	}
-	parsedStandard, parsedConfidence := TokenStandard(standard), Confidence(confidence)
-	if parsedStandard != TokenERC20 && parsedStandard != TokenERC721 && parsedStandard != TokenERC1155 {
-		return "", "", false, Permanent(fmt.Errorf("persisted token standard %q is invalid", standard))
-	}
-	if confidenceRank(parsedConfidence) == 0 {
-		return "", "", false, Permanent(fmt.Errorf("persisted token confidence %q is invalid", confidence))
-	}
-	return parsedStandard, parsedConfidence, true, nil
 }
 
 func persistTokenEvent(ctx context.Context, tx pgx.Tx, job Job, transactionHash, raw []byte, event TokenEvent) error {

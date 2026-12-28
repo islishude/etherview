@@ -553,33 +553,6 @@ func (q *Queries) EnrichLegacyDeleteTraceLogAttributions(ctx context.Context, ch
 	return err
 }
 
-const enrichLegacyDetectedToken = `-- name: EnrichLegacyDetectedToken :one
-SELECT token.standard, token.confidence
-FROM token_contracts AS token
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = token.chain_id
- AND canonical.number = token.observed_block_number
- AND canonical.block_hash = token.observed_block_hash
-WHERE token.chain_id = $1::numeric
-  AND token.address = $2
-  AND token.observed_block_number <= $3::numeric
-  AND token.standard <> 'unknown'
-ORDER BY token.observed_block_number DESC, token.updated_at DESC
-LIMIT 1
-`
-
-type EnrichLegacyDetectedTokenRow struct {
-	Standard   string `db:"standard" json:"standard"`
-	Confidence string `db:"confidence" json:"confidence"`
-}
-
-func (q *Queries) EnrichLegacyDetectedToken(ctx context.Context, chainID pgtype.Numeric, address []byte, maxObservedBlockNumber pgtype.Numeric) (EnrichLegacyDetectedTokenRow, error) {
-	row := q.db.QueryRow(ctx, enrichLegacyDetectedToken, chainID, address, maxObservedBlockNumber)
-	var i EnrichLegacyDetectedTokenRow
-	err := row.Scan(&i.Standard, &i.Confidence)
-	return i, err
-}
-
 const enrichLegacyEnablePublicationProtocol = `-- name: EnrichLegacyEnablePublicationProtocol :exec
 SELECT set_config('etherview.enrichment_publication_protocol', '2', true)
 `

@@ -103,24 +103,8 @@ func (detection TokenDetection) validate() error {
 	return nil
 }
 
-type TokenDetector interface {
-	Detect(context.Context, TokenDetectionRequest) (TokenDetection, error)
-}
-
-type TokenDetectorFunc func(context.Context, TokenDetectionRequest) (TokenDetection, error)
-
-func (function TokenDetectorFunc) Detect(ctx context.Context, request TokenDetectionRequest) (TokenDetection, error) {
-	if function == nil {
-		return TokenDetection{}, errors.New("token detector function is nil")
-	}
-	return function(ctx, request)
-}
-
-// TokenBlockDetector keeps every state read for one immutable block on a
-// single endpoint. Processors prefer this boundary over calling Detect once
-// per contract so the pool can rotate only between blocks.
+// TokenBlockDetector resolves all candidates against one block and endpoint.
 type TokenBlockDetector interface {
-	TokenDetector
 	DetectBlock(context.Context, Job, map[common.Address]TokenLogEvidence) (map[common.Address]TokenDetection, error)
 }
 
@@ -133,16 +117,6 @@ func NewStoredTokenDetector(db dbaccess.Database) *StoredTokenDetector {
 	var limits TokenProbeLimits
 	limits.defaults()
 	return &StoredTokenDetector{db: db, limits: limits}
-}
-
-func (detector *StoredTokenDetector) Detect(ctx context.Context, request TokenDetectionRequest) (TokenDetection, error) {
-	results, err := detector.DetectBlock(ctx, request.Job, map[common.Address]TokenLogEvidence{
-		request.Address: request.Evidence,
-	})
-	if err != nil {
-		return TokenDetection{}, err
-	}
-	return results[request.Address], nil
 }
 
 func (detector *StoredTokenDetector) DetectBlock(ctx context.Context, job Job, evidence map[common.Address]TokenLogEvidence) (map[common.Address]TokenDetection, error) {

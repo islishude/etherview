@@ -115,6 +115,12 @@ func TestActivityPositionsExcludeLaterHistoryAndDetectRepair(t *testing.T) {
 	publish := func(block chainbundle.Bundle) {
 		t.Helper()
 		markTokenStageComplete(t, ctx, db, block)
+		// Model event history without any contract observations in [1,2].
+		// A newer explicit unknown would shadow the genesis metadata even
+		// after refreshing the browsing range.
+		execFixture(t, ctx, db, `DELETE FROM token_contracts
+          WHERE chain_id=1 AND address=$1 AND observed_block_hash=$2 AND standard='unknown'`,
+			contract.Bytes(), block.Block.Hash().Bytes())
 		tx := block.Block.Transactions()[0]
 		var root map[string]any
 		if err := json.Unmarshal(traceStageCallTracerResponse(t, tx), &root); err != nil {
@@ -181,7 +187,7 @@ func TestActivityPositionsExcludeLaterHistoryAndDetectRepair(t *testing.T) {
 	cursors := map[string]string{}
 	for name, read := range pages {
 		first, err := read("")
-		if err != nil || first.next == "" || len(first.heights) != 1 || first.heights[0] != "2" || first.snapshot.Browsing.State != "partial" {
+		if err != nil || first.next == "" || first.decimals != nil || len(first.heights) != 1 || first.heights[0] != "2" || first.snapshot.Browsing.State != "partial" {
 			t.Fatalf("%s first page=%+v err=%v", name, first, err)
 		}
 		cursors[name] = first.next

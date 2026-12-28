@@ -124,7 +124,7 @@ func TestCanonicalSameHashReattachReplaysTerminalStaleGeneration(t *testing.T) {
 	}
 
 	applyDerivedReorg(t, ctx, repository, genesis, []chainbundle.Bundle{original}, []chainbundle.Bundle{replacement}, "detach replay fixture")
-	tokenProcessor, err := enrich.NewPostgresTokenProcessor(db)
+	tokenProcessor, err := enrich.NewPostgresTokenProcessor(db, fixtureTokenDetector{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -83,7 +83,7 @@ func TestTokenHeartbeatDuringPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresTokenProcessor(publicationDB)
+	processor, err := enrich.NewPostgresTokenProcessor(publicationDB, enrich.NewStoredTokenDetector(publicationDB))
 	if err != nil {
 		t.Fatal(err)
 	}

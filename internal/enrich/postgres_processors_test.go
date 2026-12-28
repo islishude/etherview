@@ -39,6 +39,8 @@ func TestPostgresTokenProcessorPersistsGuessAndBalancedDeltas(t *testing.T) {
 			defer mu.Unlock()
 			queryCount++
 			switch {
+			case strings.Contains(query, "SELECT EXISTS"):
+				return &testpgx.Rows{ColumnNames: []string{"exists"}, ValuesList: [][]any{{true}}}, nil
 			case strings.Contains(query, "FROM canonical_blocks"):
 				return &testpgx.Rows{ColumnNames: []string{"one"}, ValuesList: [][]any{{int64(1)}}}, nil
 			case strings.Contains(query, "FROM logs"):
@@ -46,8 +48,6 @@ func TestPostgresTokenProcessorPersistsGuessAndBalancedDeltas(t *testing.T) {
 					ColumnNames: []string{"log_index", "tx_hash", "address", "raw"},
 					ValuesList:  [][]any{{int64(0), transactionHash[:], contract[:], []byte(raw)}},
 				}, nil
-			case strings.Contains(query, "FROM token_contracts"):
-				return &testpgx.Rows{ColumnNames: []string{"standard", "confidence"}}, nil
 			default:
 				return nil, fmt.Errorf("unexpected query: %s", query)
 			}
@@ -56,6 +56,10 @@ func TestPostgresTokenProcessorPersistsGuessAndBalancedDeltas(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
+			case strings.Contains(query, "INSERT INTO token_contracts"):
+				if arguments[3] != string(TokenStandardUnknown) {
+					t.Fatalf("unexpected standard %v", arguments[3])
+				}
 			case strings.Contains(query, "INSERT INTO token_events"):
 				eventConfidence = arguments[14].(string)
 			case strings.Contains(query, "INSERT INTO token_balance_deltas"):
@@ -75,7 +79,12 @@ func TestPostgresTokenProcessorPersistsGuessAndBalancedDeltas(t *testing.T) {
 			return testpgx.Affected(1), nil
 		},
 	}
-	processor, err := NewPostgresTokenProcessor(openFakeSQLDB(t, backend))
+	processor, err := NewPostgresTokenProcessor(openFakeSQLDB(t, backend), tokenDetectorFunc(func(_ context.Context, request TokenDetectionRequest) (TokenDetection, error) {
+		if request.Address != contract || !request.Evidence.ERC20 {
+			t.Fatalf("unexpected evidence %+v", request)
+		}
+		return TokenDetection{Standard: TokenStandardUnknown, Confidence: ConfidenceGuess, CodeHash: uintWord(1), MetadataState: TokenMetadataUnavailable}, nil
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +92,7 @@ func TestPostgresTokenProcessorPersistsGuessAndBalancedDeltas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.State != ResultComplete || result.Details["events"] != "1" || queryCount != 3 || !stageWritten || !journalWritten {
+	if result.State != ResultComplete || result.Details["events"] != "1" || queryCount != 4 || !stageWritten || !journalWritten {
 		t.Fatalf("result=%+v queries=%d stage=%v journal=%v", result, queryCount, stageWritten, journalWritten)
 	}
 	if eventConfidence != string(ConfidenceGuess) || deltas[hex.EncodeToString(from[:])] != "-5" || deltas[hex.EncodeToString(to[:])] != "5" {
@@ -97,6 +106,9 @@ func TestPostgresTokenProcessorSkipsStaleCanonicalJob(t *testing.T) {
 	stageWritten, journalWritten := false, false
 	backend := &fakeSQLBackend{
 		query: func(query string, _ []any) (pgx.Rows, error) {
+			if strings.Contains(query, "SELECT EXISTS") {
+				return &testpgx.Rows{ColumnNames: []string{"exists"}, ValuesList: [][]any{{false}}}, nil
+			}
 			if !strings.Contains(query, "FROM canonical_blocks") {
 				return nil, fmt.Errorf("unexpected query: %s", query)
 			}
@@ -114,7 +126,10 @@ func TestPostgresTokenProcessorSkipsStaleCanonicalJob(t *testing.T) {
 			return testpgx.Affected(1), nil
 		},
 	}
-	processor, _ := NewPostgresTokenProcessor(openFakeSQLDB(t, backend))
+	processor, _ := NewPostgresTokenProcessor(openFakeSQLDB(t, backend), tokenDetectorFunc(func(context.Context, TokenDetectionRequest) (TokenDetection, error) {
+		t.Fatal("stale block reached token detection")
+		return TokenDetection{}, nil
+	}))
 	result, err := processor.Process(context.Background(), job)
 	if err != nil {
 		t.Fatal(err)

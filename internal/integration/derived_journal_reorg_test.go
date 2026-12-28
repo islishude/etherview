@@ -194,6 +194,21 @@ func TestDerivedJournalFailureRollsBackEveryProductionStage(t *testing.T) {
 	}
 }
 
+// Logs without explicit contract evidence only support a guess.
+type fixtureTokenDetector map[common.Address]enrich.TokenDetection
+
+func (known fixtureTokenDetector) DetectBlock(_ context.Context, _ enrich.Job, evidence map[common.Address]enrich.TokenLogEvidence) (map[common.Address]enrich.TokenDetection, error) {
+	results := make(map[common.Address]enrich.TokenDetection, len(evidence))
+	for address := range evidence {
+		if detection, ok := known[address]; ok {
+			results[address] = detection
+			continue
+		}
+		results[address] = enrich.TokenDetection{Standard: enrich.TokenStandardUnknown, Confidence: enrich.ConfidenceGuess, CodeHash: types.EmptyCodeHash, MetadataState: enrich.TokenMetadataUnavailable}
+	}
+	return results, nil
+}
+
 type derivedProcessors struct {
 	token *enrich.PostgresTokenProcessor
 	stats *enrich.PostgresStatsProcessor
@@ -210,7 +225,7 @@ type derivedPublicationHarness struct {
 
 func newDerivedProcessors(t *testing.T, db *pgxpool.Pool) derivedProcessors {
 	t.Helper()
-	token, err := enrich.NewPostgresTokenProcessor(db)
+	token, err := enrich.NewPostgresTokenProcessor(db, fixtureTokenDetector{})
 	if err != nil {
 		t.Fatal(err)
 	}

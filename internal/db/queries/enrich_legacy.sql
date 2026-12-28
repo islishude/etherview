@@ -314,20 +314,6 @@ WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('bloc
 DELETE FROM trace_log_attributions
 WHERE chain_id = sqlc.arg('chain_id')::numeric AND block_number = sqlc.arg('block_number')::numeric AND block_hash = sqlc.arg('block_hash');
 
--- name: EnrichLegacyDetectedToken :one
-SELECT token.standard, token.confidence
-FROM token_contracts AS token
-JOIN canonical_blocks AS canonical
-  ON canonical.chain_id = token.chain_id
- AND canonical.number = token.observed_block_number
- AND canonical.block_hash = token.observed_block_hash
-WHERE token.chain_id = sqlc.arg('chain_id')::numeric
-  AND token.address = sqlc.arg('address')
-  AND token.observed_block_number <= sqlc.arg('max_observed_block_number')::numeric
-  AND token.standard <> 'unknown'
-ORDER BY token.observed_block_number DESC, token.updated_at DESC
-LIMIT 1;
-
 -- name: EnrichLegacyEnablePublicationProtocol :exec
 SELECT set_config('etherview.enrichment_publication_protocol', '2', true);
 

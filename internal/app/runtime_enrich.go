@@ -51,7 +51,7 @@ func (assembly runtimeAssembly) registerEnrichComponents() error {
 		}); err != nil {
 			return err
 		}
-		tokenProcessor, err := enrich.NewPostgresTokenProcessorWithDetector(db, tokenDetector)
+		tokenProcessor, err := enrich.NewPostgresTokenProcessor(db, tokenDetector)
 		if err != nil {
 			return err
 		}

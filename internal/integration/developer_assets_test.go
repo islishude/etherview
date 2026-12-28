@@ -24,6 +24,11 @@ import (
 	"github.com/islishude/etherview/internal/store"
 )
 
+func fixtureNFT(standard enrich.TokenStandard, code common.Hash, name string) enrich.TokenDetection {
+	return enrich.TokenDetection{Standard: standard, Confidence: enrich.ConfidenceHigh, CodeHash: code,
+		Name: &name, Symbol: new("TOK"), MetadataState: enrich.TokenMetadataComplete}
+}
+
 func TestDeveloperFundingReceiptsAndAssets(t *testing.T) {
 	db := newMigratedPostgres(t)
 	ctx := t.Context()
@@ -62,14 +67,13 @@ func TestDeveloperFundingReceiptsAndAssets(t *testing.T) {
 	failed := tip.Block.Transactions()[0]
 	raw := bytes.Replace(traceStageCallTracerResponse(t, failed), []byte(`"output":"0x"`), []byte(`"error":"execution reverted","output":"0x4e487b71`+strings.Repeat("0", 62)+`11"`), 1)
 	publishTraceFixture(t, ctx, db, tip, raw, enrich.ReplaySource{})
-	markTokenStageComplete(t, ctx, db, genesis)
+	publishTokenStage(t, ctx, db, genesis, fixtureTokenDetector{
+		nft:             fixtureNFT(enrich.TokenERC721, testHash(501), "Collection"),
+		logs[2].Address: fixtureNFT(enrich.TokenERC1155, testHash(502), "Multi"),
+	})
 	markTokenStageComplete(t, ctx, db, tip)
 	insertTokenObservation(t, ctx, db, tip, token, testHash(500), "Fungible")
-	insertTokenObservation(t, ctx, db, genesis, nft, testHash(501), "Collection")
-	insertTokenObservation(t, ctx, db, genesis, logs[2].Address, testHash(502), "Multi")
 	execFixture(t, ctx, db, `UPDATE token_contracts SET total_supply=0 WHERE address=$1`, token.Bytes())
-	execFixture(t, ctx, db, `UPDATE token_contracts SET standard='erc721',decimals=NULL,total_supply=NULL WHERE address=$1`, nft.Bytes())
-	execFixture(t, ctx, db, `UPDATE token_contracts SET standard='erc1155',decimals=NULL,total_supply=NULL WHERE address=$1`, logs[2].Address.Bytes())
 	execFixture(t, ctx, db, `INSERT INTO erc20_holder_rules(chain_id,token_address,code_hash,review,initial_holders) VALUES(1,$1,$2,'read test','{}')`, token.Bytes(), testHash(500).Bytes())
 	execFixture(t, ctx, db, `INSERT INTO erc20_holder_snapshots(rule_id,chain_id,block_number,block_hash,attachment,bundle_revision,state,endpoint)
         SELECT r.id,c.chain_id,c.number,c.block_hash,c.attachment,c.bundle_revision,'balances','test'
@@ -228,12 +232,11 @@ func TestDeveloperHoldingsRequireWholeCollection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	collection := fixtureTokenDetector{sample.Address: fixtureNFT(enrich.TokenERC721, testHash(100), "Collection")}
 	for _, block := range []chainbundle.Bundle{genesis, tip} {
 		commitCanonical(t, ctx, repo, block)
-		markTokenStageComplete(t, ctx, db, block)
+		publishTokenStage(t, ctx, db, block, collection)
 	}
-	insertTokenObservation(t, ctx, db, genesis, sample.Address, testHash(100), "Collection")
-	execFixture(t, ctx, db, `UPDATE token_contracts SET standard='erc721',decimals=NULL,total_supply=NULL`)
 	evidence := &collectionEvidence{missing: true}
 	client := newDeveloperClient(t, db, &state.Reader{}, catalog.Options{NFTState: evidence}, tip.Block.Hash().Hex())
 	if _, err := client.ledger.Adjust(ctx, billing.AdjustmentInput{ActorID: client.adminID, RequestID: uuid.NewString(), UserID: client.userID, Direction: "credit", AmountAtomic: "1000", Reason: "whole collection", ObservedAt: time.Now()}); err != nil {
@@ -262,7 +265,7 @@ func TestDeveloperHoldingsRequireWholeCollection(t *testing.T) {
 	applyDerivedReorg(t, ctx, repo, genesis, []chainbundle.Bundle{tip}, []chainbundle.Bundle{replacement}, "replace inventory tip")
 	client.get(inventory+next, client.user.Token, 400)
 	// A one-row page still requires proof for the entire collection.
-	markTokenStageComplete(t, ctx, db, replacement)
+	publishTokenStage(t, ctx, db, replacement, collection)
 	before := len(evidence.batches)
 	body := client.get(path+"?limit=1", client.user.Token, 503)
 	if !strings.Contains(string(body), "holding_window_unavailable") || len(evidence.batches) != before {

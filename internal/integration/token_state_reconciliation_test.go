@@ -652,6 +652,11 @@ func TestTokenObservationsAndExactNFTStateSurviveRealPostgresReorg(t *testing.T)
 
 func markTokenStageComplete(t *testing.T, ctx context.Context, db *pgxpool.Pool, block chainbundle.Bundle) {
 	t.Helper()
+	publishTokenStage(t, ctx, db, block, fixtureTokenDetector{})
+}
+
+func publishTokenStage(t *testing.T, ctx context.Context, db *pgxpool.Pool, block chainbundle.Bundle, detector fixtureTokenDetector) {
+	t.Helper()
 	reference := mustBlockRef(t, block)
 	if _, err := db.Exec(ctx, `
 		UPDATE transactional_outbox
@@ -678,7 +683,7 @@ func markTokenStageComplete(t *testing.T, ctx context.Context, db *pgxpool.Pool,
 	if err != nil || !found {
 		t.Fatalf("claim token state stage=%+v found=%t err=%v", lease, found, err)
 	}
-	processor, err := enrich.NewPostgresTokenProcessor(db)
+	processor, err := enrich.NewPostgresTokenProcessor(db, detector)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -943,12 +948,18 @@ func assetDirectoryReplay(t *testing.T, continuation, holdings bool) {
 	first, second := testAddress(403), testAddress(404)
 	left := derivedTokenBundle(t, 0, testHash(210400), testHash(0), testHash(210401), "left", first, from, owner, 5)
 	right := derivedTokenBundle(t, 1, testHash(210402), left.Block.Hash(), testHash(210403), "right", second, from, owner, 7)
-	for _, block := range []chainbundle.Bundle{left, right} {
+	for i, block := range []chainbundle.Bundle{left, right} {
 		commitCanonical(t, ctx, core, block)
-		markTokenStageComplete(t, ctx, db, block)
+		address := []common.Address{first, second}[i]
+		name := []string{"first", "second"}[i]
+		publishTokenStage(t, ctx, db, block, fixtureTokenDetector{
+			address: {
+				Standard: enrich.TokenERC20, Confidence: enrich.ConfidenceHigh, CodeHash: testHash(uint64(405 + i)),
+				Name: &name, Symbol: new("TOK"), Decimals: new(uint8(18)),
+				TotalSupply: new("1000"), MetadataState: enrich.TokenMetadataComplete,
+			},
+		})
 	}
-	insertTokenObservation(t, ctx, db, left, first, testHash(405), "first")
-	insertTokenObservation(t, ctx, db, right, second, testHash(406), "second")
 	catalogFor := func(caller exactStateCaller) *catalog.Postgres {
 		t.Helper()
 		reconciler := tokenFixture(db, newExactStatePool(t, caller))
