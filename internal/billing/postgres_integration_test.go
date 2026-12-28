@@ -203,6 +203,34 @@ func TestPostgresBillingReplayFenceAndUnknownReconciliation(t *testing.T) {
 	}
 }
 
+func TestPostgresBillingLegacyPendingPreservesOriginalTransaction(t *testing.T) {
+	db := newBillingPostgres(t)
+	ledger, err := NewPostgresLedger(db, 11155111, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, settlingAt := createSettlingPayment(t, ledger, 30)
+	ctx := t.Context()
+	id := reservation.Payment.ID
+	original := common.Hash{31: 0xa0}
+	at := settlingAt.Add(time.Second)
+	if _, err = ledger.MarkSettlementPending(ctx, id, uuid.NewString(), original, at); !errors.Is(err, ErrStateConflict) {
+		t.Fatalf("unowned pending marker: %v", err)
+	}
+	pending, err := ledger.MarkSettlementPending(ctx, id, reservation.Owner, original, at)
+	if err != nil || pending.State != StateSettling || pending.FailureCode == nil || *pending.FailureCode != "settlement_pending" || pending.TransactionHash == nil || *pending.TransactionHash != original {
+		t.Fatalf("pending payment=%+v err=%v", pending, err)
+	}
+	if _, err = ledger.ReconcileSettled(ctx, id, common.Hash{31: 0xa1}, at.Add(time.Second)); !errors.Is(err, ErrStateConflict) {
+		t.Fatalf("substituted settlement transaction: %v", err)
+	}
+	settled, err := ledger.ReconcileSettled(ctx, id, original, at.Add(time.Second))
+	if err != nil || settled.State != StateSettled || settled.TransactionHash == nil || *settled.TransactionHash != original {
+		t.Fatalf("settled payment=%+v err=%v", settled, err)
+	}
+	assertBillingEventCount(t, db, id, 6)
+}
+
 func TestPostgresBillingCrashWindowReconciliationIsStaleAndFenced(t *testing.T) {
 	db := newBillingPostgres(t)
 	ledger, err := NewPostgresLedger(db, 11155111, 2*time.Minute)
@@ -210,9 +238,7 @@ func TestPostgresBillingCrashWindowReconciliationIsStaleAndFenced(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	failedReservation, failedSettlingAt := createSettlingPayment(
-		t, ledger, 31, nil,
-	)
+	failedReservation, failedSettlingAt := createSettlingPayment(t, ledger, 31)
 	freshAt := failedSettlingAt.Add(SettlementCrashReconcileDelay - time.Nanosecond)
 	var transactionHash common.Hash
 	transactionHash[31] = 0xa1
@@ -245,9 +271,7 @@ func TestPostgresBillingCrashWindowReconciliationIsStaleAndFenced(t *testing.T) 
 		t.Fatalf("stale failure event=%+v", failedEvent)
 	}
 
-	settledReservation, settledSettlingAt := createSettlingPayment(
-		t, ledger, 32, nil,
-	)
+	settledReservation, settledSettlingAt := createSettlingPayment(t, ledger, 32)
 	transactionHash[31] = 0xa2
 	if _, err := db.Exec(
 		t.Context(), `INSERT INTO chains (chain_id) VALUES (999)`,
@@ -288,9 +312,7 @@ func TestPostgresBillingCrashWindowReconciliationIsStaleAndFenced(t *testing.T) 
 		t.Fatalf("stale settled event=%+v", settledEvent)
 	}
 
-	racedReservation, racedSettlingAt := createSettlingPayment(
-		t, ledger, 33, nil,
-	)
+	racedReservation, racedSettlingAt := createSettlingPayment(t, ledger, 33)
 	raceAt := racedSettlingAt.Add(SettlementCrashReconcileDelay)
 	transactionHash[31] = 0xa3
 	start := make(chan struct{})
@@ -726,14 +748,13 @@ func createSettlingPayment(
 	t *testing.T,
 	ledger *PostgresLedger,
 	identityByte byte,
-	userID *string,
 ) (Reservation, time.Time) {
 	t.Helper()
 	input := testReserveInput()
 	input.Fingerprint[0] ^= identityByte
 	input.ResourceDigest[0] ^= identityByte
 	input.ObservedAt = input.ObservedAt.Add(time.Duration(identityByte) * time.Minute)
-	return createSettlingPaymentFromInput(t, ledger, input, userID)
+	return createSettlingPaymentFromInput(t, ledger, input, nil)
 }
 
 func createSettlingPaymentFromInput(
