@@ -311,7 +311,7 @@ func TestNativeBalanceFirstDiffPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+	diff, err := enrich.NewStateDiffProcessor(db, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}

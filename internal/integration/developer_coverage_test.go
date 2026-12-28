@@ -226,6 +226,18 @@ func markTraceStageComplete(t *testing.T, ctx context.Context, db *pgxpool.Pool,
 	publishTraceFixture(t, ctx, db, block, traceStageCallTracerResponse(t, block.Block.Transactions()[0]), enrich.ReplaySource{})
 }
 
+// Replaying a stage reuses successful inputs for the same hash. Only
+// fixtures that require a new upstream response should discard this row.
+func discardTraceInput(t *testing.T, ctx context.Context, db *pgxpool.Pool, hash common.Hash) {
+	t.Helper()
+	result, err := db.Exec(ctx, `DELETE FROM block_inputs
+ WHERE chain_id=1 AND block_hash=$1 AND kind=$2 AND version=1
+   AND error_code='' AND evidence IS NOT NULL`, hash.Bytes(), enrich.TraceStage.String())
+	if err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("discard collected trace at %s: rows=%d err=%v", hash, result.RowsAffected(), err)
+	}
+}
+
 func publishTraceFixture(t *testing.T, ctx context.Context, db *pgxpool.Pool, block chainbundle.Bundle, response json.RawMessage, replay enrich.ReplaySource) {
 	t.Helper()
 	reference := mustBlockRef(t, block)
@@ -279,7 +291,13 @@ func traceFixturePool(t *testing.T, block chainbundle.Bundle, response json.RawM
 
 func runTracePublication(t *testing.T, ctx context.Context, db *pgxpool.Pool, height uint64, pool *ethrpc.Pool) {
 	t.Helper()
-	processor, err := enrich.NewTraceRPCProcessor(db, pool, enrich.TraceLimits{})
+	var processor enrich.Processor
+	var err error
+	if pool == nil {
+		processor, err = enrich.NewTraceProcessor(db, enrich.TraceLimits{})
+	} else {
+		processor, err = newTraceFixture(db, pool, enrich.TraceLimits{})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

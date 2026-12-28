@@ -5,6 +5,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -14,11 +15,68 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/islishude/etherview/internal/catalog"
 	"github.com/islishude/etherview/internal/chainbundle"
+	"github.com/islishude/etherview/internal/chaininput"
+	dbaccess "github.com/islishude/etherview/internal/db"
 	"github.com/islishude/etherview/internal/enrich"
 	"github.com/islishude/etherview/internal/ethrpc"
 	"github.com/islishude/etherview/internal/query"
 	"github.com/islishude/etherview/internal/store"
+	"github.com/islishude/etherview/internal/syncer"
 )
+
+type fixtureProcessor interface {
+	enrich.Processor
+	ProcessLease(context.Context, enrich.Lease, *enrich.PostgresJobQueue) (enrich.StageResult, error)
+}
+
+// Drive Sync between attempts so direct fixtures and leased jobs replay
+// exactly the evidence written by the production collector.
+type collectedStage struct {
+	fixtureProcessor
+	collect func(context.Context) (bool, error)
+}
+
+func (s *collectedStage) Process(ctx context.Context, job enrich.Job) (enrich.StageResult, error) {
+	return s.run(ctx, func() (enrich.StageResult, error) { return s.fixtureProcessor.Process(ctx, job) })
+}
+
+func (s *collectedStage) ProcessLease(ctx context.Context, lease enrich.Lease, q *enrich.PostgresJobQueue) (enrich.StageResult, error) {
+	return s.run(ctx, func() (enrich.StageResult, error) { return s.fixtureProcessor.ProcessLease(ctx, lease, q) })
+}
+
+func (s *collectedStage) run(ctx context.Context, process func() (enrich.StageResult, error)) (enrich.StageResult, error) {
+	for {
+		result, err := process()
+		if !errors.Is(err, chaininput.ErrPending) {
+			return result, err
+		}
+		collected, issue := s.collect(ctx)
+		if issue != nil {
+			return result, issue
+		}
+		if !collected {
+			return result, err
+		}
+	}
+}
+
+func newTraceFixture(db dbaccess.Database, pool *ethrpc.Pool, limits enrich.TraceLimits) (*collectedStage, error) {
+	p, err := enrich.NewTraceProcessor(db, limits)
+	c := &enrich.TraceInputCollector{DB: db, Pool: pool, ChainID: "1", Trace: true, Timeout: 5 * time.Second}
+	return &collectedStage{p, c.CollectOne}, err
+}
+
+func newStateDiffFixture(db dbaccess.Database, chain string, pool *ethrpc.Pool, limits enrich.StateDiffLimits) (*collectedStage, error) {
+	p, err := enrich.NewStateDiffProcessor(db, limits)
+	c := &enrich.TraceInputCollector{DB: db, Pool: pool, ChainID: chain, StateDiff: true, Timeout: 5 * time.Second}
+	return &collectedStage{p, c.CollectOne}, err
+}
+
+func newProxyFixture(db dbaccess.Database, pool *ethrpc.Pool, options enrich.ProxyDetectionOptions) (*collectedStage, error) {
+	p, err := enrich.NewPostgresProxyProcessor(db, enrich.ProxyLimits{}, options)
+	c := &syncer.StateInputCollector{DB: db, Pool: pool, ChainID: "1", Timeout: 5 * time.Second}
+	return &collectedStage{p, c.CollectOne}, err
+}
 
 type traceStageService struct {
 	calls     int
@@ -130,7 +188,7 @@ func TestTraceStageTerminalOutcomesAreDurable(t *testing.T) {
 		{
 			name: "missing_capability", debug: ethrpc.AvailabilityUnavailable, parity: ethrpc.AvailabilityUnavailable,
 			wantState: enrich.ResultUnavailable,
-			wantError: "trace RPC capability unavailable: configured endpoint exposes neither debug nor trace module",
+			wantError: "trace RPC capability unavailable",
 		},
 		{
 			name: "pruned_history", debug: ethrpc.AvailabilityAvailable, parity: ethrpc.AvailabilityUnavailable,
@@ -204,7 +262,7 @@ func TestTraceStageTerminalOutcomesAreDurable(t *testing.T) {
 				limits = enrich.DefaultTraceLimits()
 				test.configure(&limits)
 			}
-			processor, err := enrich.NewTraceRPCProcessor(db, pool, limits)
+			processor, err := newTraceFixture(db, pool, limits)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -287,7 +345,7 @@ func TestStateDiffStageBlockItemFailurePublishesUnavailableAtomically(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewStateDiffRPCProcessor(db, pool, enrich.StateDiffLimits{})
+	processor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +373,7 @@ func TestStateDiffStageBlockItemFailurePublishesUnavailableAtomically(t *testing
 	assertEnrichmentJobTerminal(t, ctx, db, enqueued.Job.ID, "failed", 1)
 	assertStageResult(
 		t, ctx, db, enqueued.Job, enrich.ResultUnavailable,
-		"state difference RPC capability unavailable", map[string]string{},
+		"trace RPC capability unavailable", map[string]string{},
 	)
 	if service.calls != 1 {
 		t.Fatalf("block trace RPC calls=%d, want 1", service.calls)
@@ -358,7 +416,7 @@ func TestStateDiffStageCompletePrestatePublishesNativeTransferProjection(t *test
 		t.Fatal(err)
 	}
 	transactionHash := bundle.Block.Transactions()[0].Hash()
-	processor, err := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+	processor, err := enrich.NewStateDiffProcessor(db, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}

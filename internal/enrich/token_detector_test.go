@@ -33,10 +33,6 @@ type fakeTokenRPCCaller struct {
 	handler func(string, []any) ([]byte, error)
 }
 
-type tokenRPCService struct {
-	caller *fakeTokenRPCCaller
-}
-
 type tokenRPCCallerFunc func(context.Context, string, []any, any) error
 
 func (function tokenRPCCallerFunc) CallContext(ctx context.Context, result any, method string, params ...any) error {
@@ -61,24 +57,6 @@ func (caller *fakeTokenRPCCaller) invoke(method string, params []any) ([]byte, e
 	caller.calls = append(caller.calls, tokenRPCCall{method: method, params: params})
 	caller.mu.Unlock()
 	return caller.handler(method, params)
-}
-
-func (service tokenRPCService) GetCode(
-	_ context.Context,
-	address common.Address,
-	block rpc.BlockNumberOrHash,
-) (hexutil.Bytes, error) {
-	output, err := service.caller.invoke("eth_getCode", []any{address, block})
-	return hexutil.Bytes(output), err
-}
-
-func (service tokenRPCService) Call(
-	_ context.Context,
-	request map[string]any,
-	block rpc.BlockNumberOrHash,
-) (hexutil.Bytes, error) {
-	output, err := service.caller.invoke("eth_call", []any{request, block})
-	return hexutil.Bytes(output), err
 }
 
 func (caller *fakeTokenRPCCaller) recordedCalls() []tokenRPCCall {
@@ -159,70 +137,6 @@ func TestRPCTokenDetectorCombinesERC20SignalsAtFixedBlock(t *testing.T) {
 		block, ok := call.params[1].(rpc.BlockNumberOrHash)
 		if !ok || block.BlockHash == nil || *block.BlockHash != job.BlockHash || !block.RequireCanonical {
 			t.Fatalf("%s block reference=%v", call.method, call.params[1])
-		}
-	}
-}
-
-func TestPoolTokenDetectorPinsOneEndpointPerBlockAndRotatesBetweenBlocks(t *testing.T) {
-	t.Parallel()
-	newCaller := func() *fakeTokenRPCCaller {
-		return &fakeTokenRPCCaller{handler: func(method string, _ []any) ([]byte, error) {
-			if method == "eth_getCode" {
-				return []byte{0x60, 0x00}, nil
-			}
-			return nil, testRPCError{code: 3, message: "execution reverted"}
-		}}
-	}
-	first, second := newCaller(), newCaller()
-	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{
-		{
-			Name: "state-a",
-			Client: inProcessRPCClient(t, map[string]any{
-				"eth": tokenRPCService{caller: first},
-			}),
-			Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true},
-		},
-		{
-			Name: "state-b",
-			Client: inProcessRPCClient(t, map[string]any{
-				"eth": tokenRPCService{caller: second},
-			}),
-			Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true},
-		},
-	}, ethrpc.PoolOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	detector, err := NewPoolTokenDetector(pool, TokenProbeLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence := map[common.Address]TokenLogEvidence{
-		testAddress(1): {ERC20: true},
-		testAddress(2): {ERC721Or1155: true},
-	}
-	jobs := []Job{
-		{ID: "block-one", Stage: TokenStage, ChainID: "1", BlockHash: uintWord(101), BlockNumber: 101},
-		{ID: "block-two", Stage: TokenStage, ChainID: "1", BlockHash: uintWord(102), BlockNumber: 102},
-	}
-	if _, err := detector.DetectBlock(t.Context(), jobs[0], evidence); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(first.recordedCalls()); got != 14 || len(second.recordedCalls()) != 0 {
-		t.Fatalf("first block calls state-a=%d state-b=%d, want 14 and 0", got, len(second.recordedCalls()))
-	}
-	if _, err := detector.DetectBlock(t.Context(), jobs[1], evidence); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(first.recordedCalls()); got != 14 || len(second.recordedCalls()) != 14 {
-		t.Fatalf("two block calls state-a=%d state-b=%d, want 14 each", got, len(second.recordedCalls()))
-	}
-	for index, caller := range []*fakeTokenRPCCaller{first, second} {
-		for _, call := range caller.recordedCalls() {
-			block, ok := call.params[1].(rpc.BlockNumberOrHash)
-			if !ok || block.BlockHash == nil || *block.BlockHash != jobs[index].BlockHash || !block.RequireCanonical {
-				t.Fatalf("endpoint %d call %s block selector=%#v", index, call.method, call.params[1])
-			}
 		}
 	}
 }

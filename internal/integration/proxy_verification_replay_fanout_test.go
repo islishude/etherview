@@ -362,7 +362,7 @@ func proxyVerificationProcessor(
 	db *pgxpool.Pool,
 	block store.BlockRef,
 	states map[common.Address]proxyVerificationRPCState,
-) *enrich.PostgresProxyProcessor {
+) *collectedStage {
 	t.Helper()
 	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
 		Name: "proxy-carry-forward-state",
@@ -375,7 +375,7 @@ func proxyVerificationProcessor(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

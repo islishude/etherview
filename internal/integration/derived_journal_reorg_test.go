@@ -197,7 +197,7 @@ func TestDerivedJournalFailureRollsBackEveryProductionStage(t *testing.T) {
 type derivedProcessors struct {
 	token *enrich.PostgresTokenProcessor
 	stats *enrich.PostgresStatsProcessor
-	trace *enrich.TraceRPCProcessor
+	trace *collectedStage
 }
 
 type derivedPublicationHarness struct {
@@ -228,7 +228,7 @@ func newDerivedProcessors(t *testing.T, db *pgxpool.Pool) derivedProcessors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trace, err := enrich.NewTraceRPCProcessor(db, pool, enrich.TraceLimits{})
+	trace, err := newTraceFixture(db, pool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func derivedJob(t *testing.T, block chainbundle.Bundle, stage enrich.StageID) en
 		t.Fatal(err)
 	}
 	return enrich.Job{
-		ID:    fmt.Sprintf("integration-%s-%d-%s", stage.Name, reference.Number, reference.Hash),
+		ID: fmt.Sprint(reference.Number + 1), Generation: 1,
 		Stage: stage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number,
 	}
 }

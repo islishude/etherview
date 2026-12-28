@@ -32,15 +32,21 @@ func (c *StateInputCollector) Run(ctx context.Context) error {
 	if err := chain.Scan(c.ChainID); err != nil {
 		return err
 	}
-	collect := func(ctx context.Context) (bool, error) {
-		err := c.collect(ctx, chain)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return err == nil, err
-	}
-	return pollAcquisition(ctx, c.PollInterval, c.Logger, "stage input collection deferred", "stage_input_unavailable", collect)
+	return pollAcquisition(ctx, c.PollInterval, c.Logger, "stage input collection deferred", "stage_input_unavailable", c.CollectOne)
 }
+
+func (c *StateInputCollector) CollectOne(ctx context.Context) (bool, error) {
+	var chain pgtype.Numeric
+	if err := chain.Scan(c.ChainID); err != nil {
+		return false, err
+	}
+	err := c.collect(ctx, chain)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (c *StateInputCollector) collect(ctx context.Context, chain pgtype.Numeric) error {
 	q := dbgen.New(c.DB)
 	job, err := q.StageInputClaim(ctx, (c.Timeout + time.Second).Milliseconds(), chain)

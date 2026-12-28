@@ -86,7 +86,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxyProcessor, err := enrich.NewPostgresProxyProcessor(db, proxyPool, enrich.ProxyLimits{})
+	proxyProcessor, err := newProxyFixture(db, proxyPool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateProcessor, err := enrich.NewStateDiffRPCProcessor(db, pool, enrich.StateDiffLimits{})
+	stateProcessor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func testStateDiffProxyReplay(t *testing.T, withTrace bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		traceProcessor, err := enrich.NewTraceRPCProcessor(db, tracePool, enrich.TraceLimits{})
+		traceProcessor, err := newTraceFixture(db, tracePool, enrich.TraceLimits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -289,7 +289,7 @@ func TestPublishedOrdinaryCallReplaysProxyWithoutInventingProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxyProcessor, err := enrich.NewPostgresProxyProcessor(db, statePool, enrich.ProxyLimits{})
+	proxyProcessor, err := newProxyFixture(db, statePool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestPublishedOrdinaryCallReplaysProxyWithoutInventingProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	traceProcessor, err := enrich.NewTraceRPCProcessor(db, tracePool, enrich.TraceLimits{})
+	traceProcessor, err := newTraceFixture(db, tracePool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,8 +484,8 @@ func TestStateDiffReplayPreservesIndependentTrace(t *testing.T) {
 		}
 		processOne(t, ctx, w)
 	}
-	trace, _ := enrich.NewTraceRPCProcessor(db, nil, enrich.TraceLimits{})
-	diff, _ := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+	trace, _ := enrich.NewTraceProcessor(db, enrich.TraceLimits{})
+	diff, _ := enrich.NewStateDiffProcessor(db, enrich.StateDiffLimits{})
 	job := enqueueBalanceStage(t, q, "1", block, enrich.TraceStage, "initial")
 	run(trace)
 	enqueueBalanceStage(t, q, "1", block, enrich.StateDiffStage, "initial")

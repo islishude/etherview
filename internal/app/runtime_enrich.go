@@ -55,8 +55,8 @@ func (assembly runtimeAssembly) registerEnrichComponents() error {
 		if err != nil {
 			return err
 		}
-		proxyProcessor, err := enrich.NewPostgresProxyProcessorWithOptions(
-			db, nil, enrich.ProxyLimits{}, enrich.ProxyDetectionOptions{
+		proxyProcessor, err := enrich.NewPostgresProxyProcessor(
+			db, enrich.ProxyLimits{}, enrich.ProxyDetectionOptions{
 				SafeEnabled:    cfg.Features.SafeProxyDetection,
 				DiamondEnabled: cfg.Features.DiamondProxyDetection,
 				Observer:       registry,

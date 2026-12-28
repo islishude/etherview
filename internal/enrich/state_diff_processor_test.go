@@ -16,7 +16,7 @@ import (
 	"github.com/holiman/uint256"
 )
 
-func TestStateDiffRPCProcessorUsesCompletePrestateForOmittedTopLevelTargets(t *testing.T) {
+func TestStateDiffProcessorUsesCompletePrestateForOmittedTopLevelTargets(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "state-block", Stage: StateDiffStage, ChainID: "1", BlockHash: uintWord(530), BlockNumber: 530}
 	hashes := []common.Hash{uintWord(531), uintWord(532), uintWord(533)}
@@ -51,7 +51,7 @@ func TestStateDiffRPCProcessorUsesCompletePrestateForOmittedTopLevelTargets(t *t
 		}
 		return blockTraceResponse(t, hashes, completePrestates, nil), nil
 	}}
-	processor := &StateDiffRPCProcessor{limits: DefaultStateDiffLimits()}
+	processor := &StateDiffProcessor{limits: DefaultStateDiffLimits()}
 	if err := processor.fetch(t.Context(), caller, job, transactions, &stateDiffBudget{}); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func executionResolutionForContext(executions []executionCodeResolution, context
 	return ""
 }
 
-func TestStateDiffRPCProcessorSkipsCompletePrestateWhenDiffProvesTarget(t *testing.T) {
+func TestStateDiffProcessorSkipsCompletePrestateWhenDiffProvesTarget(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "state-diff-target", Stage: StateDiffStage, ChainID: "1", BlockHash: uintWord(533), BlockNumber: 533}
 	transactionHash, target := uintWord(534), testAddress(0x35)
@@ -108,7 +108,7 @@ func TestStateDiffRPCProcessorSkipsCompletePrestateWhenDiffProvesTarget(t *testi
 	caller := &traceTestCaller{handler: func(string, string) (json.RawMessage, error) {
 		return repeatedBlockTraceResponse(t, diff, transactionHash), nil
 	}}
-	processor := &StateDiffRPCProcessor{limits: DefaultStateDiffLimits()}
+	processor := &StateDiffProcessor{limits: DefaultStateDiffLimits()}
 	transactions := []stateDiffTransaction{transaction}
 	if err := processor.fetch(t.Context(), caller, job, transactions, &stateDiffBudget{}); err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestCompletePrestateRejectsAmbiguousAccount(t *testing.T) {
 	}
 }
 
-func TestStateDiffRPCProcessorRejectsBlockPayloadOverLimit(t *testing.T) {
+func TestStateDiffProcessorRejectsBlockPayloadOverLimit(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "state-block-limit", Stage: StateDiffStage, ChainID: "1", BlockHash: uintWord(540), BlockNumber: 540}
 	transactionHash := uintWord(541)
@@ -175,7 +175,7 @@ func TestStateDiffRPCProcessorRejectsBlockPayloadOverLimit(t *testing.T) {
 	caller := &traceTestCaller{handler: func(string, string) (json.RawMessage, error) { return raw, nil }}
 	limits := DefaultStateDiffLimits()
 	limits.MaxBlockPayloadBytes = len(raw) - 1
-	processor := &StateDiffRPCProcessor{limits: limits}
+	processor := &StateDiffProcessor{limits: limits}
 	err := processor.fetch(context.Background(), caller, job, transactions, &stateDiffBudget{})
 	var classified stageError
 	if !errors.Is(err, ErrStateDiffLimit) || !errors.As(err, &classified) || classified.kind != "permanent" || len(caller.calls) != 1 {
@@ -183,7 +183,7 @@ func TestStateDiffRPCProcessorRejectsBlockPayloadOverLimit(t *testing.T) {
 	}
 }
 
-func TestStateDiffRPCProcessorClassifiesBlockItemErrorsWithoutTransactionFallback(t *testing.T) {
+func TestStateDiffProcessorClassifiesBlockItemErrorsWithoutTransactionFallback(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "state-block-error", Stage: StateDiffStage, ChainID: "1", BlockHash: uintWord(550), BlockNumber: 550}
 	transactionHash := uintWord(551)
@@ -206,7 +206,7 @@ func TestStateDiffRPCProcessorClassifiesBlockItemErrorsWithoutTransactionFallbac
 					t, []common.Hash{transactionHash}, []json.RawMessage{nil}, map[int]string{0: test.message},
 				), nil
 			}}
-			processor := &StateDiffRPCProcessor{limits: DefaultStateDiffLimits()}
+			processor := &StateDiffProcessor{limits: DefaultStateDiffLimits()}
 			err := processor.fetch(t.Context(), caller, job, transactions, &stateDiffBudget{})
 			if !errors.Is(err, test.want) || strings.Contains(err.Error(), "provider-secret") ||
 				len(caller.calls) != 1 || caller.calls[0].method != debugTraceBlockByHashMethod {
@@ -493,7 +493,7 @@ func TestStateDiffClearRequiresExplicitTransactionPostCode(t *testing.T) {
 				return repeatedBlockTraceResponse(t, raw, tx.Hash()), nil
 			}}
 			transactions := []stateDiffTransaction{{hash: tx.Hash(), tx: tx, sender: sender}}
-			processor := &StateDiffRPCProcessor{limits: DefaultStateDiffLimits()}
+			processor := &StateDiffProcessor{limits: DefaultStateDiffLimits()}
 			err := processor.fetch(t.Context(), caller, job, transactions, &stateDiffBudget{})
 			if len(caller.calls) != 1 {
 				t.Fatal("unexpected evidence fallback")

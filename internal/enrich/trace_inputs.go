@@ -290,7 +290,7 @@ func collectCallTrace(ctx context.Context, caller traceCapture, capabilities eth
 			}
 		}
 		if !traceAdapterFallback(err) {
-			return "", err
+			return "", sanitizeTraceRPCError(err)
 		}
 		clear(caller.input.Calls)
 	}
@@ -300,7 +300,7 @@ func collectCallTrace(ctx context.Context, caller traceCapture, capabilities eth
 	for i, tx := range transactions {
 		var raw json.RawMessage
 		if err := caller.CallContext(ctx, &raw, "trace_transaction", tx.Hex()); err != nil {
-			return "", withStageDiagnostic(err, StageDiagnostic{Code: "rpc_request_failed", Phase: "trace_transaction", TransactionHash: tx, TransactionIndex: uint64(i), HasTransaction: true})
+			return "", withStageDiagnostic(sanitizeTraceRPCError(err), StageDiagnostic{Code: "rpc_request_failed", Phase: "trace_transaction", TransactionHash: tx, TransactionIndex: uint64(i), HasTransaction: true})
 		}
 		if err := budget.addPayload(len(raw)); err != nil {
 			return "", Permanent(err)

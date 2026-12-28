@@ -10,7 +10,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/islishude/etherview/internal/abidecode"
 	dbaccess "github.com/islishude/etherview/internal/db"
-	"github.com/islishude/etherview/internal/ethrpc"
 )
 
 var errProxyDependencyPending = errors.New("proxy stage dependency is not complete")
@@ -178,7 +177,6 @@ type proxyBlockEvents struct {
 // request uses the same EIP-1898 block-hash selector.
 type PostgresProxyProcessor struct {
 	db      dbaccess.Database
-	pool    *ethrpc.Pool
 	limits  ProxyLimits
 	options ProxyDetectionOptions
 }
@@ -199,13 +197,8 @@ type ProxyDetectionObserver interface {
 	RecordProxyDetectionResult(detector, family, status, confidence string)
 }
 
-func NewPostgresProxyProcessor(db dbaccess.Database, pool *ethrpc.Pool, limits ProxyLimits) (*PostgresProxyProcessor, error) {
-	return NewPostgresProxyProcessorWithOptions(db, pool, limits, ProxyDetectionOptions{})
-}
-
-func NewPostgresProxyProcessorWithOptions(
+func NewPostgresProxyProcessor(
 	db dbaccess.Database,
-	pool *ethrpc.Pool,
 	limits ProxyLimits,
 	options ProxyDetectionOptions,
 ) (*PostgresProxyProcessor, error) {
@@ -216,7 +209,7 @@ func NewPostgresProxyProcessorWithOptions(
 	if err := limits.validate(); err != nil {
 		return nil, err
 	}
-	return &PostgresProxyProcessor{db: db, pool: pool, limits: limits, options: options}, nil
+	return &PostgresProxyProcessor{db: db, limits: limits, options: options}, nil
 }
 
 func (*PostgresProxyProcessor) Stage() StageID { return ProxyStage }
@@ -246,7 +239,7 @@ func (processor *PostgresProxyProcessor) Process(ctx context.Context, job Job) (
 	if len(candidates) == 0 && len(uupsTargets) == 0 {
 		return processor.persist(ctx, job, nil, nil, nil, events, "complete")
 	}
-	endpoint, err := openStageState(ctx, processor.db, processor.pool, job)
+	endpoint, err := openStageState(ctx, processor.db, job)
 	if err != nil {
 		return StageResult{}, err
 	}

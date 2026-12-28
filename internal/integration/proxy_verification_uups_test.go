@@ -18,6 +18,11 @@ import (
 )
 
 func TestCompatibleSharedUUPSProbePromotesQuietERC1967Bindings(t *testing.T) {
+	t.Run("retained inputs", func(t *testing.T) { testSharedUUPSProbe(t, true) })
+	t.Run("fresh acquisition", func(t *testing.T) { testSharedUUPSProbe(t, false) })
+}
+
+func testSharedUUPSProbe(t *testing.T, retainInputs bool) {
 	db := newMigratedPostgres(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -74,6 +79,14 @@ func TestCompatibleSharedUUPSProbePromotesQuietERC1967Bindings(t *testing.T) {
 	// Publish only the shared implementation artifact in the next proxy lease
 	// generation. The two proxy resolutions are quiet and must be carried
 	// forward without another proxy storage/code RPC fanout.
+	wantCodeCalls := 0
+	if !retainInputs {
+		// Clear only this stage's inputs to exercise deduplication on a cold
+		// replay. The published bindings must still prevent quiet proxy probes.
+		execFixture(t, ctx, db, `DELETE FROM stage_state_inputs AS input USING state_input_groups AS g
+   WHERE input.group_id=g.id AND g.chain_id=1 AND g.block_hash=$1 AND g.consumer=$2`, blockRef.Hash.Bytes(), enrich.ProxyStage.String())
+		wantCodeCalls = 1
+	}
 	uupsArtifactJob := insertAuthenticatedProxyArtifactFixture(
 		t, ctx, db, blockRef, generation, compilerDigest, executorDigest,
 		implementation, implementationCodeHash, implementationCode,
@@ -101,8 +114,8 @@ func TestCompatibleSharedUUPSProbePromotesQuietERC1967Bindings(t *testing.T) {
 	publishAuthenticatedProxyReplaySources(
 		t, ctx, db, blockRef, probeRPC, uupsArtifactJob,
 	)
-	if got := probeRPC.callCount(probeRPC.codeCalls, implementation); got != 1 {
-		t.Fatalf("shared UUPS implementation eth_getCode calls = %d, want 1", got)
+	if got := probeRPC.callCount(probeRPC.codeCalls, implementation); got != wantCodeCalls {
+		t.Fatalf("shared UUPS implementation eth_getCode calls = %d, want %d", got, wantCodeCalls)
 	}
 	if got := probeRPC.callCount(probeRPC.callCalls, implementation); got != 2 {
 		t.Fatalf("shared UUPS implementation eth_call calls = %d, want 2", got)

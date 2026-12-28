@@ -19,14 +19,14 @@ func (assembly runtimeAssembly) registerTraceComponents() error {
 		}
 		var processors []enrich.Processor
 		if cfg.Features.Trace {
-			processor, err := enrich.NewTraceRPCProcessor(db, nil, enrich.TraceLimits{})
+			processor, err := enrich.NewTraceProcessor(db, enrich.TraceLimits{})
 			if err != nil {
 				return err
 			}
 			processors = append(processors, processor)
 		}
 		if cfg.Features.StateDiff {
-			processor, err := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+			processor, err := enrich.NewStateDiffProcessor(db, enrich.StateDiffLimits{})
 			if err != nil {
 				return err
 			}

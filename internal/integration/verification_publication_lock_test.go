@@ -513,7 +513,7 @@ func TestVerificationPinsCreationAndCodeAcrossIndependentRepairs(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+				processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}

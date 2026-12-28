@@ -1482,7 +1482,7 @@ func publishProxyVerificationObservation(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1860,7 +1860,7 @@ func publishAuthenticatedProxyState(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1937,14 +1937,14 @@ func publishAuthenticatedProxyReplaySources(
 ) {
 	t.Helper()
 	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
-		Name:     "authenticated-proxy-replay",
+		Name:     "authenticated-proxy-state",
 		Client:   newIntegrationRPCClient(t, "eth", service),
 		Purposes: map[ethrpc.Purpose]bool{ethrpc.PurposeState: true},
 	}}, ethrpc.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2054,11 +2054,11 @@ func publishProxyVerificationInteractionCoverage(
 	if err != nil {
 		t.Fatal(err)
 	}
-	trace, err := enrich.NewTraceRPCProcessor(db, pool, enrich.TraceLimits{})
+	trace, err := newTraceFixture(db, pool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDiff, err := enrich.NewStateDiffRPCProcessor(db, pool, enrich.StateDiffLimits{})
+	stateDiff, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2189,7 +2189,7 @@ func publishPendingEmptyProxyVerificationCoverage(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

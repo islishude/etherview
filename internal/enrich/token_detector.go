@@ -124,30 +124,18 @@ type TokenBlockDetector interface {
 	DetectBlock(context.Context, Job, map[common.Address]TokenLogEvidence) (map[common.Address]TokenDetection, error)
 }
 
-type PoolTokenDetector struct {
+type StoredTokenDetector struct {
 	db     dbaccess.Database
-	pool   *ethrpc.Pool
 	limits TokenProbeLimits
 }
 
-func NewStoredTokenDetector(db dbaccess.Database) *PoolTokenDetector {
+func NewStoredTokenDetector(db dbaccess.Database) *StoredTokenDetector {
 	var limits TokenProbeLimits
 	limits.defaults()
-	return &PoolTokenDetector{db: db, limits: limits}
+	return &StoredTokenDetector{db: db, limits: limits}
 }
 
-func NewPoolTokenDetector(pool *ethrpc.Pool, limits TokenProbeLimits) (*PoolTokenDetector, error) {
-	if pool == nil {
-		return nil, errors.New("pool token detector requires an RPC pool")
-	}
-	limits.defaults()
-	if limits.MaxReturnBytes < 32 || limits.MaxStringBytes > limits.MaxReturnBytes {
-		return nil, errors.New("pool token detector limits are invalid")
-	}
-	return &PoolTokenDetector{pool: pool, limits: limits}, nil
-}
-
-func (detector *PoolTokenDetector) Detect(ctx context.Context, request TokenDetectionRequest) (TokenDetection, error) {
+func (detector *StoredTokenDetector) Detect(ctx context.Context, request TokenDetectionRequest) (TokenDetection, error) {
 	results, err := detector.DetectBlock(ctx, request.Job, map[common.Address]TokenLogEvidence{
 		request.Address: request.Evidence,
 	})
@@ -157,7 +145,7 @@ func (detector *PoolTokenDetector) Detect(ctx context.Context, request TokenDete
 	return results[request.Address], nil
 }
 
-func (detector *PoolTokenDetector) DetectBlock(ctx context.Context, job Job, evidence map[common.Address]TokenLogEvidence) (map[common.Address]TokenDetection, error) {
+func (detector *StoredTokenDetector) DetectBlock(ctx context.Context, job Job, evidence map[common.Address]TokenLogEvidence) (map[common.Address]TokenDetection, error) {
 	if err := validateTokenJob(job); err != nil {
 		return nil, Permanent(err)
 	}
@@ -170,7 +158,7 @@ func (detector *PoolTokenDetector) DetectBlock(ctx context.Context, job Job, evi
 			return nil, Permanent(err)
 		}
 	}
-	endpoint, err := openStageState(ctx, detector.db, detector.pool, job)
+	endpoint, err := openStageState(ctx, detector.db, job)
 	if err != nil {
 		return nil, err
 	}

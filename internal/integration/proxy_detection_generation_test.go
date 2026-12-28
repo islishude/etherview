@@ -70,7 +70,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	validTraceProcessor, err := enrich.NewTraceRPCProcessor(db, validTracePool, enrich.TraceLimits{})
+	validTraceProcessor, err := newTraceFixture(db, validTracePool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +285,8 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 		SELECT count(*) FROM normalized_traces
 		WHERE chain_id = 1 AND block_hash = $1`, 1, reference.Hash.Bytes())
 
+	// Simulate losing the collected proof as well as the node capability.
+	discardTraceInput(t, ctx, db, reference.Hash)
 	unavailablePool, err := ethrpc.NewPool([]ethrpc.Endpoint{{
 		Name:     "immutable-clone-trace-unavailable",
 		Client:   newIntegrationRPCClient(t, "debug", &immutableCloneTraceService{}),
@@ -297,7 +299,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	unavailableProcessor, err := enrich.NewTraceRPCProcessor(db, unavailablePool, enrich.TraceLimits{})
+	unavailableProcessor, err := newTraceFixture(db, unavailablePool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +316,7 @@ func TestProxyDetectionGenerationPromotesPublishedImmutableCloneEvidence(t *test
 	assertJobStatus(t, ctx, db, traceJob.Job.ID, "failed")
 	assertStageResult(
 		t, ctx, db, replayedTrace.Job, enrich.ResultUnavailable,
-		"trace RPC capability unavailable: configured endpoint exposes neither debug nor trace module",
+		"trace RPC capability unavailable",
 		map[string]string{},
 	)
 	assertReplayGeneration(t, ctx, db, enqueued.Job.ID, replayGenerationState{
@@ -394,7 +396,7 @@ func TestPublishedCREATEAndCREATE2TracesAuthenticateImmutableCloneArguments(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +492,7 @@ func publishCloneTrace(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewTraceRPCProcessor(db, pool, enrich.TraceLimits{})
+	processor, err := newTraceFixture(db, pool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}

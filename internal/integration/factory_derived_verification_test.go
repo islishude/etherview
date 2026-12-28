@@ -366,6 +366,7 @@ func testFactoryVerificationBackfill(t *testing.T, reverse bool) {
 	// Trace publication may precede the proxy generation that persists the
 	// created address's exact runtime. The later proxy generation must wake the
 	// pending attempt without an operator backfill.
+	discardTraceInput(t, ctx, db, forwardBlock.Block.Hash())
 	publishTraceFixture(t, ctx, db, forwardBlock, factoryCreationTrace(t, forwardBlock.Block.Transactions()[0],
 		childAddress, grandchildCreation, grandchildRuntime, grandchildAddress, pendingGrandchildAddress),
 		enrich.ReplaySource{Kind: "repair", Key: "late-child"})

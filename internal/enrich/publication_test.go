@@ -396,7 +396,7 @@ func TestAllKnownDerivedProcessorsImplementLeasePublication(t *testing.T) {
 		(*PostgresABIProcessor)(nil),
 		(*PostgresTokenProcessor)(nil),
 		(*PostgresStatsProcessor)(nil),
-		(*TraceRPCProcessor)(nil),
+		(*TraceProcessor)(nil),
 	}
 	if len(processors) != 5 {
 		t.Fatalf("lease processor count=%d", len(processors))

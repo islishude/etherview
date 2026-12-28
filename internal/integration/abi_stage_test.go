@@ -538,6 +538,9 @@ func TestABIProxyRootRequiresCurrentTrace(t *testing.T) {
 	}
 	// Replay withdraws both dependent publications in the same transaction.
 	check("unavailable")
+	// The replacement proof requires fresh acquisition. Successful trace inputs
+	// otherwise survive job replay for the same block hash.
+	discardTraceInput(t, ctx, db, ref.Hash)
 	publish(hexutil.Encode(abiTransferCalldata(t, recipient, 18)), replay)
 	check("ambiguous")
 }
@@ -1595,7 +1598,7 @@ func publishABIProxyStage(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1747,7 +1750,7 @@ func publishABITrace(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewTraceRPCProcessor(db, pool, enrich.TraceLimits{})
+	processor, err := newTraceFixture(db, pool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1835,7 +1838,7 @@ func publishABIStateDiffService(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewStateDiffRPCProcessor(db, pool, enrich.StateDiffLimits{})
+	processor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1881,7 +1884,7 @@ func publishABITraceService(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewTraceRPCProcessor(db, pool, enrich.TraceLimits{})
+	processor, err := newTraceFixture(db, pool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1946,7 +1949,7 @@ func publishABIStateDiff(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewStateDiffRPCProcessor(db, pool, enrich.StateDiffLimits{})
+	processor, err := newStateDiffFixture(db, "1", pool, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}

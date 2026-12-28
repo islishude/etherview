@@ -265,10 +265,9 @@ func TestDiamondProxyHistoryReorgAndHistoricalABI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessorWithOptions(
-		db, pool, enrich.ProxyLimits{}, enrich.ProxyDetectionOptions{
-			DiamondEnabled: true,
-		},
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{
+		DiamondEnabled: true,
+	},
 	)
 	if err != nil {
 		t.Fatal(err)

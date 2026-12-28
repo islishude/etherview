@@ -241,7 +241,7 @@ func TestNativeBalanceGethFallbackAndBAL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := enrich.NewStateDiffRPCProcessor(db, pool, enrich.StateDiffLimits{})
+	diff, err := newStateDiffFixture(db, chain, pool, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,7 +709,7 @@ func TestNativeBalanceStateDiffReacquisition(t *testing.T) {
 	execFixture(t, ctx, db, `UPDATE transactional_outbox SET published_at=now()`)
 	hash := block.Block.Hash()
 	q, _ := enrich.NewPostgresJobQueue(db)
-	processor, _ := enrich.NewStateDiffRPCProcessor(db, nil, enrich.StateDiffLimits{})
+	processor, _ := enrich.NewStateDiffProcessor(db, enrich.StateDiffLimits{})
 	diffs, err := enrich.NewWorker(q, []enrich.Processor{processor}, enrich.WorkerOptions{ID: "diff", LeaseDuration: time.Minute})
 	if err != nil {
 		t.Fatal(err)

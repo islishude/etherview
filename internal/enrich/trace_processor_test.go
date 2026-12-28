@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	dbaccess "github.com/islishude/etherview/internal/db"
+	dbgen "github.com/islishude/etherview/internal/db/gen"
 	testpgx "github.com/islishude/etherview/internal/testpgx"
 	pgx "github.com/jackc/pgx/v5"
 	pgconn "github.com/jackc/pgx/v5/pgconn"
@@ -157,7 +159,49 @@ func traceTransactionRow(index int64, hash common.Hash) []any {
 	return []any{index, hash[:], traceAddress1, traceAddress2, "0x5", "0x1234", true}
 }
 
-func TestTraceRPCProcessorUsesOneEndpointAndPersistsNormalizedFrames(t *testing.T) {
+func collectTestTrace(t *testing.T, pool *ethrpc.Pool, job Job, hashes ...common.Hash) (traceInput, error) {
+	t.Helper()
+	backend := &fakeSQLBackend{query: func(query string, _ []any) (pgx.Rows, error) {
+		if !strings.Contains(query, "SELECT tx_hash FROM transaction_inclusions") {
+			return nil, fmt.Errorf("unexpected collection query: %s", query)
+		}
+		rows := &testpgx.Rows{ColumnNames: []string{"tx_hash"}}
+		for _, h := range hashes {
+			rows.ValuesList = append(rows.ValuesList, []any{h.Bytes()})
+		}
+		return rows, nil
+	}}
+	c := TraceInputCollector{DB: openFakeSQLDB(t, backend), Pool: pool, Trace: true}
+	row := dbgen.BlockInputClaimRow{BlockNumber: dbaccess.NumericFromUint64(job.BlockNumber), BlockHash: job.BlockHash[:], Kind: TraceStage.String()}
+	return c.collectBlock(t.Context(), dbaccess.NumericFromUint64(1), row)
+}
+
+func replayTestTrace(t *testing.T, backend *fakeSQLBackend, pool *ethrpc.Pool, job Job, limits TraceLimits, hashes ...common.Hash) (StageResult, error) {
+	t.Helper()
+	input, err := collectTestTrace(t, pool, job, hashes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := backend.query
+	backend.query = func(sql string, args []any) (pgx.Rows, error) {
+		if strings.Contains(sql, "FROM block_inputs") {
+			return &testpgx.Rows{ColumnNames: []string{"evidence", "error_code", "generation", "attempts"}, ValuesList: [][]any{{evidence, "", int64(1), int32(1)}}}, nil
+		}
+		return query(sql, args)
+	}
+	processor, err := NewTraceProcessor(openFakeSQLDB(t, backend), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.ID, job.Generation = "1", 1
+	return processor.Process(t.Context(), job)
+}
+
+func TestTraceProcessorUsesOneEndpointAndPersistsNormalizedFrames(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "12", Stage: TraceStage, ChainID: "1", BlockHash: uintWord(12), BlockNumber: 12}
 	txHash1, txHash2 := uintWord(120), uintWord(121)
@@ -223,11 +267,7 @@ func TestTraceRPCProcessorUsesOneEndpointAndPersistsNormalizedFrames(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := NewTraceRPCProcessor(openFakeSQLDB(t, backend), pool, TraceLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := processor.Process(context.Background(), job)
+	result, err := replayTestTrace(t, backend, pool, job, TraceLimits{}, txHash1, txHash2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +318,7 @@ func TestCallTracerWithLogInvalidParamsDowngradesOncePerBlock(t *testing.T) {
 		}
 		return repeatedBlockTraceResponse(t, callTracerRoot(traceAddress1), transactions[0].hash, transactions[1].hash), nil
 	}}
-	processor := &TraceRPCProcessor{limits: DefaultTraceLimits()}
+	processor := &TraceProcessor{limits: DefaultTraceLimits()}
 	if err := processor.fetchCallTracer(context.Background(), caller, blockHash, transactions, newTraceBlockBudget(processor.limits)); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +351,7 @@ func TestCallTracerUsesOneBlockRPCForMultipleTransactions(t *testing.T) {
 				}
 				return repeatedBlockTraceResponse(t, callTracerRoot(traceAddress1), hashes...), nil
 			}}
-			processor := &TraceRPCProcessor{limits: DefaultTraceLimits()}
+			processor := &TraceProcessor{limits: DefaultTraceLimits()}
 			if err := processor.fetchCallTracer(
 				t.Context(), caller, blockHash, transactions, newTraceBlockBudget(processor.limits),
 			); err != nil {
@@ -488,7 +528,7 @@ func TestSuccessfulCreationTargetsRejectsCallsAndRevertedCreations(t *testing.T)
 	}
 }
 
-func TestTraceRPCProcessorEnforcesWholeBlockBudgets(t *testing.T) {
+func TestTraceProcessorEnforcesWholeBlockBudgets(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "block-budget", Stage: TraceStage, ChainID: "1", BlockHash: uintWord(122), BlockNumber: 122}
 	txHash1, txHash2 := uintWord(1220), uintWord(1221)
@@ -523,11 +563,7 @@ func TestTraceRPCProcessorEnforcesWholeBlockBudgets(t *testing.T) {
 			}
 			limits := DefaultTraceLimits()
 			test.change(&limits)
-			processor, err := NewTraceRPCProcessor(openFakeSQLDB(t, backend), pool, limits)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = processor.Process(context.Background(), job)
+			_, err = replayTestTrace(t, backend, pool, job, limits, txHash1, txHash2)
 			var classified stageError
 			if !errors.Is(err, ErrTraceLimit) || !errors.As(err, &classified) || classified.kind != "permanent" {
 				t.Fatalf("err=%#v", err)
@@ -539,7 +575,7 @@ func TestTraceRPCProcessorEnforcesWholeBlockBudgets(t *testing.T) {
 	}
 }
 
-func TestTraceRPCProcessorAppliesBlockBudgetToTraceAPI(t *testing.T) {
+func TestTraceProcessorAppliesBlockBudgetToTraceAPI(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "trace-api-budget", Stage: TraceStage, ChainID: "1", BlockHash: uintWord(123), BlockNumber: 123}
 	txHash1, txHash2 := uintWord(1230), uintWord(1231)
@@ -559,14 +595,13 @@ func TestTraceRPCProcessorAppliesBlockBudgetToTraceAPI(t *testing.T) {
 	}, ethrpc.PoolOptions{})
 	limits := DefaultTraceLimits()
 	limits.MaxBlockFrames = 1
-	processor, _ := NewTraceRPCProcessor(openFakeSQLDB(t, backend), pool, limits)
-	_, err := processor.Process(context.Background(), job)
+	_, err := replayTestTrace(t, backend, pool, job, limits, txHash1, txHash2)
 	if !errors.Is(err, ErrTraceLimit) {
 		t.Fatalf("err=%v", err)
 	}
 }
 
-func TestTraceRPCProcessorDoesNotResetBlockBudgetOnAdapterFallback(t *testing.T) {
+func TestTraceProcessorDoesNotResetBlockBudgetOnAdapterFallback(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "fallback-budget", Stage: TraceStage, ChainID: "1", BlockHash: uintWord(124), BlockNumber: 124}
 	txHash1, txHash2 := uintWord(1240), uintWord(1241)
@@ -589,21 +624,27 @@ func TestTraceRPCProcessorDoesNotResetBlockBudgetOnAdapterFallback(t *testing.T)
 			return nil, fmt.Errorf("unexpected RPC method %s", method)
 		}
 	}}
-	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{
-		traceEndpoint(t, "trace-fallback-budget", caller, ethrpc.AvailabilityAvailable, ethrpc.AvailabilityAvailable),
-	}, ethrpc.PoolOptions{})
 	limits := DefaultTraceLimits()
 	// One callTracer frame plus two trace_transaction frames must count as
 	// three units. A fallback-local budget would incorrectly accept this job.
 	limits.MaxBlockFrames = 2
-	processor, _ := NewTraceRPCProcessor(openFakeSQLDB(t, backend), pool, limits)
-	_, err := processor.Process(context.Background(), job)
+	processor, _ := NewTraceProcessor(openFakeSQLDB(t, backend), limits)
+	transactions, _, err := processor.transactions(t.Context(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := newTraceBlockBudget(limits)
+	err = processor.fetchCallTracer(t.Context(), caller, job.BlockHash, transactions, budget)
+	if !traceAdapterFallback(err) {
+		t.Fatalf("expected history fallback, got %v", err)
+	}
+	err = processor.fetchTraceAPI(t.Context(), caller, job, transactions, budget)
 	if !errors.Is(err, ErrTraceLimit) {
 		t.Fatalf("err=%v calls=%+v", err, caller.calls)
 	}
 }
 
-func TestTraceRPCProcessorFallsBackToSameEndpointTraceAPI(t *testing.T) {
+func TestTraceProcessorFallsBackToSameEndpointTraceAPI(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name string
@@ -638,11 +679,7 @@ func TestTraceRPCProcessorFallsBackToSameEndpointTraceAPI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			processor, err := NewTraceRPCProcessor(openFakeSQLDB(t, backend), pool, TraceLimits{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err := processor.Process(context.Background(), job)
+			result, err := replayTestTrace(t, backend, pool, job, TraceLimits{}, txHash)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -657,7 +694,7 @@ func TestTraceRPCProcessorFallsBackToSameEndpointTraceAPI(t *testing.T) {
 	}
 }
 
-func TestTraceRPCProcessorRejectsEmptyOrMismatchedTrace(t *testing.T) {
+func TestTraceProcessorRejectsEmptyOrMismatchedTrace(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name string
@@ -687,8 +724,7 @@ func TestTraceRPCProcessorRejectsEmptyOrMismatchedTrace(t *testing.T) {
 			pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{
 				traceEndpoint(t, "trace-invalid", caller, ethrpc.AvailabilityAvailable, parity),
 			}, ethrpc.PoolOptions{})
-			processor, _ := NewTraceRPCProcessor(openFakeSQLDB(t, backend), pool, TraceLimits{})
-			_, err := processor.Process(context.Background(), job)
+			_, err := replayTestTrace(t, backend, pool, job, TraceLimits{}, txHash)
 			var classified stageError
 			if !errors.As(err, &classified) || classified.kind != "permanent" {
 				t.Fatalf("err=%#v", err)
@@ -697,19 +733,17 @@ func TestTraceRPCProcessorRejectsEmptyOrMismatchedTrace(t *testing.T) {
 	}
 }
 
-func TestTraceRPCProcessorReportsMissingCapabilityUnavailable(t *testing.T) {
+func TestTraceCollectorReportsMissingCapabilityUnavailable(t *testing.T) {
 	t.Parallel()
 	job := Job{ID: "13", Stage: TraceStage, ChainID: "1", BlockHash: uintWord(13), BlockNumber: 13}
 	txHash := uintWord(130)
-	backend := traceReadBackend(txHash)
 	caller := &traceTestCaller{handler: func(string, string) (json.RawMessage, error) {
 		return nil, errors.New("RPC must not be called")
 	}}
 	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{
 		traceEndpoint(t, "trace-disabled", caller, ethrpc.AvailabilityUnavailable, ethrpc.AvailabilityUnavailable),
 	}, ethrpc.PoolOptions{})
-	processor, _ := NewTraceRPCProcessor(openFakeSQLDB(t, backend), pool, TraceLimits{})
-	_, err := processor.Process(context.Background(), job)
+	_, err := collectTestTrace(t, pool, job, txHash)
 	var classified stageError
 	if !errors.As(err, &classified) || classified.kind != "unavailable" || len(caller.calls) != 0 {
 		t.Fatalf("err=%v calls=%v", err, caller.calls)
@@ -751,34 +785,9 @@ func TestTraceRPCProviderErrorIsSanitizedBeforeDurableRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := NewTraceRPCProcessor(
-		openFakeSQLDB(t, traceReadBackend(transactionHash)),
-		pool,
-		TraceLimits{},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	queue := &testJobQueue{
-		cancel: func() {},
-		lease:  Lease{Job: job, Token: "trace-provider-error-lease"},
-	}
-	worker, err := NewWorker(
-		queue,
-		[]Processor{processor},
-		WorkerOptions{ID: "trace-provider-error-worker"},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found, err := worker.ProcessOne(t.Context())
-	if err != nil || !found {
-		t.Fatalf("ProcessOne() = %t, %v", found, err)
-	}
-	if queue.retried == nil ||
-		strings.Contains(queue.retried.Reason, secret) ||
-		queue.retried.Reason != "JSON-RPC error code -32000" {
-		t.Fatalf("durable retry = %#v", queue.retried)
+	_, err = collectTestTrace(t, pool, job, transactionHash)
+	if err == nil || strings.Contains(err.Error(), secret) || err.Error() != "JSON-RPC error code -32000" {
+		t.Fatalf("collector retry error = %v", err)
 	}
 }
 

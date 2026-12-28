@@ -51,6 +51,7 @@ func TestTraceSnapshotDuringPublicationReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		discardTraceInput(t, ctx, db, block.Block.Hash())
 		publishTraceFixture(t, ctx, db, block, response, enrich.ReplaySource{Kind: "snapshot-test", Key: "second"})
 	}}
 	config := db.Config().ConnConfig

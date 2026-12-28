@@ -269,7 +269,7 @@ func TestLateTraceReplayRacingActiveABILeaseIsConsumedByNextGeneration(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	traceProcessor, err := enrich.NewTraceRPCProcessor(db, tracePool, enrich.TraceLimits{})
+	traceProcessor, err := newTraceFixture(db, tracePool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}

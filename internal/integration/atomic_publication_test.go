@@ -853,7 +853,7 @@ func TestCompletedPublicationRemainsInvisibleUntilSameHashReattachReplay(t *test
 	assertPublishedGeneration(t, ctx, db, enqueued.Job.ID, 2)
 }
 
-func newEmptyProxyProcessor(t *testing.T, db *pgxpool.Pool, blockHash string) *enrich.PostgresProxyProcessor {
+func newEmptyProxyProcessor(t *testing.T, db *pgxpool.Pool, blockHash string) *collectedStage {
 	t.Helper()
 	states := map[string]map[string]proxyContractState{blockHash: {}}
 	pool, err := ethrpc.NewPool([]ethrpc.Endpoint{
@@ -862,7 +862,7 @@ func newEmptyProxyProcessor(t *testing.T, db *pgxpool.Pool, blockHash string) *e
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -192,7 +192,7 @@ func TestProxyStageCreationUpgradeBeaconDependencyAndReorg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func TestProxyStageCreationUpgradeBeaconDependencyAndReorg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	traceProcessor, err := enrich.NewTraceRPCProcessor(db, tracePool, enrich.TraceLimits{})
+	traceProcessor, err := newTraceFixture(db, tracePool, enrich.TraceLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestProxyStageCreationUpgradeBeaconDependencyAndReorg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDiffProcessor, err := enrich.NewStateDiffRPCProcessor(db, tracePool, enrich.StateDiffLimits{})
+	stateDiffProcessor, err := newStateDiffFixture(db, "1", tracePool, enrich.StateDiffLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestProxyStageIgnoresLegitimateZeroAddressTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor, err := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestProxyUnavailableMakesDependentABIUnavailableWithoutUnboundResult(t *tes
 	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{
 		proxyStateEndpoint(t, "state-no-1898", states, map[string]error{block.Block.Hash().String(): rpcError}, &sync.Mutex{}, make(map[string][]string)),
 	}, ethrpc.PoolOptions{})
-	proxyProcessor, _ := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	proxyProcessor, _ := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	abiProcessor, _ := enrich.NewPostgresABIProcessorWithProxyDependency(db)
 	queue, _ := enrich.NewPostgresJobQueue(db)
 	abi, _ := queue.Enqueue(ctx, enrich.EnqueueRequest{Stage: enrich.ABIStage, ChainID: "1", BlockHash: word, BlockNumber: 0, MaxAttempts: 1})
@@ -550,7 +550,7 @@ func TestProxyPoisonCandidateDoesNotBlockValidProxyInSamePostgresBlock(t *testin
 	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{
 		proxyStateEndpoint(t, "state-mixed", states, nil, &sync.Mutex{}, make(map[string][]string)),
 	}, ethrpc.PoolOptions{})
-	processor, _ := enrich.NewPostgresProxyProcessor(db, pool, enrich.ProxyLimits{})
+	processor, _ := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	result, err := processor.Process(ctx, proxyJob(t, block, "poison-mixed"))
 	if err != nil || result.State != enrich.ResultComplete || result.Details["rejected_candidates"] != "2" || result.Details["proxies"] != "1" {
 		t.Fatalf("mixed proxy result=%+v err=%v", result, err)
@@ -604,12 +604,7 @@ func TestProxyStagePersistsExactSoladyLegacyCWIA(t *testing.T) {
 	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{
 		proxyStateEndpoint(t, "state-cwia", states, nil, &sync.Mutex{}, calls),
 	}, ethrpc.PoolOptions{})
-	processor, err := enrich.NewPostgresProxyProcessorWithOptions(
-		db,
-		pool,
-		enrich.ProxyLimits{},
-		enrich.ProxyDetectionOptions{},
-	)
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,9 +692,7 @@ func TestSoladyLegacyCWIAReplayReorgAndRestartRetainExactForks(t *testing.T) {
 	pool, _ := ethrpc.NewPool([]ethrpc.Endpoint{
 		proxyStateEndpoint(t, "state-cwia-reorg", states, nil, &sync.Mutex{}, make(map[string][]string)),
 	}, ethrpc.PoolOptions{})
-	processor, err := enrich.NewPostgresProxyProcessorWithOptions(
-		db, pool, enrich.ProxyLimits{}, enrich.ProxyDetectionOptions{},
-	)
+	processor, err := newProxyFixture(db, pool, enrich.ProxyDetectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1148,7 +1141,7 @@ func proxyJob(t *testing.T, block chainbundle.Bundle, suffix string) enrich.Job 
 	return enrich.Job{ID: "proxy-" + suffix, Stage: enrich.ProxyStage, ChainID: "1", BlockHash: word, BlockNumber: reference.Number}
 }
 
-func assertProxyProcessComplete(t *testing.T, ctx context.Context, processor *enrich.PostgresProxyProcessor, job enrich.Job) {
+func assertProxyProcessComplete(t *testing.T, ctx context.Context, processor *collectedStage, job enrich.Job) {
 	t.Helper()
 	result, err := processor.Process(ctx, job)
 	if err != nil || result.State != enrich.ResultComplete {

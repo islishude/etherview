@@ -25,13 +25,12 @@ var (
 	errTraceRPCUnavailable = errors.New("trace RPC capability unavailable")
 )
 
-type TraceRPCProcessor struct {
+type TraceProcessor struct {
 	db     dbaccess.Database
-	pool   *ethrpc.Pool
 	limits TraceLimits
 }
 
-func NewTraceRPCProcessor(db dbaccess.Database, pool *ethrpc.Pool, limits TraceLimits) (*TraceRPCProcessor, error) {
+func NewTraceProcessor(db dbaccess.Database, limits TraceLimits) (*TraceProcessor, error) {
 	if db == nil {
 		return nil, errors.New("trace processor requires a database")
 	}
@@ -41,12 +40,12 @@ func NewTraceRPCProcessor(db dbaccess.Database, pool *ethrpc.Pool, limits TraceL
 	if err := limits.validate(); err != nil {
 		return nil, err
 	}
-	return &TraceRPCProcessor{db: db, pool: pool, limits: limits}, nil
+	return &TraceProcessor{db: db, limits: limits}, nil
 }
 
-func (*TraceRPCProcessor) Stage() StageID { return TraceStage }
+func (*TraceProcessor) Stage() StageID { return TraceStage }
 
-func (processor *TraceRPCProcessor) ProcessLease(
+func (processor *TraceProcessor) ProcessLease(
 	ctx context.Context,
 	lease Lease,
 	queue *PostgresJobQueue,
@@ -123,7 +122,7 @@ func (*traceBlockBudget) add(used *int, size, limit int, name string) error {
 	return nil
 }
 
-func (processor *TraceRPCProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
+func (processor *TraceProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}
@@ -140,47 +139,28 @@ func (processor *TraceRPCProcessor) Process(ctx context.Context, job Job) (Stage
 	if len(transactions) == 0 {
 		return processor.persist(ctx, job, transactions, "none", "complete")
 	}
-	if processor.pool == nil {
-		input, err := loadTraceInput(ctx, processor.db, job, job.Stage.String())
-		if err != nil {
-			return StageResult{}, err
-		}
-		budget := newTraceBlockBudget(processor.limits)
-		switch TraceSource(input.Source) {
-		case TraceCallTracer:
-			err = processor.fetchCallTracer(ctx, input, job.BlockHash, transactions, budget)
-		case TraceAPI:
-			err = processor.fetchTraceAPI(ctx, input, job, transactions, budget)
-		default:
-			err = Permanent(errors.New("trace_input_invalid"))
-		}
-		if err != nil {
-			return StageResult{}, err
-		}
-		result, err := processor.persist(ctx, job, transactions, input.Source, "complete")
-		result.diagnostic.Endpoint = input.Endpoint
-		return result, err
-	}
-	endpoint, err := processor.pool.Acquire(ethrpc.PurposeTrace)
+	input, err := loadTraceInput(ctx, processor.db, job, job.Stage.String())
 	if err != nil {
-		return StageResult{}, Unavailable(err)
-	}
-	source, err := processor.fetch(ctx, endpoint.Client, endpoint.Capabilities, job, transactions)
-	if err != nil {
-		processor.pool.ReportFailure(endpoint.Name)
-		err = withStageDiagnostic(err, StageDiagnostic{Endpoint: endpoint.Name, Phase: "rpc"})
-		if traceCapabilityUnavailable(err) {
-			return StageResult{}, Unavailable(err)
-		}
 		return StageResult{}, err
 	}
-	processor.pool.ReportSuccess(endpoint.Name)
-	result, err := processor.persist(ctx, job, transactions, source, "complete")
-	result.diagnostic.Endpoint = endpoint.Name
+	budget := newTraceBlockBudget(processor.limits)
+	switch TraceSource(input.Source) {
+	case TraceCallTracer:
+		err = processor.fetchCallTracer(ctx, input, job.BlockHash, transactions, budget)
+	case TraceAPI:
+		err = processor.fetchTraceAPI(ctx, input, job, transactions, budget)
+	default:
+		err = Permanent(errors.New("trace_input_invalid"))
+	}
+	if err != nil {
+		return StageResult{}, err
+	}
+	result, err := processor.persist(ctx, job, transactions, input.Source, "complete")
+	result.diagnostic.Endpoint = input.Endpoint
 	return result, err
 }
 
-func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) ([]traceTransaction, bool, error) {
+func (processor *TraceProcessor) transactions(ctx context.Context, job Job) ([]traceTransaction, bool, error) {
 	var chain pgtype.Numeric
 	if err := chain.Scan(job.ChainID); err != nil {
 		return nil, false, fmt.Errorf("check trace block canonicality: %w", err)
@@ -278,29 +258,7 @@ func (processor *TraceRPCProcessor) transactions(ctx context.Context, job Job) (
 	return result, true, nil
 }
 
-func (processor *TraceRPCProcessor) fetch(ctx context.Context, caller rpcCaller, capabilities ethrpc.CapabilityReport, job Job, transactions []traceTransaction) (string, error) {
-	debugStatus := capabilities.Status(ethrpc.CapabilityDebugTrace)
-	parityStatus := capabilities.Status(ethrpc.CapabilityParityTrace)
-	budget := newTraceBlockBudget(processor.limits)
-	if debugStatus != ethrpc.AvailabilityUnavailable {
-		err := processor.fetchCallTracer(ctx, caller, job.BlockHash, transactions, budget)
-		if err == nil {
-			return string(TraceCallTracer), nil
-		}
-		if !traceAdapterFallback(err) || parityStatus == ethrpc.AvailabilityUnavailable {
-			return "", err
-		}
-	}
-	if parityStatus != ethrpc.AvailabilityUnavailable {
-		if err := processor.fetchTraceAPI(ctx, caller, job, transactions, budget); err != nil {
-			return "", err
-		}
-		return string(TraceAPI), nil
-	}
-	return "", fmt.Errorf("%w: configured endpoint exposes neither debug nor trace module", errTraceRPCUnavailable)
-}
-
-func (processor *TraceRPCProcessor) fetchCallTracer(
+func (processor *TraceProcessor) fetchCallTracer(
 	ctx context.Context,
 	caller rpcCaller,
 	blockHash common.Hash,
@@ -372,7 +330,7 @@ func traceLogConfigUnsupported(err error) bool {
 	return errors.As(err, &rpcError) && rpcError.ErrorCode() == -32602
 }
 
-func (processor *TraceRPCProcessor) fetchTraceAPI(
+func (processor *TraceProcessor) fetchTraceAPI(
 	ctx context.Context,
 	caller rpcCaller,
 	job Job,
@@ -479,13 +437,13 @@ func validateTransactionRoot(trace NormalizedTrace, transaction traceTransaction
 	return nil
 }
 
-func (processor *TraceRPCProcessor) persist(ctx context.Context, job Job, transactions []traceTransaction, source, outcome string) (StageResult, error) {
+func (processor *TraceProcessor) persist(ctx context.Context, job Job, transactions []traceTransaction, source, outcome string) (StageResult, error) {
 	return runStageTransaction(ctx, processor.db, job, func(ctx context.Context, tx pgx.Tx) (StageResult, error) {
 		return processor.persistTx(ctx, tx, job, transactions, source, outcome)
 	})
 }
 
-func (processor *TraceRPCProcessor) persistTx(
+func (processor *TraceProcessor) persistTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	job Job,

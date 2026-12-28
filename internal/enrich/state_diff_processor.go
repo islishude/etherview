@@ -29,8 +29,7 @@ import (
 )
 
 var (
-	ErrStateDiffLimit     = errors.New("state difference exceeds configured limit")
-	errStateDiffRPCAbsent = errors.New("state difference RPC capability unavailable")
+	ErrStateDiffLimit = errors.New("state difference exceeds configured limit")
 )
 
 type StateDiffLimits struct {
@@ -68,13 +67,12 @@ func (limits StateDiffLimits) validate() error {
 	return nil
 }
 
-type StateDiffRPCProcessor struct {
+type StateDiffProcessor struct {
 	db     dbaccess.Database
-	pool   *ethrpc.Pool
 	limits StateDiffLimits
 }
 
-func NewStateDiffRPCProcessor(db dbaccess.Database, pool *ethrpc.Pool, limits StateDiffLimits) (*StateDiffRPCProcessor, error) {
+func NewStateDiffProcessor(db dbaccess.Database, limits StateDiffLimits) (*StateDiffProcessor, error) {
 	if db == nil {
 		return nil, errors.New("state difference processor requires a database")
 	}
@@ -84,12 +82,12 @@ func NewStateDiffRPCProcessor(db dbaccess.Database, pool *ethrpc.Pool, limits St
 	if err := limits.validate(); err != nil {
 		return nil, err
 	}
-	return &StateDiffRPCProcessor{db: db, pool: pool, limits: limits}, nil
+	return &StateDiffProcessor{db: db, limits: limits}, nil
 }
 
-func (*StateDiffRPCProcessor) Stage() StageID { return StateDiffStage }
+func (*StateDiffProcessor) Stage() StageID { return StateDiffStage }
 
-func (processor *StateDiffRPCProcessor) ProcessLease(
+func (processor *StateDiffProcessor) ProcessLease(
 	ctx context.Context,
 	lease Lease,
 	queue *PostgresJobQueue,
@@ -173,7 +171,7 @@ type stateDiffBudget struct {
 	text     int
 }
 
-func (processor *StateDiffRPCProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
+func (processor *StateDiffProcessor) Process(ctx context.Context, job Job) (StageResult, error) {
 	if err := job.Validate(); err != nil {
 		return StageResult{}, Permanent(err)
 	}
@@ -190,46 +188,27 @@ func (processor *StateDiffRPCProcessor) Process(ctx context.Context, job Job) (S
 	if len(transactions) == 0 {
 		return processor.persist(ctx, job, transactions, "complete")
 	}
-	if processor.pool == nil {
-		input, err := loadTraceInput(ctx, processor.db, job, job.Stage.String())
-		if err != nil {
-			return StageResult{}, err
-		}
-		if input.Source != "prestateTracer" {
-			return StageResult{}, Permanent(errors.New("state_diff_input_invalid"))
-		}
-		caller := &storedStateDiff{primary: input, load: func() (*traceInput, error) { return loadTraceInput(ctx, processor.db, job, fullPrestateKind) }}
-		err = processor.fetch(ctx, caller, job, transactions, &stateDiffBudget{})
-		if caller.loadErr != nil {
-			return StageResult{}, caller.loadErr
-		}
-		if err != nil {
-			return StageResult{}, err
-		}
-		result, err := processor.persist(ctx, job, transactions, "complete")
-		result.diagnostic.Endpoint = input.Endpoint
-		return result, err
-	}
-	endpoint, err := processor.pool.AcquireFor(ethrpc.PurposeTrace, ethrpc.CapabilityStateDiff)
+	input, err := loadTraceInput(ctx, processor.db, job, job.Stage.String())
 	if err != nil {
-		return StageResult{}, Unavailable(err)
-	}
-	budget := &stateDiffBudget{}
-	if err := processor.fetch(ctx, endpoint.Client, job, transactions, budget); err != nil {
-		processor.pool.ReportFailure(endpoint.Name)
-		err = withStageDiagnostic(err, StageDiagnostic{Endpoint: endpoint.Name, Phase: "rpc"})
-		if traceCapabilityUnavailable(err) {
-			return StageResult{}, Unavailable(errStateDiffRPCAbsent)
-		}
 		return StageResult{}, err
 	}
-	processor.pool.ReportSuccess(endpoint.Name)
+	if input.Source != "prestateTracer" {
+		return StageResult{}, Permanent(errors.New("state_diff_input_invalid"))
+	}
+	caller := &storedStateDiff{primary: input, load: func() (*traceInput, error) { return loadTraceInput(ctx, processor.db, job, fullPrestateKind) }}
+	err = processor.fetch(ctx, caller, job, transactions, &stateDiffBudget{})
+	if caller.loadErr != nil {
+		return StageResult{}, caller.loadErr
+	}
+	if err != nil {
+		return StageResult{}, err
+	}
 	result, err := processor.persist(ctx, job, transactions, "complete")
-	result.diagnostic.Endpoint = endpoint.Name
+	result.diagnostic.Endpoint = input.Endpoint
 	return result, err
 }
 
-func (processor *StateDiffRPCProcessor) fetch(
+func (processor *StateDiffProcessor) fetch(
 	ctx context.Context,
 	caller rpcCaller,
 	job Job,
@@ -393,7 +372,7 @@ func supplementTransactionExecutionEvidence(
 	}
 }
 
-func (processor *StateDiffRPCProcessor) transactions(
+func (processor *StateDiffProcessor) transactions(
 	ctx context.Context,
 	job Job,
 ) ([]stateDiffTransaction, bool, error) {
@@ -973,7 +952,7 @@ func (budget *stateDiffBudget) add(payload int, counts normalizedStateDiffCounts
 	return nil
 }
 
-func (processor *StateDiffRPCProcessor) persist(
+func (processor *StateDiffProcessor) persist(
 	ctx context.Context,
 	job Job,
 	transactions []stateDiffTransaction,
