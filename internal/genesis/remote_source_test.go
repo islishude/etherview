@@ -527,6 +527,8 @@ func TestRemoteSourceFetchTimeoutIsUnavailable(t *testing.T) {
 	) {
 		select {
 		case <-request.Context().Done():
+			// Stop net/http from sending an implicit 200 OK during cancellation.
+			panic(http.ErrAbortHandler)
 		case <-time.After(time.Second):
 			writer.Header().Set("Content-Type", "application/json")
 			_, _ = writer.Write([]byte(`{}`))
