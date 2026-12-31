@@ -159,7 +159,7 @@ func (r *Reader) fetchAccount(ctx context.Context, ref CanonicalRef, op string, 
 		r.Pool.ReportFailure(endpoint.Name)
 		return input, stateUnavailable(err)
 	}
-	if delegate, ok := types.ParseDelegation(input.Code); ok && op != accountCode {
+	if delegate, ok := types.ParseDelegationForFork(input.Code, false); ok && op != accountCode {
 		err = endpoint.CallContext(ctx, &input.DelegateCode, "eth_getCode", delegate, selector)
 		if err != nil || len(input.DelegateCode) > 65536 {
 			r.Pool.ReportFailure(endpoint.Name)

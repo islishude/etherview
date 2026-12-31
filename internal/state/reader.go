@@ -263,7 +263,7 @@ func (r *Reader) delegationBinding(
 		ChainId: r.chainID(), BlockNumber: strconv.FormatUint(reference.Number, 10),
 		BlockHash: strings.ToLower(reference.Hash.Hex()),
 	}
-	delegate, delegated := types.ParseDelegation(input.Code)
+	delegate, delegated := types.ParseDelegationForFork(input.Code, false)
 	if !delegated {
 		return binding, nil
 	}
@@ -309,7 +309,7 @@ func classifyCode(code hexutil.Bytes) (gen.AddressSummaryType, *string) {
 		return gen.AddressSummaryTypeEoa, nil
 	}
 	typeValue := gen.AddressSummaryTypeContract
-	if len(bytes) == 23 && bytes[0] == 0xef && bytes[1] == 0x01 && bytes[2] == 0x00 {
+	if types.IsEIP7702Delegation(bytes) {
 		typeValue = gen.AddressSummaryTypeDelegatedEoa
 	}
 	hash := crypto.Keccak256Hash(bytes).Hex()

@@ -14,6 +14,12 @@ func TestPinnedENSV2Contracts(t *testing.T) {
 	if len(f.Logs) < 15 {
 		t.Fatal("missing real lifecycle logs")
 	}
+	for i, log := range f.Logs {
+		if log.Index != uint(i) || log.TxHash == (common.Hash{}) || log.TxIndex == 0 ||
+			log.BlockNumber != f.Config.BlockNumber.Uint64() || log.BlockTimestamp != f.Config.Time {
+			t.Fatalf("missing or incorrect execution context for log %d: %+v", i, log)
+		}
+	}
 }
 
 func TestRealUniversalResolverForwardAndReverse(t *testing.T) {

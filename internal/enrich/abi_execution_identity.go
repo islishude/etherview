@@ -211,10 +211,7 @@ func loadEffectiveTransactionExecutions(
 					rootPath := ""
 					execution.rootTracePath = &rootPath
 					execution.evidenceSource = effectiveExecutionSourceRoot
-					if len(recovered.code) == 0 {
-						execution.executionAddress = nil
-						execution.resolution = "empty"
-					} else if _, delegated := types.ParseDelegation(recovered.code); delegated {
+					if len(recovered.code) == 0 || types.IsEIP7702Delegation(recovered.code) {
 						execution.executionAddress = nil
 						execution.resolution = "empty"
 					} else {

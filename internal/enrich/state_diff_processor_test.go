@@ -127,12 +127,12 @@ func TestCompletePrestateSupplementKeepsMissingDelegatedCodeUnavailable(t *testi
 	created, otherAuthority := testAddress(0x74), testAddress(0x75)
 	tx := types.NewTx(&types.LegacyTx{To: &authority})
 	evidence := transactionStateEvidence{
-		pre:  map[common.Address]stateAccountEvidence{authority: {code: types.AddressToDelegation(delegate)}},
+		pre:  map[common.Address]stateAccountEvidence{authority: {code: types.AddressToEIP7702Delegation(delegate)}},
 		post: map[common.Address]stateAccountEvidence{created: {code: []byte{0x60, 0x01}}},
 	}
 	supplementTransactionExecutionEvidence(tx, &evidence, map[common.Address]stateAccountEvidence{
 		created:        evidence.post[created],
-		otherAuthority: {code: types.AddressToDelegation(created)},
+		otherAuthority: {code: types.AddressToEIP7702Delegation(created)},
 	})
 	_, executions, err := deriveEIP7702Evidence("1", tx, testAddress(0x73), evidence)
 	if err != nil {
@@ -238,7 +238,7 @@ func TestDeriveEIP7702EvidenceReplaysOrderedAuthorizationsAndExecution(t *testin
 		ChainID: uint256.NewInt(1), To: target, AuthList: []types.SetCodeAuthorization{first, second},
 		GasTipCap: uint256.NewInt(1), GasFeeCap: uint256.NewInt(1), Value: uint256.NewInt(0),
 	})
-	finalCode := types.AddressToDelegation(secondDelegate)
+	finalCode := types.AddressToEIP7702Delegation(secondDelegate)
 	evidence := transactionStateEvidence{
 		pre: map[common.Address]stateAccountEvidence{
 			authority: {nonce: 7}, sender: {nonce: 3},
@@ -291,7 +291,7 @@ func TestDeriveEIP7702EvidenceHonorsSenderNonceAndStableSkipReasons(t *testing.T
 	})
 	evidence := transactionStateEvidence{
 		pre:  map[common.Address]stateAccountEvidence{authority: {nonce: 5}, delegate: {code: []byte{0x60}}},
-		post: map[common.Address]stateAccountEvidence{authority: {nonce: 7, code: types.AddressToDelegation(delegate)}},
+		post: map[common.Address]stateAccountEvidence{authority: {nonce: 7, code: types.AddressToEIP7702Delegation(delegate)}},
 	}
 	results, _, err := deriveEIP7702Evidence("1", tx, authority, evidence)
 	if err != nil {
@@ -313,13 +313,13 @@ func TestDeriveEIP7702EvidenceUsesSingleDelegationLayerAndEmptyTarget(t *testing
 		want         string
 		wantHash     common.Hash
 	}{
-		{name: "delegate to delegate", delegateCode: types.AddressToDelegation(second), want: "eip7702_delegate", wantHash: crypto.Keccak256Hash(types.AddressToDelegation(second))},
+		{name: "delegate to delegate", delegateCode: types.AddressToEIP7702Delegation(second), want: "eip7702_delegate", wantHash: crypto.Keccak256Hash(types.AddressToEIP7702Delegation(second))},
 		{name: "empty delegate", delegateCode: nil, want: "empty"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			evidence := transactionStateEvidence{
 				pre: map[common.Address]stateAccountEvidence{
-					authority: {code: types.AddressToDelegation(delegate)}, delegate: {code: test.delegateCode},
+					authority: {code: types.AddressToEIP7702Delegation(delegate)}, delegate: {code: test.delegateCode},
 				}, post: map[common.Address]stateAccountEvidence{},
 			}
 			_, executions, err := deriveEIP7702Evidence("1", tx, testAddress(0xee), evidence)
@@ -342,7 +342,7 @@ func TestDeriveEIP7702EvidenceUsesSingleDelegationLayerAndEmptyTarget(t *testing
 	t.Run("precompile omitted from state", func(t *testing.T) {
 		precompile := common.BytesToAddress([]byte{1})
 		evidence := transactionStateEvidence{pre: map[common.Address]stateAccountEvidence{
-			authority: {code: types.AddressToDelegation(precompile)},
+			authority: {code: types.AddressToEIP7702Delegation(precompile)},
 		}}
 		_, executions, err := deriveEIP7702Evidence("1", tx, testAddress(0xee), evidence)
 		if err != nil {
@@ -397,6 +397,7 @@ func TestDeriveEIP7702EvidenceRejectsInvalidTuplesAndClearsDelegation(t *testing
 		{name: "authorization nonce overflow", auth: types.SetCodeAuthorization{ChainID: *uint256.NewInt(1), Nonce: math.MaxUint64}, wantReason: "nonce_overflow"},
 		{name: "nonce mismatch", auth: sign(delegate, 4), pre: stateAccountEvidence{nonce: 3}, wantReason: "nonce_mismatch"},
 		{name: "ordinary authority code", auth: sign(delegate, 4), pre: stateAccountEvidence{nonce: 4, code: []byte{0x60}}, wantReason: "authority_has_code"},
+		{name: "EIP-7851 before Bogota", auth: sign(delegate, 4), pre: stateAccountEvidence{nonce: 4, code: types.AddressToEIP7851Delegation(delegate)}, wantReason: "authority_has_code"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			evidence := transactionStateEvidence{pre: map[common.Address]stateAccountEvidence{
@@ -415,7 +416,7 @@ func TestDeriveEIP7702EvidenceRejectsInvalidTuplesAndClearsDelegation(t *testing
 	clear := sign(common.Address{}, 4)
 	results, executions, err := deriveEIP7702Evidence("1", transaction(clear), sender, transactionStateEvidence{
 		pre: map[common.Address]stateAccountEvidence{
-			sender: {}, authority: {nonce: 4, code: types.AddressToDelegation(delegate)},
+			sender: {}, authority: {nonce: 4, code: types.AddressToEIP7702Delegation(delegate)},
 		},
 		post: map[common.Address]stateAccountEvidence{authority: {nonce: 5}},
 	})
@@ -452,7 +453,7 @@ func TestDeriveEIP7702EvidenceFailsClosedOnNonceAndPostStateContradictions(t *te
 	}
 	_, _, err = deriveEIP7702Evidence("1", tx, sender, transactionStateEvidence{
 		pre:  map[common.Address]stateAccountEvidence{sender: {}, authority: {nonce: 4}, delegate: {code: []byte{0x60}}},
-		post: map[common.Address]stateAccountEvidence{authority: {nonce: 5, code: types.AddressToDelegation(testAddress(0xff))}},
+		post: map[common.Address]stateAccountEvidence{authority: {nonce: 5, code: types.AddressToEIP7702Delegation(testAddress(0xff))}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "contradicts post-state") {
 		t.Fatalf("post-state contradiction err=%v", err)

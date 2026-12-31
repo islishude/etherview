@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/islishude/etherview/internal/api/gen"
 	"github.com/islishude/etherview/internal/ethrpc"
@@ -265,6 +266,19 @@ func TestClassifyDelegatedEOA(t *testing.T) {
 	typeValue, hash = classifyCode(hexutil.Bytes{})
 	if typeValue != gen.AddressSummaryTypeEoa || hash != nil {
 		t.Fatalf("empty code type=%q hash=%v", typeValue, hash)
+	}
+}
+
+func TestAddressDelegationIgnoresEIP7851BeforeBogota(t *testing.T) {
+	authority := common.HexToAddress("0xdead")
+	service := &testStateRPC{code: types.AddressToEIP7851Delegation(common.HexToAddress("0xbeef"))}
+	reader := fixedStateReader(t, service, true)
+	binding, err := reader.AddressDelegation(t.Context(), authority.Hex())
+	if err != nil || binding.Status != gen.DelegationBindingStatusNotDelegated {
+		t.Fatalf("binding=%+v err=%v", binding, err)
+	}
+	if len(service.params) == 0 || service.params[0] != authority {
+		t.Fatalf("unexpected delegate lookup: %v", service.params)
 	}
 }
 

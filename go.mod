@@ -14,7 +14,7 @@ require (
 	github.com/aws/smithy-go v1.30.0
 	github.com/coder/websocket v1.8.16
 	github.com/ensdomains/go-ens/v4 v4.0.0
-	github.com/ethereum/go-ethereum v1.17.11
+	github.com/ethereum/go-ethereum v1.17.12
 	github.com/fjl/geas v0.3.3
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/getkin/kin-openapi v0.154.0
