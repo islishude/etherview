@@ -412,8 +412,8 @@ github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57Hu
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/sergi/go-diff v1.1.0 h1:we8PVUC3FE2uYfodKH/nBHMSetSfHDR6scGdBi+erh0=
 github.com/sergi/go-diff v1.1.0/go.mod h1:STckp+ISIX8hZLjrqAeVduY0gWCT9IjLuqbuNXdaHfM=
-github.com/signinwithethereum/siwe-go v1.0.0 h1:NhGba4ov9Eq+5kDU6APGTfCzbLsjZPPkvrxcgwd8CEM=
-github.com/signinwithethereum/siwe-go v1.0.0/go.mod h1:/4nSXYCSkf+o3kZQV7uSrISK9/1Nw4yoUKd98cayPhQ=
+github.com/signinwithethereum/siwe-go v1.0.1 h1:z4/85xeMFvkyZuWS6VIypVAbfBwiWTmPCHEjBOH09EM=
+github.com/signinwithethereum/siwe-go v1.0.1/go.mod h1:/4nSXYCSkf+o3kZQV7uSrISK9/1Nw4yoUKd98cayPhQ=
 github.com/spaolacci/murmur3 v1.1.0 h1:7c1g84S4BPRrfL5Xrdp6fOJ206sU9y293DDHaoy0bLI=
 github.com/spaolacci/murmur3 v1.1.0/go.mod h1:JwIasOWyU6f++ZhiEuf87xNszmSA2myDM2Kzu9HwQUA=
 github.com/speakeasy-api/jsonpath v0.6.3 h1:c+QPwzAOdrWvzycuc9HFsIZcxKIaWcNpC+xhOW9rJxU=
