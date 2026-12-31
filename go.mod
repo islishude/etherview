@@ -27,7 +27,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/nats-io/nats.go v1.56.0
 	github.com/oapi-codegen/runtime v1.10.0
-	github.com/pk910/dynamic-ssz v1.4.0
+	github.com/pk910/dynamic-ssz v1.5.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/signinwithethereum/siwe-go v1.0.0
 	github.com/x402-foundation/x402/go/v2 v2.34.0
