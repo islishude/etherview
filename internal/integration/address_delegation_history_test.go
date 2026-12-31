@@ -39,7 +39,7 @@ func TestAddressDelegationHistoryUsesNumericPositionOrderingAcrossPages(t *testi
 		if address == clear {
 			return "0x"
 		}
-		return hexutil.Encode(types.AddressToDelegation(address))
+		return hexutil.Encode(types.AddressToEIP7702Delegation(address))
 	}
 	// The two final changes share a transaction. Pad both position components
 	// across 9/10 with ordinary transfers and skipped authorizations.

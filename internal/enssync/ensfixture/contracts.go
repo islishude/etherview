@@ -90,7 +90,17 @@ func (f *Fixture) begin() common.Hash {
 	return hash
 }
 func (f *Fixture) end(hash common.Hash) {
-	f.Logs = append(f.Logs, f.State.GetLogs(hash, 1, common.Hash{}, f.Config.Time)...)
+	// Raw StateDB logs lack the context normally filled in during receipt derivation.
+	logs := f.State.GetLogs(hash)
+	first := f.State.LogCount() - uint(len(logs))
+	for i, log := range logs {
+		log.TxHash = hash
+		log.TxIndex = uint(f.State.TxIndex())
+		log.Index = first + uint(i)
+		log.BlockNumber = f.Config.BlockNumber.Uint64()
+		log.BlockTimestamp = f.Config.Time
+	}
+	f.Logs = append(f.Logs, logs...)
 }
 func (f *Fixture) deploy(name string, args ...any) Contract {
 	f.t.Helper()

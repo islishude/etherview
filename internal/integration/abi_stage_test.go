@@ -107,7 +107,7 @@ func TestABIStageIsolatesSameBlockRedelegationsByTransaction(t *testing.T) {
 		delegate := []common.Address{delegateA, delegateB}[index]
 		beforeCode := "0x"
 		if index > 0 {
-			beforeCode = hexutil.Encode(types.AddressToDelegation(delegateA))
+			beforeCode = hexutil.Encode(types.AddressToEIP7702Delegation(delegateA))
 		}
 		raw, marshalErr := json.Marshal(map[string]any{
 			"pre": map[string]any{
@@ -122,7 +122,7 @@ func TestABIStageIsolatesSameBlockRedelegationsByTransaction(t *testing.T) {
 				sender.Hex(): map[string]any{"nonce": hexutil.EncodeUint64(uint64(index + 1))},
 				authority.Hex(): map[string]any{
 					"nonce": hexutil.EncodeUint64(uint64(index + 1)),
-					"code":  hexutil.Encode(types.AddressToDelegation(delegate)),
+					"code":  hexutil.Encode(types.AddressToEIP7702Delegation(delegate)),
 				},
 			},
 		})
@@ -175,7 +175,7 @@ func TestABIStageIsolatesSameBlockRedelegationsByTransaction(t *testing.T) {
 		)
 	}
 	publishABIProxyStage(t, ctx, db, reference, map[string]proxyContractState{
-		authority.String(): {code: types.AddressToDelegation(delegateB)},
+		authority.String(): {code: types.AddressToEIP7702Delegation(delegateB)},
 		delegateA.String(): {code: common.CopyBytes(codeA)},
 		delegateB.String(): {code: common.CopyBytes(codeB)},
 	})

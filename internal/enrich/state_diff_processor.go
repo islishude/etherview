@@ -344,7 +344,7 @@ func supplementTransactionExecutionEvidence(
 		account = prestate[target]
 		evidence.pre[target] = account
 	}
-	delegate, delegated := types.ParseDelegation(account.code)
+	delegate, delegated := types.ParseDelegationForFork(account.code, false)
 	// DELEGATECALL writes to the proxy's storage, so the implementation
 	// can be absent from the diff. Retain its runtime as a candidate; only
 	// a matching frame in this transaction can establish that it ran.
@@ -359,7 +359,7 @@ func supplementTransactionExecutionEvidence(
 		if _, created := evidence.post[address]; created || len(candidate.code) == 0 {
 			continue
 		}
-		if _, designator := types.ParseDelegation(candidate.code); designator {
+		if types.IsEIP7702Delegation(candidate.code) {
 			continue
 		}
 		evidence.pre[address] = candidate
@@ -544,7 +544,8 @@ func deriveEIP7702Evidence(
 		result.signatureStatus = "valid"
 		result.authority = addressPointer(authority)
 		account := state[authority]
-		previous, delegated := types.ParseDelegation(account.code)
+		// EIP-7702 replay must not accept Bogota's EIP-7851 designators.
+		previous, delegated := types.ParseDelegationForFork(account.code, false)
 		if len(account.code) != 0 && !delegated {
 			result.skipReason = "authority_has_code"
 			results = append(results, result)
@@ -564,7 +565,7 @@ func deriveEIP7702Evidence(
 		if auth.Address == (common.Address{}) {
 			account.code = nil
 		} else {
-			account.code = types.AddressToDelegation(auth.Address)
+			account.code = types.AddressToEIP7702Delegation(auth.Address)
 		}
 		state[authority] = account
 		result.applicationStatus = "applied"
@@ -586,7 +587,7 @@ func deriveEIP7702Evidence(
 	executions := make([]executionCodeResolution, 0, len(state))
 	for contextAddress, account := range state {
 		resolution := executionCodeResolution{context: contextAddress, evidenceSource: "prestate_tracer"}
-		if delegate, delegated := types.ParseDelegation(account.code); delegated {
+		if delegate, delegated := types.ParseDelegationForFork(account.code, false); delegated {
 			delegateAccount, exists := state[delegate]
 			if !exists {
 				if _, precompile := vm.PrecompiledContractsPrague[delegate]; precompile {
