@@ -314,7 +314,7 @@ services:
     restart: unless-stopped
 
   object-storage:
-    image: rustfs/rustfs:1.0.7
+    image: rustfs/rustfs:1.1.0
     command: ["/data"]
     profiles: ["accelerators"]
     environment:
